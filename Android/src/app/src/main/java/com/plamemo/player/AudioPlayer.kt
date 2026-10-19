@@ -1,0 +1,230 @@
+package com.plamemo.player
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import java.util.concurrent.Executors
+import kotlin.math.min
+
+/**
+ * 三路音频：语音 / BGM / 音效。互不打断（引擎里语音与 BGM 各走各的总线）。
+ *
+ * 2026-10-19 消爆音改造（依据 PC 配置与听感定位）：
+ *  ① 音量：PC 配置 bgmVolume=0.6 / seVolume=0.6 / voiceMainChar≈0.67；原来全按 1.0 播，
+ *     语音+BGM+SE 叠加会削波（这就是「快速切换时的爆音」）。
+ *  ② 停止前淡出：直接 stop/release 会截断波形（「啪」一声）。现在先 40 ms 线性降音量再停，且在后台线程做，
+ *     不阻塞调用方（原来 stopBgm 里的 join(200) 会卡 UI 200 ms，那也是一处卡顿）。
+ *  ③ BGM 循环无缝：原来整轨首尾各衰减 5 ms 再回 0 硬循环，每圈一个咔嗒。
+ *     现在去掉整轨淡入淡出，改成首尾 20 ms 交叉淡化，并把循环起点挪到交叉段之后。
+ *  ④ 先预写再 play：MODE_STREAM 先 play 后写会 underrun（起播瞬间的杂音）。
+ *  ⑤ 写线程提到 AUDIO 优先级，避免被 GL/解码线程抢 CPU 导致欠载。
+ */
+object AudioPlayer {
+    private var voice: AudioTrack? = null
+    private var bgm: AudioTrack? = null
+    @Volatile private var bgmRun = false
+    private var bgmThread: Thread? = null
+    @Volatile private var bgmUnderruns = 0
+    private val ses = ArrayList<AudioTrack>()
+
+    /** 淡出/释放统一丢到这里，调用方立刻返回 */
+    private val audioFx = Executors.newSingleThreadExecutor { r -> Thread(r, "audio-fx").apply { isDaemon = true } }
+
+    // ---- 音量（由 MainActivity 按 PC 配置注入）----
+    @Volatile private var volBgm = 0.6f
+    @Volatile private var volSe = 0.6f
+    @Volatile private var volVoice = 1f
+
+    /** 总线余量：PC 是「混音器里各轨 0.6」，Android 这边是直接送 AudioTrack，两轨相加就可能碰到 1.0 削波，
+     *  所以整体留 15% 余量（0.6 → 0.51、0.667 → 0.567），听感差别很小，但语音+BGM 同时响时不削顶。 */
+    private val headroom = 0.85f
+
+    fun setVolumes(bgmVolume: Float, seVolume: Float, voiceVolume: Float) {
+        volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
+        volSe = (seVolume * headroom).coerceIn(0f, 1f)
+        volVoice = (voiceVolume * headroom).coerceIn(0f, 1f)
+        runCatching { bgm?.setVolume(volBgm) }
+        android.util.Log.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
+    }
+
+    fun underrunCount(): Int = bgmUnderruns
+
+    /** BGM 是否正在播（标题界面用它避免重复起播） */
+    fun isPlayingBgm(): Boolean = bgm != null
+
+    private fun mask(ch: Int) = if (ch >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+
+    private fun attrs(usage: Int) = AudioAttributes.Builder()
+        .setUsage(usage)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
+    /** 首尾 5 ms 淡入淡出，消起播/收尾的直流跳变 */
+    private fun faded(src: ShortArray, ch: Int): ShortArray {
+        val pcm = src.copyOf()
+        val fade = min(240 * ch, pcm.size / 4)
+        for (i in 0 until fade) {
+            val k = i.toFloat() / fade
+            pcm[i] = (pcm[i] * k).toInt().toShort()
+            pcm[pcm.size - 1 - i] = (pcm[pcm.size - 1 - i] * k).toInt().toShort()
+        }
+        return pcm
+    }
+
+    /** 后台淡出再停：避免把波形从中间切断（切断 = 咔嗒声） */
+    private fun fadeOutAndRelease(t: AudioTrack, ms: Int = 40, base: Float = 1f) {
+        audioFx.execute {
+            try {
+                val steps = 12
+                for (i in steps downTo 0) {
+                    runCatching { t.setVolume(base * i / steps) }
+                    Thread.sleep((ms / steps).toLong())
+                }
+                runCatching { t.pause() }
+                runCatching { t.flush() }
+                runCatching { t.stop() }
+                runCatching { t.release() }
+            } catch (e: Throwable) {
+                runCatching { t.release() }
+            }
+        }
+    }
+
+    private fun staticTrack(pcm: ShortArray, sampleRate: Int, ch: Int, usage: Int, vol: Float): AudioTrack? = try {
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(attrs(usage))
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(mask(ch))
+                    .build()
+            )
+            .setBufferSizeInBytes(pcm.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        t.setVolume(vol)
+        t.write(pcm, 0, pcm.size)
+        t.play()
+        t
+    } catch (e: Throwable) { null }
+
+    /** 返回时长（毫秒）—— 口型要按这段时间跑播放头 */
+    fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int {
+        stopVoice()
+        val pcm = faded(src, channels)
+        voice = staticTrack(pcm, sampleRate, channels, AudioAttributes.USAGE_MEDIA, volVoice) ?: return 0
+        val frames = pcm.size / maxOf(1, channels)
+        return (frames * 1000L / maxOf(1, sampleRate)).toInt()
+    }
+
+    fun stopVoice() {
+        val t = voice ?: return
+        voice = null
+        fadeOutAndRelease(t, 40, volVoice)
+    }
+
+    /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合） */
+    fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+        if (ses.size >= 4) {
+            ses.removeAt(0)?.let { fadeOutAndRelease(it, 40, volSe) }
+        }
+        staticTrack(faded(src, channels), sampleRate, channels, AudioAttributes.USAGE_GAME, volSe)?.let { ses.add(it) }
+    }
+
+    /**
+     * 首尾 20 ms 交叉淡化做在**原缓冲上**（不复制），返回循环起点（跳过的头部长度）。
+     * 原来 copyOfRange 会再造一份 30 MB 的数组，BGM 一切换就是一次大分配 + GC 尖峰，
+     * 正好落在「卡顿时爆音」的链条上。
+     */
+    private fun crossfadeLoopInPlace(src: ShortArray, ch: Int, sampleRate: Int): Int {
+        val xf = min(sampleRate * ch / 125, src.size / 4)     // 8 ms：够盖住不连续，又不会把两段无关素材混太深
+        if (xf <= 0 || src.size <= xf * 2) return 0
+        for (i in 0 until xf) {
+            val k = i.toFloat() / xf
+            val ti = src.size - xf + i
+            src[ti] = (src[ti] * (1f - k) + src[i] * k).toInt().toShort()
+        }
+        return xf
+    }
+
+    fun playBgm(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+        stopBgm()
+        val loopStart = crossfadeLoopInPlace(src, channels, sampleRate)
+        val pcm = src
+        val minBuf = AudioTrack.getMinBufferSize(sampleRate, mask(channels), AudioFormat.ENCODING_PCM_16BIT)
+        // 缓冲区给到 ~0.5 秒：卡顿/GC/解码尖峰时也不至于把 BGM 抽干（欠载 = 那声「啪」的直接来源）
+        val halfSecond = sampleRate * channels * 2 / 2
+        val bufSize = maxOf(minBuf * 4, halfSecond)
+        val t = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs(AudioAttributes.USAGE_MEDIA))
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(mask(channels))
+                        .build()
+                )
+                .setBufferSizeInBytes(bufSize)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (e: Throwable) { return }
+        t.setVolume(volBgm)
+        bgm = t
+        bgmRun = true
+        android.util.Log.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B")
+        // 先预写半个 buffer 再 play：避免起播 underrun（那也是「啪」的来源之一）
+        var preoff = loopStart
+        runCatching {
+            val pre = min(bufSize / 2, pcm.size)
+            while (preoff < pre) {
+                val n = min(pre - preoff, pcm.size)
+                val w = t.write(pcm, 0, n)
+                if (w <= 0) break
+                preoff += w
+            }
+        }
+        runCatching { t.play() }
+        val th = Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            var off = preoff
+            val chunk = 4096
+            try {
+                while (bgmRun) {
+                    if (off >= pcm.size) off = loopStart
+                    val n = min(chunk, pcm.size - off)
+                    if (n <= 0) { off = loopStart; continue }
+                    val w = t.write(pcm, off, n)
+                    if (w < 0) break
+                    if (w == 0) { Thread.sleep(2); continue }
+                    off += w
+                    runCatching {
+                        val u = t.underrunCount
+                        if (u > bgmUnderruns) {
+                            bgmUnderruns = u
+                            android.util.Log.i("Plamemo", "bgm underrun #" + u + " (卡顿把 BGM 抽干了)")
+                        }
+                    }
+                }
+            } catch (e: Throwable) { }
+        }
+        th.isDaemon = true
+        bgmThread = th
+        th.start()
+    }
+
+    fun stopBgm() {
+        val t = bgm ?: return
+        bgm = null
+        bgmRun = false
+        bgmThread = null
+        fadeOutAndRelease(t, 60, volBgm)
+    }
+
+    fun stopAll() {
+        stopVoice(); stopBgm()
+        for (tt in ses) fadeOutAndRelease(tt, 30, volSe)
+        ses.clear()
+    }
+}

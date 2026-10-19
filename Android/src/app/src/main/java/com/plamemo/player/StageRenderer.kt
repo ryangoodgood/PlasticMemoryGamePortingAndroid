@@ -1,0 +1,1266 @@
+package com.plamemo.player
+
+import android.content.res.AssetManager
+import android.graphics.BitmapFactory
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+
+/** 一条立绘的绘制参数（由 tools/bake_script.js 在烘焙时就按引擎公式算好）。 */
+data class CharSpec(
+    val file: String, val face: String,
+    val dx: Float, val dy: Float, val sw: Float, val sh: Float,
+    val cutW: Float, val fullH: Float,
+    val name: String = "", val alpha: Float = 1f, val animMs: Int = 0, val dxFrom: Float = 0f,
+    val flip: Int = 0,
+    /** true = 这一条是「刚退场」的立绘，按 (1−进度) 淡出（不是淡入） */
+    val fadeOut: Boolean = false,
+    /** anims.xpos 的 MoveAction 链：[t0,d0,t1,d1,…]（ms / 舞台像素）；null = 不移动 */
+    val ax: FloatArray? = null
+)
+
+/** 情绪符号：motion 名 + 该对象在舞台上的 xpos/ypos */
+data class EmoSpec(val name: String, val x: Float, val y: Float)
+
+/**
+ * 舞台合成器（GLES2）。绘制顺序照引擎与编辑器（docs/现状总览.md §三「图层顺序」）：
+ *
+ *   背景（stage/layer，zpos 降序） → 立绘（order↑ 再 zpos↑，烘焙时已排序）
+ *     → CG（event，zpos 降序；引擎 classlist 里 event 的 level=4）
+ *     → 消息窗（absoluteBase=1000001，恒最上）
+ *
+ * ⚠ 2026-10-18 修：原来是「背景 → CG → 立绘」，CG 被画在立绘【下面】。
+ *   全库 119 行台词同时有 CG 与立绘，那 119 行在真机上 CG 会被角色盖住。
+ */
+class StageRenderer(
+    private val assets: AssetManager,
+    private val meta: JSONObject,
+    /** 位图字库：key = 单个字形（可能是 1 个 BMP 字符，也可能是代理对），value = [x,y,w,h,width,a,b,page] */
+    private val fontCodes: Map<String, IntArray>,
+    private val fontCodes16: Map<String, IntArray>,
+    private val ui: JSONObject
+) : GLSurfaceView.Renderer {
+
+    private var winTex = 0
+    private var winTexW = 1
+    private var winTexH = 1
+
+    @Volatile private var bgFiles: List<String> = emptyList()
+    @Volatile private var bgFade: IntArray = IntArray(0)
+    @Volatile private var cgFiles: List<String> = emptyList()
+    @Volatile private var cgFade: IntArray = IntArray(0)
+    /* 转场要「旧图淡出 + 新图淡入」：换行时把上一行的图留下来当底。
+       引擎的 trans 是遮罩渐变（method/rule），这里只做交叉淡入淡出——
+       形似、开销小，且不需要遮罩贴图。 */
+    @Volatile private var prevBgs: List<String> = emptyList()
+    @Volatile private var prevCgs: List<String> = emptyList()
+    /* 整帧转场（引擎语义：抓屏 → 旧帧 opacity=255*(1-t) 盖在新画面上，envsystem.nut:485）。
+       这里把「上一行的整台舞台」存下来，在新画面之后按 (1−t) 再画一遍。 */
+    @Volatile private var prevStageBgs: List<String> = emptyList()
+    @Volatile private var prevStageChars: List<CharSpec> = emptyList()
+    @Volatile private var prevStageCgs: List<String> = emptyList()
+    @Volatile private var transMs = 0
+    @Volatile private var transStart = 0L
+    /** blacktrans：整屏先淡到黑、再淡回来 */
+    @Volatile private var btMs = 0
+    @Volatile private var btStart = 0L
+    @Volatile private var globalAlpha = 1f
+    /** 截帧请求：下一次绘制完成后把画面读成 Bitmap（存档缩略图用） */
+    @Volatile private var captureCb: ((android.graphics.Bitmap) -> Unit)? = null
+
+    @Volatile private var surfW = 0
+    @Volatile private var surfH = 0
+
+    fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
+        captureCb = cb
+        android.util.Log.i("Plamemo", "capture requested " + surfW + "x" + surfH)
+    }
+    @Volatile private var chars: List<CharSpec> = emptyList()
+    @Volatile private var goneChars: List<CharSpec> = emptyList()
+    @Volatile private var emos: List<EmoSpec> = emptyList()
+    @Volatile private var emoStart = 0L
+    private var emoKey = ""
+    private var emoJson: JSONObject? = null
+    private var emoAtlas = 0
+    private var emoAtlasW = 1
+    private var emoAtlasH = 1
+    @Volatile private var body = ""
+    @Volatile private var speaker = ""
+    @Volatile private var revealStart = 0L
+    @Volatile private var revealAll = false
+    @Volatile private var msPerChar = 28L
+
+    /** 每字毫秒（引擎 chStep = (1 - textSpeed) * 50，见 envplayer.nut:3227） */
+    fun setMsPerChar(ms: Long) { if (ms in 1..200) msPerChar = ms }
+    @Volatile private var animStart = 0L
+    /* 消息窗「弹出来」的动画起点。PC 版是 pm_main 里 MSGWIN/show 的 E-mote 时间线
+       （mes_ring1/mes_ring2 两个环形子动效），完全照搬要跑 E-mote 插值；
+       这里先做一个同调性的近似：整窗淡入 + 上移 10px，名字板再晚 60ms 淡入。 */
+    @Volatile private var winStart = 0L
+
+    /* 口型（lip-sync）：vols 是 60fps 逐帧的 0/1/2，vn 是这条语音的角色名。
+       引擎给「带 voice 的那个角色」换嘴型（见编辑器 lipFaceOf，实测覆盖 99.7%）。 */
+    @Volatile private var lipWho = ""
+    @Volatile private var lipVols: IntArray? = null
+    @Volatile private var lipStart = 0L
+
+    /** 正文与人名固定 24 / 16（pm_main 的 motioninfo 写死；字库按同尺寸烘焙，倍率恒 1） */
+    private val bodySize = 24
+    private val nameSize = 16
+
+    fun setLine(
+        bg: List<String>, bgF: IntArray, cs: List<CharSpec>, text: String, who: String,
+        cg: List<String>, cgF: IntArray, gone: List<CharSpec> = emptyList(),
+        emo: List<EmoSpec> = emptyList(), trMs: Int = 0,
+        trRule: String = "", trVague: Int = 64, bt: Int = 0
+    ) {
+        if (bt > 0) {
+            prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
+            btMs = bt; btStart = android.os.SystemClock.uptimeMillis()
+        } else btMs = 0
+        // 整帧转场：把「切换前」的舞台留一份（必须在覆盖 bgFiles/chars 之前抓）
+        if (trMs > 0) {
+            prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
+            transMs = trMs; transStart = android.os.SystemClock.uptimeMillis()
+            maskName = trRule; maskVague = if (trVague > 0) trVague else 64
+        } else {
+            transMs = 0
+            if (bt == 0) prevStageChars = emptyList()
+        }
+        // 同一批情绪符号连着几行都在时不要重播：按「名字串」判是否换了
+        val nk = emo.joinToString(",") { it.name }
+        if (nk != emoKey) { emoKey = nk; emoStart = android.os.SystemClock.uptimeMillis() }
+        emos = emo
+        // 只有这一行真的要转场时才保留上一行的图（否则每行都留着当底，白白多画两遍）
+        val anyFade = (bgF.maxOrNull() ?: 0) > 0 || (cgF.maxOrNull() ?: 0) > 0
+        prevBgs = if (anyFade) bgFiles else emptyList()
+        prevCgs = if (anyFade) cgFiles else emptyList()
+        bgFiles = bg; bgFade = bgF; chars = cs; speaker = who; cgFiles = cg; cgFade = cgF
+        goneChars = gone
+        // 正文里的【字面反斜杠 + n】是汉化留下的换行标记（210 行），引擎按换行处理；
+        // 编辑器 dispText() 同样只用于显示、不回写。不转就会画出 "\n" 两个字形。
+        val hadWindow = body.isNotEmpty() || speaker.isNotEmpty()
+        body = text.replace("\\n", "\n")
+        revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
+        animStart = revealStart
+        lipVols = null; lipWho = ""
+        // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
+        winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 窗口动画进度 0..1；1 = 已完成。
+     *  时长按 pm_main 的 MSGWIN/show **22 帧 / 60fps = 367 ms**（PC 侧实测，work/pc_side_report.md §4）；
+     *  名字板在 show 的第 5 帧出现 ⇒ 延后 83 ms。 */
+    private fun winT(delayMs: Long = 0): Float {
+        val t = (android.os.SystemClock.uptimeMillis() - winStart - delayMs).toFloat() / 367f
+        return t.coerceIn(0f, 1f)
+    }
+
+    /** 语音真正开始播时调用：vols 与角色名，之后按 60fps 自己算帧 */
+    fun setLip(vols: IntArray?, who: String) {
+        lipVols = vols
+        lipWho = who ?: ""
+        lipStart = android.os.SystemClock.uptimeMillis()
+    }
+
+    private fun lipFrame(): Int {
+        val v = lipVols ?: return -1
+        if (v.isEmpty()) return -1
+        val ms = android.os.SystemClock.uptimeMillis() - lipStart
+        return ((ms * 60L) / 1000L).toInt().coerceIn(0, v.size - 1)
+    }
+
+    fun revealNow() { revealAll = true }
+
+    fun revealed(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        return revealAll || now - revealStart >= body.length * msPerChar
+    }
+
+    private var program = 0
+    private var aPos = 0; private var aUV = 0
+    private var uPos = 0; private var uSize = 0; private var uStage = 0
+    private var uTex = 0; private var uUV = 0; private var uAlpha = 0; private var uColor = 0
+    private var uRot = 0; private var uPivot = 0
+    private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
+    private val maskTex = HashMap<String, Int>()
+    @Volatile private var maskName = ""
+    @Volatile private var maskVague = 64
+    /** 当前绘制用的旋转（情绪符号会临时改，画完立刻复位） */
+    private var rotSin = 0f
+    private var rotCos = 1f
+    private var rotPx = 0f
+    private var rotPy = 0f
+    /* 立绘/背景纹理缓存：必须限容。
+       一张 1024x1024 的 RGBA 贴图 = 4 MB，716 个场景几千张图，按需加载却【永不释放】
+       在 4GB 机型上玩十几分钟就会 OOM。这里按字节预算做 LRU（访问序 LinkedHashMap），
+       超预算就从最久未用的开始 glDeleteTextures。 */
+    private val texCache = LinkedHashMap<String, Int>(64, 0.75f, true)
+    private val texBytes = HashMap<String, Int>()
+    private var texBytesTotal = 0L
+    private val texBudget = 160L * 1024 * 1024
+    private val texSize = HashMap<String, Pair<Int, Int>>()
+    private var whiteTex = 0
+
+    private val quad: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(floatArrayOf(0f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 0f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
+            position(0)
+        }
+
+    private val vs = """
+        attribute vec2 aPos;
+        attribute vec2 aUV;
+        uniform vec2 uPos;
+        uniform vec2 uSize;
+        uniform vec2 uStage;
+        uniform vec4 uUV;
+        uniform vec2 uRot;     // (sin, cos)：cos=1/sin=0 表示不旋转
+        uniform vec2 uPivot;   // 旋转中心（舞台坐标）
+        varying vec2 vUV;
+        varying vec2 vScr;
+        void main(){
+            vec2 p = uPos + aPos * uSize;
+            vScr = p / uStage;
+            vec2 d = p - uPivot;
+            p = uPivot + vec2(d.x * uRot.y - d.y * uRot.x,
+                              d.x * uRot.x + d.y * uRot.y);
+            vec2 c = (p / uStage) * 2.0 - 1.0;
+            gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
+            vUV = uUV.xy + aUV * uUV.zw;
+        }
+    """.trimIndent()
+
+    private val fs = """
+        precision mediump float;
+        varying vec2 vUV;
+        varying vec2 vScr;
+        uniform sampler2D uTex;
+        uniform sampler2D uMask;
+        uniform float uAlpha;
+        uniform vec4 uColor;
+        uniform float uUseMask;    // 1 = 这张贴图按 uMask 做逐像素淡出
+        uniform float uProgress;   // 0..1
+        uniform float uVague;      // 引擎 trans.vague，默认 64
+        void main(){
+            vec4 c = texture2D(uTex, vUV);
+            float a = uAlpha;
+            if (uUseMask > 0.5) {
+                // 遮罩图是灰度图：值越小越先透出（map18/map01 就是竖条/横条）
+                float m = texture2D(uMask, vec2(vScr.x, 1.0 - vScr.y)).r;
+                a *= clamp((uProgress - m) * 255.0 / max(uVague, 1.0), 0.0, 1.0);
+            }
+            gl_FragColor = vec4(c.rgb * uColor.rgb, c.a * uColor.a * a);
+        }
+    """.trimIndent()
+
+    override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
+        android.util.Log.i("Plamemo", "onSurfaceCreated")
+        program = build(vs, fs)
+        aPos = GLES20.glGetAttribLocation(program, "aPos")
+        aUV = GLES20.glGetAttribLocation(program, "aUV")
+        uPos = GLES20.glGetUniformLocation(program, "uPos")
+        uSize = GLES20.glGetUniformLocation(program, "uSize")
+        uStage = GLES20.glGetUniformLocation(program, "uStage")
+        uTex = GLES20.glGetUniformLocation(program, "uTex")
+        uUV = GLES20.glGetUniformLocation(program, "uUV")
+        uAlpha = GLES20.glGetUniformLocation(program, "uAlpha")
+        uColor = GLES20.glGetUniformLocation(program, "uColor")
+        uRot = GLES20.glGetUniformLocation(program, "uRot")
+        uPivot = GLES20.glGetUniformLocation(program, "uPivot")
+        uMask = GLES20.glGetUniformLocation(program, "uMask")
+        uUseMask = GLES20.glGetUniformLocation(program, "uUseMask")
+        uProgress = GLES20.glGetUniformLocation(program, "uProgress")
+        uVague = GLES20.glGetUniformLocation(program, "uVague")
+        whiteTex = makeWhite()
+        runCatching {
+            val bmp = assets.open("webp/motion/pm_main.psb.m/tex-texture.webp").use { BitmapFactory.decodeStream(it) }
+            if (bmp != null) {
+                winTexW = bmp.width; winTexH = bmp.height
+                val id = IntArray(1)
+                GLES20.glGenTextures(1, id, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+                winTex = id[0]
+            }
+        }
+        // 情绪符号：关键帧表 + 256x128 图集（tools/bake_emo.js 产物）
+        runCatching {
+            emoJson = JSONObject(assets.open("emo.json").bufferedReader().use { it.readText() })
+            val bmp = assets.open("webp/motion/emotion.psb.m/tex-texture.webp").use { BitmapFactory.decodeStream(it) }
+            if (bmp != null) {
+                emoAtlasW = bmp.width; emoAtlasH = bmp.height
+                val id = IntArray(1)
+                GLES20.glGenTextures(1, id, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+                emoAtlas = id[0]
+            }
+        }
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h)
+        surfW = w; surfH = h
+        val s = minOf(w / 960f, h / 544f)
+        GLES20.glViewport(
+            ((w - 960 * s) / 2).toInt(), ((h - 544 * s) / 2).toInt(),
+            (960 * s).toInt(), (544 * s).toInt()
+        )
+    }
+
+    // ---- 帧耗时统计（每 60 帧打一行，用来判断卡顿是代码 spike 还是模拟器基线）----
+    private val frameTimes = LongArray(256)
+    private var frameIdx = 0
+    private var frameCount = 0
+
+    private fun recordFrame(start: Long) {
+        val d = (android.os.SystemClock.uptimeMillis() - start)
+        frameTimes[frameIdx % frameTimes.size] = d
+        frameIdx++
+        frameCount++
+        if (frameCount < 32) return          // 前 30 帧是启动/首场景加载，不计入稳态统计
+        if ((frameCount - 30) % 20 == 0) {
+            val n = minOf(frameCount - 30, frameTimes.size)
+            if (n < 2) return
+            val size = frameTimes.size
+            val sorted = LongArray(n) { frameTimes[(((frameIdx - 1 - it) % size) + size) % size] }.sortedArray()
+            val avg = sorted.sum() / n
+            val p95 = sorted[(n * 95 / 100).coerceAtMost(n - 1)]
+            val over32 = sorted.count { it > 32 }
+            android.util.Log.i("Plamemo", "frame: n=" + n + " avg=" + avg + "ms p95=" + p95 + "ms max=" + sorted.last() + "ms over32=" + over32)
+        }
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        if (frameDbg++ < 2) android.util.Log.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        uploadReady()
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(program)
+        GLES20.glUniform2f(uStage, 960f, 544f)
+        resetRot()
+        // 标题模式：只画标题，不画剧本舞台
+        if (titleState != null) {
+            drawTitle()
+            recordFrame(t0)
+            return
+        }
+        // 对话框模式：黑底 + 对话框（启动时的「读文档」弹窗）
+        if (dlgState != null) {
+            drawDialog()
+            recordFrame(t0)
+            return
+        }
+        // ① 背景 / 图层（zpos 降序 → 先画远的）。有转场时先把上一行的图按 (1−t) 垫在下面
+        val bgT = maxFade(bgFade)
+        if (bgT < 1f) for (f in prevBgs) if (f.isNotEmpty())
+            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f - bgT)
+        for (i in bgFiles.indices) {
+            val f = bgFiles[i]
+            if (f.isEmpty()) continue
+            val a = layerAlpha(bgFade, i)
+            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, a)
+        }
+        // ② 立绘：先画正在淡出的（上一行的人），再画当前的
+        for (c in goneChars) drawChar(c)
+        for (c in chars) drawChar(c)
+        // ②' 情绪符号（class=layer，画面上的「汗滴/问号/闪电」）
+        drawEmos()
+        // ③ CG（event，恒在立绘之上）
+        val cgT = maxFade(cgFade)
+        if (cgT < 1f) for (f in prevCgs) if (f.isNotEmpty())
+            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f - cgT)
+        for (i in cgFiles.indices) {
+            val f = cgFiles[i]
+            if (f.isEmpty()) continue
+            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, layerAlpha(cgFade, i))
+        }
+        // ③'' blacktrans：前半段让旧画面**完全盖住**新画面并压黑，后半段露新画面、黑幕退场
+        val btT = if (btMs > 0) ((android.os.SystemClock.uptimeMillis() - btStart).toFloat() / btMs).coerceIn(0f, 1f) else 1f
+        if (btMs > 0 && btT < 0.5f) {
+            for (f in prevStageBgs) if (f.isNotEmpty())
+                drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f)
+            for (c in prevStageChars) drawChar(c)
+            for (f in prevStageCgs) if (f.isNotEmpty())
+                drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f)
+        }
+        // ③' 整帧转场：旧舞台按 (1−t) 盖在新画面上（含它自己的背景/立绘/CG）
+        if (btMs == 0 && transMs > 0) {
+            val t = ((android.os.SystemClock.uptimeMillis() - transStart).toFloat() / transMs).coerceIn(0f, 1f)
+            if (t < 1f) {
+                globalAlpha = 1f - t
+                val mt = if (maskName.isEmpty()) 0 else maskTexOf(maskName)
+                if (mt != 0) {
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
+                    GLES20.glUniform1i(uMask, 1)
+                    GLES20.glUniform1f(uUseMask, 1f)
+                    GLES20.glUniform1f(uProgress, t)
+                    GLES20.glUniform1f(uVague, maskVague.toFloat())
+                }
+                for (f in prevStageBgs) if (f.isNotEmpty())
+                    drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, globalAlpha)
+                for (c in prevStageChars) drawChar(c)
+                for (f in prevStageCgs) if (f.isNotEmpty())
+                    drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, globalAlpha)
+                if (mt != 0) {
+                    GLES20.glUniform1f(uUseMask, 0f)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                }
+                globalAlpha = 1f
+            }
+        }
+        // ④ 消息窗
+        if (body.isNotEmpty() || speaker.isNotEmpty()) {
+            if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
+        }
+        // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
+        if (btMs > 0 && btT < 1f) {
+            val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
+            drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, a)
+        }
+        recordFrame(t0)
+        // ⑤ 截帧（存档缩略图）：放在 onDrawFrame 最末尾，保证读到的是这一帧的完整画面
+        captureCb?.let { cb ->
+            captureCb = null
+            try {
+                val w = surfW
+                val h = surfH
+                if (w > 0 && h > 0) {
+                    val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+                    GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                    buf.rewind()
+                    val raw = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    raw.copyPixelsFromBuffer(buf)
+                    val m = android.graphics.Matrix().apply { postScale(1f, -1f) }   // GL 原点在左下
+                    val flipped = android.graphics.Bitmap.createBitmap(raw, 0, 0, w, h, m, true)
+                    raw.recycle()
+                    cb(flipped)
+                }
+            } catch (e: Throwable) { android.util.Log.i("Plamemo", "capture fail: " + e) }
+        }
+    }
+
+    /**
+     * 情绪符号（PC 侧实测：不是 E-mote 网格，是「图集格 + 关键帧」的纯时间线，见 work/pc_side_report.md §6）。
+     *   · 60fps：帧号 = 经过毫秒 × 60 / 1000
+     *   · 每层取「≤ 当前帧的最后一个关键帧」，字段缺失落默认（zx/zy=1、opa=255）
+     *   · 落点 = (480+xpos, 272+ypos) + coord − 锚点×缩放；1:1，不乘 camScale
+     *   · loopTime = -1 ⇒ 播一次停住；超过 lastTime 就锁在最后一帧
+     */
+    private val EMO_SCALE = 0.75f
+
+    /** 调试：把某个情绪符号按固定帧钉在台上，方便对着 PC 截图 A/B 落位 */
+    fun setEmoTest(name: String, freezeMs: Long = 500) {
+        emos = listOf(EmoSpec(name, 0f, 180f))
+        emoKey = "test:" + name
+        emoStart = android.os.SystemClock.uptimeMillis() - freezeMs
+    }
+
+    private var emoLogged = false
+
+    private fun drawEmos() {
+        val data = emoJson
+        val list = emos
+        if (!emoLogged) {
+            emoLogged = true
+            android.util.Log.i("Plamemo", "emo: data=" + (data != null) + " atlas=" + emoAtlas + " list=" + list.size)
+        }
+        if (data == null) return
+        if (list.isEmpty() || emoAtlas == 0) return
+        val labels = data.optJSONObject("labels") ?: return
+        val icons = data.optJSONObject("icons") ?: return
+        val frame = ((android.os.SystemClock.uptimeMillis() - emoStart) * 60L / 1000L).toInt()
+        for (e in list) {
+            val lb = labels.optJSONObject(e.name) ?: continue
+            val last = lb.optInt("last", 0)
+            val t = if (last > 0 && frame > last) last else frame
+            val lays = lb.optJSONArray("layers") ?: continue
+            for (i in 0 until lays.length()) {
+                val L = lays.optJSONObject(i) ?: continue
+                val ic = icons.optJSONArray(L.optString("icon")) ?: continue
+                val fs = L.optJSONArray("frames") ?: continue
+                var fr: JSONArray? = null
+                for (j in 0 until fs.length()) {
+                    val cand = fs.optJSONArray(j) ?: continue
+                    if (cand.optInt(0, 0) <= t) fr = cand
+                }
+                val cur = fr ?: continue
+                val cx = cur.optDouble(1, 0.0).toFloat()
+                val cy = cur.optDouble(2, 0.0).toFloat()
+                val zx = cur.optDouble(3, 1.0).toFloat()
+                val zy = cur.optDouble(4, 1.0).toFloat()
+                val opa = cur.optInt(5, 255)
+                if (opa <= 0) continue
+                val ox = if (L.has("ox") && !L.isNull("ox")) L.optDouble("ox", 0.0).toFloat() else ic.optDouble(4, 0.0).toFloat()
+                val oy = if (L.has("oy") && !L.isNull("oy")) L.optDouble("oy", 0.0).toFloat() else ic.optDouble(5, 0.0).toFloat()
+                // 坐标口径（待实机 A/B，见 work/pc_side_report.md §8①）：
+                // PSB 画布 1280×720 → 舞台 960×544 是 0.75；且 class=layer 的 cameraMode 带 bit6(flipy)，
+                // 所以 y 取反。按 1:1 直放时「?」会掉到消息窗里（实测），0.75+翻转后落在头部附近。
+                val px = 480f + (e.x + cx - ox * zx) * EMO_SCALE
+                val py = 272f - (e.y + cy - oy * zy) * EMO_SCALE
+                val w = ic.optDouble(2, 0.0).toFloat() * zx * EMO_SCALE
+                val h = ic.optDouble(3, 0.0).toFloat() * zy * EMO_SCALE
+                // 关键帧里的 angle：PM_EM007 有 6 处（120°/84.7°/60°…）。绕图标中心转。
+                val ang = cur.optDouble(6, 0.0).toDouble()
+                if (ang != 0.0) {
+                    val rad = Math.toRadians(ang)
+                    rotSin = Math.sin(rad).toFloat()
+                    rotCos = Math.cos(rad).toFloat()
+                    rotPx = px + w / 2f
+                    rotPy = py + h / 2f
+                } else resetRot()
+                drawQuad(
+                    emoAtlas, emoAtlasW.toFloat(), emoAtlasH.toFloat(),
+                    ic.optDouble(0, 0.0).toFloat(), ic.optDouble(1, 0.0).toFloat(),
+                    ic.optDouble(2, 0.0).toFloat(), ic.optDouble(3, 0.0).toFloat(),
+                    px, py, w, h,
+                    1f, 1f, 1f, opa / 255f * globalAlpha
+                )
+            }
+        }
+    }
+
+    /** 这一行里最长的那段转场，换算成 0..1 的进度（1 = 已完成） */
+    private fun maxFade(f: IntArray): Float {
+        if (f.isEmpty()) return 1f
+        var m = 0
+        for (v in f) if (v > m) m = v
+        if (m <= 0) return 1f
+        val ms = android.os.SystemClock.uptimeMillis() - animStart
+        return (ms.toFloat() / m).coerceIn(0f, 1f)
+    }
+
+    /** 遮罩贴图（trans.rule → webp/image/<name>.psb.m/<name>.webp），按名字缓存 */
+    private fun maskTexOf(name: String): Int {
+        maskTex[name]?.let { return it }
+        return try {
+            val bmp = assets.open("webp/image/" + name + ".psb.m/" + name + ".webp")
+                .use { BitmapFactory.decodeStream(it) } ?: return 0
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            maskTex[name] = id[0]
+            id[0]
+        } catch (e: Throwable) { 0 }
+    }
+
+    /** 第 i 层的透明度：该层有转场就按自己的时长走，没有就直出 */
+    private fun layerAlpha(f: IntArray, i: Int): Float {
+        val ms = if (i < f.size) f[i] else 0
+        if (ms <= 0) return 1f
+        val e = android.os.SystemClock.uptimeMillis() - animStart
+        return (e.toFloat() / ms).coerceIn(0f, 1f)
+    }
+
+    // ---------------- 消息窗 + 文字 ----------------
+
+    private fun drawMsgWin() {
+        val wt = winT()
+        val winDy = (1f - wt) * 10f            // 从下往上浮 10px
+        drawParts(ui.optJSONArray("win"), winDy, wt)
+        val mc = ui.optInt("msgColor", -131844)
+        val nc = ui.optInt("nmColor", -9542556)
+        val mb = ui.optJSONObject("msg")
+        val nb = ui.optJSONObject("nm")
+        val lineH = ui.optInt("msgLineH", 36).toFloat()
+        val bx = mb?.optDouble("x", 120.0)?.toFloat() ?: 120f
+        val by = mb?.optDouble("y", 430.0)?.toFloat() ?: 430f
+        val bw = mb?.optDouble("w", 720.0)?.toFloat() ?: 720f
+        val bh = mb?.optDouble("h", 96.0)?.toFloat() ?: 96f
+        val mr = ((mc shr 16) and 0xFF) / 255f
+        val mg = ((mc shr 8) and 0xFF) / 255f
+        val mbl = (mc and 0xFF) / 255f
+
+        // 名字：底板按【名字字数】选档（normal3…normal11，都是 9 档），
+        // 垂直居中：nby + max(0, (框高 − 字号)/2)，再叠 LEAD=1（编辑器同口径）。
+        if (speaker.isNotEmpty()) {
+            val nt = winT(83)                   // show 第 5 帧（83ms）才出现名字板
+            val nDy = (1f - nt) * 10f
+            val tier = speaker.codePointCount(0, speaker.length).coerceIn(3, 11)
+            drawParts(ui.optJSONObject("tiers")?.optJSONArray(tier.toString()), nDy, nt)
+            if (nb != null) {
+                val nx = nb.optDouble("x", 66.0).toFloat()
+                val ny = nb.optDouble("y", 394.0).toFloat()
+                val nh = nb.optDouble("h", 16.0).toFloat()
+                drawTextRun(
+                    fontCodes16, "textfont16", speaker, nx,
+                    ny + maxOf(0f, (nh - nameSize) / 2f) + 1f + nDy,
+                    ((nc shr 16) and 0xFF) / 255f, ((nc shr 8) and 0xFF) / 255f, (nc and 0xFF) / 255f
+                )
+            }
+        }
+
+        val shown = if (revealAll) body else {
+            val n = ((android.os.SystemClock.uptimeMillis() - revealStart) / msPerChar).toInt()
+            body.take(n.coerceIn(0, body.length))
+        }
+        // 断行与实画必须用同一套字距（width 字段，见编辑器 fontAdvOf）；
+        // 行数上限 = floor(框高 / 行高)（96/36 = 2），超出部分不画 —— 与编辑器一致。
+        val maxLines = maxOf(1, (bh / lineH).toInt())
+        val lines = wrapText(fontCodes, shown, bw)
+        for ((idx, ln) in lines.withIndex()) {
+            if (idx >= maxLines) break
+            drawTextRun(fontCodes, "textfont24", ln, bx, by + 1f + idx * lineH + winDy, mr, mg, mbl)
+        }
+    }
+
+    /** 不可见字符：不画、不走位（编辑器 fontInvis；BOM / 零宽 / 双向控制符 / C1 / 控制字符） */
+    private fun invisible(ch: Char): Boolean {
+        val c = ch.code
+        return c == 0xFEFF || (c in 0x200B..0x200D) || c == 0x2060 || c == 0x00AD ||
+            (c < 0x20 && c != 0x0A) || (c in 0xFFF0..0xFFFF) || (c in 0x7F..0x9F) ||
+            c == 0x200E || c == 0x200F || (c in 0x202A..0x202E) || c == 0x180E
+    }
+
+    private fun isBlank(ch: String): Boolean =
+        ch == " " || ch == "\t" || ch == "\u00A0" || ch == "\u3000"
+
+    /** 字距：取 width 字段（不是 w —— 见 docs/现状总览 §三 字距定案），缺字段时 width→w→字号 */
+    private fun advOf(codes: Map<String, IntArray>, key: String): Float {
+        val g = codes[key] ?: return bodySize.toFloat()
+        val adv = g[4]
+        if (adv > 0) return adv.toFloat()
+        val w = g[2]
+        if (w > 0) return w.toFloat()
+        return bodySize.toFloat()
+    }
+
+    private fun wrapText(codes: Map<String, IntArray>, s: String, maxW: Float): List<String> {
+        val out = ArrayList<String>()
+        var cur = StringBuilder()
+        var w = 0f
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key == "\n") { out.add(cur.toString()); cur = StringBuilder(); w = 0f; continue }
+            if (key.length == 1 && invisible(key[0])) continue
+            val a = advOf(codes, key)
+            if (w > 0f && w + a > maxW) { out.add(cur.toString()); cur = StringBuilder(); w = 0f }
+            cur.append(key); w += a
+        }
+        out.add(cur.toString())
+        return out
+    }
+
+    /**
+     * 画一串字：每字把【整格】(x,y,w,h) 画到 pen，pen += width。
+     * ⚠ 不叠加 a：编辑器里那条「pen + a」路径已被实机 A/B 否掉（ADV_USE_A = false），
+     *   而原来的 Android 版恰恰用的是 pen + bearing(=a) ⇒ 每个字整体左偏 2px。
+     */
+    private fun drawTextRun(
+        codes: Map<String, IntArray>, fontName: String, s: String, x0: Float, yTop: Float,
+        r: Float, g: Float, b: Float
+    ) {
+        var pen = x0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            var gl = codes[key]
+            if (gl == null) {
+                if (isBlank(key)) { pen += bodySize / 2f; continue }
+                gl = codes["？"] ?: codes["?"]        // 缺字回退（与编辑器一致）
+            }
+            if (gl == null) { pen += bodySize; continue }
+            val gx = gl[0].toFloat(); val gy = gl[1].toFloat()
+            val gw = gl[2].toFloat(); val gh = gl[3].toFloat()
+            val adv = if (gl[4] > 0) gl[4].toFloat() else gw
+            val page = if (gl.size > 7) gl[7] else 0
+            val tex = fontTex(fontName, page)
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw, gh, r, g, b)
+            pen += adv
+        }
+    }
+
+    private fun drawChar(c: CharSpec) {
+        val m = meta.optJSONObject(c.file) ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        val tt = if (c.animMs > 0) ((now - animStart).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
+        val ease = tt * tt * (3f - 2f * tt)
+        val alpha = (if (c.fadeOut) (1f - ease) * c.alpha else ease * c.alpha) * globalAlpha
+        if (alpha <= 0.01f) return
+        // 小幅移动（xpos MoveAction）：按播放头在相邻关键点之间插值
+        var animDx = 0f
+        c.ax?.let { a ->
+            val el = (android.os.SystemClock.uptimeMillis() - animStart).toFloat()
+            var i = 0
+            while (i + 3 < a.size && el >= a[i + 2]) i += 2
+            if (i + 3 < a.size) {
+                val t0 = a[i]; val d0 = a[i + 1]; val t1 = a[i + 2]; val d1 = a[i + 3]
+                val k = if (t1 > t0) ((el - t0) / (t1 - t0)).coerceIn(0f, 1f) else 1f
+                animDx = d0 + (d1 - d0) * k
+            } else animDx = a[a.size - 1]
+        }
+        val dx = c.dxFrom + (c.dx - c.dxFrom) * ease + animDx
+        val crop = m.optJSONObject("crop")
+        val cw = crop?.optDouble("w", 0.0)?.toFloat() ?: c.cutW
+        val cx = crop?.optDouble("x", 0.0)?.toFloat() ?: 0f
+        val cy = crop?.optDouble("y", 0.0)?.toFloat() ?: 0f
+        val imgH = m.optDouble("ih", c.fullH.toDouble()).toFloat()
+        val iw = m.optDouble("iw", cw.toDouble()).toFloat()
+        // 底图源区域 = (0,0,crop.w, 贴图高)：引擎取的是【整张贴图高】（编辑器 fullH = mi.h）。
+        // ⚠ 原来用 crop.h 当源高：只有 2 条 マーシャ 的 crop.h(546) ≠ ih(556)，那两条会被纵向压扁 10px。
+        // flipx：原生布尔字段（getFlipx 读 0x134 字节）。镜像用负的 u 宽度实现，
+        // 只翻这张图自身的 UV，不改 dx/dy —— 与引擎「绕自己的中心镜像」等价。
+        if (c.flip != 0) drawTex(c.file, cw / iw, 0f, -cw / iw, 1f, dx, c.dy, c.sw, c.sh, 1f, 1f, 1f, alpha)
+        else drawTex(c.file, 0f, 0f, cw / iw, 1f, dx, c.dy, c.sw, c.sh, 1f, 1f, 1f, alpha)
+        val face = if (c.fadeOut) c.face else lipFace(c, m)
+        val parts = face.split(":")
+        var eyeIdx: Int? = null; var lipIdx: Int? = null
+        val eyemap = m.optJSONObject("eyemap"); val lipmap = m.optJSONObject("lipmap")
+        for (p in parts) {
+            if (p.isEmpty()) continue
+            if (eyemap != null && eyemap.has(p) && !eyemap.isNull(p)) eyeIdx = eyemap.getInt(p)
+            else if (lipmap != null && lipmap.has(p) && !lipmap.isNull(p)) lipIdx = lipmap.getInt(p)
+        }
+        if (eyeIdx == null && eyemap != null && eyemap.has(face) && !eyemap.isNull(face)) eyeIdx = eyemap.getInt(face)
+        if (lipIdx == null && lipmap != null && lipmap.has(face) && !lipmap.isNull(face)) lipIdx = lipmap.getInt(face)
+        eyeIdx?.let { drawDiff(c, m, it, "eyediff", "eb", cx, cy, imgH, dx, alpha) }
+        lipIdx?.let { drawDiff(c, m, it, "lipdiff", "lb", cx, cy, imgH, dx, alpha) }
+    }
+
+    /**
+     * 这一帧该用哪张脸。口型 0/1/2 是**嘴型名的后缀**（lipmap 的键是三连：口_通常 / 口_通常1 / 口_通常2）。
+     * 只给「说话的那个角色」换——语音条目自己的 name 就是角色名（实测对上 97.9%）；
+     * 台上只有一个人时，名字对不上也认他（与编辑器 lipFaceOf 的三条判据一致）。
+     */
+    private fun lipFace(c: CharSpec, m: JSONObject): String {
+        val vols = lipVols ?: return c.face
+        val fr = lipFrame()
+        if (fr < 0) return c.face
+        val who = lipWho
+        val mine = (who.isNotEmpty() && c.name == who) || (chars.size == 1 && who.isNotEmpty())
+        if (!mine) return c.face
+        val vol = vols[fr]
+        val parts = c.face.split(":")
+        val mouth = parts.getOrNull(1) ?: return c.face
+        if (mouth.isEmpty()) return c.face
+        val cand = mouth + if (vol != 0) vol.toString() else ""
+        val lipmap = m.optJSONObject("lipmap") ?: return c.face
+        if (!lipmap.has(cand)) return c.face
+        val out = ArrayList(parts)
+        out[1] = cand
+        return out.joinToString(":")
+    }
+
+    /** 差分合成（basicpicture.nut:1805-1811）：格宽 = diff.w+2，格高 = diff.h+2，列优先，源 +1 */
+    private fun drawDiff(c: CharSpec, m: JSONObject, idx: Int, key: String, baseKey: String,
+                         cx: Float, cy: Float, imgH: Float, dx: Float, alpha: Float) {
+        val d = m.optJSONObject(key) ?: return
+        val dw = d.optDouble("w", 0.0).toFloat(); val dh = d.optDouble("h", 0.0).toFloat()
+        val dx0 = d.optDouble("x", 0.0).toFloat(); val dy0 = d.optDouble("y", 0.0).toFloat()
+        val base = m.optDouble(baseKey, -1.0).toFloat()
+        if (dw <= 0f || dh <= 0f || base < 0f) return
+        val cellH = dh + 2f; val cellW = dw + 2f
+        val hc = maxOf(1, (imgH / cellH).toInt())
+        val fx = idx / hc; val fy = idx % hc
+        val sx = base + cellW * fx + 1f
+        val sy = cellH * fy + 1f
+        val sc = c.sw / c.cutW
+        drawTexRegion(c.file, sx, sy, dw, dh, dx + (dx0 - cx) * sc, c.dy + (dy0 - cy) * sc, dw * sc, dh * sc, alpha, c.flip != 0)
+    }
+
+    private fun drawParts(parts: JSONArray?, dy: Float = 0f, alpha: Float = 1f) {
+        if (parts == null || winTex == 0) return
+        if (alpha <= 0.01f) return
+        for (i in 0 until parts.length()) {
+            val a = parts.getJSONArray(i)
+            drawQuad(
+                winTex, winTexW.toFloat(), winTexH.toFloat(),
+                a.getDouble(0).toFloat(), a.getDouble(1).toFloat(),
+                a.getDouble(2).toFloat(), a.getDouble(3).toFloat(),
+                a.getDouble(4).toFloat(), a.getDouble(5).toFloat() + dy,
+                a.getDouble(6).toFloat(), a.getDouble(7).toFloat(),
+                1f, 1f, 1f, a.optDouble(8, 1.0).toFloat() * alpha
+            )
+        }
+    }
+
+    private fun resetRot() {
+        rotSin = 0f; rotCos = 1f; rotPx = 0f; rotPy = 0f
+    }
+
+    private fun drawQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
+                         x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) {
+        GLES20.glUseProgram(program)
+        GLES20.glUniform2f(uRot, rotSin, rotCos)
+        GLES20.glUniform2f(uPivot, rotPx, rotPy)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform4f(uUV, sx / texW, sy / texH, sw / texW, sh / texH)
+        GLES20.glUniform2f(uPos, x, y)
+        GLES20.glUniform2f(uSize, w, h)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, r, g, b, a)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun drawGlyph(tex: Int, sx: Float, sy: Float, sw: Float, sh: Float,
+                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float) {
+        val imgW = fontTexW[tex] ?: 1
+        val imgH = fontTexH[tex] ?: 1
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform4f(uUV, sx / imgW, sy / imgH, sw / imgW, sh / imgH)
+        GLES20.glUniform2f(uPos, x, y)
+        GLES20.glUniform2f(uSize, w, h)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, r, g, b, 1f)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private val fontTexMap = HashMap<Int, Int>()
+    private val fontTexW = HashMap<Int, Int>()
+    private val fontTexH = HashMap<Int, Int>()
+
+    private fun fontTex(fontName: String, page: Int): Int? {
+        val key = fontName.hashCode() * 8 + page
+        fontTexMap[key]?.let { return it }
+        val path = "webp/font/$fontName.psb.m/[$page]-[$page].webp"
+        return try {
+            val bmp = assets.open(path).use { BitmapFactory.decodeStream(it) } ?: return null
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            fontTexW[id[0]] = bmp.width; fontTexH[id[0]] = bmp.height
+            bmp.recycle()
+            id[0].also { fontTexMap[key] = it }
+        } catch (e: Throwable) { null }
+    }
+
+    private fun drawSolid(x: Float, y: Float, w: Float, h: Float,
+                          r: Float, g: Float, b: Float, a: Float) {
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
+        GLES20.glUniform2f(uPos, x, y)
+        GLES20.glUniform2f(uSize, w, h)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, r, g, b, a)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun makeWhite(): Int {
+        val bmp = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.WHITE)
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        bmp.recycle()
+        return id[0]
+    }
+
+    private fun drawTex(file: String, u0: Float, v0: Float, uw: Float, vh: Float,
+                        x: Float, y: Float, w: Float, h: Float,
+                        r: Float, g: Float, b: Float, a: Float) {
+        val tex = texOf(file) ?: return
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform4f(uUV, u0, v0, uw, vh)
+        GLES20.glUniform2f(uPos, x, y)
+        GLES20.glUniform2f(uSize, w, h)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, r, g, b, a)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun drawTexRegion(file: String, sx: Float, sy: Float, sw: Float, sh: Float,
+                              x: Float, y: Float, w: Float, h: Float, alpha: Float = 1f, flip: Boolean = false) {
+        val tex = texOf(file) ?: return
+        val imgW = (texSize[file]?.first ?: 1).toFloat()
+        val imgH = (texSize[file]?.second ?: 1).toFloat()
+        if (flip) drawTex(file, (sx + sw) / imgW, sy / imgH, -sw / imgW, sh / imgH, x, y, w, h, 1f, 1f, 1f, alpha)
+        else drawTex(file, sx / imgW, sy / imgH, sw / imgW, sh / imgH, x, y, w, h, 1f, 1f, 1f, alpha)
+    }
+
+    // ---- 纹理解码改成两段式：后台只解码成 Bitmap，GL 线程只做 texImage2D ----
+    // 原来 texOf 在绘制循环里同步 decode（切场景那一帧要等 30–80 ms），是「卡顿」的主因之一。
+    private val texDecode = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "tex-decode").apply { isDaemon = true }
+    }
+    private val texPending = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val texDecoded = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private val texReady = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** 预取：把接下来要画的图提前解码（不会阻塞 GL 线程） */
+    fun prefetch(files: Collection<String>) {
+        for (f in files) if (f.isNotEmpty()) requestTex(f)
+    }
+
+    private fun requestTex(file: String) {
+        if (texCache.containsKey(file) || texPending.contains(file)) return
+        texPending.add(file)
+        texDecode.execute {
+            try {
+                val bmp = assets.open("webp/image/$file.psb.m/$file.webp")
+                    .use { BitmapFactory.decodeStream(it) }
+                if (bmp != null) { texDecoded[file] = bmp; texReady.add(file) }
+            } catch (e: Throwable) {
+            } finally { texPending.remove(file) }
+        }
+    }
+
+    /** 每帧最多上传 2 张，避免一次 texImage2D 太多又变成新的卡顿 */
+    private fun uploadReady(max: Int = 2) {
+        var n = 0
+        while (n < max) {
+            val file = texReady.poll() ?: break
+            val bmp = texDecoded.remove(file) ?: continue
+            try {
+                val id = IntArray(1)
+                GLES20.glGenTextures(1, id, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                texSize[file] = bmp.width to bmp.height
+                val bytes = bmp.width * bmp.height * 4
+                texBytes[file] = bytes
+                texBytesTotal += bytes
+                bmp.recycle()
+                texCache[file] = id[0]
+                evictTextures()
+            } catch (e: Throwable) { }
+            n++
+        }
+    }
+
+    // ---------------- 标题界面（PC pm_title 的部件表，见 docs/标题界面复刻.md） ----------------
+    @Volatile private var titleState: String? = null
+    @Volatile private var titleT0 = 0L
+    @Volatile private var titleDy = 0f            // 上移量（0 → -544 就是「页面上移」）
+    private var titleDoc: org.json.JSONObject? = null
+    private var frameDbg = 0
+    private var titleDbg = 0
+    private val titlePageTex = HashMap<String, Int>()
+    private val titlePageSize = HashMap<String, Pair<Int, Int>>()
+
+    /** 切到某个标题状态（card / menu / …）；传 null 关闭标题，回到剧本 */
+    fun setTitle(state: String?) {
+        if (titleDoc == null) titleDoc = runCatching {
+            org.json.JSONObject(assets.open("title.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        titleState = state
+        titleT0 = android.os.SystemClock.uptimeMillis()
+        titleDy = 0f
+        // 原版进菜单时总有一项是高亮的：默认停在第一项
+        hoverLabel = if (state == "menu") "new game" else null
+        android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
+            " states=" + (titleDoc?.optJSONObject("states")?.length() ?: -1))
+    }
+
+    // ---------------- 系统对话框（pc pm_dialog 图集；启动时的「读文档」弹窗就是它） ----------------
+    @Volatile private var dlgState: String? = null
+    @Volatile private var dlgText: String = ""
+    @Volatile private var dlgT0 = 0L
+    private var dlgDoc: org.json.JSONObject? = null
+    private val dlgPageTex = HashMap<String, Int>()
+    private val dlgPageSize = HashMap<String, Pair<Int, Int>>()
+
+    /** 显示一个对话框状态（NOTIFY_normal / OK_normal / YESNO_normal…）；text 为空就只画框 */
+    fun setDialog(state: String?, text: String = "") {
+        if (dlgDoc == null) dlgDoc = runCatching {
+            org.json.JSONObject(assets.open("pm_dialog.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        dlgState = state
+        dlgText = text
+        dlgT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null))
+    }
+
+    fun clearDialog() { dlgState = null; dlgText = "" }
+
+    private fun dlgPage(name: String): Int {
+        dlgPageTex[name]?.let { return it }
+        return try {
+            val bmp = assets.open("webp/motion/pm_dialog.psb.m/" + name + "-texture.webp")
+                .use { BitmapFactory.decodeStream(it) } ?: return 0
+            dlgPageSize[name] = bmp.width to bmp.height
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            dlgPageTex[name] = id[0]
+            id[0]
+        } catch (e: Throwable) { 0 }
+    }
+
+    private fun drawDialog() {
+        val st = dlgState ?: return
+        val doc = dlgDoc ?: return
+        val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
+        val fadeIn = ((android.os.SystemClock.uptimeMillis() - dlgT0) / 160f).coerceIn(0f, 1f)
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            val page = dlgPage(p.getString(0))
+            if (page == 0) continue
+            val (pw, ph) = dlgPageSize[p.getString(0)] ?: (1024 to 1024)
+            drawQuad(page, pw.toFloat(), ph.toFloat(),
+                p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+                p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
+                p.getDouble(5).toFloat(), p.getDouble(6).toFloat(),
+                p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
+                1f, 1f, 1f, p.optDouble(9, 1.0).toFloat() * fadeIn)
+        }
+        // TODO(文字): 引擎用系统字体画，位置待定；先只画框（见 docs/标题界面复刻.md 第 8 节）
+    }
+
+    /** 屏幕像素 → 舞台坐标（和 onSurfaceChanged 的 letterbox 一致） */
+    fun screenToStage(x: Float, y: Float): FloatArray {
+        val w = surfW.toFloat(); val h = surfH.toFloat()
+        if (w <= 0f || h <= 0f) return floatArrayOf(x, y)
+        val s = minOf(w / 960f, h / 544f)
+        val ox = (w - 960 * s) / 2f
+        val oy = (h - 544 * s) / 2f
+        return floatArrayOf((x - ox) / s, (y - oy) / s)
+    }
+
+    /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */
+    @Volatile private var hoverLabel: String? = null
+    fun setHover(label: String?) { hoverLabel = label }
+
+    fun isTitle(): Boolean = titleState != null
+    fun titleStateName(): String? = titleState
+
+    /** 上移量（舞台像素，负=往上） */
+    fun setTitleOffset(dy: Float) { titleDy = dy }
+
+    /**
+     * 触摸命中：stage 坐标 → 部件 label。
+     * 背景层（tmenu_bg / backdrop / white…）盖满全屏，必须**取面积最小的那个**，
+     * 否则永远命中背景。
+     */
+    fun titleHit(x: Float, y: Float): String? {
+        val doc = titleDoc ?: return null
+        val arr = doc.optJSONObject("states")?.optJSONArray(titleState ?: return null) ?: return null
+        var best: String? = null
+        var bestArea = Float.MAX_VALUE
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            val px = p.optDouble(5).toFloat(); val py = p.optDouble(6).toFloat() + titleDy
+            val pw = p.optDouble(7).toFloat(); val ph = p.optDouble(8).toFloat()
+            if (p.optDouble(9, 1.0).toFloat() <= 0.01f) continue
+            if (x >= px && x <= px + pw && y >= py && y <= py + ph) {
+                val area = pw * ph
+                if (area < bestArea) { bestArea = area; best = p.optString(10) }
+            }
+        }
+        return best
+    }
+
+    /** 某个 label 的矩形（用来放光标） */
+    fun titleRect(label: String): FloatArray? {
+        val doc = titleDoc ?: return null
+        val arr = doc.optJSONObject("states")?.optJSONArray(titleState ?: return null) ?: return null
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            if (p.optString(10) == label) return floatArrayOf(
+                p.optDouble(5).toFloat(), p.optDouble(6).toFloat(),
+                p.optDouble(7).toFloat(), p.optDouble(8).toFloat()
+            )
+        }
+        return null
+    }
+
+    private fun titlePage(name: String): Int {
+        titlePageTex[name]?.let { return it }
+        return try {
+            val bmp = assets.open("webp/motion/pm_title.psb.m/" + name + "-texture.webp")
+                .use { BitmapFactory.decodeStream(it) } ?: return 0
+            titlePageSize[name] = bmp.width to bmp.height
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            titlePageTex[name] = id[0]
+            id[0]
+        } catch (e: Throwable) { 0 }
+    }
+
+    /** 画标题：按 title.json 的部件表逐层贴图；Press START 那一条按 1.2 s 周期脉动 */
+    private fun drawTitle() {
+        val st = titleState ?: return
+        val doc = titleDoc ?: return
+        val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
+        if (titleDbg++ < 3) android.util.Log.i("Plamemo", "drawTitle " + st + " parts=" + arr.length())
+        val sec = (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f
+        val blink = 0.55f + 0.45f * ((Math.sin((sec / 1.2f) * 2.0 * Math.PI) + 1.0) / 2.0).toFloat()
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            val page = titlePage(p.getString(0))
+            if (page == 0) continue
+            val (pw, ph) = titlePageSize[p.getString(0)] ?: (1024 to 1024)
+            // drawQuad 的 uv 是**像素**（内部自己归一化），别传 0..1
+            val u0 = p.getDouble(1).toFloat()
+            val v0 = p.getDouble(2).toFloat()
+            val uw = p.getDouble(3).toFloat()
+            val vh = p.getDouble(4).toFloat()
+            val x = p.getDouble(5).toFloat()
+            val y = p.getDouble(6).toFloat() + titleDy
+            val w = p.getDouble(7).toFloat()
+            val h = p.getDouble(8).toFloat()
+            var a = p.optDouble(9, 1.0).toFloat()
+            if (a <= 0.01f) continue
+            val label = p.optString(10)
+            val icon = p.optString(11)
+            if (label == "icon1" && icon == "0000") a *= blink   // 只让「Press START」那一条闪
+            drawQuad(page, pw.toFloat(), ph.toFloat(), u0, v0, uw, vh, x, y, w, h, 1f, 1f, 1f, a)
+        }
+        // 主菜单：悬停项下面画原版的粉色光标（TITLE_MENU_BASE/cursor 那张 185×59）
+        if (st == "menu") {
+            val hov = hoverLabel
+            if (hov != null) {
+                val r = titleRect(hov)
+                val cur = doc.optJSONObject("states")?.optJSONArray("menu_cursor")
+                if (r != null && cur != null && cur.length() > 0) {
+                    val p = cur.getJSONArray(0)
+                    val page = titlePage(p.getString(0))
+                    if (page != 0) {
+                        val (pw2, ph2) = titlePageSize[p.getString(0)] ?: (1024 to 1024)
+                        drawQuad(page, pw2.toFloat(), ph2.toFloat(),
+                            p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+                            p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
+                            r[0], r[1] + r[3] + 2f,
+                            p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
+                            1f, 1f, 1f, 1f)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 调试开关：true = 走老的「GL 线程同步解码」，用来 A/B 对比卡顿（--ei synctex 1） */
+    @Volatile private var syncTex = false
+    fun setSyncTex(b: Boolean) { syncTex = b }
+
+    private fun texOf(file: String): Int? {
+        texCache[file]?.let { return it }
+        if (syncTex) return texOfSync(file)
+        requestTex(file)          // 不在 GL 线程解码；这一帧先不画，等它准备好
+        return null
+    }
+
+    private fun texOfSync(file: String): Int? {
+        val path = "webp/image/$file.psb.m/$file.webp"
+        return try {
+            val bmp = assets.open(path).use { BitmapFactory.decodeStream(it) } ?: return null
+            texSize[file] = bmp.width to bmp.height
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            val bytes = bmp.width * bmp.height * 4
+            bmp.recycle()
+            texCache[file] = id[0]
+            texBytes[file] = bytes
+            texBytesTotal += bytes
+            evictTextures()
+            id[0]
+        } catch (e: Throwable) { null }
+    }
+
+    /** 超预算就从「最久没被取用」的开始删（访问序由 LinkedHashMap 维护） */
+    private fun evictTextures() {
+        if (texBytesTotal <= texBudget) return
+        val it = texCache.entries.iterator()
+        while (texBytesTotal > texBudget && it.hasNext()) {
+            val e = it.next()
+            GLES20.glDeleteTextures(1, intArrayOf(e.value), 0)
+            texBytesTotal -= (texBytes.remove(e.key) ?: 0)
+            it.remove()
+        }
+    }
+
+    private fun build(v: String, f: String): Int {
+        val p = GLES20.glCreateProgram()
+        val vsId = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER).also { GLES20.glShaderSource(it, v); GLES20.glCompileShader(it) }
+        val fsId = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER).also { GLES20.glShaderSource(it, f); GLES20.glCompileShader(it) }
+        GLES20.glAttachShader(p, vsId); GLES20.glAttachShader(p, fsId); GLES20.glLinkProgram(p)
+        return p
+    }
+}

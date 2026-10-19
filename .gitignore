@@ -1,0 +1,25 @@
+# ---- 素材/游戏本体：8.7 GB，不进仓库 ----
+Android/assets/
+game/
+GUI/
+out/
+test/
+口型成果/
+口型条目/
+口型音频源/
+字体(font)/
+%SystemDrive%/
+
+# ---- 构建产物 ----
+Android/src/**/build/
+Android/src/.gradle/
+.gradle/
+**/*.apk
+**/*.aab
+*.iml
+.idea/
+
+# ---- 运行时/测试产物 ----
+work/
+_smoke/
+_soak/

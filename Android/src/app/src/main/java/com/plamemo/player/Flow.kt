@@ -1,0 +1,65 @@
+package com.plamemo.player
+
+/**
+ * 流程引擎：标志语句 + 条件求值（对应 logic/flow.js）。
+ *
+ * 三类状态分开存（引擎也是这样分的，见 docs/解锁系统.md）：
+ *  · game  —— 剧情标志 f.xxx，进存档
+ *  · sys   —— scn_end / costume 这类系统标志，全局
+ *  · readed / medals —— 已读表与勋章，全局
+ * 以前 setScnEnd / setFileReaded / giveMedal / unlockCostume 只是「认出来就 return」，
+ * 等于全丢了 —— 路线结局判定、图鉴、日记都靠它们。
+ */
+object Flow {
+    val game = HashMap<String, Double>()
+    val sys = HashMap<String, Double>()
+    val readed = HashSet<String>()
+    val medals = HashSet<String>()
+    var routeEnd: Int = -1
+
+    fun num(k: String): Double = game[k] ?: 0.0
+
+    fun evalCond(expr: String): Boolean {
+        if (expr.isBlank()) return true
+        for (part in expr.split("&&")) {
+            val s = part.trim()
+            val m = Regex("""f\.(\w+)\s*(>=|<=|==|!=|>|<)\s*(?:f\.(\w+)|(-?\d+(?:\.\d+)?))""").find(s) ?: return false
+            val g = m.groupValues
+            val l = num(g[1])
+            val r = if (g[3].isNotEmpty()) num(g[3]) else (g[4].toDoubleOrNull() ?: 0.0)
+            val ok = when (g[2]) {
+                ">=" -> l >= r; "<=" -> l <= r; "==" -> l == r
+                "!=" -> l != r; ">" -> l > r; else -> l < r
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    fun runStmt(s0: String) {
+        val s = s0.trim()
+        if (Regex("""^initFlag0\s*\(\s*\)$""").matches(s)) { game.clear(); return }
+        if (Regex("""^mergeSysFlag\s*\(\s*\)$""").matches(s)) return     // 服装系统标志合并（移植时补）
+        Regex("""^addIsla\s*\(\s*(-?\d+)\s*\)$""").find(s)?.let { game["isla"] = num("isla") + it.groupValues[1].toDouble(); return }
+        Regex("""^setScnEnd\s*\(\s*(\d+)\s*\)$""").find(s)?.let { sys["scnEnd_" + it.groupValues[1]] = 1.0; return }
+        Regex("""^setRouteEnd\s*\(\s*(\d+)\s*\)$""").find(s)?.let { routeEnd = it.groupValues[1].toInt(); return }
+        Regex("""^setFileReaded\s*\(\s*"([^"]*)"\s*\)$""").find(s)?.let { readed.add(it.groupValues[1]); return }
+        Regex("""^giveMedal\s*\(\s*"([^"]*)"\s*\)$""").find(s)?.let { medals.add(it.groupValues[1]); return }
+        Regex("""^unlockCostume\s*\(\s*(\d+)\s*\)$""").find(s)?.let { sys["costume_" + it.groupValues[1]] = 1.0; return }
+        Regex("""^f\.(\w+)\s*=\s*f\.(\w+)\s*\+\s*(-?\d+)$""").find(s)?.let {
+            game[it.groupValues[1]] = num(it.groupValues[2]) + it.groupValues[3].toInt(); return
+        }
+        Regex("""^f\.(\w+)\s*=\s*(-?\d+(?:\.\d+)?)$""").find(s)?.let {
+            game[it.groupValues[1]] = it.groupValues[2].toDouble(); return
+        }
+    }
+
+    fun keyOf(storage: String, target: String): String = storage + "|" + (if (target.isEmpty()) "*start" else target)
+
+    fun fileName(key: String): String = key.replace(Regex("""[\\/:*?"<>|]"""), "_") + ".json"
+
+    /** 清空（新游戏 / 清档用） */
+    fun resetAll() {
+        game.clear(); sys.clear(); readed.clear(); medals.clear(); routeEnd = -1
+    }
+}

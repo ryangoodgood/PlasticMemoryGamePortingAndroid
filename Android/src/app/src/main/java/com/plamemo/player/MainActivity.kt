@@ -1,0 +1,1356 @@
+package com.plamemo.player
+
+import android.content.res.ColorStateList
+import android.net.Uri
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.min
+
+/** 主线播放器：场景图 / 分支 / 标志 / 语音 / 影片 / 存档。 */
+class MainActivity : AppCompatActivity() {
+    private lateinit var view: GLSurfaceView
+    private lateinit var renderer: StageRenderer
+    private lateinit var status: TextView
+    private lateinit var choices: LinearLayout
+    private lateinit var playerView: PlayerView
+
+    private var exo: ExoPlayer? = null
+    private var movieDone = false
+
+    private val cache = HashMap<String, JSONObject>()
+    private var sceneKey = ""
+    private var scene: JSONObject? = null
+    private var lines: JSONArray = JSONArray()
+    private var li = 0
+    private var waitingChoice = false
+    private var pendingLi = -1
+    private var pendingScene: String? = null
+
+    // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
+    private val voiceIdx = HashMap<String, LongArray>()
+    private val soundIdx = HashMap<String, LongArray>()
+    private var voiceCh: FileChannel? = null
+    private var voiceBase = 0L
+    private var voiceAfd: android.content.res.AssetFileDescriptor? = null
+    private var soundCh: FileChannel? = null
+    private var soundBase = 0L
+    private var soundAfd: android.content.res.AssetFileDescriptor? = null
+    private var curBgm = ""
+    private var pendingBgm = ""
+    /** 场景已读表（来自 PC systemdata 的 rdscene）：key -> [select 位图, 已读文本数] */
+    private val sceneReaded = HashMap<String, IntArray>()
+    /** 当前这句是否读过（决定「跳过」要不要停在这里） */
+    private var curIsRead = false
+    private var curWho = ""
+    private var curText = ""
+    private var trOverride = 0
+    /** 调试：跳过时不看已读状态（长跑回归用 --ei skipall 1） */
+    private var skipAll = false
+    /** 是否停在开始界面（GL 标题模式） */
+    private var titleMode = false
+    /** 自动模式：一句显示完后等多久（引擎 autoWait） */
+    private var autoWaitMs = 800L
+
+    // ---- 设置（标题界面「设置」面板改的就是这几个；存在 SharedPreferences("settings")）----
+    private var setMsPerChar = 20L
+    private var setVolBgm = 0.6f
+    private var setVolSe = 0.6f
+    private var setVolVoice = 0.667f
+    /** 调试：把「退场淡出」拉长到 N 毫秒，方便肉眼/截图确认（--ei fadems 2500） */
+    private var fadeOverride = 0
+    /* 语音代数：连点/快进时，上一条的解码可能还没跑完就轮到了下一条。
+       不加代数的话「旧语音在新台词上突然开口」——VN 里最刺耳的一类 bug。 */
+    @Volatile private var voiceGen = 0
+    private val pool = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    private var autoMode = false
+    private var skipMode = false
+    /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
+    private val history = ArrayList<Triple<String, String, String>>()
+    private lateinit var bar: LinearLayout
+    private lateinit var rootView: FrameLayout
+    private lateinit var titleOverlay: FrameLayout
+    private var hasSave = false
+    private lateinit var autoBtn: Button
+    private lateinit var skipBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
+        val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
+        // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
+        val codesObj = fontJson.getJSONObject("textfont24").getJSONObject("codes")
+        val fontCodes = HashMap<String, IntArray>(codesObj.length())
+        for (k in codesObj.keys()) {
+            val a = codesObj.getJSONArray(k)
+            val arr = IntArray(a.length())
+            for (i in 0 until a.length()) arr[i] = a.getInt(i)
+            if (k.isNotEmpty()) fontCodes[k] = arr
+        }
+
+        val codes16Obj = fontJson.getJSONObject("textfont16").getJSONObject("codes")
+        val fontCodes16 = HashMap<String, IntArray>(codes16Obj.length())
+        for (k in codes16Obj.keys()) {
+            val a = codes16Obj.getJSONArray(k)
+            val arr = IntArray(a.length())
+            for (i in 0 until a.length()) arr[i] = a.getInt(i)
+            if (k.isNotEmpty()) fontCodes16[k] = arr
+        }
+
+        val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
+        renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
+        view = GLSurfaceView(this).apply {
+            setEGLContextClientVersion(2)
+            setRenderer(renderer)
+            renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            // 需要坐标（标题页的按钮是图集部件，要按位置命中）
+            setOnTouchListener { _, e ->
+                when (e.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        if (renderer.titleStateName() == "menu") {
+                            val p = renderer.screenToStage(e.x, e.y)
+                            renderer.setHover(renderer.titleHit(p[0], p[1]))
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP -> tapAt(e.x, e.y)
+                }
+                true
+            }
+            // 长按清档：以前是「一碰就清」，测试时很容易误触把进度和标志一起抹掉 ⇒ 先确认
+            setOnLongClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("清除存档？")
+                    .setMessage("会清掉进度位置与全部游戏标志（分支条件），并从头开始。")
+                    .setPositiveButton("清除") { _, _ ->
+                        getSharedPreferences("save", 0).edit().clear().apply()
+                        Flow.resetAll()
+                        curBgm = ""
+                        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+                        pendingScene = null; pendingLi = -1
+                        loadScene("pm00_01.txt|*start")
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+                true
+            }
+        }
+        playerView = PlayerView(this).apply {
+            useController = false
+            visibility = View.GONE
+            setOnClickListener { skipMovie() }
+        }
+        status = TextView(this).apply { textSize = 10f; setPadding(24, 6, 24, 6) }
+        choices = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val root = FrameLayout(this)
+        root.addView(view)
+        root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(choices, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        autoBtn = Button(this).apply { text = "AUTO"; textSize = 11f; alpha = 0.5f; setOnClickListener { autoMode = !autoMode; autoBtn.alpha = if (autoMode) 1f else 0.5f; scheduleAuto() } }
+        skipBtn = Button(this).apply { text = "跳过"; textSize = 11f; alpha = 0.5f; setOnClickListener { skipMode = !skipMode; skipBtn.alpha = if (skipMode) 1f else 0.5f; scheduleAuto() } }
+        val logBtn = Button(this).apply { text = "回想"; textSize = 11f; setOnClickListener { showBacklog() } }
+        val galBtn = Button(this).apply {
+            text = "图鉴"; textSize = 11f
+            setOnClickListener { startActivity(android.content.Intent(this@MainActivity, GalleryActivity::class.java)) }
+        }
+        val menuBtn = Button(this).apply { text = "存档"; textSize = 11f; setOnClickListener { showSlots() } }
+        bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(autoBtn); addView(skipBtn); addView(logBtn); addView(galBtn); addView(menuBtn)
+        }
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        root.addView(status)
+        setContentView(root)
+        rootView = root
+        hasSave = !pendingScene.isNullOrBlank()
+        pokeUi()
+
+        val sp = getSharedPreferences("save", 0)
+        pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
+        pendingLi = sp.getInt("li", -1)
+        pendingBgm = sp.getString("bgm", "") ?: ""
+        // 调试入口（不影响正常流程）：
+        //   adb shell am start -n com.plamemo.player/.MainActivity --es scene "pm01_01.txt|*start" --ei li 47
+        // 调试入口（避开 shell 的 | 和 * —— 分两段传）：
+        //   adb shell am start -n com.plamemo.player/.MainActivity --es scn pm01_07.txt --es lbl start --ei li 15
+        log("extras=" + (intent?.extras?.keySet()?.joinToString(",") ?: "none"))
+        intent?.getStringExtra("scn")?.let { s ->
+            val lb = intent.getStringExtra("lbl") ?: ""
+            pendingScene = s + "|" + (if (lb.isEmpty()) "*start" else "*" + lb)
+            pendingLi = intent.getIntExtra("li", -1)
+        }
+        intent?.getStringExtra("scene")?.let { sc ->
+            pendingScene = sc
+            pendingLi = intent.getIntExtra("li", -1)
+        }
+        fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
+        trOverride = intent?.getIntExtra("trms", 0) ?: 0
+        // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
+        renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
+        // 调试：--ei bench 1 强制连续渲染，用来看帧耗时基线（否则 WHEN_DIRTY 帧数太少）
+        if (intent?.getIntExtra("bench", 0) == 1) {
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            log("bench mode=" + view.renderMode)
+        }
+        // 首次启动（没有本地存档）时，如果 assets 里有 resume.json，就从 PC 存档的位置开始
+        if (pendingScene == null) applyResume()
+        // 调试：--ei skip 1 直接开「跳过」，方便验证「碰到未读就停」
+        skipAll = intent?.getIntExtra("skipall", 0) == 1
+        if (intent?.getIntExtra("skip", 0) == 1 || skipAll) {
+            skipMode = true; skipBtn.alpha = 1f
+            log("skip debug on")
+        }
+        // 调试：--ei saveslot N / --ei loadslot N（存档槽位，截图与回归用）
+        intent?.getIntExtra("saveslot", 0)?.let { n -> if (n > 0) ui.postDelayed({ saveSlot(n) }, 6000) }
+        intent?.getIntExtra("loadslot", 0)?.let { n -> if (n > 0) ui.postDelayed({ loadSlot(n) }, 6000) }
+        // 调试：--ei backlog 1 推进 N 句后直接打开回想（截图用）
+        if (intent?.getIntExtra("backlog", 0) == 1) {
+            ui.postDelayed({
+                for (i in 0 until 8) next()
+                ui.postDelayed({ showBacklog() }, 1200)
+            }, 4000)
+        }
+        // 调试：钉住一个情绪符号看落位（--es emoname PM_EM002）
+        intent?.getStringExtra("emoname")?.let { n -> ui.postDelayed({ renderer.setEmoTest(n); view.requestRender() }, 1500) }
+        loadFlags()
+        loadUnlocks()
+
+        pool.execute {
+            try {
+                loadAudioIndex()
+                runOnUiThread {
+                    // 调试跳转（scn/scene/emoname/skip）或 --ei notitle 1 时跳过标题
+                    val dbg = intent?.getStringExtra("scn") != null || intent?.getStringExtra("scene") != null ||
+                            intent?.hasExtra("emoname") == true || intent?.getIntExtra("skip", 0) == 1 ||
+                            intent?.getIntExtra("notitle", 0) == 1
+                    // --ei dlg 1：只看启动弹窗的框（截图/对位用）
+                    if (intent?.getIntExtra("dlg", 0) == 1) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        renderer.setDialog("NOTIFY_normal")
+                        return@runOnUiThread
+                    }
+                    if (dbg) beginGame() else startBoot()
+                }
+            } catch (e: Throwable) {
+                runOnUiThread { status.text = "init fail: ${e.javaClass.simpleName}" }
+            }
+        }
+    }
+
+    private fun beginGame() {
+        // 进游戏前把标题 BGM 停掉（场景里没有 bgm 事件时它会一直留着）
+        AudioPlayer.stopBgm()
+        // 存档里的场景可能是空串（早期版本写过空值）—— 空也算没有
+        if (pendingScene.isNullOrBlank()) {
+            if (!applyResume()) pendingScene = "pm00_01.txt|*start"
+        }
+        loadScene(pendingScene ?: "pm00_01.txt|*start")
+    }
+
+    /** 标题：继续 / 新游戏 / 图鉴 / 退出 */
+    /** 原版启动顺序：PM_boot 影片 → Press START 卡片 */
+    private fun startBoot() {
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        playBootMovie("PM_bootMV") { showTitleScreen() }
+    }
+
+    /** 开始流程：先到 Press START 卡片（GL 画的原版界面）；点击后上移进菜单，待机自动播 OP */
+    private fun showTitleScreen() {
+        titleMode = true
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        renderer.setTitle("card")
+        view.requestRender()
+        log("title: card")
+        scheduleOp()
+    }
+
+    private fun legacyTitleOverlay() {
+        if (::titleOverlay.isInitialized) { titleOverlay.visibility = View.VISIBLE; return }
+        val ov = FrameLayout(this).apply { setBackgroundColor(0xFF0A0E15.toInt()) }
+        // 背景：优先用「上次玩到哪」的缩略图，其次用一张事件 CG，都没有就纯色
+        // 用固定的事件 CG（pm_ev001a，960×544）—— 自动存档缩略图常常是「刚切场景还黑着」的一帧，不适合当标题背景
+        val bgBmp = runCatching {
+            assets.open("webp/image/pm_ev001a.psb.m/pm_ev001a.webp").use { android.graphics.BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        log("title bg " + (bgBmp?.width ?: -1) + "x" + (bgBmp?.height ?: -1))
+        if (bgBmp != null) {
+            val iv = android.widget.ImageView(this).apply {
+                setImageBitmap(bgBmp)
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            }
+            ov.addView(iv, FrameLayout.LayoutParams(-1, -1))
+            ov.addView(View(this).apply { setBackgroundColor(0x99000000.toInt()) }, FrameLayout.LayoutParams(-1, -1))
+        }
+        // PC 风格：左侧竖排菜单 + 左上 wordmark（背景用事件 CG + 暗幕）
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(140, 0, 0, 0)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        col.addView(TextView(this).apply {
+            text = "PLASTIC MEMORIES"; textSize = 26f; letterSpacing = 0.12f
+            setTextColor(0xFFF5E7C9.toInt())
+        })
+        col.addView(TextView(this).apply {
+            text = "剧本播放器 · Android 原生"; textSize = 12f
+            setTextColor(0xFF8A93A5.toInt()); setPadding(0, 4, 0, 18)
+        })
+        // 菜单项：左侧一条金色竖条 + 文字，点击整行生效（PC 那种竖排列表）
+        fun item(label: String, enabled: Boolean = true, act: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(560, -2).apply { bottomMargin = 2 }
+            }
+            row.addView(View(this).apply {
+                setBackgroundColor(if (enabled) 0xFFC8B583.toInt() else 0x33C8B583)
+            }, LinearLayout.LayoutParams(4, 36))
+            row.addView(TextView(this).apply {
+                text = label; textSize = 17f
+                setTextColor(if (enabled) 0xFFEDEFF3.toInt() else 0xFF5A6272.toInt())
+                setPadding(24, 7, 24, 7)
+                isClickable = enabled
+                if (enabled) setOnClickListener { pokeUi(); act() }
+            }, LinearLayout.LayoutParams(-1, -2))
+            col.addView(row)
+        }
+        fun gallery(tab: Int) {
+            startActivity(android.content.Intent(this, GalleryActivity::class.java).putExtra("tab", tab))
+        }
+        item("继续游戏", hasSave || pendingScene != null) {
+            ov.visibility = View.GONE
+            beginGame()
+        }
+        item("开始新游戏") {
+            getSharedPreferences("save", 0).edit().clear().apply()
+            Flow.resetAll()
+            curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+            pendingScene = "pm00_01.txt|*start"; pendingLi = -1
+            ov.visibility = View.GONE
+            beginGame()
+        }
+        item("读取存档") { showSlots() }
+        item("CG 鉴赏") { gallery(0) }
+        item("音楽鉴赏") { gallery(1) }
+        item("影片鉴赏") { gallery(2) }
+        item("回想（日记）") { gallery(3) }
+        item("设置") { showSettings() }
+        item("退出") { finish() }
+        // PC 标题界面会播 TITLEBGM（override.nut:6444 把它设成 "pm_bgm048"）
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
+        ov.addView(col, FrameLayout.LayoutParams(-1, -1))
+        rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
+        titleOverlay = ov
+        log("title shown hasSave=" + hasSave)
+    }
+
+    /**
+     * 导入 PC 的「已读 / 解锁」表（`Android/tools/make_unlocks.js` 产物）：
+     *  · rdfile 400 位 → 193 个已读资源名（事件 CG / BGM / 影片）
+     *  · rdscene 800 条 → 620 个场景的已读文本数（下标 ↔ scenelist.list[i]，已验证 0 条越界）
+     *  · sysflag0 → 19 个全局解锁位（diary/movie/scn_end/costume…）
+     * 只在本地还没有这些数据时导一次，之后以本地存档为准。
+     */
+    private fun loadUnlocks() {
+        try {
+            val j = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+            val rd = j.optJSONArray("readedFiles")
+            if (rd != null && Flow.readed.isEmpty()) for (i in 0 until rd.length()) {
+                val e = rd.opt(i)
+                val name = if (e is JSONObject) e.optString("name", "") else e?.toString() ?: ""
+                if (name.isNotEmpty()) Flow.readed.add(name)
+            }
+            val sc = j.optJSONObject("scenes")
+            if (sc != null) for (k in sc.keys()) {
+                val o = sc.getJSONObject(k)
+                sceneReaded[k] = intArrayOf(o.optInt("s", 0), o.optInt("t", 0))
+            }
+            val fl = j.optJSONObject("flags")
+            if (fl != null) for (k in fl.keys()) if (!Flow.sys.containsKey("sys_" + k)) Flow.sys["sys_" + k] = fl.getDouble(k)
+            // 文字速度与自动间隔：引擎 envplayer.nut:3227/3228
+            //   chStep   = (1 - textSpeed) * 50      → 每字毫秒
+            //   autoWait = (1 - autoSpeed) * 2000    → 自动模式等待
+            val cfg = j.optJSONObject("config")
+            if (cfg != null) {
+                val ts = cfg.optDouble("textSpeed", 0.6)
+                val aspeed = cfg.optDouble("autoSpeed", 0.4)
+                val ms = Math.round((1.0 - ts) * 50.0).coerceIn(4L, 120L)
+                renderer.setMsPerChar(ms)
+                autoWaitMs = Math.round((1.0 - aspeed) * 2000.0).coerceIn(200L, 4000L)
+                // 音量：不按 PC 配置设会削波（语音+BGM+SE 叠加），听起来就是爆音
+                val vb = cfg.optDouble("bgmVolume", 0.6).toFloat()
+                val vs = cfg.optDouble("seVolume", 0.6).toFloat()
+                val vv = cfg.optDouble("voiceVolume", 0.667).toFloat()
+                // 用户在「设置」里改过的值优先
+                val sp = getSharedPreferences("settings", 0)
+                setMsPerChar = sp.getLong("msPerChar", ms)
+                setVolBgm = sp.getFloat("volBgm", vb)
+                setVolSe = sp.getFloat("volSe", vs)
+                setVolVoice = sp.getFloat("volVoice", vv)
+                renderer.setMsPerChar(setMsPerChar)
+                AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice)
+                log("speed: msPerChar=" + setMsPerChar + " autoWait=" + autoWaitMs +
+                    " vol bgm=" + setVolBgm + " se=" + setVolSe + " voice=" + setVolVoice)
+            }
+            log("unlocks: files=" + Flow.readed.size + " scenes=" + sceneReaded.size + " flags=" + (fl?.length() ?: 0))
+        } catch (e: Throwable) { log("unlocks load failed: " + e) }
+    }
+
+    /**
+     * PC 存档 → 起点。resume.json 由 `Android/tools/make_resume.js` 生成：
+     * point = curPoint 标签 → texts 下标 → 烘焙行的 tx → li（见 docs/PC存档格式.md §五）。
+     */
+    private fun applyResume(): Boolean = try {
+        val j = JSONObject(assets.open("resume.json").bufferedReader().use { it.readText() })
+        val sc = j.optString("scene", "")
+        if (sc.isEmpty()) false else {
+            pendingScene = sc
+            pendingLi = j.optInt("li", -1)
+            log("resume applied " + sc + " #" + pendingLi + " verified=" + j.optBoolean("verified", false))
+            true
+        }
+    } catch (e: Throwable) { false }
+
+    /** [[t0,d0],[t1,d1],…] → 扁平 FloatArray；没有就 null */
+    private fun parseAx(a: JSONArray?): FloatArray? {
+        if (a == null || a.length() < 4) return null
+        val out = FloatArray(a.length())
+        for (i in 0 until a.length()) out[i] = a.getDouble(i).toFloat()
+        return out
+    }
+
+    /** 热启动也要认调试 extras（否则 `am start` 只会把 intent 投给已有实例、onCreate 不重跑） */
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val it2 = intent ?: return
+        val s = it2.getStringExtra("scn")
+        val lb = it2.getStringExtra("lbl") ?: ""
+        val sc = it2.getStringExtra("scene")
+            ?: (if (s != null) s + "|" + (if (lb.isEmpty()) "*start" else "*" + lb) else null)
+        log("onNewIntent scene=" + sc)
+        if (sc == null) return
+        pendingLi = it2.getIntExtra("li", -1)
+        fadeOverride = it2.getIntExtra("fadems", 0)
+        loadScene(sc)
+    }
+
+    private fun getScene(key: String): JSONObject? {
+        cache[key]?.let { return it }
+        return try {
+            val s = assets.open("script/" + Flow.fileName(key)).bufferedReader().use { it.readText() }
+            JSONObject(s).also { cache[key] = it }
+        } catch (e: Throwable) { null }
+    }
+
+    private fun nextKeyOf(o: JSONObject): String? {
+        val n = o.optJSONArray("next") ?: return null
+        for (i in 0 until n.length()) {
+            val e = n.getJSONObject(i)
+            val cond = e.optString("e", "")
+            if (cond.isEmpty() || Flow.evalCond(cond)) return Flow.keyOf(e.optString("s"), e.optString("g"))
+        }
+        return null
+    }
+
+    private fun loadScene(key: String) {
+        var k = key
+        var guard = 0
+        while (guard++ < 100) {
+            val o = getScene(k)
+            if (o == null) { status.text = "missing: $k"; return }
+            scene = o
+            sceneKey = k
+            val pre = o.optJSONArray("pre")
+            if (pre != null) for (i in 0 until pre.length()) Flow.runStmt(pre.getString(i))
+            lines = o.optJSONArray("lines") ?: JSONArray()
+            li = 0
+            if (lines.length() > 0) {
+                if (pendingLi >= 0) { val p = pendingLi; pendingLi = -1; show(p.coerceIn(0, lines.length() - 1)) }
+                else show(0)
+                // 读档/跳转补 BGM：换曲事件只写在【换曲那一行】，从中途恢复就再也碰不到了
+                if (curBgm.isEmpty()) {
+                    val b = bgmBefore(li)
+                    if (b.isNotEmpty()) { curBgm = b; pool.execute { decodeAndPlayBgm(b) } }
+                }
+                return
+            }
+            val nk = afterScene(o)
+            if (waitingChoice) return
+            if (nk == null) { status.text = "END: " + o.optString("title", ""); return }
+            if (nk.startsWith("|")) { status.text = "RETURN"; return }
+            k = nk
+        }
+        status.text = "loop guard"
+    }
+
+    /** 这一行之前最近一次出现的 BGM（含本行） */
+    private fun bgmBefore(idx: Int): String {
+        var b = pendingBgm
+        val last = min(idx, lines.length() - 1)
+        for (i in 0..last) {
+            val s = lines.optJSONObject(i)?.optString("bgm", "") ?: ""
+            if (s.isNotEmpty()) b = s
+        }
+        pendingBgm = ""
+        return b
+    }
+
+    private fun afterScene(o: JSONObject): String? {
+        val post = o.optJSONArray("post")
+        if (post != null) for (i in 0 until post.length()) Flow.runStmt(post.getString(i))
+        val sel = o.optJSONArray("sel")
+        if (sel != null && sel.length() > 0) { showChoices(sel); return null }
+        return nextKeyOf(o)
+    }
+
+    /**
+     * 选择支：半透明遮罩 + 深色描边按钮（原来只有两个灰方块，压在画面上很难看）。
+     * 按钮宽度跟舞台走（屏宽 72%，上限 1100px），长文案自动换行。
+     */
+    private fun showChoices(sel: JSONArray) {
+        waitingChoice = true
+        choices.removeAllViews()
+        val w = min((resources.displayMetrics.widthPixels * 0.72f).toInt(), 1100)
+        for (i in 0 until sel.length()) {
+            val c = sel.getJSONObject(i)
+            val b = Button(this).apply {
+                text = c.optString("t", "…")
+                textSize = 18f
+                isAllCaps = false
+                setTextColor(0xFFF5E7C9.toInt())
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xD8141C2A.toInt())
+                    cornerRadius = 18f
+                    setStroke(2, 0x66C8B583.toInt())
+                }
+                minHeight = resources.displayMetrics.density.toInt() * 52
+                setPadding(48, 26, 48, 26)
+                layoutParams = LinearLayout.LayoutParams(w, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = 28
+                }
+                setOnClickListener {
+                    waitingChoice = false
+                    choices.visibility = View.GONE
+                    loadScene(Flow.keyOf(c.optString("s"), c.optString("g")))
+                }
+            }
+            choices.addView(b)
+        }
+        choices.setBackgroundColor(0x99000000.toInt())     // 压暗底图，突出选项
+        choices.visibility = View.VISIBLE
+    }
+
+    private val autoRunnable = object : Runnable {
+        override fun run() {
+            if (!autoMode && !skipMode) return
+            if (exo != null || waitingChoice) { ui.postDelayed(this, 150); return }
+            // 「跳过」只跳已读：碰到没读过的台词就停下（引擎的 skipMode 就是这个语义）
+            if (skipMode && !autoMode && !curIsRead && !skipAll) {
+                skipMode = false
+                skipBtn.alpha = 0.5f
+                log("skip stop: unread at " + sceneKey + " #" + li)
+                return
+            }
+            if (!renderer.revealed()) { ui.postDelayed(this, 100); return }
+            next()
+        }
+    }
+
+    private fun scheduleAuto() {
+        ui.removeCallbacks(autoRunnable)
+        // 自动模式的间隔来自 PC 配置：envplayer.nut:3228 autoWait = (1 - autoSpeed) * 2000（默认 0.4 → 1200 ms）
+        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 80 else autoWaitMs)
+    }
+
+    /** 顶部三个按钮 3 秒后自动隐藏（不挡画面）；碰一下屏幕就回来 */
+    private val hideBar = object : Runnable {
+        override fun run() { bar.visibility = View.GONE }
+    }
+
+    private fun pokeUi() {
+        bar.visibility = View.VISIBLE
+        ui.removeCallbacks(hideBar)
+        ui.postDelayed(hideBar, 3000)
+    }
+
+    private fun tapAt(vx: Float, vy: Float) {
+        if (renderer.isTitle()) { tapTitle(vx, vy); return }
+        tap()
+    }
+
+    /** 标题页的点击：卡片 → 上移进菜单；菜单 → 按部件命中派发 */
+    private fun tapTitle(vx: Float, vy: Float) {
+        val st = renderer.titleStateName()
+        val p = renderer.screenToStage(vx, vy)
+        if (st == "card") {
+            enterMenu()
+            return
+        }
+        val hit = renderer.titleHit(p[0], p[1]) ?: ""
+        log("title hit=" + hit)
+        if (hit.isNotEmpty()) renderer.setHover(hit)
+        when (hit.trim()) {
+            "new game" -> { startGameNew() }
+            "continue" -> { startGameContinue() }
+            "extra" -> { startActivity(android.content.Intent(this, GalleryActivity::class.java)) }
+            "config" -> { showSettings() }
+            "help " -> { android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** 卡片 → 菜单：卡片上移出屏（0.40 s），菜单从下面滑进来（0.34 s）—— 原版的「页面上移」 */
+    private fun enterMenu() {
+        val durOut = 400L
+        val durIn = 340L
+        val t0 = SystemClock.uptimeMillis()
+        val out = object : Runnable {
+            override fun run() {
+                val k = ((SystemClock.uptimeMillis() - t0).toFloat() / durOut).coerceIn(0f, 1f)
+                renderer.setTitleOffset(-544f * k)
+                view.requestRender()
+                if (k < 1f) ui.postDelayed(this, 16) else slideMenuIn(durIn)
+            }
+        }
+        ui.post(out)
+    }
+
+    private fun slideMenuIn(dur: Long) {
+        renderer.setTitle("menu")
+        val t0 = SystemClock.uptimeMillis()
+        val inRun = object : Runnable {
+            override fun run() {
+                val k = ((SystemClock.uptimeMillis() - t0).toFloat() / dur).coerceIn(0f, 1f)
+                renderer.setTitleOffset(544f * (1f - k))
+                view.requestRender()
+                if (k < 1f) ui.postDelayed(this, 16) else {
+                    renderer.setTitleOffset(0f)
+                    view.requestRender()
+                    pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
+                }
+            }
+        }
+        ui.post(inRun)
+    }
+
+    /** 卡片待机 8 秒自动播 OP，播完回到卡片（原版就是这个行为，秒数用户没数过，取 8 s） */
+    private fun scheduleOp() {
+        ui.postDelayed({
+            if (renderer.titleStateName() == "card") {
+                playBootMovie("op") {
+                    renderer.setTitle("card")
+                    view.requestRender()
+                    scheduleOp()
+                }
+            }
+        }, 8000)
+    }
+
+    private fun startGameNew() {
+        getSharedPreferences("save", 0).edit().clear().apply()
+        Flow.resetAll()
+        curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        renderer.setTitle(null)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        pendingScene = "pm00_01.txt|*start"; pendingLi = -1
+        beginGame()
+    }
+
+    private fun startGameContinue() {
+        renderer.setTitle(null)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        pendingScene = null
+        pendingLi = -1
+        beginGame()
+    }
+
+    private fun tap() {
+        pokeUi()
+        if (exo != null) { skipMovie(); return }
+        if (waitingChoice) return
+        if (!renderer.revealed()) { renderer.revealNow(); animateFor(120); return }
+        next()
+    }
+
+    /** 回想里点一条就重播那句语音（和正文播放走同一条解码管线，只是不带口型） */
+    private fun replayVoice(name: String) {
+        pool.execute {
+            try {
+                val pcm = decodeEntry(voiceIdx, voiceCh, voiceBase, name) ?: return@execute
+                val sr = Atrac9.sampleRate()
+                val cn = Atrac9.channels()
+                AudioPlayer.playVoice(pcm, sr, cn)
+                log("backlog replay " + name)
+            } catch (e: Throwable) { log("backlog replay fail: " + e) }
+        }
+    }
+
+    /** 回想：全屏列表（名字金色 + 正文白色），打开时自动滚到最新一条 */
+    private fun showBacklog() {
+        if (history.isEmpty()) return
+        log("backlog open: " + history.size)
+        val lv = android.widget.ListView(this)
+        lv.setBackgroundColor(0xFF0B0F16.toInt())
+        lv.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = history.size
+            override fun getItem(i: Int) = history[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, convert: View?, parent: android.view.ViewGroup?): View {
+                val box = (convert as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(40, 20, 40, 20)
+                }
+                box.removeAllViews()
+                val who = history[i].first
+                val text = history[i].second
+                val vo = history[i].third
+                if (who.isNotEmpty() || vo.isNotEmpty()) box.addView(TextView(this@MainActivity).apply {
+                    this.text = (if (vo.isNotEmpty()) "▶ " else "") + who +
+                            (if (vo.isNotEmpty() && who.isEmpty()) "（点击重播语音）" else "")
+                    textSize = 13f
+                    setTextColor(0xFFC8B583.toInt())
+                })
+                box.addView(TextView(this@MainActivity).apply {
+                    this.text = text
+                    textSize = 16f
+                    setTextColor(0xFFEDEFF3.toInt())
+                    setPadding(0, 6, 0, 0)
+                })
+                return box
+            }
+        }
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val vo = history[pos].third
+            if (vo.isNotEmpty()) replayVoice(vo)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("回想　" + history.size + " 条")
+            .setView(lv)
+            .setPositiveButton("关闭", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF0B0F16.toInt()))
+            dlg.window?.setLayout(-1, -1)
+            lv.setSelection(history.size - 1)
+        }
+        dlg.show()
+    }
+
+    private fun next() {
+        if (exo != null) { skipMovie(); return }
+        if (waitingChoice) return
+        if (lines.length() == 0) return
+        li++
+        if (li < lines.length()) show(li) else endScene()
+    }
+
+    private fun endScene() {
+        val o = scene ?: return
+        val nk = afterScene(o)
+        if (nk == null) { if (!waitingChoice) status.text = "END: " + o.optString("title", ""); return }
+        if (nk.startsWith("|")) { status.text = "RETURN"; return }
+        loadScene(nk)
+    }
+
+    private fun show(i: Int) {
+        val o = lines.getJSONObject(i)
+        li = i
+        // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
+        getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i).apply()
+        val mv = o.optString("mv", "")
+        if (mv.isNotEmpty()) { playMovie(mv); return }
+        // 背景是【数组】：stage/layer 全部图层，已按 zpos 降序（老数据是字符串，兼容）
+        val bgs = ArrayList<String>()
+        val bgArr = o.optJSONArray("bg")
+        if (bgArr != null) {
+            for (k in 0 until bgArr.length()) bgs.add(bgArr.getString(k))
+        } else {
+            val one = o.optString("bg", "")
+            if (one.isNotEmpty()) bgs.add(one)
+        }
+        val arr = o.optJSONArray("c") ?: JSONArray()
+        val cs = ArrayList<CharSpec>(arr.length())
+        for (k in 0 until arr.length()) {
+            val e = arr.getJSONArray(k)
+            cs.add(CharSpec(
+                e.getString(0), e.getString(1),
+                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
+                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
+                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
+                e.optString(8, ""),
+                (e.optDouble(9, 100.0) / 100.0).toFloat(),
+                e.optInt(10, 0),
+                e.optDouble(11, e.getDouble(2)).toFloat(),
+                e.optInt(12, 0),
+                false,                       // fadeOut
+                parseAx(e.optJSONArray(13))
+            ))
+        }
+        val cgArr = o.optJSONArray("cg") ?: JSONArray()
+        val cgs = ArrayList<String>(cgArr.length())
+        for (k in 0 until cgArr.length()) cgs.add(cgArr.getString(k))
+        val text = o.optString("t", "")
+        val who = o.optString("s", "")
+        // 退场的立绘：上一行还在、这一行没了 —— 按 (1−t) 淡出，别让它「啪」地消失
+        val goneArr = o.optJSONArray("gone")
+        val gone = ArrayList<CharSpec>(goneArr?.length() ?: 0)
+        if (goneArr != null) for (k in 0 until goneArr.length()) {
+            val e = goneArr.getJSONArray(k)
+            gone.add(CharSpec(
+                e.getString(0), e.getString(1),
+                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
+                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
+                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
+                e.optString(8, ""),
+                (e.optDouble(9, 100.0) / 100.0).toFloat(),
+                if (fadeOverride > 0) fadeOverride else e.optInt(13, 300),
+                e.optDouble(11, e.getDouble(2)).toFloat(),
+                e.optInt(12, 0),
+                true
+            ))
+        }
+        // 情绪符号（汗滴/问号/闪电）：[[motion 名, xpos, ypos], …]
+        val emoArr = o.optJSONArray("emo")
+        val emos = ArrayList<EmoSpec>(emoArr?.length() ?: 0)
+        if (emoArr != null) for (k in 0 until emoArr.length()) {
+            val e = emoArr.getJSONArray(k)
+            emos.add(EmoSpec(e.optString(0, ""), e.optDouble(1, 0.0).toFloat(), e.optDouble(2, 0.0).toFloat()))
+        }
+        // 转场时长与 bg / cg 一一对应（缺席 = 全 0 = 硬切）
+        val bgF = fadeArr(o, "bgt", bgs.size)
+        val cgF = fadeArr(o, "cgt", cgs.size)
+        if (gone.isNotEmpty()) log("gone " + gone.size + " at " + sceneKey + " #" + i)
+        // 整帧转场时长（引擎是抓屏淡出，见 envsystem.nut:485）
+        // --ei trms N 可以把整帧转场拉长，方便截图确认（调试用）
+        val trMs = if (trOverride > 0) trOverride else o.optInt("tr", 0)
+        renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
+            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0))
+        // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
+        runCatching {
+            val want = ArrayList<String>(16)
+            want.addAll(bgs); want.addAll(cgs); cs.forEach { want.add(it.file) }
+            if (i + 1 < lines.length()) {
+                val nx = lines.getJSONObject(i + 1)
+                nx.optJSONArray("bg")?.let { a -> for (k in 0 until a.length()) want.add(a.getString(k)) }
+                nx.optJSONArray("c")?.let { a ->
+                    for (k in 0 until a.length()) want.add(a.getJSONArray(k).getString(0))
+                }
+                nx.optJSONArray("cg")?.let { a -> for (k in 0 until a.length()) want.add(a.getString(k)) }
+            }
+            renderer.prefetch(want)
+        }
+        view.requestRender()
+        // 重绘循环必须覆盖最长的淡入/淡出，否则 RENDERMODE_WHEN_DIRTY 会把画面停在半透明那一帧
+        val fadeMax = maxOf(
+            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, o.optInt("tr", 0),
+            cs.maxOfOrNull { it.animMs } ?: 0, gone.maxOfOrNull { it.animMs } ?: 0
+        )
+        animateFor(maxOf(text.length * 28L + 400L, fadeMax + 120L))
+        if (text.isNotEmpty()) {
+            history.add(Triple(who, text, o.optString("v", "")))
+            if (history.size > 400) history.removeAt(0)
+        }
+        // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息
+        val scName = sceneKey.substringBefore('|')
+        // 这一句是否读过（PC 导入的 rdscene）：tx < 该场景已读文本数
+        val rdInfo = sceneReaded[sceneKey]
+        val tx = o.optInt("tx", -1)
+        curIsRead = rdInfo != null && tx >= 0 && tx < rdInfo[1]
+        curWho = who; curText = text
+        val readMark = if (curIsRead) "  【已读】" else ""
+        status.text = "$scName  ${i + 1}/${lines.length()}  $who" + (if (curBgm.isNotEmpty()) "  ♪ $curBgm" else "") + readMark
+        scheduleAuto()
+        // 音频：BGM 只在【换曲】时切；state=0 是真的「停」（不是换曲，见 work/pc_side_report.md §5）
+        if (o.has("bgmStop")) {
+            log("bgmStop at " + sceneKey + " #" + i)
+            curBgm = ""
+            pool.execute { AudioPlayer.stopBgm() }
+        }
+        val bgm = o.optString("bgm", "")
+        if (bgm.isNotEmpty() && bgm != curBgm) {
+            curBgm = bgm
+            pool.execute { decodeAndPlayBgm(bgm) }
+        }
+        val seArr = o.optJSONArray("se")
+        if (seArr != null) {
+            for (k in 0 until seArr.length()) {
+                val name = seArr.getString(k).substringAfter(':')
+                pool.execute { decodeAndPlaySe(name) }
+            }
+        }
+        // 口型：vols（60fps 三态）+ vn（角色名），语音解码完再开播放头
+        val v = o.optString("v", "")
+        val g = ++voiceGen
+        if (v.isEmpty()) {
+            // 这一句没语音 ⇒ 立刻掐掉上一句的（引擎也是新行开始就停上一条）
+            AudioPlayer.stopVoice()
+        } else {
+            val volsArr = o.optJSONArray("vols")
+            var vols: IntArray? = null
+            if (volsArr != null && volsArr.length() > 0) {
+                vols = IntArray(volsArr.length()) { volsArr.getInt(it) }
+            }
+            val vn = o.optString("vn", "")
+            pool.execute { playVoice(v, vols, vn, g) }
+        }
+        // 逐行存档：位置 + 当前 BGM + 全部标志（进程被系统冻结/杀死时 onPause 不一定跑得到）
+        getSharedPreferences("save", 0).edit()
+            .putString("scene", sceneKey).putInt("li", i).putString("bgm", curBgm).apply()
+        saveFlags()
+    }
+
+    /** 取与图层数组等长的转场时长数组（缺席填 0） */
+    private fun fadeArr(o: JSONObject, key: String, n: Int): IntArray {
+        val a = o.optJSONArray(key) ?: return IntArray(n)
+        val out = IntArray(n)
+        for (i in 0 until min(n, a.length())) out[i] = a.optInt(i, 0)
+        return out
+    }
+
+    private fun animateFor(ms: Long) {
+        val start = SystemClock.uptimeMillis()
+        val run = object : Runnable {
+            override fun run() {
+                view.requestRender()
+                if (SystemClock.uptimeMillis() - start < ms) ui.postDelayed(this, 16)
+            }
+        }
+        ui.post(run)
+    }
+
+    private fun playMovie(name: String) {
+        hideMovie()
+        movieDone = false
+        val p = ExoPlayer.Builder(this).build()
+        exo = p
+        playerView.player = p
+        playerView.visibility = View.VISIBLE
+        p.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///movie/$name.mp4")))
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) { movieDone = true; ui.post { skipMovie() } }
+            }
+        })
+        p.prepare()
+        p.play()
+        status.text = "▶ $name"
+    }
+
+    /** 与剧本无关的一次性影片（启动 LOCO / OP）：播完或点击时回调，不推进剧本 */
+    private var bootOnEnd: (() -> Unit)? = null
+
+    private fun playBootMovie(name: String, onEnd: () -> Unit) {
+        hideMovie()
+        bootOnEnd = onEnd
+        val p = ExoPlayer.Builder(this).build()
+        exo = p
+        playerView.player = p
+        playerView.visibility = View.VISIBLE
+        p.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///movie/$name.mp4")))
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) ui.post { finishBootMovie() }
+            }
+        })
+        p.prepare()
+        p.play()
+        log("boot movie: " + name)
+    }
+
+    private fun finishBootMovie() {
+        val cb = bootOnEnd ?: return
+        bootOnEnd = null
+        hideMovie()
+        cb()
+    }
+
+    private fun skipMovie() {
+        if (bootOnEnd != null) { finishBootMovie(); return }
+        if (exo == null) return
+        hideMovie()
+        if (li + 1 < lines.length()) { li++; show(li) } else endScene()
+    }
+
+    private fun hideMovie() {
+        playerView.visibility = View.GONE
+        playerView.player = null
+        runCatching { exo?.stop(); exo?.release() }
+        exo = null
+    }
+
+    // ---------------- 存档：位置 + 游戏标志 ----------------
+
+    /**
+     * 存档状态 = 游戏标志（f.xxx）+ 系统标志（scn_end / costume）+ 已读表 + 勋章 + 路线结局。
+     * 只存 scene+li 的话，读档后所有分支条件都会退回默认值。
+     * 格式：{"game":{...},"sys":{...},"readed":[...],"medals":[...],"routeEnd":n}
+     * 兼容旧存档：没有 "game" 键就按「扁平的游戏标志」读。
+     */
+    /** 当前所有存档状态序列化成 JSON（自动存档与手动槽位共用） */
+    private fun flagsJson(): String {
+        val o = JSONObject()
+        val g = JSONObject(); for ((k, v) in Flow.game) g.put(k, v); o.put("game", g)
+        val sy = JSONObject(); for ((k, v) in Flow.sys) sy.put(k, v); o.put("sys", sy)
+        val rd = JSONArray(); for (x in Flow.readed) rd.put(x); o.put("readed", rd)
+        val md = JSONArray(); for (x in Flow.medals) md.put(x); o.put("medals", md)
+        o.put("routeEnd", Flow.routeEnd)
+        return o.toString()
+    }
+
+    private fun saveFlags() {
+        getSharedPreferences("save", 0).edit().putString("flags", flagsJson()).apply()
+        // 自动存档也留一张缩略图（每 20 行一次，避免每句都 readPixels）
+        if (li % 20 == 12) captureThumb("slot0")   // 避开刚切场景那一帧（常常还是黑的）
+        if (li % 20 == 13) log("audio underrun=" + AudioPlayer.underrunCount())   // BGM 欠载计数（爆音的一个客观指标）
+        log("save flags game=" + Flow.game.size + " sys=" + Flow.sys.size + " readed=" + Flow.readed.size + " medals=" + Flow.medals.size)
+    }
+
+    private fun loadFlags() {
+        val s = getSharedPreferences("save", 0).getString("flags", null) ?: return
+        applyFlags(s)
+    }
+
+    private fun applyFlags(s: String) {
+        Flow.resetAll()
+        runCatching {
+            val o = JSONObject(s)
+            if (o.has("game")) {
+                val g = o.optJSONObject("game"); if (g != null) for (k in g.keys()) Flow.game[k] = g.getDouble(k)
+                val sy = o.optJSONObject("sys"); if (sy != null) for (k in sy.keys()) Flow.sys[k] = sy.getDouble(k)
+                val rd = o.optJSONArray("readed"); if (rd != null) for (i in 0 until rd.length()) Flow.readed.add(rd.getString(i))
+                val md = o.optJSONArray("medals"); if (md != null) for (i in 0 until md.length()) Flow.medals.add(md.getString(i))
+                Flow.routeEnd = o.optInt("routeEnd", -1)
+            } else {
+                for (k in o.keys()) Flow.game[k] = o.getDouble(k)
+            }
+            log("load flags game=" + Flow.game.size + " sys=" + Flow.sys.size + " readed=" + Flow.readed.size + " medals=" + Flow.medals.size)
+        }
+    }
+
+    // ---------------- 存档槽位（自动 + 3 个手动） ----------------
+
+    private fun slotInfo(i: Int): Triple<String, String, Long> {
+        val sp = getSharedPreferences("save", 0)
+        if (i == 0) {
+            val sc = sp.getString("scene", "") ?: ""
+            val li2 = sp.getInt("li", -1)
+            return Triple(sc, "自动　" + sc + " #" + (li2 + 1), 0L)
+        }
+        val sc = sp.getString("slot" + i + "_scene", "") ?: ""
+        val t = sp.getString("slot" + i + "_text", "") ?: ""
+        val ms = sp.getLong("slot" + i + "_time", 0L)
+        return Triple(sc, if (sc.isEmpty()) "（空）" else sc + "\n" + t, ms)
+    }
+
+    private fun saveSlot(i: Int) {
+        if (i == 0) return
+        val sp = getSharedPreferences("save", 0).edit()
+        sp.putString("slot" + i + "_scene", sceneKey)
+        sp.putInt("slot" + i + "_li", li)
+        sp.putString("slot" + i + "_bgm", curBgm)
+        sp.putString("slot" + i + "_text", ((if (curWho.isEmpty()) "" else curWho + "：") + curText).take(60))
+        sp.putLong("slot" + i + "_time", System.currentTimeMillis())
+        sp.putString("slot" + i + "_flags", flagsJson())
+        sp.apply()
+        captureThumb("slot" + i)
+        log("save slot " + i + " " + sceneKey + "#" + li)
+        android.widget.Toast.makeText(this, "已保存到槽位 " + i, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun loadSlot(i: Int) {
+        val sp = getSharedPreferences("save", 0)
+        val sc: String
+        val li2: Int
+        val bgm: String
+        val fl: String?
+        if (i == 0) {
+            sc = sp.getString("scene", "") ?: ""
+            li2 = sp.getInt("li", -1)
+            bgm = sp.getString("bgm", "") ?: ""
+            fl = sp.getString("flags", null)
+        } else {
+            sc = sp.getString("slot" + i + "_scene", "") ?: ""
+            li2 = sp.getInt("slot" + i + "_li", -1)
+            bgm = sp.getString("slot" + i + "_bgm", "") ?: ""
+            fl = sp.getString("slot" + i + "_flags", null)
+        }
+        if (sc.isNullOrBlank()) { android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return }
+        if (fl != null) applyFlags(fl)
+        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = bgm
+        pendingLi = li2
+        log("load slot " + i + " " + sc + "#" + li2)
+        loadScene(sc)
+    }
+
+    /** 截当前 GL 画面 → 320×180 PNG 存到 filesDir/<名字>.png（存档缩略图 / 标题背景） */
+    private val thumbPool = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "thumb-writer").apply { isDaemon = true }
+    }
+
+    private fun captureThumb(name: String) {
+        renderer.captureFrame { bmp ->
+            // GL 线程只负责 readPixels 拿到的这张 Bitmap；裁剪 + 缩放 + PNG 压缩都丢后台，
+            // 否则每 20 行一次几十毫秒的硬卡（原来就是这么卡的）。
+            thumbPool.execute {
+                try {
+                    val w = bmp.width; val h = bmp.height
+                    val side = (h * 16f / 9f).toInt().coerceAtMost(w)
+                    val x = (w - side) / 2
+                    val crop = android.graphics.Bitmap.createBitmap(bmp, x, 0, side, h)
+                    val scaled = android.graphics.Bitmap.createScaledBitmap(crop, 320, 180, true)
+                    java.io.FileOutputStream(java.io.File(filesDir, name + ".png")).use {
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
+                    }
+                    log("thumb " + name + " " + scaled.width + "x" + scaled.height)
+                } catch (e: Throwable) { log("thumb fail: " + e) }
+            }
+        }
+        view.requestRender()          // RENDERMODE_WHEN_DIRTY：不请求就不会出帧，回调也就不会来
+    }
+
+    /** 设置：文字速度 + 三条总线音量。点一行就在候选值里循环，改完立刻生效并存盘。 */
+    private fun showSettings() {
+        val sp = getSharedPreferences("settings", 0)
+        val speeds = longArrayOf(40L, 20L, 12L)
+        val speedNames = arrayOf("慢", "标准", "快")
+        val vols = floatArrayOf(0f, 0.25f, 0.5f, 0.6f, 0.75f, 1f)
+        val rows = ArrayList<String>()
+        fun speedIdx(): Int { val i = speeds.indexOf(setMsPerChar); return if (i >= 0) i else 1 }
+        fun volIdx(v: Float): Int { var best = 0; var d = 9f; for (i in vols.indices) { val x = Math.abs(vols[i] - v); if (x < d) { d = x; best = i } }; return best }
+        fun refresh() {
+            rows.clear()
+            rows.add("文字速度　" + speedNames[speedIdx()])
+            rows.add("BGM 音量　" + Math.round(setVolBgm * 100) + "%")
+            rows.add("音效 音量　" + Math.round(setVolSe * 100) + "%")
+            rows.add("语音 音量　" + Math.round(setVolVoice * 100) + "%")
+        }
+        refresh()
+        val dlg = android.app.AlertDialog.Builder(this)
+            .setTitle("设置")
+            .setItems(rows.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> { val i = (speedIdx() + 1) % speeds.size; setMsPerChar = speeds[i] }
+                    1 -> setVolBgm = vols[(volIdx(setVolBgm) + 1) % vols.size]
+                    2 -> setVolSe = vols[(volIdx(setVolSe) + 1) % vols.size]
+                    3 -> setVolVoice = vols[(volIdx(setVolVoice) + 1) % vols.size]
+                }
+                sp.edit().putLong("msPerChar", setMsPerChar)
+                    .putFloat("volBgm", setVolBgm).putFloat("volSe", setVolSe).putFloat("volVoice", setVolVoice).apply()
+                renderer.setMsPerChar(setMsPerChar)
+                AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice)
+                log("settings: msPerChar=" + setMsPerChar + " bgm=" + setVolBgm + " se=" + setVolSe + " voice=" + setVolVoice)
+                showSettings()      // 重开一次，列表里就能看到新值
+            }
+            .setNegativeButton("关闭", null).create()
+        dlg.show()
+    }
+
+    /** 菜单：4 个槽位（自动 + 1/2/3），带缩略图，点一下选保存/读取 */
+    private fun showSlots() {
+        val lv = android.widget.ListView(this)
+        lv.setBackgroundColor(0xFF0B0F16.toInt())
+        lv.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = 4
+            override fun getItem(i: Int) = i
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, convert: View?, parent: android.view.ViewGroup?): View {
+                val row = (convert as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(24, 14, 24, 14)
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.removeAllViews()
+                val iv = android.widget.ImageView(this@MainActivity)
+                iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                val tf = java.io.File(filesDir, if (i == 0) "slot0.png" else "slot" + i + ".png")
+                val bmp = if (tf.exists()) android.graphics.BitmapFactory.decodeFile(tf.path) else null
+                if (bmp != null) iv.setImageBitmap(bmp) else iv.setBackgroundColor(0xFF121722.toInt())
+                row.addView(iv, LinearLayout.LayoutParams(160, 90))
+                val (_, label, ms) = slotInfo(i)
+                val t = if (i == 0) "自动存档" else "槽位 " + i
+                val time = if (ms > 0) java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(ms)) else ""
+                row.addView(TextView(this@MainActivity).apply {
+                    text = t + (if (time.isEmpty()) "" else "　" + time) + "\n" + label
+                    textSize = 14f
+                    setTextColor(0xFFEDEFF3.toInt())
+                    setPadding(20, 0, 0, 0)
+                }, LinearLayout.LayoutParams(-1, -2))
+                return row
+            }
+        }
+        lv.setOnItemClickListener { _, _, which, _ ->
+                if (which == 0) {
+                    android.app.AlertDialog.Builder(this).setMessage("读取自动存档？")
+                        .setPositiveButton("读取") { _, _ -> loadSlot(0) }
+                        .setNegativeButton("取消", null).show()
+                } else {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("槽位 " + which)
+                        .setItems(arrayOf("保存到此处", "读取此处")) { _, k ->
+                            if (k == 0) saveSlot(which) else loadSlot(which)
+                        }
+                        .setNegativeButton("取消", null).show()
+                }
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("存档 / 读档")
+            .setView(lv)
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    // ---------------- 音频 ----------------
+
+    private fun loadIdx(name: String): HashMap<String, LongArray> {
+        val m = HashMap<String, LongArray>()
+        val j = JSONObject(assets.open(name).bufferedReader().use { it.readText() })
+        val fi = j.getJSONObject("file_info")
+        for (k in fi.keys()) {
+            val a = fi.getJSONArray(k)
+            m[k.lowercase(Locale.US)] = longArrayOf(a.getLong(0), a.getLong(1))
+        }
+        return m
+    }
+
+    private fun log(s: String) = android.util.Log.i("Plamemo", s)
+
+    private fun loadAudioIndex() {
+        log("atrac9 available=" + Atrac9.available)
+        runCatching {
+            voiceIdx.clear(); voiceIdx.putAll(loadIdx("voice_info.psb.m.json"))
+            val afd = assets.openFd("voice_body.bin")
+            voiceBase = afd.startOffset
+            voiceCh = FileInputStream(afd.fileDescriptor).channel
+            voiceAfd = afd
+            log("voice idx=" + voiceIdx.size + " base=" + voiceBase)
+        }.onFailure { log("voice load FAILED: " + it) }
+
+        runCatching {
+            soundIdx.clear(); soundIdx.putAll(loadIdx("sound_info.psb.m.json"))
+            val afd2 = assets.openFd("sound_body.bin")
+            soundBase = afd2.startOffset
+            soundCh = FileInputStream(afd2.fileDescriptor).channel
+            soundAfd = afd2
+            log("sound idx=" + soundIdx.size + " base=" + soundBase)
+        }.onFailure { log("sound load FAILED: " + it) }
+    }
+
+    /** 按索引切一条完整 wav → PCM。索引里没有就返回 null（静默失败，不崩） */
+    private fun decodeEntry(idx: Map<String, LongArray>, ch: FileChannel?, base: Long, name: String): ShortArray? {
+        val e = idx[name.lowercase(Locale.US)] ?: return null
+        if (ch == null || !ch.isOpen) return null
+        val len = e[1].toInt()
+        if (len <= 0 || len > 32 * 1024 * 1024) return null
+        val buf = ByteBuffer.allocate(len)
+        ch.position(base + e[0])
+        var read = 0
+        while (read < len) {
+            val n = ch.read(buf)
+            if (n <= 0) break
+            read += n
+        }
+        val b = buf.array()
+        val ri = findRiff(b)
+        if (ri < 0) { log("no RIFF in " + name + " len=" + len); return null }
+        val total = min(le32(b, ri + 4) + 8, b.size - ri)
+        val pcm = Atrac9.decode(b.copyOfRange(ri, ri + total))
+        log("decoded " + name + " riff@" + ri + " bytes=" + total + " pcm=" + (pcm?.size ?: -1))
+        return pcm
+    }
+
+    private fun playVoice(name: String, vols: IntArray?, vn: String, gen: Int) {
+        try {
+            val pcm = decodeEntry(voiceIdx, voiceCh, voiceBase, name) ?: return
+            if (gen != voiceGen) return          // 解码期间又翻页了 ⇒ 别开口
+            val sr = Atrac9.sampleRate()
+            val cn = Atrac9.channels()
+            val dur = AudioPlayer.playVoice(pcm, sr, cn)
+            log("playVoice " + name + " sr=" + sr + " ch=" + cn + " dur=" + dur)
+            ui.post {
+                if (vols != null && vols.isNotEmpty()) {
+                    renderer.setLip(vols, vn)
+                    animateFor(maxOf(dur.toLong(), 300L))    // 播放头跟着语音走，顺带驱动画面重绘
+                }
+            }
+        } catch (e: Throwable) { }
+    }
+
+    private fun decodeAndPlayBgm(name: String) {
+        try {
+            val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
+            val sr = Atrac9.sampleRate()
+            val cn = Atrac9.channels()
+            ui.post { AudioPlayer.playBgm(pcm, sr, cn) }
+        } catch (e: Throwable) { }
+    }
+
+    private fun decodeAndPlaySe(name: String) {
+        try {
+            val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
+            val sr = Atrac9.sampleRate()
+            val cn = Atrac9.channels()
+            ui.post { AudioPlayer.playSe(pcm, sr, cn) }
+        } catch (e: Throwable) { }
+    }
+
+    override fun onPause() {
+        getSharedPreferences("save", 0).edit()
+            .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
+        saveFlags()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        AudioPlayer.stopAll()
+        hideMovie()
+        pool.shutdownNow()
+        runCatching { voiceCh?.close() }
+        runCatching { voiceAfd?.close() }
+        runCatching { soundCh?.close() }
+        runCatching { soundAfd?.close() }
+        super.onDestroy()
+    }
+
+    private fun findRiff(b: ByteArray): Int {
+        for (i in 0..b.size - 12) {
+            if (b[i] == 'R'.code.toByte() && b[i + 1] == 'I'.code.toByte() &&
+                b[i + 2] == 'F'.code.toByte() && b[i + 3] == 'F'.code.toByte() &&
+                b[i + 8] == 'W'.code.toByte() && b[i + 9] == 'A'.code.toByte() &&
+                b[i + 10] == 'V'.code.toByte() && b[i + 11] == 'E'.code.toByte()) return i
+        }
+        return -1
+    }
+
+    private fun le32(b: ByteArray, p: Int): Int =
+        (b[p].toInt() and 0xFF) or ((b[p + 1].toInt() and 0xFF) shl 8) or
+        ((b[p + 2].toInt() and 0xFF) shl 16) or ((b[p + 3].toInt() and 0xFF) shl 24)
+}

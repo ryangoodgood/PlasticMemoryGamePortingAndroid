@@ -1,0 +1,499 @@
+package com.plamemo.player
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 鉴赏界面（从开始界面进入，也可以从游戏内顶栏进入）。
+ *
+ * 六页：
+ *   CG 鉴赏   —— PC cgmode 的 89 个组，组内可翻页（185 张）
+ *   音楽      —— PC musicmode 的 52 首，点一下播、再点停
+ *   影片      —— PC moviemode 的 8 部，ExoPlayer 播放
+ *   回想      —— PC replaymode 的 81 条日记；有正文的（6 条结局日记）开阅读器，其余从场景开头重播
+ *   日程      —— 69 条日程 + sysflag0 解出的状态
+ *   换装      —— 15 套服装的解锁状态（没有立绘资源，只列名字）
+ *
+ * 数据：assets/gallery_pc.json（tools/make_gallery.js）+ unlocks.json + schedule.json + filelist.json
+ */
+class GalleryActivity : AppCompatActivity() {
+    private val readed = HashSet<String>()
+    private lateinit var fl: JSONObject
+    private var gp: JSONObject? = null
+    private lateinit var body: FrameLayout
+    private lateinit var title: TextView
+    private var playingBgm = ""
+    private var sceneT: HashMap<String, Int>? = null
+
+    // 音频（音楽页点播用；和主播放器共用 AudioPlayer）
+    private var sIdx: HashMap<String, LongArray>? = null
+    private var sCh: java.nio.channels.FileChannel? = null
+    private var sBase = 0L
+
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        fl = JSONObject(assets.open("filelist.json").bufferedReader().use { it.readText() })
+        gp = runCatching {
+            JSONObject(assets.open("gallery_pc.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        runCatching {
+            val u = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+            val rd = u.optJSONArray("readedFiles")
+            if (rd != null) for (i in 0 until rd.length()) {
+                val e = rd.opt(i)
+                val name = if (e is JSONObject) e.optString("name", "") else e?.toString() ?: ""
+                if (name.isNotEmpty()) readed.add(name.lowercase())
+            }
+        }.onFailure { android.util.Log.i("Plamemo", "gallery unlocks failed: " + it) }
+        for (x in Flow.readed) readed.add(x.lowercase())
+        android.util.Log.i("Plamemo", "gallery: readed=" + readed.size + " gp=" + (gp != null))
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0B0F16.toInt())
+        }
+        title = TextView(this).apply {
+            textSize = 15f
+            setTextColor(0xFFF5E7C9.toInt())
+            setPadding(28, 18, 28, 10)
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(20, 0, 20, 12)
+        }
+        fun tab(t: String, f: () -> Unit) {
+            bar.addView(TextView(this).apply {
+                text = t
+                textSize = 15f
+                setTextColor(0xFFF5E7C9.toInt())
+                setPadding(26, 14, 26, 14)
+                setOnClickListener { f() }
+            })
+        }
+        body = FrameLayout(this)
+        tab("CG 鉴赏") { showCg() }
+        tab("音楽") { showList("bgm") }
+        tab("影片") { showList("movie") }
+        tab("回想") { showReplay() }
+        tab("日程") { showDiary() }
+        tab("换装") { showCostume() }
+        tab("关闭") { finish() }
+        root.addView(title, LinearLayout.LayoutParams(-1, -2))
+        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        root.addView(body, LinearLayout.LayoutParams(-1, -1))
+        setContentView(root)
+        // 调试：--ei diary 1 直接打开第一篇有正文的日记（截图/回归用，省得用点击去翻列表）
+        if (intent?.getIntExtra("diary", 0) == 1) {
+            val a = gp?.optJSONArray("replay")
+            if (a != null) for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val fl2 = o.optString("file"); val lb = o.optString("label"); val ttl = o.optString("title")
+                val lines = diaryLines(fl2, lb)
+                if (lines.isNotEmpty()) {
+                    showDiaryText(if (ttl.isEmpty()) fl2 + lb else ttl, lines, diaryCover(fl2, lb))
+                    return
+                }
+            }
+        }
+        // 从开始界面进入时可以指定初始页：0 CG / 1 音楽 / 2 影片 / 3 回想 / 4 日程 / 5 换装
+        when (intent?.getIntExtra("tab", 0)) {
+            1 -> showList("bgm")
+            2 -> showList("movie")
+            3 -> showReplay()
+            4 -> showDiary()
+            5 -> showCostume()
+            else -> showCg()
+        }
+    }
+
+    // ---------------- 通用 ----------------
+
+    private fun names(k: String): List<String> {
+        val a = fl.optJSONArray(k) ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
+    private fun gpArray(k: String): List<String> {
+        val a = gp?.optJSONArray(k) ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
+    private fun unlocked(name: String) = readed.contains(name.lowercase())
+
+    /** 场景键里的非法文件名字符换成下划线（和烘焙工具同一套规则） */
+    private fun san(k: String): String {
+        val bad = charArrayOf('\\', '/', ':', '*', '?', '"', '<', '>', '|')
+        val sb = StringBuilder()
+        for (c in k) sb.append(if (c in bad) '_' else c)
+        return sb.toString()
+    }
+
+    private fun thumb(path: String, sample: Int): Bitmap? = try {
+        val o = BitmapFactory.Options()
+        o.inSampleSize = sample
+        assets.open(path).use { BitmapFactory.decodeStream(it, null, o) }
+    } catch (e: Throwable) { null }
+
+    /** rdscene 里的已读文本数（unlocks.json 的 scenes[key].t，键是小写） */
+    private fun sceneReadedFirst(key: String): Int {
+        if (sceneT == null) {
+            val m = HashMap<String, Int>()
+            try {
+                val u = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+                val sc = u.optJSONObject("scenes")
+                if (sc != null) for (k in sc.keys()) m[k.lowercase()] = sc.getJSONObject(k).optInt("t", 0)
+            } catch (e: Throwable) { }
+            sceneT = m
+        }
+        return sceneT?.get(key.lowercase()) ?: 0
+    }
+
+    private fun scheduleStates(): HashMap<String, Int> {
+        val m = HashMap<String, Int>()
+        try {
+            val u = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+            val sc = u.optJSONObject("schedule")
+            if (sc != null) for (k in sc.keys()) m[k] = sc.optInt(k, 0)
+        } catch (e: Throwable) { }
+        return m
+    }
+
+    private fun stateName(v: Int): String = when (v) {
+        0 -> "未开启"; 1 -> "开过没打"; 2 -> "本次新开"; 3 -> "本週目通关"; 5 -> "前週目通关"; 15 -> "初始哨兵"
+        else -> "值 " + v
+    }
+
+    // ---------------- CG 鉴赏（按 PC 的 89 个组） ----------------
+
+    private fun showCg() {
+        body.removeAllViews()
+        val g = gp?.optJSONArray("cg")
+        if (g != null) { showCgGroups(g); return }
+        title.text = "CG 鉴赏"
+    }
+
+    private fun showCgGroups(g: JSONArray) {
+        val groups = ArrayList<Pair<Int, List<String>>>()
+        for (i in 0 until g.length()) {
+            val o = g.getJSONObject(i)
+            val ns = ArrayList<String>()
+            val a = o.optJSONArray("names")
+            if (a != null) for (k in 0 until a.length()) ns.add(a.getString(k))
+            if (ns.isNotEmpty()) groups.add(o.optInt("group", i + 1) to ns)
+        }
+        fun open(ns: List<String>) = ns.any { unlocked(it) }
+        title.text = "CG 鉴赏　已解锁 " + groups.count { open(it.second) } + " / " + groups.size + " 组"
+        val cellH = (resources.displayMetrics.widthPixels / 5 * 9 / 16)
+        val grid = GridView(this)
+        grid.numColumns = 5
+        grid.setPadding(12, 0, 12, 12)
+        grid.adapter = object : BaseAdapter() {
+            override fun getCount() = groups.size
+            override fun getItem(i: Int) = groups[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, convert: View?, parent: ViewGroup?): View {
+                val (_, ns) = groups[i]
+                val cell = (convert as? FrameLayout) ?: FrameLayout(this@GalleryActivity)
+                cell.layoutParams = android.widget.AbsListView.LayoutParams(-1, cellH)
+                cell.removeAllViews()
+                if (open(ns)) {
+                    val iv = ImageView(this@GalleryActivity)
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                    thumb("webp/image/" + ns[0] + ".psb.m/" + ns[0] + ".webp", 6)?.let { iv.setImageBitmap(it) }
+                    cell.addView(iv, FrameLayout.LayoutParams(-1, -1))
+                } else {
+                    cell.addView(TextView(this@GalleryActivity).apply {
+                        text = "？"; textSize = 22f; gravity = Gravity.CENTER
+                        setTextColor(0xFF5A6272.toInt()); setBackgroundColor(0xFF121722.toInt())
+                    }, FrameLayout.LayoutParams(-1, -1))
+                }
+                return cell
+            }
+        }
+        grid.onItemClickListener = android.widget.AdapterView.OnItemClickListener { _, _, pos, _ ->
+            val (gid, ns) = groups[pos]
+            if (!open(ns)) android.widget.Toast.makeText(this, "第 " + gid + " 组未解锁", android.widget.Toast.LENGTH_SHORT).show()
+            else showCgPage(gid, ns)
+        }
+        body.addView(grid, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun showCgPage(gid: Int, ns: List<String>) {
+        var idx = 0
+        val iv = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
+        val dlg = AlertDialog.Builder(this).setView(iv)
+            .setNeutralButton("‹ 上一张", null)
+            .setNegativeButton("下一张 ›", null)
+            .setPositiveButton("关闭", null)
+            .create()
+        fun load() {
+            val n = ns[idx]
+            thumb("webp/image/" + n + ".psb.m/" + n + ".webp", 1)?.let { iv.setImageBitmap(it) }
+            dlg.setTitle("第 " + gid + " 组（" + (idx + 1) + "/" + ns.size + "）")
+        }
+        fun nav(d: Int) { val k = idx + d; if (k in ns.indices) { idx = k; load() } }
+        dlg.setOnShowListener {
+            dlg.window?.setLayout(-1, -1)
+            dlg.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { nav(-1) }
+            dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener { nav(1) }
+        }
+        load()
+        dlg.show()
+    }
+
+    // ---------------- 音楽 / 影片 ----------------
+
+    private fun showList(kind: String) {
+        body.removeAllViews()
+        val list = if (kind == "bgm") gpArray("music").ifEmpty { names("bgm") }.map { it.lowercase() }
+                   else gpArray("movie").ifEmpty { names("movie") }
+        title.text = if (kind == "bgm") "音楽　" + list.size + " 首（点一下播，再点停）"
+                    else "影片　" + list.size + " 部（点一下播）"
+        val rows = list.map { n ->
+            if (kind == "bgm") (if (n == playingBgm) "▮▮  " + n + "（播放中）" else (if (unlocked(n)) "✓  " else "—  ") + n)
+            else "▶  " + n + ".mp4"
+        }
+        val lv = ListView(this)
+        lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val name = list[pos]
+            if (kind == "bgm") { playBgm(name); showList("bgm") } else playMovie(name)
+        }
+        body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun ensureSound() {
+        if (sIdx != null) return
+        val m = HashMap<String, LongArray>()
+        val j = JSONObject(assets.open("sound_info.psb.m.json").bufferedReader().use { it.readText() })
+        val fi = j.getJSONObject("file_info")
+        for (k in fi.keys()) {
+            val a = fi.getJSONArray(k)
+            m[k.lowercase()] = longArrayOf(a.getLong(0), a.getLong(1))
+        }
+        val afd = assets.openFd("sound_body.bin")
+        sBase = afd.startOffset
+        sCh = java.io.FileInputStream(afd.fileDescriptor).channel
+        sIdx = m
+    }
+
+    private fun playBgm(name: String) {
+        if (playingBgm == name) { AudioPlayer.stopBgm(); playingBgm = ""; return }
+        playingBgm = name
+        Thread {
+            try {
+                ensureSound()
+                val e = sIdx!![name.lowercase()] ?: return@Thread
+                val len = e[1].toInt()
+                val ch = sCh ?: return@Thread
+                val buf = java.nio.ByteBuffer.allocate(len)
+                synchronized(this) {
+                    ch.position(sBase + e[0])
+                    var r = 0
+                    while (r < len) { val n = ch.read(buf); if (n <= 0) break; r += n }
+                }
+                val b = buf.array()
+                var ri = -1
+                for (i in 0..b.size - 12) if (b[i] == 'R'.code.toByte() && b[i + 1] == 'I'.code.toByte() && b[i + 8] == 'W'.code.toByte()) { ri = i; break }
+                if (ri < 0) return@Thread
+                val sz = (b[ri + 4].toInt() and 0xFF) or ((b[ri + 5].toInt() and 0xFF) shl 8) or
+                        ((b[ri + 6].toInt() and 0xFF) shl 16) or ((b[ri + 7].toInt() and 0xFF) shl 24)
+                val total = Math.min(sz + 8, b.size - ri)
+                val pcm = Atrac9.decode(b.copyOfRange(ri, ri + total)) ?: return@Thread
+                val sr = Atrac9.sampleRate()
+                val cn = Atrac9.channels()
+                android.util.Log.i("Plamemo", "gallery bgm " + name + " pcm=" + pcm.size + " sr=" + sr + " ch=" + cn)
+                runOnUiThread { AudioPlayer.playBgm(pcm, sr, cn) }
+            } catch (ex: Throwable) { }
+        }.start()
+    }
+
+    private fun playMovie(name: String) {
+        try {
+            val pv = androidx.media3.ui.PlayerView(this)
+            val p = androidx.media3.exoplayer.ExoPlayer.Builder(this).build()
+            pv.player = p
+            p.setMediaItem(androidx.media3.common.MediaItem.fromUri("asset:///movie/" + name + ".mp4"))
+            p.prepare()
+            p.play()
+            AlertDialog.Builder(this).setView(pv)
+                .setPositiveButton("关闭", null)
+                .setOnDismissListener { p.release() }
+                .show()
+        } catch (e: Throwable) { android.util.Log.i("Plamemo", "movie fail: " + e) }
+    }
+
+    // ---------------- 回想（PC replaymode 的 81 条日记） ----------------
+
+    /** 读一篇日记的正文（烘焙后的场景 JSON；没有正文就返回空表） */
+    private fun diaryLines(file: String, label: String): List<String> {
+        val out = ArrayList<String>()
+        try {
+            // replaymode 里的文件名是大写（PM_A02_01.txt），烘焙出的脚本名是小写
+            val path = "script/" + san(file.lowercase() + "|" + label) + ".json"
+            val o = JSONObject(assets.open(path).bufferedReader().use { it.readText() })
+            val a = o.optJSONArray("lines") ?: return out
+            for (i in 0 until a.length()) {
+                val l = a.getJSONObject(i)
+                val t = l.optString("t")
+                if (t.isEmpty()) continue
+                val s = l.optString("s")
+                out.add(if (s.isEmpty()) t else s + "：" + t)
+            }
+        } catch (e: Throwable) { }
+        return out
+    }
+
+    /** 日记的封面：取第一篇里的第一个 CG，没有就用第一张背景（都在 webp/image 里） */
+    private fun diaryCover(file: String, label: String): String {
+        try {
+            val path = "script/" + san(file.lowercase() + "|" + label) + ".json"
+            val o = JSONObject(assets.open(path).bufferedReader().use { it.readText() })
+            val a = o.optJSONArray("lines") ?: return ""
+            var bg = ""
+            for (i in 0 until a.length()) {
+                val l = a.getJSONObject(i)
+                val cg = l.optJSONArray("cg")
+                if (cg != null && cg.length() > 0) return cg.getString(0)
+                if (bg.isEmpty()) {
+                    val b = l.optJSONArray("bg")
+                    if (b != null && b.length() > 0) bg = b.getString(0)
+                }
+            }
+            return bg
+        } catch (e: Throwable) { return "" }
+    }
+
+    private fun showDiaryText(t: String, lines: List<String>, cover: String = "") {
+        val tv = TextView(this).apply {
+            text = lines.joinToString("\n\n")
+            textSize = 16f
+            setTextColor(0xFFEDEFF3.toInt())
+            setLineSpacing(8f, 1.15f)
+            setPadding(48, 36, 48, 36)
+        }
+        // 封面和正文一起放进 ScrollView 的内容里：对话框内容高度是 wrap_content，
+        // 用 LinearLayout 权重分配剩余高度会算成 0（正文看不见），干脆整体滚动。
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0B0F16.toInt())
+        }
+        // TODO(封面): 曾尝试在正文上方放一张 CG，但对话框里 ScrollView 的高度按内容量，
+        // 结果只显示封面、正文被裁在视口外；先只保留正文（已验证可用），封面另找方案。
+        content.addView(tv, LinearLayout.LayoutParams(-1, -2))
+        // 直接给 ScrollView 一个固定高度（屏幕 78%）：只改 window 尺寸不够，
+        // ScrollView 自己会按内容量成「封面高度」，正文被裁在窗口外看不见。
+        val svH = (resources.displayMetrics.heightPixels * 0.78f).toInt()
+        val sv = android.widget.ScrollView(this).apply {
+            addView(content)
+            layoutParams = android.view.ViewGroup.LayoutParams(-1, svH)
+        }
+        val dlg = AlertDialog.Builder(this).setTitle(t).setView(sv).setPositiveButton("关闭", null).create()
+        dlg.setOnShowListener {
+            // 固定成屏幕高度的 85%：否则对话框按 wrap_content 量，正好等于封面高度，正文被挤到视口外且无法滚动
+            dlg.window?.setLayout(-1, (resources.displayMetrics.heightPixels * 0.85f).toInt())
+        }
+        dlg.show()
+    }
+
+    private fun showReplay() {
+        body.removeAllViews()
+        val a = gp?.optJSONArray("replay")
+        if (a == null) { title.text = "回想"; return }
+        val items = ArrayList<Triple<String, String, String>>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            items.add(Triple(o.optString("title"), o.optString("file"), o.optString("label")))
+        }
+        val texts = items.map { (_, f2, l) -> diaryLines(f2, l) }
+        val open = items.count { sceneReadedFirst(it.second + "|" + it.third) > 0 }
+        title.text = "回想（日记）　可重播 " + open + " / " + items.size + "　有正文 " + texts.count { it.isNotEmpty() }
+        val rows = items.mapIndexed { i, (t, f2, l) ->
+            val ok = sceneReadedFirst(f2 + "|" + l) > 0
+            (if (ok) "✓  " else "—  ") + (if (t.isEmpty()) f2 + l else t) +
+                (if (texts[i].isNotEmpty()) "　📖 " + texts[i].size + " 句" else "")
+        }
+        val lv = ListView(this)
+        lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val (t, f2, l) = items[pos]
+            if (texts[pos].isNotEmpty()) {
+                showDiaryText(if (t.isEmpty()) f2 + l else t, texts[pos], diaryCover(f2, l))
+                return@setOnItemClickListener
+            }
+            val lbl = if (l.startsWith("*")) l.substring(1) else l
+            startActivity(android.content.Intent(this, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("scn", f2.lowercase()).putExtra("lbl", lbl).putExtra("li", 0).putExtra("notitle", 1))
+            finish()
+        }
+        body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    // ---------------- 日程（69 条） ----------------
+
+    private fun showDiary() {
+        body.removeAllViews()
+        val arr = try {
+            JSONArray(assets.open("schedule.json").bufferedReader().use { it.readText() })
+        } catch (e: Throwable) { JSONArray() }
+        val states = scheduleStates()
+        val items = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Triple(o.optString("label"), o.optString("info"), o.optString("label"))
+        }
+        fun st(label: String) = states[label] ?: 0
+        title.text = "日程　已开启 " + items.count { st(it.first) > 0 } + " / " + items.size
+        val rows = items.map { (lb, info, _) ->
+            (if (st(lb) > 0) "✓  " else "—  ") + lb + "  " + info + "　【" + stateName(st(lb)) + "】"
+        }
+        val lv = ListView(this)
+        lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val (lb, info, _) = items[pos]
+            AlertDialog.Builder(this).setTitle(info)
+                .setMessage("日程 " + lb + "\n\n状态：" + stateName(st(lb)))
+                .setPositiveButton("关闭", null).show()
+        }
+        body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    // ---------------- 换装（15 套） ----------------
+
+    private fun showCostume() {
+        body.removeAllViews()
+        val cs = ('a'..'o').map { "cos_a" + it }
+        val bits = BooleanArray(15)
+        try {
+            val u = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+            val a = u.optJSONArray("costume")
+            if (a != null) for (i in 0 until minOf(15, a.length())) bits[i] = a.optInt(i, 0) == 1
+        } catch (e: Throwable) { }
+        title.text = "换装　已解锁 " + bits.count { it } + " / 15"
+        val rows = cs.mapIndexed { i, n -> (if (bits[i]) "✓  " else "—  ") + n + (if (i == 0 || i == 3) "（默认）" else "") }
+        val lv = ListView(this)
+        lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            AlertDialog.Builder(this).setTitle(cs[pos])
+                .setMessage(if (bits[pos]) "已解锁" else "未解锁（在对应剧本场景里 unlockCostume 后开启）")
+                .setPositiveButton("关闭", null).show()
+        }
+        body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+    }
+}
