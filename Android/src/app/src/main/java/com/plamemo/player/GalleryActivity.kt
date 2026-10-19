@@ -37,6 +37,8 @@ class GalleryActivity : AppCompatActivity() {
     private lateinit var fl: JSONObject
     private var gp: JSONObject? = null
     private lateinit var body: FrameLayout
+    /** 最外层容器（承载全屏覆盖层） */
+    private lateinit var hostView: FrameLayout
     private lateinit var title: TextView
     private var playingBgm = ""
     private var sceneT: HashMap<String, Int>? = null
@@ -97,7 +99,10 @@ class GalleryActivity : AppCompatActivity() {
         root.addView(title, LinearLayout.LayoutParams(-1, -2))
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         root.addView(body, LinearLayout.LayoutParams(-1, -1))
-        setContentView(root)
+        // 外面再套一层 FrameLayout：全屏覆盖层（CG 查看器）要盖住标题和标签栏
+        hostView = FrameLayout(this)
+        hostView.addView(root, FrameLayout.LayoutParams(-1, -1))
+        setContentView(hostView)
         // 调试：--ei diary 1 直接打开第一篇有正文的日记（截图/回归用，省得用点击去翻列表）
         if (intent?.getIntExtra("diary", 0) == 1) {
             val a = gp?.optJSONArray("replay")
@@ -181,11 +186,87 @@ class GalleryActivity : AppCompatActivity() {
 
     // ---------------- CG 鉴赏（按 PC 的 89 个组） ----------------
 
+    /**
+     * CG 鉴赏：原版是 **3 列 × 3 行 = 9 张一页** 的翻页网格（override.nut:3131 MyCgModeFunction m_colmuns=3 m_rows=3），
+     * 不是按组排。这里按原版来：所有 CG 拉平成一串，9 张一页。
+     */
+    private var cgPage = 0
+    private val cgFlat by lazy {
+        val out = ArrayList<Pair<String, Int>>()   // (文件名, 所属组)
+        val g = gp?.optJSONArray("cg") ?: return@lazy out
+        for (i in 0 until g.length()) {
+            val o = g.getJSONObject(i)
+            val gid = o.optInt("group", i + 1)
+            val a = o.optJSONArray("names") ?: continue
+            for (k in 0 until a.length()) out.add(a.getString(k) to gid)
+        }
+        out
+    }
+
     private fun showCg() {
         body.removeAllViews()
-        val g = gp?.optJSONArray("cg")
-        if (g != null) { showCgGroups(g); return }
-        title.text = "CG 鉴赏"
+        val all = cgFlat
+        if (all.isEmpty()) { title.text = "CG 鉴赏"; return }
+        val per = 9
+        val pages = (all.size + per - 1) / per
+        if (cgPage > pages - 1) cgPage = pages - 1
+        if (cgPage < 0) cgPage = 0
+        fun openAny(gid: Int) = true
+        title.text = "CG 鉴赏　" + all.count { unlocked(it.first) } + " / " + all.size +
+            "　第 " + (cgPage + 1) + " / " + pages + " 页"
+        // 原版是 16:9 舞台上 3×3；本机屏幕更高更宽，按「剩下的高度」算单元格，保持 16:9 并居中
+        val availH = resources.displayMetrics.heightPixels - 470
+        val cellH = availH / 3
+        val cellW = cellH * 16 / 9
+        // 用三层 LinearLayout 自己排（GridView 在这里会出现行叠行，见 cg_grid_ok.png 的错位）
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (row in 0 until 3) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            for (col in 0 until 3) {
+                val idx = cgPage * per + row * 3 + col
+                if (idx >= all.size) break
+                val (name, gid) = all[idx]
+                val cell = FrameLayout(this)
+                if (unlocked(name)) {
+                    val iv = ImageView(this)
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                    thumb("webp/image/" + name + ".psb.m/" + name + ".webp", 4)?.let { iv.setImageBitmap(it) }
+                    cell.addView(iv, FrameLayout.LayoutParams(-1, -1))
+                } else {
+                    cell.addView(TextView(this).apply {
+                        text = "？"; textSize = 22f; gravity = Gravity.CENTER
+                        setTextColor(0xFF5A6272.toInt()); setBackgroundColor(0xFF121722.toInt())
+                    }, FrameLayout.LayoutParams(-1, -1))
+                }
+                cell.isClickable = true
+                val openIt = View.OnClickListener {
+                    android.util.Log.i("Plamemo", "cg cell click idx=" + idx + " name=" + name)
+                    if (!unlocked(name)) android.widget.Toast.makeText(this, "未解锁", android.widget.Toast.LENGTH_SHORT).show()
+                    else showCgFull(all.map { it.first }, idx)
+                }
+                cell.setOnClickListener(openIt)
+                // ImageView 会先把触摸吃掉，所以两个都挂（只挂 cell 时实测点不动）
+                for (k in 0 until cell.childCount) cell.getChildAt(k).setOnClickListener(openIt)
+                val lp = LinearLayout.LayoutParams(cellW, cellH)
+                lp.setMargins(2, 2, 2, 2)
+                line.addView(cell, lp)
+            }
+            grid.addView(line, LinearLayout.LayoutParams(-1, cellH + 4))
+        }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fun navBtn(t: String, on: Boolean, f2: () -> Unit) {
+            bar.addView(TextView(this).apply {
+                text = t; textSize = 15f; setPadding(40, 16, 40, 16)
+                setTextColor(if (on) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                setOnClickListener { if (on) { f2(); showCg() } }
+            })
+        }
+        navBtn("‹ 上一页", cgPage > 0) { cgPage-- }
+        navBtn("下一页 ›", cgPage < pages - 1) { cgPage++ }
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        wrap.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(wrap, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun showCgGroups(g: JSONArray) {
@@ -234,6 +315,50 @@ class GalleryActivity : AppCompatActivity() {
         body.addView(grid, FrameLayout.LayoutParams(-1, -1))
     }
 
+    /**
+     * CG 全屏查看（对应 override.nut:3737 MyCGViewFunction）。
+     * 不用 Dialog —— 两次都栽在「窗口量不出尺寸」；直接铺一层占满 body 的覆盖层，布局天然是全屏。
+     * 左 1/3 上一张、右 1/3 下一张、中间退出（原版 A=下一张 / B=退出 / R、L=前后翻）。
+     */
+    private var cgOverlay: FrameLayout? = null
+
+    private fun showCgFull(names: List<String>, start: Int) {
+        closeCgFull()
+        var idx = start.coerceIn(0, names.size - 1)
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        val layer = FrameLayout(this).apply {
+            setBackgroundColor(0xFF000000.toInt())
+            addView(iv, FrameLayout.LayoutParams(-1, -1))
+        }
+        fun load(fade: Boolean) {
+            val n = names[idx]
+            val bmp = thumb("webp/image/" + n + ".psb.m/" + n + ".webp", 1)
+            android.util.Log.i("Plamemo", "cg full " + n + " " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "null"))
+            iv.setImageBitmap(bmp)
+            if (fade) { iv.alpha = 0f; iv.animate().alpha(1f).setDuration(220).start() } else iv.alpha = 1f
+        }
+        layer.setOnClickListener { }
+        layer.setOnTouchListener { v, e ->
+            if (e.action == android.view.MotionEvent.ACTION_UP) {
+                val w = v.width.toFloat()
+                when {
+                    e.x < w * 0.33f -> if (idx > 0) { idx--; load(true) }
+                    e.x > w * 0.66f -> if (idx < names.size - 1) { idx++; load(true) }
+                    else -> closeCgFull()
+                }
+            }
+            true
+        }
+        hostView.addView(layer, FrameLayout.LayoutParams(-1, -1))
+        cgOverlay = layer
+        load(false)
+    }
+
+    private fun closeCgFull() {
+        cgOverlay?.let { hostView.removeView(it) }
+        cgOverlay = null
+    }
+
     private fun showCgPage(gid: Int, ns: List<String>) {
         var idx = 0
         val iv = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER }
@@ -259,10 +384,45 @@ class GalleryActivity : AppCompatActivity() {
 
     // ---------------- 音楽 / 影片 ----------------
 
+    /**
+     * 通用分页网格：原版各个 EXTRA 页都是「几列 × 几行」的格子，具体参数在 override.nut 的 My*ModeFunction 里：
+     *   CG   MyCgModeFunction     m_colmuns=3 m_rows=3  → 9/页
+     *   影片 MyMovieModeFunction  m_colmuns=3 m_rows=3  → 9/页
+     *   回想 MyMemoryModeFunction m_columns=7 m_rows=3  → 21/页
+     *   音楽 MyMusicModeFunction  m_colmuns=1 m_rows=5  → 竖排滚动 5 行
+     */
+    private fun pagedGrid(cols: Int, rows: Int, count: Int, page: Int,
+                          fill: (idx: Int, cell: FrameLayout) -> Unit,
+                          onClick: (idx: Int) -> Unit): LinearLayout {
+        val dm = resources.displayMetrics
+        val availH = dm.heightPixels - 470
+        // 宽高都别溢出：7 列时按宽度定，3 列时按高度定
+        val cellW = minOf(dm.widthPixels / cols, (availH / rows) * 16 / 9)
+        val cellH = cellW * 9 / 16
+        val per = cols * rows
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (r in 0 until rows) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            for (c in 0 until cols) {
+                val idx = page * per + r * cols + c
+                if (idx >= count) break
+                val cell = FrameLayout(this)
+                fill(idx, cell)
+                cell.setOnClickListener { onClick(idx) }
+                val lp = LinearLayout.LayoutParams(cellW, cellH)
+                lp.setMargins(2, 2, 2, 2)
+                line.addView(cell, lp)
+            }
+            grid.addView(line, LinearLayout.LayoutParams(-1, cellH + 4))
+        }
+        return grid
+    }
+
     private fun showList(kind: String) {
         body.removeAllViews()
         val list = if (kind == "bgm") gpArray("music").ifEmpty { names("bgm") }.map { it.lowercase() }
                    else gpArray("movie").ifEmpty { names("movie") }
+        if (kind == "movie") { showMovieGrid(list); return }
         title.text = if (kind == "bgm") "音楽　" + list.size + " 首（点一下播，再点停）"
                     else "影片　" + list.size + " 部（点一下播）"
         val rows = list.map { n ->
@@ -276,6 +436,38 @@ class GalleryActivity : AppCompatActivity() {
             if (kind == "bgm") { playBgm(name); showList("bgm") } else playMovie(name)
         }
         body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /** 影片鉴赏：原版 MyMovieModeFunction 是 3 列 × 3 行（9/页），不是列表 */
+    private var moviePage = 0
+    private fun showMovieGrid(list: List<String>) {
+        val per = 9
+        val pages = (list.size + per - 1) / per
+        if (moviePage > pages - 1) moviePage = pages - 1
+        title.text = "影片　" + list.size + " 部　第 " + (moviePage + 1) + " / " + pages + " 页"
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fun navBtn(t: String, on: Boolean, f2: () -> Unit) {
+            bar.addView(TextView(this).apply {
+                text = t; textSize = 15f; setPadding(40, 16, 40, 16)
+                setTextColor(if (on) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                setOnClickListener { if (on) { f2(); showMovieGrid(list) } }
+            })
+        }
+        navBtn("‹ 上一页", moviePage > 0) { moviePage-- }
+        navBtn("下一页 ›", moviePage < pages - 1) { moviePage++ }
+        val grid = pagedGrid(3, 3, list.size, moviePage,
+            { idx, cell ->
+                cell.addView(TextView(this).apply {
+                    text = "▶\n" + list[idx] + ".mp4"
+                    textSize = 16f; gravity = Gravity.CENTER
+                    setTextColor(0xFFF5E7C9.toInt()); setBackgroundColor(0xFF16202E.toInt())
+                }, FrameLayout.LayoutParams(-1, -1))
+            }
+        ) { idx -> playMovie(list[idx]) }
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        wrap.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(wrap, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun ensureSound() {
@@ -412,6 +604,7 @@ class GalleryActivity : AppCompatActivity() {
         dlg.show()
     }
 
+    private var replayPage = 0
     private fun showReplay() {
         body.removeAllViews()
         val a = gp?.optJSONArray("replay")
@@ -424,18 +617,40 @@ class GalleryActivity : AppCompatActivity() {
         val texts = items.map { (_, f2, l) -> diaryLines(f2, l) }
         val open = items.count { sceneReadedFirst(it.second + "|" + it.third) > 0 }
         title.text = "回想（日记）　可重播 " + open + " / " + items.size + "　有正文 " + texts.count { it.isNotEmpty() }
-        val rows = items.mapIndexed { i, (t, f2, l) ->
-            val ok = sceneReadedFirst(f2 + "|" + l) > 0
-            (if (ok) "✓  " else "—  ") + (if (t.isEmpty()) f2 + l else t) +
-                (if (texts[i].isNotEmpty()) "　📖 " + texts[i].size + " 句" else "")
+        // 原版 MyMemoryModeFunction：m_columns = 7、m_rows = 3 → 21 格一页
+        val per = 21
+        val pages = (items.size + per - 1) / per
+        if (replayPage > pages - 1) replayPage = pages - 1
+        title.text = "回想（日记）　可重播 " + open + " / " + items.size +
+            "　有正文 " + texts.count { it.isNotEmpty() } + "　第 " + (replayPage + 1) + " / " + pages + " 页"
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fun navBtn(t: String, on: Boolean, f3: () -> Unit) {
+            bar.addView(TextView(this).apply {
+                text = t; textSize = 15f; setPadding(40, 14, 40, 14)
+                setTextColor(if (on) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                setOnClickListener { if (on) { f3(); showReplay() } }
+            })
         }
-        val lv = ListView(this)
-        lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
-        lv.setOnItemClickListener { _, _, pos, _ ->
-            val (t, f2, l) = items[pos]
-            if (texts[pos].isNotEmpty()) {
-                showDiaryText(if (t.isEmpty()) f2 + l else t, texts[pos], diaryCover(f2, l))
-                return@setOnItemClickListener
+        navBtn("‹ 上一页", replayPage > 0) { replayPage-- }
+        navBtn("下一页 ›", replayPage < pages - 1) { replayPage++ }
+        val grid = pagedGrid(7, 3, items.size, replayPage,
+            { idx, cell ->
+                val (t, f2, l) = items[idx]
+                val ok = sceneReadedFirst(f2 + "|" + l) > 0
+                val hasT = texts[idx].isNotEmpty()
+                cell.addView(TextView(this).apply {
+                    text = (if (ok) "" else "✕") + (idx + 1).toString() + (if (hasT) "📖" else "") +
+                        "\n" + (if (t.isEmpty()) f2.take(8) else t.take(9))
+                    textSize = 11f; gravity = Gravity.CENTER
+                    setTextColor(if (ok) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                    setBackgroundColor(0xFF16202E.toInt())
+                }, FrameLayout.LayoutParams(-1, -1))
+            }
+        ) { idx ->
+            val (t, f2, l) = items[idx]
+            if (texts[idx].isNotEmpty()) {
+                showDiaryText(if (t.isEmpty()) f2 + l else t, texts[idx], diaryCover(f2, l))
+                return@pagedGrid
             }
             val lbl = if (l.startsWith("*")) l.substring(1) else l
             startActivity(android.content.Intent(this, MainActivity::class.java)
@@ -443,7 +658,10 @@ class GalleryActivity : AppCompatActivity() {
                 .putExtra("scn", f2.lowercase()).putExtra("lbl", lbl).putExtra("li", 0).putExtra("notitle", 1))
             finish()
         }
-        body.addView(lv, FrameLayout.LayoutParams(-1, -1))
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        wrap.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(wrap, FrameLayout.LayoutParams(-1, -1))
     }
 
     // ---------------- 日程（69 条） ----------------

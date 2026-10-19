@@ -129,3 +129,17 @@ powershell -ExecutionPolicy Bypass -File Android\tools\soak_adb.ps1 -Taps 40
 2. **图鉴小完善**：BGM 正在播放高亮、换装 15 套列表（数据已解出，只有名字没有立绘）；
 3. **`zoomx` 颤动**：需要先从 exe 或编辑器取证 SinAction 的振幅公式；
 4. **E-mote 网格渲染**：`motion_body.bin` 24 MB 已在 `game/Plastic Memories/windata/`，是最大的一块未完项（也是授权风险最高的一块）。
+
+## 代码备份（git）
+
+2026-10-19 起本地建库（`git init`），**只提交代码/工具/文档/截图**，素材不进仓库：
+
+```
+.gitignore 忽略：Android/assets/  game/  GUI/  out/  test/  口型*/  字体(font)/
+                build/  .gradle/  *.apk  work/  _smoke/  _soak/
+```
+
+首个提交：`a587df2`（3.2 MiB）—— 标题界面复刻、启动流程、文档与工具。
+远端已配置 `origin = https://github.com/<GitHub 用户>/pm.git`，但**本机没有 GitHub 凭据**，
+`git push` 报 `could not read Username for 'https://github.com'`（`gh` CLI 也没装）。
+要推上去需要：① 用户提供 PAT，或 ② 在本机执行一次 `git push` 手动登录，或 ③ 装 `gh auth login`。

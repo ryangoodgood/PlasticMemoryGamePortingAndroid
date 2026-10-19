@@ -132,7 +132,8 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         if (renderer.titleStateName() == "menu") {
                             val p = renderer.screenToStage(e.x, e.y)
-                            renderer.setHover(renderer.titleHit(p[0], p[1]))
+                            val h = renderer.titleHit(p[0], p[1])?.trim()
+                            if (h != null && h in setOf("new game", "continue", "extra", "config", "help")) renderer.setHover(h)
                         }
                     }
                     android.view.MotionEvent.ACTION_UP -> tapAt(e.x, e.y)
@@ -274,10 +275,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 标题：继续 / 新游戏 / 图鉴 / 退出 */
-    /** 原版启动顺序：PM_boot 影片 → Press START 卡片 */
+    /**
+     * 原版启动顺序：保存提示弹窗 → 读取文档弹窗 → PM_boot 影片 → Press START 卡片。
+     * 文案：用户提供「游戏保存中，请勿中断电源」（后面还有一句，待补）；第二个是读文档。
+     */
     private fun startBoot() {
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        playBootMovie("PM_bootMV") { showTitleScreen() }
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        // 文案来自 config/text.psb（override.nut:405 onAutoSave → DIALOG_SAVING；
+        // savesystem.nut:1139 → DIALOG_READING），这里按原样显示
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING")
+        ui.postDelayed({
+            renderer.setDialogKey("NOTIFY_normal", "DIALOG_READING")
+            ui.postDelayed({
+                renderer.clearDialog()
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                playBootMovie("PM_bootMV") { showTitleScreen() }
+            }, 2200)
+        }, 2200)
     }
 
     /** 开始流程：先到 Press START 卡片（GL 画的原版界面）；点击后上移进菜单，待机自动播 OP */
@@ -614,14 +628,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val hit = renderer.titleHit(p[0], p[1]) ?: ""
-        log("title hit=" + hit)
-        if (hit.isNotEmpty()) renderer.setHover(hit)
-        when (hit.trim()) {
-            "new game" -> { startGameNew() }
-            "continue" -> { startGameContinue() }
-            "extra" -> { startActivity(android.content.Intent(this, GalleryActivity::class.java)) }
-            "config" -> { showSettings() }
-            "help " -> { android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show() }
+        // 按原版按钮名派发（title.json 的 buttons / menuItems，来自 pm_title 的 motioninfo）
+        val name = renderer.menuButton(hit) ?: ""
+        log("title hit=" + hit + " button=" + name)
+        if (name.isNotEmpty()) renderer.setHover(hit)
+        when (name) {
+            "newgame" -> startGameNew()
+            "continue" -> startGameContinue()
+            "extra" -> startActivity(android.content.Intent(this, GalleryActivity::class.java))
+            "config" -> showSettings()
+            "help" -> android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show()
+            "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

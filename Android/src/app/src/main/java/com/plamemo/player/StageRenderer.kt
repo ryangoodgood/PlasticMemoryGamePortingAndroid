@@ -1001,6 +1001,7 @@ class StageRenderer(
     @Volatile private var titleT0 = 0L
     @Volatile private var titleDy = 0f            // 上移量（0 → -544 就是「页面上移」）
     private var titleDoc: org.json.JSONObject? = null
+    private var dlgDbg = 0
     private var frameDbg = 0
     private var titleDbg = 0
     private val titlePageTex = HashMap<String, Int>()
@@ -1041,6 +1042,25 @@ class StageRenderer(
 
     fun clearDialog() { dlgState = null; dlgText = "" }
 
+    /**
+     * 按 PC 的系统文本键显示对话框（config/text.psb 的 DIALOG_SAVING / DIALOG_READING …）。
+     * 文本里的 %C 是颜色前缀、$S 是存储名占位，这里都处理掉。
+     */
+    fun setDialogKey(state: String, key: String, sub: String = "游戏数据") {
+        var t = sysText(key)
+        if (t.startsWith("%C")) t = t.substring(2)
+        t = t.replace("\$S", sub)
+        setDialog(state, t)
+    }
+
+    private var sysTextTable: org.json.JSONObject? = null
+    private fun sysText(key: String): String {
+        if (sysTextTable == null) sysTextTable = runCatching {
+            org.json.JSONObject(assets.open("systemtext.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        return sysTextTable?.optString(key, key) ?: key
+    }
+
     private fun dlgPage(name: String): Int {
         dlgPageTex[name]?.let { return it }
         return try {
@@ -1058,17 +1078,23 @@ class StageRenderer(
             bmp.recycle()
             dlgPageTex[name] = id[0]
             id[0]
-        } catch (e: Throwable) { 0 }
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "dialog page fail " + name + ": " + e)
+            0
+        }
     }
 
     private fun drawDialog() {
         val st = dlgState ?: return
         val doc = dlgDoc ?: return
         val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
+        if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog " + st + " parts=" + arr.length() + " text=" + dlgText)
         val fadeIn = ((android.os.SystemClock.uptimeMillis() - dlgT0) / 160f).coerceIn(0f, 1f)
         for (i in 0 until arr.length()) {
             val p = arr.getJSONArray(i)
             val page = dlgPage(p.getString(0))
+            if (dlgDbg < 4) android.util.Log.i("Plamemo", "dlg part " + p.getString(0) + " tex=" + page +
+                " at=" + p.getDouble(5) + "," + p.getDouble(6) + " size=" + p.getDouble(7) + "x" + p.getDouble(8))
             if (page == 0) continue
             val (pw, ph) = dlgPageSize[p.getString(0)] ?: (1024 to 1024)
             drawQuad(page, pw.toFloat(), ph.toFloat(),
@@ -1078,7 +1104,23 @@ class StageRenderer(
                 p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
                 1f, 1f, 1f, p.optDouble(9, 1.0).toFloat() * fadeIn)
         }
-        // TODO(文字): 引擎用系统字体画，位置待定；先只画框（见 docs/标题界面复刻.md 第 8 节）
+        // 文字：引擎用系统字体画在窗口里（pm_dialog 只给框，没有字符串）
+        if (dlgText.isNotEmpty()) {
+            val c = 0xFF2B2B2B.toInt()
+            val r = ((c shr 16) and 0xFF) / 255f
+            val gg = ((c shr 8) and 0xFF) / 255f
+            val b = (c and 0xFF) / 255f
+            // NOTIFY 窗口（缩放后 189,174 582×192）：文字按行居中，24px / 行高 30
+            val lines = dlgText.split("\n").filter { it.isNotEmpty() }
+            val lineH = 30f
+            var y = 174f + (192f - lines.size * lineH) / 2f + 4f
+            for (ln in lines) {
+                val w = ln.length * 24f
+                val x = 189f + (582f - w) / 2f
+                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b)
+                y += lineH
+            }
+        }
     }
 
     /** 屏幕像素 → 舞台坐标（和 onSurfaceChanged 的 letterbox 一致） */
@@ -1124,6 +1166,18 @@ class StageRenderer(
         return best
     }
 
+    /** 部件 label → 原版按钮名（title.json 的 menuItems：new game→newgame、base→isla_room …） */
+    fun menuButton(label: String?): String? {
+        if (label == null) return null
+        val doc = titleDoc ?: return null
+        val arr = doc.optJSONArray("menuItems") ?: return null
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("label") == label) return o.optString("name")
+        }
+        return null
+    }
+
     /** 某个 label 的矩形（用来放光标） */
     fun titleRect(label: String): FloatArray? {
         val doc = titleDoc ?: return null
@@ -1155,7 +1209,10 @@ class StageRenderer(
             bmp.recycle()
             titlePageTex[name] = id[0]
             id[0]
-        } catch (e: Throwable) { 0 }
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "title page fail " + name + ": " + e)
+            0
+        }
     }
 
     /** 画标题：按 title.json 的部件表逐层贴图；Press START 那一条按 1.2 s 周期脉动 */
@@ -1190,7 +1247,8 @@ class StageRenderer(
         // 主菜单：悬停项下面画原版的粉色光标（TITLE_MENU_BASE/cursor 那张 185×59）
         if (st == "menu") {
             val hov = hoverLabel
-            if (hov != null) {
+            val items = setOf("new game", "continue", "extra", "config", "help ")
+            if (hov != null && hov in items) {
                 val r = titleRect(hov)
                 val cur = doc.optJSONObject("states")?.optJSONArray("menu_cursor")
                 if (r != null && cur != null && cur.length() > 0) {
