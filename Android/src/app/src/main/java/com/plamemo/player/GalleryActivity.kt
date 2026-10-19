@@ -123,7 +123,7 @@ class GalleryActivity : AppCompatActivity() {
             3 -> showReplay()
             4 -> showDiary()
             5 -> showCostume()
-            else -> showCg()
+            else -> showExtraPanel()   // 原版：EXTRA 先进面板
         }
     }
 
@@ -203,6 +203,86 @@ class GalleryActivity : AppCompatActivity() {
         out
     }
 
+
+    // ---------------- EXTRA 面板（pm_extra_panel，原版 EXTRA 的入口） ----------------
+    private var panelDoc: JSONObject? = null
+    private val panelPages = HashMap<String, Bitmap?>()
+
+    private fun panelPage(name: String): Bitmap? {
+        if (panelPages.containsKey(name)) return panelPages[name]
+        val b = runCatching {
+            assets.open("webp/motion/pm_extra_panel.psb.m/" + name + "-texture.webp").use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        panelPages[name] = b
+        return b
+    }
+
+    private fun atlasBitmap(page: String, u: Int, v: Int, w: Int, h: Int): Bitmap? {
+        val src = panelPage(page) ?: return null
+        if (u < 0 || v < 0 || u + w > src.width || v + h > src.height) return null
+        return runCatching { Bitmap.createBitmap(src, u, v, w, h) }.getOrNull()
+    }
+
+    // 按钮落点：BG/normal 的 bt_01..bt_04_lay coord (-360,-210/-160/-110/-60) → 屏幕 (120, 62/112/162/212)
+    private fun showExtraPanel() {
+        body.removeAllViews()
+        title.text = "EXTRA"
+        if (panelDoc == null) panelDoc = runCatching {
+            JSONObject(assets.open("pm_extra_panel.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        val dm = resources.displayMetrics
+        val scale = minOf(dm.widthPixels / 960f, (dm.heightPixels - 330).toFloat() / 544f)
+        val stage = FrameLayout(this)
+        val bg = atlasBitmap("tex#000", 1, 1, 960, 544)
+        if (bg != null) {
+            val iv = ImageView(this)
+            iv.setImageBitmap(bg)
+            stage.addView(iv, FrameLayout.LayoutParams((960 * scale).toInt(), (544 * scale).toInt()))
+        }
+        val rows = ArrayList<Pair<String, () -> Unit>>()
+        rows.add("bt_album" to { showCg() })
+        rows.add("bt_music" to { showList("bgm") })
+        rows.add("bt_movie" to { showList("movie") })
+        rows.add("bt_diary" to { showReplay() })
+        val dotY = intArrayOf(91, 138, 185, 232)
+        rows.forEachIndexed { idx, (name, act) ->
+            val row = FrameLayout(this)
+            val arr = panelDoc?.optJSONObject("states")?.optJSONArray(name + "_on")
+            if (arr != null) for (i in 0 until arr.length()) {
+                val p = arr.getJSONArray(i)
+                val label = p.optString(10)
+                if (label != "backlog_on" && label != "外まる選択" && label != "中丸選択") continue
+                val bw = p.getInt(3); val bh = p.getInt(4)
+                val bmp = atlasBitmap(p.getString(0), p.getInt(1), p.getInt(2), bw, bh) ?: continue
+                val iv = ImageView(this)
+                iv.setImageBitmap(bmp)
+                val flp = FrameLayout.LayoutParams((bw * scale).toInt(), (bh * scale).toInt())
+                // 行容器已经定位到 (0, dotY-14)，这里只放行内偏移
+                if (label == "backlog_on") {
+                    flp.leftMargin = (62 * scale).toInt()
+                    flp.topMargin = ((34 - bh) / 2 * scale).toInt()
+                } else {
+                    flp.leftMargin = (29 * scale).toInt()
+                    flp.topMargin = ((34 - bh) / 2 * scale).toInt()
+                }
+                row.addView(iv, flp)
+            }
+            row.setOnClickListener { act() }
+            val lp = FrameLayout.LayoutParams((960 * scale).toInt(), (34 * scale).toInt())
+            lp.topMargin = ((dotY[idx] - 14) * scale).toInt()
+            stage.addView(row, lp)
+        }
+        // 居中：面板按 16:9 缩放后放中间（原来贴在左上角）
+        val holder = FrameLayout(this)
+        val slp = FrameLayout.LayoutParams((960 * scale).toInt(), (544 * scale).toInt(), Gravity.CENTER)
+        holder.addView(stage, slp)
+        body.addView(holder, FrameLayout.LayoutParams(-1, -1))
+        body.post {
+            android.util.Log.i("Plamemo", "panel sizes: body=" + body.width + "x" + body.height +
+                " holder=" + holder.width + "x" + holder.height + " stage=" + stage.width + "x" + stage.height +
+                " scale=" + scale + " bg=" + (bg?.width ?: -1) + "x" + (bg?.height ?: -1))
+        }
+    }
     private fun showCg() {
         body.removeAllViews()
         val all = cgFlat
