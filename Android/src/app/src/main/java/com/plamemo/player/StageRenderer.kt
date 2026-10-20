@@ -1009,6 +1009,14 @@ class StageRenderer(
     private var titleDoc: org.json.JSONObject? = null
     private var dlgDbg = 0
     private var frameDbg = 0
+    /** 光标 6 个落点（来自 cursor 层关键帧，相对 960×544 左上角） */
+    private val CURSOR_POS = arrayOf(
+        floatArrayOf(222f, 78f), floatArrayOf(233f, 189f), floatArrayOf(263f, 298f),
+        floatArrayOf(317f, 399f), floatArrayOf(386f, 486f), floatArrayOf(116f, 484f)
+    )
+    private val CURSOR_ITEMS = listOf("new game", "continue ", "extra", "config", "help ", "base")
+    private var curX = -999f
+    private var curY = -999f
     private var titleDbg = 0
     private val titlePageTex = HashMap<String, Int>()
     private val titlePageSize = HashMap<String, Pair<Int, Int>>()
@@ -1300,6 +1308,10 @@ class StageRenderer(
         val doc = titleDoc ?: return
         val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
         if (titleDbg++ < 3) android.util.Log.i("Plamemo", "drawTitle " + st + " parts=" + arr.length())
+        // 20:9 屏上 16:9 的舞台会被信箱化（左右黑边）—— 先铺一块比舞台大的底色盖住黑边：
+        // 卡片屏用白、菜单用深蓝，避免出现「多出来的黑边/阴影」
+        if (st.startsWith("card")) drawSolid(-400f, -400f, 1760f, 1344f, 1f, 1f, 1f, 1f)
+        else if (st == "menu") drawSolid(-400f, -400f, 1760f, 1344f, 0.04f, 0.06f, 0.15f, 1f)
         val sec = (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f
         val blink = 0.55f + 0.45f * ((Math.sin((sec / 1.2f) * 2.0 * Math.PI) + 1.0) / 2.0).toFloat()
         for (i in 0 until arr.length()) {
@@ -1323,14 +1335,22 @@ class StageRenderer(
             if (label == "icon1" && icon == "0000") a *= blink   // 只让「Press START」那一条闪
             drawQuad(page, pw.toFloat(), ph.toFloat(), u0, v0, uw, vh, x, y, w, h, 1f, 1f, 1f, a)
         }
-        // 主菜单：悬停项下面画原版的粉色光标（TITLE_MENU_BASE/cursor 那张 185×59）
+        // 主菜单光标：位置**不能自己算**，要用 TITLE_MENU_BASE/normal 里 cursor 层的 6 个关键帧：
+        //   t0 (-258,-194) t1 (-247,-83) t2 (-217,26) t3 (-163,127) t4 (-94,214) t5 (-364,212)（相对屏幕中心）
+        // 换算到 960×544 就是下面这张表；切换时插值过去，才是原版那种「动态」效果。
         if (st == "menu") {
-            val hov = hoverLabel
-            val items = setOf("new game", "continue", "extra", "config", "help ")
-            if (hov != null && hov in items) {
-                val r = titleRect(hov)
+            val idx = CURSOR_ITEMS.indexOf(hoverLabel)
+            if (idx >= 0) {
+                val tx = CURSOR_POS[idx][0]
+                val ty = CURSOR_POS[idx][1]
+                if (curX < -900f) { curX = tx; curY = ty } else {
+                    curX += (tx - curX) * 0.28f
+                    curY += (ty - curY) * 0.28f
+                    if (kotlin.math.abs(tx - curX) < 0.4f) curX = tx
+                    if (kotlin.math.abs(ty - curY) < 0.4f) curY = ty
+                }
                 val cur = doc.optJSONObject("states")?.optJSONArray("menu_cursor")
-                if (r != null && cur != null && cur.length() > 0) {
+                if (cur != null && cur.length() > 0) {
                     val p = cur.getJSONArray(0)
                     val page = titlePage(p.getString(0))
                     if (page != 0) {
@@ -1338,7 +1358,7 @@ class StageRenderer(
                         drawQuad(page, pw2.toFloat(), ph2.toFloat(),
                             p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
                             p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
-                            r[0], r[1] + r[3] + 2f,
+                            curX - 93f, curY - 30f,   // 光标贴图的锚点（origin 93,30），不减去就会整体偏右下
                             p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
                             1f, 1f, 1f, 1f)
                     }
