@@ -477,13 +477,14 @@ class GalleryActivity : AppCompatActivity() {
      *   音楽 MyMusicModeFunction  m_colmuns=1 m_rows=5  → 竖排滚动 5 行
      */
     private fun pagedGrid(cols: Int, rows: Int, count: Int, page: Int,
+                          cellW0: Int = 0, cellH0: Int = 0,
                           fill: (idx: Int, cell: FrameLayout) -> Unit,
                           onClick: (idx: Int) -> Unit): LinearLayout {
         val dm = resources.displayMetrics
         val availH = dm.heightPixels - 470
         // 宽高都别溢出：7 列时按宽度定，3 列时按高度定
-        val cellW = minOf(dm.widthPixels / cols, (availH / rows) * 16 / 9)
-        val cellH = cellW * 9 / 16
+        val cellW = if (cellW0 > 0) cellW0 else minOf(dm.widthPixels / cols, (availH / rows) * 16 / 9)
+        val cellH = if (cellH0 > 0) cellH0 else cellW * 9 / 16
         val per = cols * rows
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (r in 0 until rows) {
@@ -540,7 +541,9 @@ class GalleryActivity : AppCompatActivity() {
         }
         navBtn("‹ 上一页", moviePage > 0) { moviePage-- }
         navBtn("下一页 ›", moviePage < pages - 1) { moviePage++ }
-        val grid = pagedGrid(3, 3, list.size, moviePage,
+        // 原版单个缩略图是 212×120（≈16:9，见 pm_extra_movie 的 thumbnail_on）；按 0,0 让 pagedGrid
+        // 用「可用高/3 + 16:9」算，既保持同样比例又保证 3 行装得下（按 212×120 原尺寸放大反而溢出）
+        val grid = pagedGrid(3, 3, list.size, moviePage, 0, 0,
             { idx, cell ->
                 cell.addView(TextView(this).apply {
                     text = "▶\n" + list[idx] + ".mp4"
@@ -718,7 +721,7 @@ class GalleryActivity : AppCompatActivity() {
         }
         navBtn("‹ 上一页", replayPage > 0) { replayPage-- }
         navBtn("下一页 ›", replayPage < pages - 1) { replayPage++ }
-        val grid = pagedGrid(7, 3, items.size, replayPage,
+        val grid = pagedGrid(7, 3, items.size, replayPage, 0, 0,
             { idx, cell ->
                 val (t, f2, l) = items[idx]
                 val ok = sceneReadedFirst(f2 + "|" + l) > 0
