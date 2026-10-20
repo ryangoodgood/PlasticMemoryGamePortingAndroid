@@ -1676,6 +1676,8 @@ class StageRenderer(
         var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
         var sc = 1f; var age = 0f; var life = 48f
         var deleteOutside = false
+        /** 是否曾经进入过画面（引擎 `[particle+0x18E]`）：没进过画面的粒子不会被"出屏"删掉 */
+        var entered = false
         var obj = ""; var st = ""
     }
     private val pxList = ArrayList<Px>()
@@ -1716,8 +1718,17 @@ class StageRenderer(
         while (it.hasNext()) {
             val p = it.next()
             p.x += p.vx; p.y += p.vy; p.age += 1f
-            val outside = p.x < -16f || p.x > 976f || p.y < -16f || p.y > 560f
-            if (p.deleteOutside && outside) { it.remove(); dropped++; continue }
+            // 出屏删除：引擎是**两段式滞回**（静态逆向 `emotedriver.dll`，见 docs/源码结论.md §五）：
+            //   · 先判"进过画面"（与 screenBounds 相交）→ 打标记（引擎里是 [particle+0x18E]）
+            //   · 打过标记的粒子，完全离开 **screenBounds ± 5%** 才销毁
+            //   ⇒ 从来没进过画面的粒子**永远不会**因出屏被删（屏外生成、飘进画面是合法的）
+            val inBounds = p.x >= 0f && p.x <= 960f && p.y >= 0f && p.y <= 544f
+            if (inBounds) p.entered = true
+            val margin = 0.05f
+            val far = p.x < -960f * margin || p.x > 960f * (1f + margin) ||
+                      p.y < -544f * margin || p.y > 544f * (1f + margin)
+            if (p.deleteOutside && p.entered && far) { it.remove(); dropped++; continue }
+            // 寿命：引擎里等价于"粒子自身 motion 播完"（[particle+0x188]==0）→ 这里用动作 lastTime
             if (p.age >= p.life) { it.remove(); dropped++ }
         }
         if (particlesOn && pxDbg++ % 60 == 0) {

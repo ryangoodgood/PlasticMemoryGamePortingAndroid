@@ -334,7 +334,12 @@ class MotionDoc(src: String) {
                 tt = pv.toFloat().coerceIn(0f, s.paramRange[k] ?: pv.toFloat())
             }
         }
-        // 循环：`loopTime` = 循环起点（-1 不循环，0 = 整段循环）。
+        // 循环：`loopTime` = **循环下界**，回绕到 loopTime，周期 = lastTime − loopTime。
+        // 出处（E-mote 运行时 `emotedriver.dll` 的静态逆向，见 `docs/源码结论.md` §五）：
+        //   · 判据 `0x4413C`：`comiss [rbx+0x200](loopTime), 0.0` / `jbe` → loopTime<0 不循环
+        //   · 算式 `0x441ED`：`t -= lastTime; t += loopTime;` 循环直到 `t < lastTime`
+        //     ⇒ t ← t − (lastTime − loopTime)，`bt_START/on` 的 101−40 = 61 帧 = 实测周期
+        //   · `loopEnd` 只存在于 `.mmo` 的命令行解析（timeline 命令），motion 运行时里**没有**
         // 摩天轮（615 帧）与光标脉动（61 帧）都靠它一直转/一直闪；不做取模就会在 lastTime 处「停住」。
         if (s.loopTime >= 0f && s.lastTime > 0f) {
             val len = s.lastTime
@@ -379,13 +384,15 @@ class MotionDoc(src: String) {
                     c = lerp(cur, nxt, ef)
                 }
             }
-            // 子层（同一坐标系里再画几块）
-            if (L.children.isNotEmpty()) {
-                for (ch in L.children) sampleLayers(listOf(ch), tt, elapsed, params,
-                    ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-            }
-            // type=4：粒子发射器。它本身不画东西，交给渲染器去做粒子模拟。
+            // 先画**自身**、再画 children —— 顺序依据是数据里的扁平层序：
+            // `bt_START/on` 的 `layerIndexMap={"icon1":3,"レイヤ1":4}`、`priority=[4,3,2,1,0]`，
+            // 扁平下标 0..4 = base(0) / 加法子层(1,2) / t=70 副本(3) / 粒子(4)，**0 在最里面**。
+            // 也就是说「父层在下、children 在上」。旧实现先递归 children、后画自身，
+            // 加法子层（t=20/22 的 bm:17）一直被不透明的胶囊底色盖住 ——
+            // 实测：t=25 时部件表里确有两发 `bm:17@0.50/0.70`，但画面像素等于"单绘"（ratio 1.05）。
+            // 改正后 children 叠在底色之上，加法发光才可见。
             if (L.type == 4) {
+                // 粒子发射器：本身不画东西，交给渲染器做模拟
                 out.add(emitterPart(L, c, ox, oy, opaMul, i))
                 continue
             }
@@ -395,20 +402,27 @@ class MotionDoc(src: String) {
                 val nt = elapsed + c.timeOffset
                 sample(c.src, c.icon, nt, nt, params, ox + c.cx, oy + c.cy,
                     opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-                continue
+            } else {
+                val ic = icon(c.src, c.icon)
+                if (ic != null) {
+                    val p = Part()
+                    p.tex = c.src; p.icon = c.icon; p.label = L.label
+                    p.cx = ox + c.cx
+                    p.cy = oy + c.cy
+                    p.sx = c.zx; p.sy = c.zy
+                    p.opa = opaMul * (c.opa / 255f)
+                    p.angle = c.angle
+                    p.bm = c.bm
+                    p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                    out.add(p)
+                }
             }
-            val ic = icon(c.src, c.icon) ?: continue
-            val p = Part()
-            p.tex = c.src; p.icon = c.icon; p.label = L.label
-            p.cx = ox + c.cx
-            p.cy = oy + c.cy
-            p.sx = c.zx; p.sy = c.zy
-            p.opa = opaMul * (c.opa / 255f)
-            p.angle = c.angle
-            p.bm = c.bm
-            p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
-            // 记录锚点尺寸，渲染器直接用 icon 的 rect/origin
-            out.add(p)
+            // children 叠在自身之上
+            if (L.children.isNotEmpty()) {
+                for (ch in L.children) sampleLayers(listOf(ch), tt, elapsed, params,
+                    ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+            }
+            continue
         }
     }
 
@@ -466,27 +480,27 @@ class MotionDoc(src: String) {
                 if (nxt != null) c = lerp(cur, nxt, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
             }
             // type=4：挂在 children 里的发射器（`bt_START/on` 的 `アイラ1`）也要发射
+            // 同 sample()：先自身、再 children（扁平层序里父层在 children 之下）
             if (L.type == 4) {
                 out.add(emitterPart(L, c, ox, oy, opaMul, i))
                 continue
             }
-            if (L.children.isNotEmpty()) sampleLayers(L.children, t, elapsed, params,
-                ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
             val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
             if (nested) {
                 val nt = elapsed + c.timeOffset
                 sample(c.src, c.icon, nt, nt, params, ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-                continue
+            } else if (icon(c.src, c.icon) != null) {
+                val p = Part()
+                p.tex = c.src; p.icon = c.icon; p.label = L.label
+                p.cx = ox + c.cx; p.cy = oy + c.cy
+                p.sx = c.zx; p.sy = c.zy
+                p.opa = opaMul * (c.opa / 255f)
+                p.angle = c.angle; p.bm = c.bm
+                p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                out.add(p)
             }
-            if (icon(c.src, c.icon) == null) continue
-            val p = Part()
-            p.tex = c.src; p.icon = c.icon; p.label = L.label
-            p.cx = ox + c.cx; p.cy = oy + c.cy
-            p.sx = c.zx; p.sy = c.zy
-            p.opa = opaMul * (c.opa / 255f)
-            p.angle = c.angle; p.bm = c.bm
-            p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
-            out.add(p)
+            if (L.children.isNotEmpty()) sampleLayers(L.children, t, elapsed, params,
+                ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
         }
     }
 
