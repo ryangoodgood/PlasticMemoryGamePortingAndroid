@@ -222,6 +222,23 @@ class GalleryActivity : AppCompatActivity() {
         return b
     }
 
+    /** 任意 motion 图集取一块（同一 motion 的页缓存复用） */
+    private val motionPages = HashMap<String, HashMap<String, Bitmap?>>()
+    private fun atlasBitmapFrom(motion: String, page: String, u: Int, v: Int, w: Int, h: Int): Bitmap? {
+        val cache = motionPages.getOrPut(motion) { HashMap() }
+        val src = if (cache.containsKey(page)) cache[page] else {
+            val b = runCatching {
+                assets.open("webp/motion/" + motion + ".psb.m/" + page + "-texture.webp").use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+            cache[page] = b
+            b
+        } ?: return null
+        if (u < 0 || v < 0 || u + w > src.width || v + h > src.height) return null
+        return runCatching { Bitmap.createBitmap(src, u, v, w, h) }.getOrNull()
+    }
+
     private fun atlasBitmap(page: String, u: Int, v: Int, w: Int, h: Int): Bitmap? {
         val src = panelPage(page) ?: return null
         if (u < 0 || v < 0 || u + w > src.width || v + h > src.height) return null
@@ -526,6 +543,23 @@ class GalleryActivity : AppCompatActivity() {
 
     /** 影片鉴赏：原版 MyMovieModeFunction 是 3 列 × 3 行（9/页），不是列表 */
     private var moviePage = 0
+    private var movieSel = 0     // 原版总有一格是选中态（聚焦框）
+
+    /** 选中格的聚焦框：pm_extra_movie 的 thumbnail_on 里的 waku_b（234×128，比 212×120 的缩略图大一圈） */
+    private fun wakuBitmap(): Bitmap? {
+        val doc = runCatching {
+            JSONObject(assets.open("pm_extra_movie.json").bufferedReader().use { it.readText() })
+        }.getOrNull() ?: return null
+        val arr = doc.optJSONObject("states")?.optJSONArray("thumbnail_on") ?: return null
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            if (p.optString(10) == "waku_b") {
+                return atlasBitmapFrom("pm_extra_movie", p.getString(0), p.getInt(1), p.getInt(2), p.getInt(3), p.getInt(4))
+            }
+        }
+        return null
+    }
+
     private fun showMovieGrid(list: List<String>) {
         val per = 9
         val pages = (list.size + per - 1) / per
@@ -545,13 +579,24 @@ class GalleryActivity : AppCompatActivity() {
         // 用「可用高/3 + 16:9」算，既保持同样比例又保证 3 行装得下（按 212×120 原尺寸放大反而溢出）
         val grid = pagedGrid(3, 3, list.size, moviePage, 0, 0,
             { idx, cell ->
+                val sel = idx == movieSel
+                if (sel) {
+                    // 选中：用原版聚焦框（pm_extra_movie 的 waku_b）当格子背景
+                    val wb = wakuBitmap()
+                    if (wb != null) {
+                        val d = android.graphics.drawable.BitmapDrawable(resources, wb)
+                        d.gravity = Gravity.FILL
+                        cell.background = d
+                    }
+                }
                 cell.addView(TextView(this).apply {
                     text = "▶\n" + list[idx] + ".mp4"
                     textSize = 16f; gravity = Gravity.CENTER
-                    setTextColor(0xFFF5E7C9.toInt()); setBackgroundColor(0xFF16202E.toInt())
+                    setTextColor(0xFFF5E7C9.toInt())
+                    setBackgroundColor(if (sel) 0x00000000 else 0xFF16202E.toInt())
                 }, FrameLayout.LayoutParams(-1, -1))
             }
-        ) { idx -> playMovie(list[idx]) }
+        ) { idx -> movieSel = idx; showMovieGrid(list); playMovie(list[idx]) }
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         wrap.addView(bar, LinearLayout.LayoutParams(-1, -2))
         wrap.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
