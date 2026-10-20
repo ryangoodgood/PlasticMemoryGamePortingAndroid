@@ -1,7 +1,7 @@
 # Android 原生播放器 · 交接文档
 
 > 一页说明：**现在能做什么、怎么跑、哪里是坑、还差什么**。
-> 文档分工：本页=工程交接 · `docs/开始流程现状.md`=开始流程权威现状 · `docs/README.md`=文档索引 · `工作记录.md`=逐轮日志（1–184）。
+> 文档分工：本页=工程交接 · `docs/开始流程现状.md`=开始流程权威现状 · `docs/README.md`=文档索引 · `工作记录.md`=逐轮日志（1–201）。
 > 生成于 2026-10-18（第 25 轮），2026-10-20 增补开始流程复刻；APK 1,158 MB / bake 8.58 MB。
 
 ## 一、一句话现状
@@ -15,12 +15,100 @@
 > | 标题卡（摩天轮相位 0） | **2.350** |
 >
 > 复跑：`python work/verify_start.py`（内部会 `wm size 960x670` 让 Surface 正好 960×544，跑完复原）。
+>
+> **解释器的逐条语义**（层类型 `type` / `priority` 反序 / `lastTime`·`loopTime` / `easing`+`ccc`·`zcc` / 预乘 alpha / `bm` / 离散参数 / 调试开关）见 **§三点五**。
 
 《可塑性记忆》PC 版的**原生（Kotlin + GLES2）播放器**已经能完整播放：716 场景 / 23,082 行台词，
 背景（多层）、立绘（差分脸、flipx、淡入淡出、小幅移动）、CG、情绪符号（含旋转）、消息窗（367 ms 淡入 + 名字板 83 ms）、
 整帧转场（含灰度遮罩与 blacktrans）、语音 / BGM / SE（ATRAC9 直解）、逐行自动存档 + 3 个手动槽位 + 缩略图、
 **PC 版开始流程的原生复刻**（启动弹窗 → PM_boot 影片 → 标题卡「Press START」→ 主菜单 → EXTRA 面板 → CG/音楽/影片/回想，见 `docs/开始流程现状.md`）、
 图鉴（CG 184 / BGM 52 / 影片 20 / 日记 69）、回想（含语音重播）、**PC 存档导入（位置 + 已读/解锁/日程）**。
+
+## 三点五、运行时 PSB 解释器（`MotionDoc.kt`）
+
+> 2026-10-20 起，开始界面不再用「离线烘焙的静态部件表」，而是**播放时直接解释** `Android/assets/motion/pm_*.json`（FreeMote 从 `pm_*.psb.m` 反编译出来的 motion 面板）。本节只写**能在代码里指到位置**的语义；界面↔数据对照、验收数字见 `docs/开始流程现状.md`，还剩的三项（胶囊/存档页/粒子）见 `docs/剩余三项施工计划.md`。
+
+**为什么不能在烘焙阶段拍平**（`MotionDoc.kt:6-16` 的文件头注释）：开始界面几乎全是时间线 —— 状态带 `lastTime`/`loopTime`，每层 `frameList` 是关键帧要插值，`priority` 自己就是条动画（光标会插到标签前后），`type=3` 要按自己的时钟播（摩天轮 615 帧循环），`param`/`select` 直接「拖动」整条时间线。拍平一次，就永远对不上原版。
+
+**入口与数据流**：`parts(obj, state, elapsed, params, selectFor)`（`MotionDoc.kt:421-426`）→ 递归 `sample()` → 返回**从后到前**的 `Part` 列表；渲染器 `drawMotionParts()` 按 `Part` 的 `tex/icon/cx/cy/sx/sy/opa/angle/bm` 逐张贴（`StageRenderer.kt:1618-1651`）。装载在 `init`（`MotionDoc.kt:86-107`）：`source/*` 页、`object/*/motion` 状态、顶层 `easing` 收进三张表；`icon(page, icon)` 取 `left/top/width/height/originX/originY`（`:139-149`）。
+
+### 3.5.1 层类型 `type`（实测）
+
+| `type` | 语义 | 代码位置 / 证据 |
+|---|---|---|
+| **0** | 普通层：按 `frameList` 找当前 content 段并插值 → 产出一个部件 | `MotionDoc.kt:314-385`（`sample()` 主循环） |
+| **1** | `area`：**只用于命中，不画** | `MotionDoc.kt:317`（`if (L.type == 1) continue`）、`hitRects()` `:429-445` |
+| **2** | 容器：自身可以完全没有 content，靠 `children` 向下递归 | `MotionDoc.kt:336-339`、`sampleLayers()` `:388-402`；`TITLEMENU/show` 的 `bt_01_lay`…`bt_06_lay` 实测都是 type 2 |
+| **3** | **嵌套另一个对象的状态**：`src` = 对象名、`icon` = 状态名，用自己的时钟递归 `sample()` | 判定 `:366`、递归 `:367-372`；`TITLEMENU/show` 的 `isla`/`base` 实测都是 type 3 |
+| **4** | 粒子发射器：自己不出图，产出一个 `emitter` 部件交给渲染器模拟 | `MotionDoc.kt:341-365` → `StageRenderer.kt:1653-1716` |
+| **7** | 掩膜层：`pm_title.json` 里 4 个（`TITLEMENU/show2`、`TITLEMENU/hide3`、`TITLE_MENU_BASE/show2`、`TITLE_MENU_BASE/hide2` 的 `レイヤ1`）；**代码没有对应分支**，按普通层走，渲染器不实现掩膜 | 数据实测 + `工作记录.md` 第 199 条末段 |
+
+⚠️ **容器/嵌套不是按 `type` 数字分派的**：容器靠 `children` 非空（`:336`），嵌套靠 `src` 命中 object 表且不以 `tex#` 开头（`:366`）。`type=2`/`type=3` 只是数据里与这两种形态一一对应，代码里没有 `type == 2` / `type == 3` 的分支。
+
+### 3.5.2 绘制顺序 `priority`：`content` **首元素在最前**，所以要反序画
+
+- `priority` 本身是动画（`time` + `content`）。`orderAt()` 取 `time <= t` 的**最后一条**（`MotionDoc.kt:261-278`）。
+- `content` 是层下标数组，**首元素 = 最前面**；绘制循环因此必须反序：`for (oi in order.size - 1 downTo 0)`（`MotionDoc.kt:313-314`，注释就写在 `:313` 上）。
+- 数据里没有 `priority` 时用 `IntArray(n){ n - 1 - it }`（`:277`），即声明顺序的**最后一层在最前**。
+- 证据链：反序前离线 MAE 30.8、反序后 11.4（`工作记录.md` 第 186 条第 ② 点）。
+
+### 3.5.3 `lastTime` / `loopTime`
+
+- `lastTime` = 状态长度（帧，60 fps），缺省 **1.0**；`loopTime` 缺省 **-1.0**（`MotionDoc.kt:169-173`）。
+- **`loopTime = -1`：播一次，到 `lastTime` 停住**（不做取模）。
+- **`loopTime >= 0`：循环起点**，其中 `loopTime = 0` 表示整段循环。回绕在 `MotionDoc.kt:301-311`：`tt >= lastTime` 时 `tt = from + ((tt - from) % (lastTime - from))`，`from = loopTime<=0 ? 0 : loopTime`。
+- 不做取模的后果（当时实测）：摩天轮（615 帧）与光标脉动（61 帧）过 `lastTime` 后**完全静止**（连拍 6 帧「不同像素 = 0」）；补上后每帧约 **1.3 万像素**在变（`工作记录.md` 第 187 条第 ③ 点）。
+- ⚠️ **「起点」是本项目的实现，不是已证实的引擎语义**：`bt_START/on`（lastTime=101、loopTime=40）按「起点」实现时，两层加法闪光（t=20–32）只会出现一次，而录屏里胶囊亮度是周期性的。这条分歧已登记在 `docs/剩余三项施工计划.md` §一.1.2，待 `--ei tfreeze` 逐相位实测定论；在那之前别把本节当原版语义引用。
+
+### 3.5.4 缓动：顶层 `easing` + 帧上的 `ccc` / `zcc`
+
+- 顶层 `easing` 是**自然三次样条**表：每条 `[{p,x,y}]`，`x`/`y` 是归一化采样点，**`p` 是各节点的二阶导数 M**（首尾恒为 0，正是自然样条的边界条件）。校验：4 条曲线代进三对角方程 `h[i-1]M[i-1] + 2(h[i-1]+h[i])M[i] + h[i]M[i+1] = 6(s[i]-s[i-1])`，**全部内部节点相对误差 0.0000**（`MotionDoc.kt:21-30` 的注释；核对过程见 `工作记录.md` 第 200 条）。`pm_title.json` 实测 **4 条**，键名就是 `p`/`x`/`y`。
+- 求值 `easeAt(idx, u)`：`h = x[i+1]-x[i]`、`a = (x[i+1]-u)/h`、`b = (u-x[i])/h`、`s = a·y[i] + b·y[i+1] + ((a³-a)·M[i] + (b³-b)·M[i+1])·h²/6`（`MotionDoc.kt:118-130`）。
+- **`ccc` = 这一段用第几条曲线**（帧 content 上的整数）。段首帧有 `ccc >= 0` → `easeAt(ccc, f)`；否则走 `easeFor` 实验钩子（默认空 `:249`）→ **线性**（`MotionDoc.kt:325-332`）。**没有 `ccc` 的段仍然线性**，不是全局改。
+- **`zcc` = 同一套索引，但作用在缩放通道：已解析、未接入**（`Content.zcc` `:40-41`；读取 `:238`；求值处只用 `ccc`）。接上会改卡片胶囊与徽章，没有参考可验证，故意不动（`工作记录.md` 第 200 条）。
+- ⚠️ 现状的坑：`ccc` 只在顶层 `sample()` 的段里生效，**children 的段插值仍是线性**（`sampleLayers()` `:397-400` 没有 ccc 分支）。
+
+### 3.5.5 预乘 alpha（一行代码决定整屏亮度）
+
+图集必须 `BitmapFactory.Options().apply { inPremultiplied = false }`（`StageRenderer.kt:1588-1595`）。ARGB_8888 解码默认给的是「内存中预乘 alpha」的位图，而着色器按直通 alpha 写（`color.rgb * uColor` + `SRC_ALPHA` 混合），alpha 就被乘了两遍 → **整屏偏暗、白色罩层变成一圈灰环**。改前/后：卡片 MAE **38.85 → 5.11**、菜单 **4.56 → 4.02**（`工作记录.md` 第 187 条第 ① 点）。
+
+### 3.5.6 `bm` 混合：实测映射
+
+| `bm` | 混合方程 | 说明 |
+|---|---|---|
+| **17** | `GL_SRC_ALPHA, GL_ONE`（加法） | 光标/星屑/胶囊的发光层 |
+| **19** | `GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA`（普通 alpha） | 网格：贴图本身「浅灰 + 半透明」，用普通 alpha 才是原版那种很淡的格线（早先按「裸正片叠底」实现会把目标 alpha 一起乘掉 → Surface 变透明 → 整屏黑） |
+| 其它（数据里只有 0） | 同 19（`setBlend()` 的 `else` 分支） | 绝大多数层 |
+
+实现在 `setBlend()`（`StageRenderer.kt:1806-1821`）。**数据实测**：`pm_title.json` 里 `bm` 的取值只有 `0`(×6) / `17`(×28) / `19`(×6)；`pm_dialog.json` 只有 `0`(×21)；`pm_saveload.json` 与 `pm_extra_panel.json` 根本不写 `bm`。`setBlend()` 必须**无条件**调用（`:1812`）：舞台/文字/转场也会改混合，靠缓存跳过会让标题屏继承到错误的方程。
+
+### 3.5.7 离散参数 `param` / `select` / `disable`：默认值必须给
+
+`drawTitleMotion()` 每帧都传 `params = mapOf("param" to titleParam, "select" to 0, "disable" to 0)`（`StageRenderer.kt:1734-1739`）。少给一个，包装层就会被时间轴推到 `t >= 1` 的 `opa:0` 帧 —— 菜单左下角的 アイラ 图章就是这样丢的（`工作记录.md` 第 187 条第 ② 点）。
+
+| 参数 | 语义 | 默认值 | 不给的后果 |
+|---|---|---|---|
+| `param` | 菜单项游标（`TITLE_MENU_BASE/normal` 的 `parameter`，0..5） | `titleParam`（`--ei mparam N`，缺省 0） | 光标停在数据缺省位置 |
+| `select` | 按钮四态（`bt_*/select` 的 `parameter`，0..4 → off/on/over/out/press） | **0**（off） | 按钮被推到别的态（on/over） |
+| `disable` | 控件禁用（`bt_*/bt` 的 `parameter`，0..1；=1 时切到 `opa:0` 那一帧） | **0**（不禁用） | 包装层落到 `opa:0` 帧，件消失 |
+
+拖动机制：`sample()` 里命中的参数值**直接替换时间轴位置** `tt`（`MotionDoc.kt:294-300`），上限取 `parameter` 的 `division`（`:161-168`）。`select` 还能**按对象**覆盖（`selectFor` `:291-293`；渲染器给 `bt_ISLA` 传 2，`StageRenderer.kt:1780`）—— 悬停/按下是每个 `bt_*` 各自的状态，一个全局 `select` 会把所有按钮一起点亮。
+
+### 3.5.8 调试开关（都在 `MainActivity.kt`，逐个确认存在）
+
+| extra | 作用 | 代码 |
+|---|---|---|
+| `--ei fastboot 1` | 跳过两个启动弹窗与 `PM_bootMV`，直达卡片 | `MainActivity.kt:345-346` |
+| `--ei noop 1` | 禁掉自动 OP（截图用） | `:307` |
+| `--ei tfreeze N` | 把 motion 时钟钉在第 N 帧（逐帧对位） | `:312` → `StageRenderer.kt:1557`，用点 `:1732` |
+| `--ei mparam N` | 指定光标位置（0..5） | `:310` → `StageRenderer.kt:1551` |
+| `--ei subf N` | 把 CONTINUE 子层展开动画钉在第 N 帧（配 `tfreeze` 用） | `:314` → `StageRenderer.kt:1057` |
+| `--ei particles 1` | 打开 `type=4` 粒子（默认关） | `:311` → `StageRenderer.kt:1666` |
+| `--ei opa0 1` | 实验开关：把 `opa:0` 当「未设置」（默认关；已实测**更差**） | `:315` → `StageRenderer.kt:1562` → `MotionDoc.kt:227-228` |
+| `--es mskip X` / `--es monly X` | 按 label 前缀跳过某一层 / 只画某一层（隔离用） | `:308-309` → `StageRenderer.kt:1554-1564`，用点 `:1633-1634` |
+| `--es mscreen pm_saveload --es mstate save` | 直接显示任意 motion 面板（对位/截图） | `:292-305` |
+
+**验收基线**见 §一 的表（`work/verify_start.py`）。`docs/开始流程现状.md` §一点五 记的是本轮重算的一组读数，与 §一 是同指标的不同批次（菜单 CONFIG 见过 0.775 / 0.778 / 0.779 / 0.781 / 0.784，NEW GAME 见过 1.895 / 1.909 / 1.910 / 1.912；卡片一直 **2.350**）。
 
 ## 二、目录地图
 
