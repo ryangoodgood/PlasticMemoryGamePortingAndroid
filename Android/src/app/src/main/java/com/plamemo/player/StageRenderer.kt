@@ -1281,17 +1281,18 @@ class StageRenderer(
     fun clearScreen() { screenStateName = null }
 
     // ===== 存档槽位（pm_saveload）=====
-    // 槽位不是静态 layer，而是引擎按 motioninfo 的 6 个按钮实例化的：
-    //   override.nut:7421 MyPageSaveLoadModeFunction
-    //   FILE_PANEL_NUM = 6、layer = "thumbnail_%02d"、col = i%2、row = i/2  ⇒ 2 列 × 3 行
-    // 每格尺寸来自 `Save_thumbnail/bt` 的两个 type-1 层（基准单位 16）：
-    //   thumbnail: zx 11.125, zy 6.25 → 178×100（16:9 缩略图）
-    //   area     : zx 27,     zy 8    → 432×128（格子）
-    // 缩略图相对格子中心的偏移 (-117,-1) 也来自同一层。
-    // ⚠️ 网格的 gapX/gapY 是按「2×3 居中于 915×476 页面」推的，引擎里可能还有几像素的偏移。
+    // 6 个槽在数据里：`SAVE/LOAD/QUICKLOAD` 的 `thumbnail` 容器（自身没有 content）
+    // 下面挂着 type=3 实例层 thumbnail_01..06（src=Save_thumbnail, icon=bt），coord 依次
+    // (-196,-107) (244,-107) (-196,23) (244,23) (-196,152) (244,152)，与 motioninfo 的
+    // columns=2 / rows=3 一致（2 列 × 3 行，x 间距 440、y 间距 130/129 照数据）。
+    // 每格的缩略图落点也不在渲染器里推：`Save_thumbnail/bt` 的 type-1 层 `thumbnail`
+    // 写着 coord(-117,-1)、zx/zy 11.125/6.25，MotionDoc.areaBoxes() 用和取样同一套
+    // 坐标累加换算成舞台矩形（16 px/单位 ⇒ 178×100）；底板 `area`(27×8 ⇒ 432×128) 的
+    // 宽度与图集 `tex#000/0013` 的 432 一致。这里只负责把 slotN.png 贴进那个矩形。
     private val slotTex = HashMap<Int, Int>()
     private val slotDim = HashMap<Int, Pair<Int, Int>>()
     private val slotPending = HashMap<Int, android.graphics.Bitmap?>()
+    private var slotDbg = 0
 
     fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) { slotPending[i] = bmp }
 
@@ -1315,30 +1316,35 @@ class StageRenderer(
         slotPending.clear()
     }
 
-    /** 在存档页上铺 6 个槽位的缩略图（页面框 915×476 的中心在画布 (23,0)） */
-    private fun drawSaveSlots(k: Float, dyOff: Float) {
+    /**
+     * 把每格的缩略图贴进**数据给的矩形**：矩形由 [MotionDoc.areaBoxes] 算出
+     * （`Save_thumbnail/bt` 的 `thumbnail` 面积层，178×100），这里不写任何格子坐标。
+     * 槽号直接取实例层名 `thumbnail_01..06` 的尾号（槽位是数据里的 6 个 type=3 层）。
+     */
+    private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, selFor: Map<String, Int>,
+                              k: Float, dyOff: Float) {
         flushSlotPending()
-        if (slotTex.isEmpty()) return
-        val cellW = 432f
-        val cellH = 128f
-        val gapX = (915f - cellW * 2) / 2f
-        val gapY = (476f - cellH * 3) / 2f
-        for (i in 0 until 6) {
-            val t = slotTex[i] ?: continue
-            val col = i % 2
-            val row = i / 2
-            val cx = 480f + 23f - 915f / 2f + gapX + cellW / 2f + col * cellW
-            val cy = 272f + 0f - 476f / 2f + gapY + cellH / 2f + row * cellH
-            val (tw, th) = slotDim[i] ?: (320 to 180)
-            val w = 178f * k
-            val h = 100f * k
-            val x = (cx - 117f) * k - w / 2f
-            val y = (cy - 1f) * k - h / 2f + dyOff
+        val boxes = doc.areaBoxes(obj, state, 0f, mapOf("select" to 0, "disable" to 0), selFor)
+        var drawn = 0
+        val sb = StringBuilder()
+        for (b in boxes) {
+            if (b.area != "thumbnail") continue          // 同一节还有 area(432×128) 等面积层
+            val n = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
+            if (n < 1) continue
+            sb.append(b.label).append('=').append(b.x).append(',').append(b.y)
+                .append(' ').append(b.w).append('x').append(b.h).append(' ')
+            val t = slotTex[n - 1] ?: continue
+            val (tw, th) = slotDim[n - 1] ?: continue
             resetRot(); setBlend(0)
             drawQuad(t, tw.toFloat(), th.toFloat(), 0f, 0f, tw.toFloat(), th.toFloat(),
-                x, y, w, h, 1f, 1f, 1f, 1f)
+                b.x * k, b.y * k + dyOff, b.w * k, b.h * k, 1f, 1f, 1f, b.opa)
+            drawn++
         }
         setBlend(0)
+        if (slotDbg++ % 60 == 0) {
+            android.util.Log.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
+                    " drawn=" + drawn + " rects=" + sb)
+        }
     }
 
     private fun screenPage(name: String): Int {
@@ -1383,19 +1389,27 @@ class StageRenderer(
             } else emptyMap()
             val parts = ArrayList<MotionDoc.Part>()
             val picks = ArrayList<String>()
+            val pickState = HashMap<String, String>()
             if (mdoc.hasObject("BG")) picks.add("BG")
-            for (cand in listOf(st.uppercase(), "SAVE", "LOAD", "PANEL")) {
-                if (cand != st.uppercase() && mdoc.hasObject(cand) && !picks.contains(cand)) picks.add(cand)
-                if (cand == st.uppercase() && mdoc.hasObject(cand) && !picks.contains(cand)) picks.add(cand)
+            // 面板对象只挑**一个**：pm_saveload 的 SAVE / LOAD / QUICKLOAD 是同一块屏幕的
+            // 三个变体，位置完全重合；都画的话后一趟的整页底板会把前一趟的 caption 盖掉
+            // （实测 caption 一直不可见）。按 mstate 挑对应的那个，取不到再退回 SAVE。
+            for (cand in listOf(st.uppercase(), "SAVE", "PANEL")) {
+                if (mdoc.hasObject(cand)) { picks.add(cand); break }
             }
             for (o in picks) {
                 val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
+                pickState[o] = stt
                 parts.addAll(mdoc.parts(o, stt, 0f, prm, selFor))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
                 drawMotionParts(screenMotion, parts, k, dyOff, 1f)
-                // 槽位叠加暂不启用：位置对不上（见 195/196 号记录的结论），留待读准引擎的实例原点再接
+                // 6 个槽的缩略图叠在底板之后；矩形由数据算出（见 drawSaveSlots）
+                if (screenMotion == "pm_saveload") {
+                    val so = picks.lastOrNull { it == "SAVE" || it == "LOAD" || it == "QUICKLOAD" }
+                    if (so != null) drawSaveSlots(mdoc, so, pickState[so] ?: "normal", selFor, k, dyOff)
+                }
                 return
             }
         }

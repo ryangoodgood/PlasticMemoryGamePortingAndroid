@@ -314,10 +314,21 @@ class MotionDoc(src: String) {
         for (oi in order.size - 1 downTo 0) {
             val li = order[oi]
             val L = s.layers.getOrNull(li) ?: continue
-            if (L.type == 1) continue                     // area：只用于命中
-            val sg = segAt(L.frames, tt) ?: continue
-            val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
-            val cur = contentOf(L.frames, i) ?: continue
+            if (L.type == 1) continue                     // area / 文字框：只用于命中与落点
+            val sg = segAt(L.frames, tt)
+            val i = if (sg != null) sg[0].toInt() else -1
+            val t0 = if (sg != null) sg[1] else 0f
+            val t1 = if (sg != null) sg[2] else 0f
+            val cur = if (i >= 0) contentOf(L.frames, i) else null
+            if (cur == null) {
+                // 容器层自身没有 content（帧只是 {t:0,type:0} 终止标记 —— pm_saveload 的
+                // `thumbnail` 容器就是这样包着 6 个槽的）。以前这里 `?: continue` 会把
+                // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
+                // 只把同一套 ox/oy/opaMul 继续往下传给 children。
+                if (L.children.isNotEmpty())
+                    sampleLayers(L.children, tt, elapsed, params, ox, oy, opaMul, out, depth + 1, selectFor)
+                continue
+            }
             var c = cur
             if (t1 > t0) {
                 val nxt = contentOf(L.frames, i + 1)
@@ -390,9 +401,17 @@ class MotionDoc(src: String) {
                              selectFor: Map<String, Int> = emptyMap()) {
         if (depth > 6) return
         for (L in layers) {
-            val sg = segAt(L.frames, t) ?: continue
-            val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
-            val cur = contentOf(L.frames, i) ?: continue
+            val sg = segAt(L.frames, t)
+            val i = if (sg != null) sg[0].toInt() else -1
+            val t0 = if (sg != null) sg[1] else 0f
+            val t1 = if (sg != null) sg[2] else 0f
+            val cur = if (i >= 0) contentOf(L.frames, i) else null
+            if (cur == null) {
+                // 同 sample()：没有 content 的容器层不产生部件，但 children 要照常递归。
+                if (L.children.isNotEmpty())
+                    sampleLayers(L.children, t, elapsed, params, ox, oy, opaMul, out, depth + 1, selectFor)
+                continue
+            }
             var c = cur
             if (t1 > t0) {
                 val nxt = contentOf(L.frames, i + 1)
@@ -442,5 +461,96 @@ class MotionDoc(src: String) {
             res.add(Triple(L.label, floatArrayOf(w / 2f + c.cx - ww / 2f, h / 2f + c.cy - hh / 2f, ww, hh), c.opa))
         }
         return res
+    }
+
+    /**
+     * type=1（面积 / 文字框）层的舞台矩形（左上角 + 尺寸）。
+     * `label` = 最近的 type=3 实例层名（pm_saveload 的 `thumbnail_01..06`），
+     * `area`  = 该层自己的 label（`thumbnail` / `area` / `txt01`…）。
+     */
+    class AreaBox(val label: String, val area: String,
+                  val x: Float, val y: Float, val w: Float, val h: Float, val opa: Float)
+
+    /**
+     * type=1 层 zx/zy 的单位：**1 单位 = 16 px**。
+     * 复算（`pm_saveload`）：`Save_thumbnail/bt` 的 `area` = 27×8，27×16 = 432 **正好等于**
+     * 图集里底板 `tex#000/0013` 的宽（432×122，宽轴 0 px 误差）；同一节 `thumbnail` =
+     * 11.125×6.25 ⇒ 178×100，而 0013 里那块「PLASTIC MEMORIES」占位图（实测 x 37..162、
+     * y 33..88，中心 99.5,60.5）正好落在该矩形（格子内 10..188 / 11..111，中心 99,61）。
+     * 项目既有口径同 `docs/编辑器实现注释.md` §12/§13（U=16，用户实机核对过）。
+     * 注意：`area` 的高 8×16 = 128 比底板高 6 px（命中区上下各留 3 px），这不是单位错。
+     */
+    private val unit = 16f
+
+    /**
+     * 收集 [obj]/[state] 在 elapsed 帧时所有 type=1 层的舞台矩形。
+     * 坐标累加和 [sample] 是同一套：父层 content 的 coord 平移到 children，
+     * type=3 实例层进入子对象时再累加实例的 coord。
+     * 渲染器据此把槽内缩略图贴到**数据给定的矩形**里，不自己推格子。
+     */
+    fun areaBoxes(obj: String, state: String, elapsed: Float,
+                  params: Map<String, Int> = emptyMap(),
+                  selectFor: Map<String, Int> = emptyMap()): List<AreaBox> {
+        val out = ArrayList<AreaBox>()
+        areaObject(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, "", out, 0, selectFor)
+        return out
+    }
+
+    private fun areaObject(obj: String, state: String, t: Float, elapsed: Float,
+                           params: Map<String, Int>, ox: Float, oy: Float, opaMul: Float,
+                           inst: String, out: MutableList<AreaBox>, depth: Int,
+                           selectFor: Map<String, Int>) {
+        if (depth > 6) return
+        val s = st(obj, state) ?: return
+        val prm: Map<String, Int> = selectFor[obj]?.let { params + ("select" to it) } ?: params
+        var tt = t
+        for ((k, v) in s.paramRange) prm[k]?.let { pv -> tt = pv.toFloat().coerceIn(0f, v) }
+        if (s.loopTime >= 0f && s.lastTime > 0f) {
+            val len = s.lastTime
+            val from = if (s.loopTime <= 0f) 0f else s.loopTime
+            val span = len - from
+            if (span > 0.0001f && tt >= len) {
+                val d = (tt - from) % span
+                tt = from + (if (d < 0f) d + span else d)
+            }
+        }
+        val order = orderAt(s, tt)
+        val layers = ArrayList<Layer>(order.size)
+        for (oi in order.size - 1 downTo 0) s.layers.getOrNull(order[oi])?.let { layers.add(it) }
+        areaLayers(layers, tt, elapsed, params, ox, oy, opaMul, inst, out, depth, selectFor)
+    }
+
+    private fun areaLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Int>,
+                           ox: Float, oy: Float, opaMul: Float, inst: String,
+                           out: MutableList<AreaBox>, depth: Int, selectFor: Map<String, Int>) {
+        if (depth > 6) return
+        for (L in layers) {
+            val sg = segAt(L.frames, t)
+            val i = if (sg != null) sg[0].toInt() else -1
+            val cur = if (i >= 0) contentOf(L.frames, i) else null
+            if (cur == null) {
+                if (L.children.isNotEmpty())
+                    areaLayers(L.children, t, elapsed, params, ox, oy, opaMul, inst, out, depth + 1, selectFor)
+                continue
+            }
+            val nx = ox + cur.cx
+            val ny = oy + cur.cy
+            val nopa = opaMul * (cur.opa / 255f)
+            // type=1：coord 是框中心，zx/zy 是框尺寸（单位见 unit）
+            if (L.type == 1) {
+                out.add(AreaBox(inst, L.label, nx - cur.zx * unit / 2f, ny - cur.zy * unit / 2f,
+                    cur.zx * unit, cur.zy * unit, nopa))
+            }
+            if (L.children.isNotEmpty())
+                areaLayers(L.children, t, elapsed, params, nx, ny, nopa, inst, out, depth + 1, selectFor)
+            val nested = cur.src.isNotEmpty() && !cur.src.startsWith("tex#") && objects.containsKey(cur.src)
+            if (nested) {
+                // 实例层（type=3）自己的 label 就是「第几个槽」（thumbnail_01..06）；
+                // 其它嵌套（状态机里的 bt→off 之类）沿用外层实例名。
+                val nt = elapsed + cur.timeOffset
+                areaObject(cur.src, cur.icon, nt, nt, params, nx, ny, nopa,
+                    if (L.type == 3) L.label else inst, out, depth + 1, selectFor)
+            }
+        }
     }
 }

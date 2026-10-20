@@ -296,8 +296,9 @@ class MainActivity : AppCompatActivity() {
                         renderer.setTitle(null)
                         renderer.setScreen(mscreen, intent.getStringExtra("mstate") ?: "save")
                         if (mscreen == "pm_saveload") {
-                            for (i in 0..3) {
-                                val f = java.io.File(filesDir, "slot$i.png")
+                            // 面板的 6 格对应存档槽 1..6（slot0.png 是自动存档，不占格子）
+                            for (i in 0 until 6) {
+                                val f = java.io.File(filesDir, "slot" + (i + 1) + ".png")
                                 renderer.setSlotThumb(i, if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null)
                             }
                         }
