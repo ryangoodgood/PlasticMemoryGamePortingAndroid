@@ -622,6 +622,36 @@ class GalleryActivity : AppCompatActivity() {
     // ---------------- 回想（PC replaymode 的 81 条日记） ----------------
 
     /** 读一篇日记的正文（烘焙后的场景 JSON；没有正文就返回空表） */
+    /** 一次解析同时拿到正文和封面（回想页 81 条，别解析两遍） */
+    private fun diaryInfo(file: String, label: String): Pair<List<String>, String> {
+        val out = ArrayList<String>()
+        var cover = ""
+        try {
+            val path = "script/" + san(file.lowercase() + "|" + label) + ".json"
+            val o = JSONObject(assets.open(path).bufferedReader().use { it.readText() })
+            val a = o.optJSONArray("lines") ?: return Pair(out, cover)
+            var bg = ""
+            for (i in 0 until a.length()) {
+                val l = a.getJSONObject(i)
+                val t = l.optString("t")
+                if (t.isNotEmpty()) {
+                    val s = l.optString("s")
+                    out.add(if (s.isEmpty()) t else s + "：" + t)
+                }
+                if (cover.isEmpty()) {
+                    val cg = l.optJSONArray("cg")
+                    if (cg != null && cg.length() > 0) cover = cg.getString(0)
+                }
+                if (bg.isEmpty()) {
+                    val b = l.optJSONArray("bg")
+                    if (b != null && b.length() > 0) bg = b.getString(0)
+                }
+            }
+            if (cover.isEmpty()) cover = bg
+        } catch (e: Throwable) { }
+        return Pair(out, cover)
+    }
+
     private fun diaryLines(file: String, label: String): List<String> {
         val out = ArrayList<String>()
         try {
@@ -702,7 +732,9 @@ class GalleryActivity : AppCompatActivity() {
             val o = a.getJSONObject(i)
             items.add(Triple(o.optString("title"), o.optString("file"), o.optString("label")))
         }
-        val texts = items.map { (_, f2, l) -> diaryLines(f2, l) }
+        val infos = items.map { (_, f2, l) -> diaryInfo(f2, l) }
+        val texts = infos.map { it.first }
+        val covers = infos.map { it.second }
         val open = items.count { sceneReadedFirst(it.second + "|" + it.third) > 0 }
         title.text = "回想（日记）　可重播 " + open + " / " + items.size + "　有正文 " + texts.count { it.isNotEmpty() }
         // 原版 MyMemoryModeFunction：m_columns = 7、m_rows = 3 → 21 格一页
@@ -726,13 +758,29 @@ class GalleryActivity : AppCompatActivity() {
                 val (t, f2, l) = items[idx]
                 val ok = sceneReadedFirst(f2 + "|" + l) > 0
                 val hasT = texts[idx].isNotEmpty()
-                cell.addView(TextView(this).apply {
-                    text = (if (ok) "" else "✕") + (idx + 1).toString() + (if (hasT) "📖" else "") +
-                        "\n" + (if (t.isEmpty()) f2.take(8) else t.take(9))
-                    textSize = 11f; gravity = Gravity.CENTER
-                    setTextColor(if (ok) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
-                    setBackgroundColor(0xFF16202E.toInt())
-                }, FrameLayout.LayoutParams(-1, -1))
+                // 原版这页是缩略图墙：有 CG/背景就用缩略图，没有才退回标题文字
+                val cover = covers[idx]
+                if (cover.isNotEmpty() && ok) {
+                    val iv = ImageView(this)
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                    thumb("webp/image/" + cover + ".psb.m/" + cover + ".webp", 8)?.let { iv.setImageBitmap(it) }
+                    cell.addView(iv, FrameLayout.LayoutParams(-1, -1))
+                    cell.addView(TextView(this).apply {
+                        text = (idx + 1).toString() + (if (hasT) "📖" else "")
+                        textSize = 10f
+                        setTextColor(0xFFFFF0D0.toInt())
+                        setPadding(4, 2, 4, 2)
+                        setBackgroundColor(0x88000000.toInt())
+                    }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
+                } else {
+                    cell.addView(TextView(this).apply {
+                        text = (if (ok) "" else "✕") + (idx + 1).toString() + (if (hasT) "📖" else "") +
+                            "\n" + (if (t.isEmpty()) f2.take(8) else t.take(9))
+                        textSize = 11f; gravity = Gravity.CENTER
+                        setTextColor(if (ok) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                        setBackgroundColor(0xFF16202E.toInt())
+                    }, FrameLayout.LayoutParams(-1, -1))
+                }
             }
         ) { idx ->
             val (t, f2, l) = items[idx]
