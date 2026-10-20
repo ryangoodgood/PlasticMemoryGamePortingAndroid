@@ -1665,17 +1665,22 @@ class StageRenderer(
     }
 
     // ===== 粒子（`type=4` 发射器；默认关闭，`--ei particles 1` 打开）=====
-    // ⚠️ 数据只给了 prt{fmin,fmax,vmin,vmax,zmin,zmax} + angle + 区域缩放，
-    //    没有官方说明「多久发一次」「粒子寿命怎么取」。这里按最保守的假设置：
-    //    每 particle 帧发一次、寿命取粒子动作的 lastTime、沿 angle 方向直线走。
-    //    没有 PC 动态参考前不对参数做微调，先用开关把它和数据链路建起来。
+    // 数据给的字段：`particle`(发射间隔帧) / `particleMaxNum` / `particleDeleteOutsideScreen`
+    // / `particleMotionList` / `prt{fmin,fmax,vmin,vmax,zmin,zmax}` / `angle` / `zx,zy`(区域)。
+    // 寿命不再硬编码 48：改成**粒子动作自己的 `lastTime`**（bt_START/star=121、TITLE_MENU_BASE/star=48）；
+    // `particleDeleteOutsideScreen=1` 的发射器另外加一条「出屏即删」。
+    // ⚠️ 仍未取证（见 work/_pc_particle.md）：录屏里标题卡胶囊周围**看不到粒子**（163 帧背景差分
+    //    落在噪声底），菜单粉点的寿命中位 **6 帧** 且**从未出屏**——所以真实的回收机制
+    //    （引擎常数寿命？动作播完？）仍然不知道；这里只把数据里有的字段接上，不做猜测性微调。
     private class Px {
         var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
         var sc = 1f; var age = 0f; var life = 48f
+        var deleteOutside = false
         var obj = ""; var st = ""
     }
     private val pxList = ArrayList<Px>()
     private var pxTick = 0
+    private var pxDbg = 0
     @Volatile private var particlesOn = false
     fun setParticles(b: Boolean) { particlesOn = b }
 
@@ -1699,15 +1704,27 @@ class StageRenderer(
                 p.sc = e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
                 val m = e.pMotions[rnd.nextInt(e.pMotions.size)]
                 p.obj = m.first; p.st = m.second
-                p.life = 48f
+                // 寿命 = 粒子动作自己的 lastTime（数据）；取不到才退回 48（旧值，作兜底并打日志）
+                val lt = doc.stateLastTime(p.obj, p.st)
+                p.life = if (lt > 0f) lt else 48f
+                p.deleteOutside = e.pDeleteOutside
                 pxList.add(p)
             }
         }
         val it = pxList.iterator()
+        var dropped = 0
         while (it.hasNext()) {
             val p = it.next()
             p.x += p.vx; p.y += p.vy; p.age += 1f
-            if (p.age >= p.life) it.remove()
+            val outside = p.x < -16f || p.x > 976f || p.y < -16f || p.y > 560f
+            if (p.deleteOutside && outside) { it.remove(); dropped++; continue }
+            if (p.age >= p.life) { it.remove(); dropped++ }
+        }
+        if (particlesOn && pxDbg++ % 60 == 0) {
+            val lives = emitters.map { e -> e.pMotions.joinToString(",") { (o, s) -> "$o/$s=" + doc.stateLastTime(o, s) } }
+            android.util.Log.i("Plamemo", "particles n=" + pxList.size + " dropped=" + dropped +
+                    " deleteOutside=" + emitters.joinToString(",") { it.pDeleteOutside.toString() } +
+                    " life=" + lives.joinToString(";"))
         }
         // 画：把粒子动作在该年龄的部件搬到粒子位置
         for (p in pxList) {
@@ -1818,11 +1835,23 @@ class StageRenderer(
 
     private var blendCur = -1
     /**
-     * 按部件的 `bm` 设混合：
-     *  · 0  = 普通 alpha（绝大多数层）
-     *  · 17 = 加法（光标/星屑的发光）——`bm` 在数据里只有 17 / 19 两个值，且 17 全出现在发光件上
-     *  · 19 = 网格：贴图本身就是「浅灰 + 半透明」，用普通 alpha 就是原版那种很淡的格线
-     *        （早先按「裸正片叠底」实现会把目标 alpha 一起乘掉，Surface 变透明 → 整屏黑）
+     * `bm=19` 的方程：**默认仍走普通 alpha**（`--ei bm19 1` 可切到逆向读法做 A/B）。
+     *
+     * 逆向给出的表（`work/_pc_re.md`）是 8 条固定混合表、索引 = `(flags & 0x0F)`：
+     *  idx0 = SRCALPHA/INVSRCALPHA（alpha）、idx1 = SRCALPHA/ONE（加法）、
+     *  **idx3 = DESTCOLOR/INVSRCALPHA（乘算族）**。数据里 `bm` 只有 0/17/19，17→idx1 与实测吻合。
+     *
+     * ⚠️ 但 **19→idx3 的实机 A/B 与该读法矛盾**（2026-10-20 实测，`wm size 960x670` 1:1）：
+     *   · alpha：标题卡 **MAE 2.384**，网格区（40..300 × 40..140）我们 234.0 = 原版 234.0；
+     *   · 乘算：标题卡 **MAE 3.095**（更差），全幅均值 +2.1/+2.5/+2.3（**变亮**，与"乘算应更暗"相反），
+     *     网格区 235.2。
+     * 结论：**要么 idx3 的表项 {BLENDOP,DESTBLEND,SRCBLEND} 被读反（src/dest 互换），要么索引不是 bm&0x0F**。
+     * 在重新逆向之前不改默认 —— 只保留开关与这条矛盾记录，避免"按未证实的结论改渲染"。
+     */
+    @Volatile private var bm19Multiply = false
+    fun setBm19(b: Boolean) { bm19Multiply = b }
+    /**
+     * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
      * 必须无条件设置：舞台/文字/转场那边也会改混合，缓存跳过会让标题屏继承到错误的方程。
      */
     private fun setBlend(bm: Int) {
@@ -1830,6 +1859,8 @@ class StageRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         when (bm) {
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
+            19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                  else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         }
     }

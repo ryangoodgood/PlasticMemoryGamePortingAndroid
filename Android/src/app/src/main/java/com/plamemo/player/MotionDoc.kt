@@ -46,7 +46,15 @@ class MotionDoc(src: String) {
         /** type=4 粒子层：可选粒子动作（对象/状态）与上限 */
         val particleMotions: List<Pair<String, String>> = emptyList(),
         val particleMax: Int = 0,
-        val particleInterval: Int = 2
+        val particleInterval: Int = 2,
+        /**
+         * `particleDeleteOutsideScreen`（数据原值 0/1）：1 = 飞出屏幕就删。
+         * `pm_title` 里 `bt_START/on` 的 `アイラ1` 是 1，`TITLE_MENU_BASE/cursor` 是 0。
+         * ⚠️ 实测（`work/_pc_particle.md`）：标题卡录屏里胶囊周围**看不到粒子**；
+         *    菜单粉点的寿命中位 6 帧、**从未出屏**（原地淡出）—— 所以这个标志
+         *    不是"寿命"的唯一来源，寿命机制仍未取证（见该文件"不知道"清单）。
+         */
+        val particleDeleteOutside: Boolean = false
     )
     class State(
         val lastTime: Float, val loopTime: Float,
@@ -72,6 +80,8 @@ class MotionDoc(src: String) {
         var pMotions: List<Pair<String, String>> = emptyList()
         var pMax = 20
         var pInterval = 2
+        /** `particleDeleteOutsideScreen`（数据原值）：1 = 飞出屏幕就删 */
+        var pDeleteOutside = false
     }
 
     val w: Float
@@ -190,8 +200,12 @@ class MotionDoc(src: String) {
             if (e.length() >= 2) pms.add(e.optString(0) to e.optString(1))
         }
         return Layer(o.optInt("type", 0), o.optString("label"), o.optJSONArray("frameList") ?: JSONArray(), ch,
-            pms, o.optInt("particleMaxNum", 0), o.optInt("particle", 2))
+            pms, o.optInt("particleMaxNum", 0), o.optInt("particle", 2),
+            o.optInt("particleDeleteOutsideScreen", 0) != 0)
     }
+
+    /** 某个状态的总时长（帧）。粒子寿命按粒子动作自己的 `lastTime` 取，不再硬编码。 */
+    fun stateLastTime(obj: String, state: String): Float = st(obj, state)?.lastTime ?: 0f
 
     // ---- 时间线求值 -------------------------------------------------------
 
@@ -350,28 +364,7 @@ class MotionDoc(src: String) {
             }
             // type=4：粒子发射器。它本身不画东西，交给渲染器去做粒子模拟。
             if (L.type == 4) {
-                val p = Part()
-                p.emitter = true
-                p.label = L.label
-                p.cx = ox + c.cx
-                p.cy = oy + c.cy
-                p.angle = c.angle
-                p.eW = 32f * c.zx
-                p.eH = 32f * c.zy
-                p.pMotions = L.particleMotions
-                p.pMax = if (L.particleMax > 0) L.particleMax else 20
-                p.pInterval = if (L.particleInterval > 0) L.particleInterval else 2
-                p.opa = opaMul * (c.opa / 255f)
-                val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
-                if (prt != null) {
-                    p.pFmin = prt.optDouble("fmin", 3.0).toFloat()
-                    p.pFmax = prt.optDouble("fmax", 5.0).toFloat()
-                    p.pVmin = prt.optDouble("vmin", 0.2).toFloat()
-                    p.pVmax = prt.optDouble("vmax", 0.4).toFloat()
-                    p.pZmin = prt.optDouble("zmin", 0.5).toFloat()
-                    p.pZmax = prt.optDouble("zmax", 1.0).toFloat()
-                }
-                out.add(p)
+                out.add(emitterPart(L, c, ox, oy, opaMul, i))
                 continue
             }
             val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
@@ -396,6 +389,38 @@ class MotionDoc(src: String) {
         }
     }
 
+    /**
+     * 把 type=4 层做成一个「发射器部件」。抽成公共函数是因为它可能出现在**两层位置**：
+     *  · 状态顶层（`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）→ 走 [sample]；
+     *  · 某个层的 children 里（`bt_START/on` 的 `アイラ1` 挂在 `layer[1]` 下面）→ 走 [sampleLayers]。
+     * 早先只有 [sample] 处理 type=4，卡片那个发射器因此**从未发射过**（不会报错，只是没有粒子）。
+     */
+    private fun emitterPart(L: Layer, c: Content, ox: Float, oy: Float, opaMul: Float, i: Int): Part {
+        val p = Part()
+        p.emitter = true
+        p.label = L.label
+        p.cx = ox + c.cx
+        p.cy = oy + c.cy
+        p.angle = c.angle
+        p.eW = 32f * c.zx
+        p.eH = 32f * c.zy
+        p.pMotions = L.particleMotions
+        p.pMax = if (L.particleMax > 0) L.particleMax else 20
+        p.pInterval = if (L.particleInterval > 0) L.particleInterval else 2
+        p.pDeleteOutside = L.particleDeleteOutside
+        p.opa = opaMul * (c.opa / 255f)
+        val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
+        if (prt != null) {
+            p.pFmin = prt.optDouble("fmin", 3.0).toFloat()
+            p.pFmax = prt.optDouble("fmax", 5.0).toFloat()
+            p.pVmin = prt.optDouble("vmin", 0.2).toFloat()
+            p.pVmax = prt.optDouble("vmax", 0.4).toFloat()
+            p.pZmin = prt.optDouble("zmin", 0.5).toFloat()
+            p.pZmax = prt.optDouble("zmax", 1.0).toFloat()
+        }
+        return p
+    }
+
     private fun sampleLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Int>,
                              ox: Float, oy: Float, opaMul: Float, out: MutableList<Part>, depth: Int,
                              selectFor: Map<String, Int> = emptyMap()) {
@@ -416,6 +441,11 @@ class MotionDoc(src: String) {
             if (t1 > t0) {
                 val nxt = contentOf(L.frames, i + 1)
                 if (nxt != null) c = lerp(cur, nxt, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
+            }
+            // type=4：挂在 children 里的发射器（`bt_START/on` 的 `アイラ1`）也要发射
+            if (L.type == 4) {
+                out.add(emitterPart(L, c, ox, oy, opaMul, i))
+                continue
             }
             if (L.children.isNotEmpty()) sampleLayers(L.children, t, elapsed, params,
                 ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)

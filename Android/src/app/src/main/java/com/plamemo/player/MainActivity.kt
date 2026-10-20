@@ -310,6 +310,8 @@ class MainActivity : AppCompatActivity() {
                         (intent?.getStringExtra("monly"))?.let { renderer.setMotionOnly(it) }
                         if (intent?.hasExtra("mparam") == true) renderer.setTitleParam(intent.getIntExtra("mparam", 0))
                         if (intent?.getIntExtra("particles", 0) == 1) renderer.setParticles(true)
+                        // A/B：--ei bm19 1 把 bm=19 切到逆向读法（乘算族）；默认 alpha
+                        intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
                         if (intent?.hasExtra("tfreeze") == true) renderer.setTitleFreeze(intent.getIntExtra("tfreeze", 0).toFloat())
                         // 子层展开动画钉帧（配 tfreeze）：--ei tfreeze 200 --ei subf 12
                         if (intent?.hasExtra("subf") == true) renderer.setSubFrame(intent.getIntExtra("subf", 0))
