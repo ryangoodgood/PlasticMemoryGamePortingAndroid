@@ -366,6 +366,12 @@ class StageRenderer(
             recordFrame(t0)
             return
         }
+        // 整屏合成模式（EXTRA 面板等）
+        if (screenStateName != null) {
+            drawScreen()
+            recordFrame(t0)
+            return
+        }
         // 对话框模式：黑底 + 对话框（启动时的「读文档」弹窗）
         if (dlgState != null) {
             drawDialog()
@@ -1131,6 +1137,79 @@ class StageRenderer(
         val ox = (w - 960 * s) / 2f
         val oy = (h - 544 * s) / 2f
         return floatArrayOf((x - ox) / s, (y - oy) / s)
+    }
+
+    // ---------------- 通用「整屏合成」（EXTRA 面板等；和标题走同一套绘制） ----------------
+    @Volatile private var screenDoc: org.json.JSONObject? = null
+    @Volatile private var screenStateName: String? = null
+    @Volatile private var screenMotion: String = ""
+    private val screenPageTex = HashMap<String, Int>()
+    private val screenPageSize = HashMap<String, Pair<Int, Int>>()
+
+    /** 显示一张整屏合成图（motion = pm_extra_panel 之类，state = panel） */
+    fun setScreen(motion: String, state: String) {
+        screenMotion = motion
+        if (screenDoc == null || screenStateName == null) {
+            screenDoc = runCatching {
+                org.json.JSONObject(assets.open(motion + ".json").bufferedReader().use { it.readText() })
+            }.getOrNull()
+        }
+        screenStateName = state
+        android.util.Log.i("Plamemo", "setScreen " + motion + "/" + state + " doc=" + (screenDoc != null))
+    }
+
+    fun clearScreen() { screenStateName = null }
+
+    private fun screenPage(name: String): Int {
+        screenPageTex[name]?.let { return it }
+        return try {
+            val bmp = assets.open("webp/motion/" + screenMotion + ".psb.m/" + name + "-texture.webp")
+                .use { BitmapFactory.decodeStream(it) } ?: return 0
+            screenPageSize[name] = bmp.width to bmp.height
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            screenPageTex[name] = id[0]
+            id[0]
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "screen page fail " + name + ": " + e)
+            0
+        }
+    }
+
+    private fun drawScreen() {
+        val st = screenStateName ?: return
+        val doc = screenDoc ?: return
+        val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            val tex = screenPage(p.getString(0))
+            if (tex == 0) continue
+            val (pw, ph) = screenPageSize[p.getString(0)] ?: (1024 to 1024)
+            drawQuad(tex, pw.toFloat(), ph.toFloat(),
+                p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+                p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
+                p.getDouble(5).toFloat(), p.getDouble(6).toFloat(),
+                p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
+                1f, 1f, 1f, p.optDouble(9, 1.0).toFloat())
+        }
+    }
+
+    /** 面板的点击：按 y 落在哪一行判断（圆点 y=91/138/185/232，行高 47） */
+    fun screenRow(x: Float, y: Float): String? {
+        if (screenStateName == null) return null
+        val names = arrayOf("album", "music", "movie", "diary")
+        for (i in names.indices) {
+            val cy = 91 + 47 * i
+            if (y >= cy - 24 && y <= cy + 24) return names[i]
+        }
+        return null
     }
 
     /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */

@@ -627,6 +627,21 @@ class MainActivity : AppCompatActivity() {
             enterMenu()
             return
         }
+        // EXTRA 面板：按行命中
+        renderer.screenRow(p[0], p[1])?.let { row ->
+            log("panel row=" + row)
+            renderer.clearScreen()
+            GalleryActivity.pendingTab = when (row) {
+                "album" -> 0
+                "music" -> 1
+                "movie" -> 2
+                "diary" -> 3
+                else -> 0
+            }
+            startActivity(android.content.Intent(this, GalleryActivity::class.java))
+            view.requestRender()
+            return
+        }
         val hit = renderer.titleHit(p[0], p[1]) ?: ""
         // 按原版按钮名派发（title.json 的 buttons / menuItems，来自 pm_title 的 motioninfo）
         val name = renderer.menuButton(hit) ?: ""
@@ -635,7 +650,13 @@ class MainActivity : AppCompatActivity() {
         when (name) {
             "newgame" -> startGameNew()
             "continue" -> startGameContinue()
-            "extra" -> startActivity(android.content.Intent(this, GalleryActivity::class.java))
+            "extra" -> {
+                renderer.setTitle(null)          // 先退出标题，否则标题分支会一直画着
+                renderer.setScreen("pm_extra_panel", "panel")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: extra panel")
+            }
             "config" -> showSettings()
             "help" -> android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show()
             "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()

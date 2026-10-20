@@ -33,6 +33,11 @@ import org.json.JSONObject
  * 数据：assets/gallery_pc.json（tools/make_gallery.js）+ unlocks.json + schedule.json + filelist.json
  */
 class GalleryActivity : AppCompatActivity() {
+    companion object {
+        /** 打开图鉴时指定的页（0 CG / 1 音楽 / 2 影片 / 3 回想 / 4 日程 / 5 换装）。
+         *  用静态字段而不是 Intent extras —— 这台模拟器上 extras 经常丢。 */
+        var pendingTab = 0
+    }
     private val readed = HashSet<String>()
     private lateinit var fl: JSONObject
     private var gp: JSONObject? = null
@@ -117,13 +122,13 @@ class GalleryActivity : AppCompatActivity() {
             }
         }
         // 从开始界面进入时可以指定初始页：0 CG / 1 音楽 / 2 影片 / 3 回想 / 4 日程 / 5 换装
-        when (intent?.getIntExtra("tab", 0)) {
+        when (if (pendingTab != 0) pendingTab else intent?.getIntExtra("tab", 0) ?: 0) {
             1 -> showList("bgm")
             2 -> showList("movie")
             3 -> showReplay()
             4 -> showDiary()
             5 -> showCostume()
-            else -> showExtraPanel()   // 原版：EXTRA 先进面板
+            else -> showExtraPanel()
         }
     }
 
