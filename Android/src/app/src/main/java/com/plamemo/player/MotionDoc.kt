@@ -38,7 +38,18 @@ class MotionDoc(src: String) {
         /** 段内缓动曲线索引（帧上的 `ccc`）：<0 = 没写，保持线性 */
         val ccc: Int = -1,
         /** 缩放通道的曲线索引（帧上的 `zcc`）——已解析，暂未接入（见 `ccc` 注释） */
-        val zcc: Int = -1
+        val zcc: Int = -1,
+        /**
+         * 帧上的 `mask` 是**属性存在位掩码**（PC 侧逆向证实：parser 只在位存在时才写该属性，
+         * 见 `work/_pc_re.md`）。这里把两个位单独解出来，供渲染器做**可开关的**判据实验：
+         *  · 0x20000 = `bm` 位：本帧是否显式写了混合模式；
+         *  · 0x200   = `color` 位：本帧是否写了颜色。
+         * ⚠️ `pm_title` 里全库只有 7 个帧带 `color` 位，其中**两帧没有 `bm` 位**，
+         *    而那两帧恰好就是「胶囊闪光副本」（`bt_START/on` t=70、`bt_START/press` t=10）。
+         *    「color 位 ⇒ 加法」目前只是**数据相关**（7/7），尚未拿到引擎侧的读点证据。
+         */
+        val bmExplicit: Boolean = true,
+        val hasColor: Boolean = false
     )
     class Layer(
         val type: Int, val label: String,
@@ -70,6 +81,10 @@ class MotionDoc(src: String) {
         var opa = 1f
         var angle = 0f
         var bm = 0
+        /** 本帧是否显式写了 `bm`（`mask` 位 0x20000）；false 时引擎不清零（逆向结论） */
+        var bmExplicit = true
+        /** 本帧是否写了 `color`（`mask` 位 0x200）—— 判据实验用，见 [Content.hasColor] */
+        var hasColor = false
         var label = ""
         // type=4 粒子发射器（目标为空的部件）
         var emitter = false
@@ -240,6 +255,8 @@ class MotionDoc(src: String) {
         // 而那层加法的帧在 t=30 写了 opa:0，把稳态压成透明了。
         var opa = c.optDouble("opa", 255.0).toFloat()
         if (opaZeroAsUnset && opa == 0f) opa = 255f
+        // 帧上的 `mask` = 属性存在位（PC 逆向：parser 只在位存在时写该属性）
+        val mask = c.optInt("mask", 0)
         return Content(
             c.optString("src"), c.optString("icon"),
             if (co != null && co.length() > 0) co.optDouble(0, 0.0).toFloat() else 0f,
@@ -249,7 +266,8 @@ class MotionDoc(src: String) {
             c.optInt("bm", 0),
             mo?.optDouble("timeOffset", 0.0)?.toFloat() ?: 0f,
             true,
-            c.optInt("ccc", -1), c.optInt("zcc", -1)
+            c.optInt("ccc", -1), c.optInt("zcc", -1),
+            (mask and 0x20000) != 0, (mask and 0x200) != 0
         )
     }
 
@@ -268,7 +286,8 @@ class MotionDoc(src: String) {
         if (f >= 1f) return b
         fun m(x: Float, y: Float) = x + (y - x) * f
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), m(a.zx, b.zx), m(a.zy, b.zy),
-            m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true)
+            m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
+            a.ccc, a.zcc, a.bmExplicit, a.hasColor)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -384,6 +403,7 @@ class MotionDoc(src: String) {
             p.opa = opaMul * (c.opa / 255f)
             p.angle = c.angle
             p.bm = c.bm
+            p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
             // 记录锚点尺寸，渲染器直接用 icon 的 rect/origin
             out.add(p)
         }
@@ -462,6 +482,7 @@ class MotionDoc(src: String) {
             p.sx = c.zx; p.sy = c.zy
             p.opa = opaMul * (c.opa / 255f)
             p.angle = c.angle; p.bm = c.bm
+            p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
             out.add(p)
         }
     }

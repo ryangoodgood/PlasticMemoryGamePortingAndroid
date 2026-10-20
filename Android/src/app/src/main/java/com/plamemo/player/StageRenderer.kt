@@ -1658,7 +1658,7 @@ class StageRenderer(
                 rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
                 rotPx = x + w / 2f; rotPy = y + h / 2f
             } else resetRot()
-            setBlend(p.bm)
+            setBlend(blendFor(p))
             drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h, x, y, w, h, 1f, 1f, 1f, opa)
         }
         resetRot(); setBlend(0)
@@ -1834,6 +1834,18 @@ class StageRenderer(
     }
 
     private var blendCur = -1
+    /**
+     * **判据实验开关**（默认关，`--ei pilladd 1` 打开）：把「有 `color` 位、但没有 `bm` 位」的帧
+     * 当加法画。依据只有**数据相关**（全库 7 个带 color 位的帧都是发光件，其中 2 帧恰好是
+     * 胶囊闪光副本且没写 bm），**没有引擎侧读点证据**，所以只作为可开关实验，
+     * 用来回答「加法画能不能复现录屏的 ×2 峰值」——能复现只是必要条件，不是证明。
+     */
+    @Volatile private var pillAddColor = false
+    fun setPillAdd(b: Boolean) { pillAddColor = b }
+    private fun blendFor(p: MotionDoc.Part): Int {
+        if (pillAddColor && p.hasColor && !p.bmExplicit) return 17
+        return p.bm
+    }
     /**
      * `bm=19` 的方程：**默认仍走普通 alpha**（`--ei bm19 1` 可切到逆向读法做 A/B）。
      *
