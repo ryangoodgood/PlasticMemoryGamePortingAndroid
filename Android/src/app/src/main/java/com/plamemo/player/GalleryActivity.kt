@@ -526,8 +526,10 @@ class GalleryActivity : AppCompatActivity() {
         val list = if (kind == "bgm") gpArray("music").ifEmpty { names("bgm") }.map { it.lowercase() }
                    else gpArray("movie").ifEmpty { names("movie") }
         if (kind == "movie") { showMovieGrid(list); return }
-        title.text = if (kind == "bgm") "音楽　" + list.size + " 首（点一下播，再点停）"
-                    else "影片　" + list.size + " 部（点一下播）"
+        showMusic(list)
+        return
+        @Suppress("UNREACHABLE_CODE")
+        title.text = ""
         val rows = list.map { n ->
             if (kind == "bgm") (if (n == playingBgm) "▮▮  " + n + "（播放中）" else (if (unlocked(n)) "✓  " else "—  ") + n)
             else "▶  " + n + ".mp4"
@@ -541,6 +543,89 @@ class GalleryActivity : AppCompatActivity() {
         body.addView(lv, FrameLayout.LayoutParams(-1, -1))
     }
 
+
+    /** 音楽页的「5 行窗口」：行面板 674×58（pm_extra_music 的 bt_panel @143,243）、滑块 12×54 @474,415 */
+    private var musicPage = 0
+    private var musicSel = 0
+
+    private fun musicBitmap(state: String, wantLabel: String): Bitmap? = runCatching {
+        val doc = JSONObject(assets.open("pm_extra_music.json").bufferedReader().use { it.readText() })
+        val arr = doc.optJSONObject("states")?.optJSONArray(state) ?: return@runCatching null
+        for (i in 0 until arr.length()) {
+            val p = arr.getJSONArray(i)
+            if (p.optString(10) == wantLabel) {
+                return@runCatching atlasBitmapFrom("pm_extra_music", p.getString(0), p.getInt(1), p.getInt(2), p.getInt(3), p.getInt(4))
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun showMusic(list: List<String>) {
+        body.removeAllViews()
+        val per = 5
+        val pages = (list.size + per - 1) / per
+        if (musicPage > pages - 1) musicPage = pages - 1
+        title.text = "音楽　" + list.size + " 首　第 " + (musicPage + 1) + " / " + pages + " 页（点一下播，再点停）"
+        val dm = resources.displayMetrics
+        val scale = minOf(dm.widthPixels / 960f, (dm.heightPixels - 330).toFloat() / 544f)
+        val stage = FrameLayout(this)
+        val panelBmp = musicBitmap("bt_panel_off", "panel")
+        val sliderBmp = musicBitmap("base_slider_slider", "knob")
+        for (i in 0 until per) {
+            val idx = musicPage * per + i
+            if (idx >= list.size) break
+            val name = list[idx]
+            val rowTop = 243 - 2 * 58 + i * 58
+            val cell = FrameLayout(this)
+            val sel = i == musicSel
+            if (sel && panelBmp != null) {
+                val iv = ImageView(this)
+                iv.setImageBitmap(panelBmp)
+                iv.scaleType = ImageView.ScaleType.FIT_XY
+                cell.addView(iv, FrameLayout.LayoutParams((674 * scale).toInt(), (58 * scale).toInt()))
+            }
+            val playing = name == playingBgm
+            cell.addView(TextView(this).apply {
+                text = (if (playing) "▮▮ " else "") + (idx + 1).toString() + ". " + name
+                textSize = 15f
+                setTextColor(if (playing) 0xFFFF9EC4.toInt() else if (unlocked(name)) 0xFFF5E7C9.toInt() else 0xFF6B7686.toInt())
+                setPadding(40, 12, 20, 12)
+            }, FrameLayout.LayoutParams(-1, -1))
+            cell.setOnClickListener {
+                musicSel = i
+                playBgm(name)
+                showMusic(list)
+            }
+            val lp = FrameLayout.LayoutParams((674 * scale).toInt(), (58 * scale).toInt())
+            lp.leftMargin = (143 * scale).toInt()
+            lp.topMargin = (rowTop * scale).toInt()
+            stage.addView(cell, lp)
+        }
+        if (sliderBmp != null) {
+            val iv = ImageView(this)
+            iv.setImageBitmap(sliderBmp)
+            val lp = FrameLayout.LayoutParams((12 * scale).toInt(), (54 * scale).toInt())
+            lp.leftMargin = (474 * scale).toInt()
+            lp.topMargin = (415 * scale).toInt()
+            stage.addView(iv, lp)
+        }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        fun nav(t: String, on: Boolean, f4: () -> Unit) {
+            bar.addView(TextView(this).apply {
+                text = t; textSize = 15f; setPadding(40, 14, 40, 14)
+                setTextColor(if (on) 0xFFF5E7C9.toInt() else 0xFF54606F.toInt())
+                setOnClickListener { if (on) { f4(); showMusic(list) } }
+            })
+        }
+        nav("‹ 上一页", musicPage > 0) { musicPage--; musicSel = 0 }
+        nav("下一页 ›", musicPage < pages - 1) { musicPage++; musicSel = 0 }
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        val holder = FrameLayout(this)
+        holder.addView(stage, FrameLayout.LayoutParams((960 * scale).toInt(), (544 * scale).toInt(), Gravity.CENTER))
+        wrap.addView(holder, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(wrap, FrameLayout.LayoutParams(-1, -1))
+    }
     /** 影片鉴赏：原版 MyMovieModeFunction 是 3 列 × 3 行（9/页），不是列表 */
     private var moviePage = 0
     private var movieSel = 0     // 原版总有一格是选中态（聚焦框）
