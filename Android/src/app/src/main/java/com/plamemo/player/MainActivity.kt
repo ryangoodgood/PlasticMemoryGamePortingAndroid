@@ -615,7 +615,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
+        // 1) EXTRA 面板（GL 整屏合成）优先
+        val p = renderer.screenToStage(vx, vy)
+        renderer.screenRow(p[0], p[1])?.let { row ->
+            log("panel row=" + row)
+            renderer.clearScreen()
+            GalleryActivity.pendingTab = when (row) {
+                "album" -> 0
+                "music" -> 1
+                "movie" -> 2
+                "diary" -> 3
+                else -> 0
+            }
+            startActivity(android.content.Intent(this, GalleryActivity::class.java))
+            return
+        }
+        // 2) 标题（卡片/菜单）
         if (renderer.isTitle()) { tapTitle(vx, vy); return }
+        // 3) 剧本
         tap()
     }
 
@@ -680,6 +697,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun slideMenuIn(dur: Long) {
+        opEnabled = false          // 进菜单就别再自动放 OP 了
         renderer.setTitle("menu")
         val t0 = SystemClock.uptimeMillis()
         val inRun = object : Runnable {
@@ -697,11 +715,16 @@ class MainActivity : AppCompatActivity() {
         ui.post(inRun)
     }
 
+    /** OP 只在卡片待机时播；进了菜单/开始游戏后必须停，否则回来的 OP 会把菜单顶掉 */
+    private var opEnabled = true
+
     /** 卡片待机 8 秒自动播 OP，播完回到卡片（原版就是这个行为，秒数用户没数过，取 8 s） */
     private fun scheduleOp() {
+        if (!opEnabled) return
         ui.postDelayed({
-            if (renderer.titleStateName() == "card") {
+            if (opEnabled && renderer.titleStateName() == "card") {
                 playBootMovie("op") {
+                    if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
                     view.requestRender()
                     scheduleOp()

@@ -128,7 +128,7 @@ class GalleryActivity : AppCompatActivity() {
             3 -> showReplay()
             4 -> showDiary()
             5 -> showCostume()
-            else -> showExtraPanel()
+            else -> showCg()          // EXTRA 面板已在 GL 里，进来直接是请求的那一页
         }
     }
 
