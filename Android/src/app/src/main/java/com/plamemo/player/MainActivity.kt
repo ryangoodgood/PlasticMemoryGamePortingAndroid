@@ -96,6 +96,8 @@ class MainActivity : AppCompatActivity() {
     private var hasSave = false
     private lateinit var autoBtn: Button
     private lateinit var skipBtn: Button
+    /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
+    private var swallowUp = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,11 +134,42 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         if (renderer.titleStateName() == "menu") {
                             val p = renderer.screenToStage(e.x, e.y)
-                            val h = renderer.titleHit(p[0], p[1])?.trim()
-                            if (h != null && h in setOf("new game", "continue", "extra", "config", "help")) renderer.setHover(h)
+                            if (renderer.isSubOpen()) {
+                                // CONTINUE 子层：指针离开「CONTINUE ∪ 子层」就收起；
+                                // 这一下不再派发（原版是「离开即收」，不是「离开顺带按下别的项」）
+                                if (!renderer.inContinueOrSub(p[0], p[1])) {
+                                    renderer.collapseSubMenu(); swallowUp = true
+                                    view.requestRender()
+                                    log("submenu: leave → collapse")
+                                } else {
+                                    // 按到哪个按钮就把粉条挪过去（normal2 的 cursor 两帧 = param 0/1）
+                                    renderer.subMenuHit(p[0], p[1])?.let {
+                                        renderer.setSubSel(if (it == "quick load") 1 else 0)
+                                        view.requestRender()
+                                    }
+                                }
+                            } else {
+                                val h = renderer.titleHit(p[0], p[1])?.trim()
+                                if (h != null && (h in setOf("new game", "continue", "extra", "config", "help") || h.startsWith("base"))) {
+                                    renderer.setHover(h)
+                                    renderer.setTitleParam(titleParamOf(h))
+                                }
+                            }
                         }
                     }
-                    android.view.MotionEvent.ACTION_UP -> tapAt(e.x, e.y)
+                    android.view.MotionEvent.ACTION_UP -> { if (swallowUp) swallowUp = false else tapAt(e.x, e.y) }
+                }
+                true
+            }
+            // 插了鼠标时「指针离开」是真 hover：同样收起子层
+            setOnHoverListener { _, ev ->
+                if (ev.actionMasked == android.view.MotionEvent.ACTION_HOVER_MOVE &&
+                    renderer.titleStateName() == "menu" && renderer.isSubOpen()) {
+                    val p = renderer.screenToStage(ev.x, ev.y)
+                    if (!renderer.inContinueOrSub(p[0], p[1])) {
+                        renderer.collapseSubMenu(); view.requestRender()
+                        log("submenu: hover leave → collapse")
+                    }
                 }
                 true
             }
@@ -256,7 +289,32 @@ class MainActivity : AppCompatActivity() {
                         renderer.setDialog("NOTIFY_normal")
                         return@runOnUiThread
                     }
-                    if (dbg) beginGame() else startBoot()
+                    // --es mscreen pm_saveload --es mstate save：直接显示任意 motion 面板（对位/截图用）
+                    val mscreen = intent?.getStringExtra("mscreen")
+                    if (mscreen != null) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        renderer.setTitle(null)
+                        renderer.setScreen(mscreen, intent.getStringExtra("mstate") ?: "save")
+                        if (mscreen == "pm_saveload") {
+                            for (i in 0..3) {
+                                val f = java.io.File(filesDir, "slot$i.png")
+                                renderer.setSlotThumb(i, if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null)
+                            }
+                        }
+                        return@runOnUiThread
+                    }
+                    if (dbg) beginGame() else {
+                        if (intent?.getIntExtra("noop", 0) == 1) opEnabled = false   // 截图用：禁掉自动 OP
+                        (intent?.getStringExtra("mskip"))?.let { renderer.setMotionSkip(it) }
+                        (intent?.getStringExtra("monly"))?.let { renderer.setMotionOnly(it) }
+                        if (intent?.hasExtra("mparam") == true) renderer.setTitleParam(intent.getIntExtra("mparam", 0))
+                        if (intent?.getIntExtra("particles", 0) == 1) renderer.setParticles(true)
+                        if (intent?.hasExtra("tfreeze") == true) renderer.setTitleFreeze(intent.getIntExtra("tfreeze", 0).toFloat())
+                        // 子层展开动画钉帧（配 tfreeze）：--ei tfreeze 200 --ei subf 12
+                        if (intent?.hasExtra("subf") == true) renderer.setSubFrame(intent.getIntExtra("subf", 0))
+                        if (intent?.getIntExtra("opa0", 0) == 1) renderer.setOpa0(true)
+                        startBoot()
+                    }
                 }
             } catch (e: Throwable) {
                 runOnUiThread { status.text = "init fail: ${e.javaClass.simpleName}" }
@@ -267,6 +325,8 @@ class MainActivity : AppCompatActivity() {
     private fun beginGame() {
         // 进游戏前把标题 BGM 停掉（场景里没有 bgm 事件时它会一直留着）
         AudioPlayer.stopBgm()
+        // 顶部工具条（AUTO/跳过/回想/图鉴/存档）是调试用的，原版开始界面没有 —— 只在对局里显示
+        if (::bar.isInitialized) bar.visibility = View.VISIBLE
         // 存档里的场景可能是空串（早期版本写过空值）—— 空也算没有
         if (pendingScene.isNullOrBlank()) {
             if (!applyResume()) pendingScene = "pm00_01.txt|*start"
@@ -280,18 +340,26 @@ class MainActivity : AppCompatActivity() {
      * 文案：用户提供「游戏保存中，请勿中断电源」（后面还有一句，待补）；第二个是读文档。
      */
     private fun startBoot() {
+        // 原版开始界面没有顶部工具条
+        if (::bar.isInitialized) bar.visibility = View.GONE
+        // --ei fastboot 1：跳过两个弹窗与 PM_bootMV，直接到卡片（对位截图用）
+        if (intent?.getIntExtra("fastboot", 0) == 1) { showTitleScreen(); return }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        // 文案来自 config/text.psb（override.nut:405 onAutoSave → DIALOG_SAVING；
-        // savesystem.nut:1139 → DIALOG_READING），这里按原样显示
-        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING")
+        // 原版启动顺序照 `savesystem.nut:2467 startup()`（PC 分支，spec != psp/x360）：
+        //   dialog.show("DIALOG_SAVE_NOTICE")  → ::wait(60 * 2)   = **120 帧 / 2.0 秒**
+        //   dialog.show("DIALOG_LOADING")      → 读档耗时（我们数据已加载好，只留可见时间）
+        //   失败才补 "DIALOG_LOAD_FAILED_STARTUP" + wait(120)
+        //   → dialog.hide()
+        // 之前用的是 DIALOG_SAVING / DIALOG_READING：前者是**游戏内存档**的提示，后者是 PSP 专用分支，都不是启动路径。
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_NOTICE")
         ui.postDelayed({
-            renderer.setDialogKey("NOTIFY_normal", "DIALOG_READING")
+            renderer.setDialogKey("NOTIFY_normal", "DIALOG_LOADING")
             ui.postDelayed({
                 renderer.clearDialog()
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
                 playBootMovie("PM_bootMV") { showTitleScreen() }
-            }, 2200)
-        }, 2200)
+            }, 600)
+        }, 2000)
     }
 
     /** 开始流程：先到 Press START 卡片（GL 画的原版界面）；点击后上移进菜单，待机自动播 OP */
@@ -636,6 +704,13 @@ class MainActivity : AppCompatActivity() {
         tap()
     }
 
+    /** 菜单项 → pm_title 的 `param`（TITLE_MENU_BASE/normal 的离散参数，0..5 = 五项 + ISLA） */
+    private fun titleParamOf(label: String?): Int = when (label?.trim()) {
+        "new game" -> 0; "continue" -> 1; "extra" -> 2; "config" -> 3; "help" -> 4
+        "base", "isla", "isla_room" -> 5
+        else -> 0
+    }
+
     /** 标题页的点击：卡片 → 上移进菜单；菜单 → 按部件命中派发 */
     private fun tapTitle(vx: Float, vy: Float) {
         val st = renderer.titleStateName()
@@ -663,7 +738,24 @@ class MainActivity : AppCompatActivity() {
         // 按原版按钮名派发（title.json 的 buttons / menuItems，来自 pm_title 的 motioninfo）
         val name = renderer.menuButton(hit) ?: ""
         log("title hit=" + hit + " button=" + name)
-        if (name.isNotEmpty()) renderer.setHover(hit)
+        // CONTINUE 子层（LOAD / QUICK LOAD）：展开态下按子层自己的命中框派发
+        if (renderer.isSubOpen()) {
+            val sub = renderer.subMenuHit(p[0], p[1])
+            log("submenu tap=" + (sub ?: "outside/inside") + " at " + p[0].toInt() + "," + p[1].toInt())
+            if (sub != null) {
+                // 真读档不在本任务范围：先只打日志 + 收起
+                log("submenu: " + sub + " (读档未实现，先收起)")
+                renderer.collapseSubMenu(); view.requestRender()
+            }
+            return
+        }
+        if (name.isNotEmpty()) { renderer.setHover(hit); renderer.setTitleParam(titleParamOf(hit)) }
+        if (name == "continue") {
+            // 点 CONTINUE（不是悬停）→ 用数据自己的 TITLEMENU/show2 展开子层
+            renderer.expandSubMenu(); view.requestRender()
+            log("title: continue → submenu expand (TITLEMENU/show2 17f)")
+            return
+        }
         when (name) {
             "newgame" -> startGameNew()
             "continue" -> startGameContinue()
@@ -680,45 +772,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 卡片 → 菜单：卡片上移出屏（0.40 s），菜单从下面滑进来（0.34 s）—— 原版的「页面上移」 */
+    /**
+     * 卡片 → 菜单。**不再自己做「上移 400 ms + 滑入 340 ms」**——那是自造动画。
+     * 原版的出场是数据：`pm_title` 的 `TITLEMENU/show` 共 **62 帧（1.033 s）**：
+     * 面板 tex#009 从 y=497 滑到 -55、t=31 夜景底出现、五个标签按 34/38/42/46/50 依次淡入、
+     * 图章 49..57 缩放淡入，到 t=61 才切到静态 `base`。渲染器按 elapsed 自己播这段。
+     */
     private fun enterMenu() {
-        val durOut = 400L
-        val durIn = 340L
-        val t0 = SystemClock.uptimeMillis()
-        val out = object : Runnable {
-            override fun run() {
-                val k = ((SystemClock.uptimeMillis() - t0).toFloat() / durOut).coerceIn(0f, 1f)
-                renderer.setTitleOffset(-544f * k)
-                view.requestRender()
-                if (k < 1f) ui.postDelayed(this, 16) else slideMenuIn(durIn)
-            }
-        }
-        ui.post(out)
-    }
-
-    private fun slideMenuIn(dur: Long) {
         opEnabled = false          // 进菜单就别再自动放 OP 了
-        renderer.setTitle("menu")
-        val t0 = SystemClock.uptimeMillis()
-        val inRun = object : Runnable {
-            override fun run() {
-                val k = ((SystemClock.uptimeMillis() - t0).toFloat() / dur).coerceIn(0f, 1f)
-                renderer.setTitleOffset(544f * (1f - k))
-                view.requestRender()
-                if (k < 1f) ui.postDelayed(this, 16) else {
-                    renderer.setTitleOffset(0f)
-                    view.requestRender()
-                    pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
-                }
-            }
-        }
-        ui.post(inRun)
+        renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
+        log("title: menu (TITLEMENU/show 62f)")
     }
 
     /** OP 只在卡片待机时播；进了菜单/开始游戏后必须停，否则回来的 OP 会把菜单顶掉 */
     private var opEnabled = true
 
-    /** 卡片待机 8 秒自动播 OP，播完回到卡片（原版就是这个行为，秒数用户没数过，取 8 s） */
+    /**
+     * 卡片待机超时播 OP。**秒数取自数据**：`pm_title.psb.m.json` 的 motioninfo 里
+     * `{name:"timeout", result:"movie0", timeout:30000}`，而 `MotionPanel` 里
+     * `timeout` 与 `getCurrentTick()`（= 帧×1000/60，毫秒）比较 ⇒ **30000 ms**。
+     * 所以原版是「卡片上待满 30 秒自动放 OP」，不是之前猜的 8 秒。
+     */
     private fun scheduleOp() {
         if (!opEnabled) return
         ui.postDelayed({
@@ -730,7 +807,7 @@ class MainActivity : AppCompatActivity() {
                     scheduleOp()
                 }
             }
-        }, 8000)
+        }, 30000)
     }
 
     private fun startGameNew() {

@@ -1,0 +1,13 @@
+const { loadScenarios, createState, walk, validateAll } = require("./flow");
+const dir = "<工作区>\\GUI\\资源\\scenario";
+const t0 = Date.now();
+const scen = loadScenarios(dir);
+const v = validateAll(scen);
+console.log("load+validate ms:", Date.now() - t0);
+console.log("scenes:", v.scenes, "| stmts:", v.stmts, "| conds:", v.conds, "| errors:", v.errors.length);
+if (v.errors.length) console.log(v.errors.slice(0, 10));
+const st = createState();
+const r = walk(scen, "pm00_01.txt|*start", st);
+console.log("walk end:", r.end, "| scenes:", r.path.length, "| choices:", r.log.length);
+console.log("last:", r.path.slice(-3).join(" -> "));
+console.log("sys.scn_end:", Object.keys(st.sys.scn_end).join(","), "| readed:", st.readed.size, "| medals:", st.medals.size, "| routeEnd:", st.routeEnd);

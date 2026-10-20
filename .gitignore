@@ -12,12 +12,28 @@ test/
 
 # ---- 构建产物 ----
 Android/src/**/build/
+Android/src/**/.cxx/
 Android/src/.gradle/
 .gradle/
 **/*.apk
 **/*.aab
 *.iml
 .idea/
+
+# ---- 二进制 / 大文件（不进仓库：PSV 音频 431 MB、voice_body 362 MB、E-mote 驱动 DLL 等）----
+Android/psv/
+Android/64bit/
+*.bin
+*.dll
+*.lib
+*.so
+*.psb
+*.psb.m
+*.chm
+*.mp4
+*.exe
+# Ramnit 载荷转储属于恶意样本数据，不随代码进仓库（分析结论在 病毒排查报告里）
+ramnit_payload_dump.txt
 
 # ---- 运行时/测试产物 ----
 work/

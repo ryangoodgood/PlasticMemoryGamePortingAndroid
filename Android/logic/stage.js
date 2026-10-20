@@ -1,0 +1,245 @@
+// Android/logic/stage.js —— 舞台状态层（移植自 GUI/剧本编辑器.html，无 DOM）
+// 语义依据: docs/剧本命令与参数参考.md、docs/现状总览.md §四
+"use strict";
+
+const MS_TO_FRAME = 60 / 1000;   // 引擎动画 time 是毫秒，播放头是帧
+
+/** 缓动曲线：accel 字符串 / 数字 / 负数（action.nut:1269-1311, 1358-1381） */
+function accelK(ac, k) {
+  if (typeof ac === "string") {
+    const nm = ac.toLowerCase();
+    if (nm === "accel") return k * k;
+    if (nm === "decel") return k * (2 - k);
+    if (nm === "acdec") return k * k * (3 - 2 * k);
+    if (nm === "accos") return (1 - Math.cos(k * Math.PI)) / 2;
+    if (nm === "const") return k;
+  }
+  const n = typeof ac === "number" ? Math.trunc(ac) : parseInt(ac, 10);
+  if (!isFinite(n) || n === 0) return k;
+  return n > 0 ? k * k : k * (2 - k);
+}
+
+/** 动画序列求值：list 为 [{handler,time,value,accel,...}]，t 为帧 */
+function evalAnim(list, t, base) {
+  if (!Array.isArray(list) || !list.length) return base;
+  let acc = 0, cur = base == null ? 0 : base;
+  for (const st of list) {
+    if (!st || typeof st !== "object") continue;
+    const dur = (Number(st.time) || 0) * MS_TO_FRAME;
+    if (st.handler === "wait" || st.time == null) { acc += dur; continue; }
+    // 振动类：围绕基准振荡/随机
+    if (st.handler === "SinAction" || st.handler === "CosAction" || st.handler === "RandomAction") {
+      if (t <= acc + dur) {
+        let amp = Number(st.vibration != null ? st.vibration : st.value);
+        if (!isFinite(amp)) amp = 0;
+        amp = Math.abs(amp) * (Number(st.mag) || 1);
+        const phMs = (t - acc) / MS_TO_FRAME;
+        if (t <= 0 || amp === 0) return cur;
+        if (st.handler === "RandomAction") {
+          const wt = Number(st.waittime) || 0;
+          const kk = wt > 0 ? Math.floor(phMs / wt) : 0;
+          const hh = ((kk * 2654435761) % 100003) / 100003;
+          return cur + (hh * 2 - 1) * amp;
+        }
+        const cyc = Number(st.cycle) || 1000;
+        const ang = (2 * Math.PI * phMs) / cyc;
+        return cur + amp * (st.handler === "CosAction" ? Math.cos(ang) : Math.sin(ang));
+      }
+      acc += dur; continue;
+    }
+    const tgt = st.value;
+    const num = typeof tgt === "number" ? tgt
+      : typeof tgt === "string"
+        ? (tgt.charAt(0) === "@" ? cur + (parseFloat(tgt.slice(1)) || 0) : (parseFloat(tgt) || 0))
+        : null;
+    if (num == null) { acc += dur; continue; }
+    if (t <= acc + dur) {
+      let k = dur > 0 ? (t - acc) / dur : 1;
+      k = Math.max(0, Math.min(1, k));
+      k = accelK(st.accel, k);
+      if (st.handler === "SinAction") return cur + (num - cur) * (0.5 - 0.5 * Math.cos(Math.PI * k));
+      return cur + (num - cur) * k;
+    }
+    acc += dur; cur = num;
+  }
+  return cur;
+}
+
+/** 取属性在某帧的值；playAnim=false 时一律按 t=0（静态浏览口径） */
+function propAt(o, name, base, t, playAnim) {
+  const v = o.action ? o.action[name] : null;
+  const b = typeof v === "number" ? v : base;
+  const an = o.anims && o.anims[name];
+  if (an) return evalAnim(an.list, playAnim ? t : 0, b);
+  return b;
+}
+
+function newObj(name, cls) {
+  return { name, cls: cls || "", showmode: 0, action: {}, anims: {}, redraw: null, trans: null };
+}
+
+/** 应用一个对象参数块（o = {name, class, showmode, redraw, action:[...]}） */
+function applyParam(o, st) {
+  if (!o || typeof o !== "object" || !o.name) return;
+  const cur = st.objs[o.name] || (st.objs[o.name] = newObj(o.name, o.class));
+  if (o.class) cur.cls = o.class;
+  if (o.showmode !== undefined) cur.showmode = o.showmode;
+  if (o.redraw) cur.redraw = o.redraw;
+  if (o.trans) cur.trans = o.trans;
+  if (Array.isArray(o.action)) {
+    for (const a of o.action) {
+            if (a == null) continue;   // 引擎 splitAction：null 不是 table/array/int ⇒ 直接忽略（不是清空）
+      if (typeof a === "number") continue;                            // 整数 = 停动作
+      if (Array.isArray(a)) {
+        if (!a[0]) continue;
+        const nm = a[0], val = a[1];
+        if (Array.isArray(val)) {            // 动画序列
+          cur.anims[nm] = { list: val };
+          if (typeof cur.action[nm] !== "number") cur.action[nm] = 0;
+        } else if (val != null) {
+          cur.action[nm] = val; delete cur.anims[nm];
+        } else {
+          delete cur.anims[nm]; cur.action[nm] = 0;
+        }
+      } else if (typeof a === "object" && a.name) applyParam(a, st);
+    }
+  }
+}
+
+/** 快照 data：[[name,class,params], ...]
+ *  ⚠ 2026-10-18（Android 移植时发现）：bgm / se 条目【也带 name 字段】
+ *  （实测 `["bgm","bgm",{"name":"bgm","replay":{"filename":"PM_BGM001","loop":1,…}}]`），
+ *  原来的写法先判 `p.name !== undefined` ⇒ 它们一律走进 applyParam，
+ *  **下面两条 else-if 是死代码** —— 编辑器底部读数带里的 "BGM xxx" 从来没显示过。
+ *  现改为【先按 c[0] 归音频】再走通用参数。 */
+function applyNodeData(d, st) {
+  if (!Array.isArray(d)) return;
+  for (const c of d) {
+    if (!Array.isArray(c)) continue;
+    const p = c[2];
+    const k = c[0];
+    if ((k === "bgm" || k === "se" || k === "lse" || k === "lse2") && p && p.replay && p.replay.filename) {
+      if (k === "bgm") {
+        st.bgm = p.replay.filename;
+        // replay.state 才是 0=stop / 1=play / 2=pause（world.nut:1684-1701）；update.state 的 0 是空操作
+        st.bgmState = typeof p.replay.state === "number" ? p.replay.state : 1;
+      } else st.se.push(k + ":" + p.replay.filename);
+      continue;                       // 音频条目没有绘图语义，不建舞台对象
+    }
+    if (p && typeof p === "object" && p.name !== undefined) applyParam(p, st);
+  }
+}
+
+/** 一条指令（CMD）对状态的影响 */
+function applyCmd(v, st) {
+  if (!Array.isArray(v) || typeof v[0] !== "string") return;
+  if (v[0] === "sysmovie") { st.movie = v[2]; st.msgoff = true; return; }
+  if (v[0] === "msgoff") { st.msgoff = true; return; }
+  if (v[0] === "msgon") { st.msgoff = false; return; }
+  if (v[0] === "stopaction") { for (const nm in st.objs) st.objs[nm].anims = {}; return; }
+  if (v[0] !== "envupdate") return;
+  let i = 1;
+  while (i < v.length) {
+    const op = v[i];
+    if (typeof op !== "string") { i++; continue; }
+    const arg = v[i + 1];
+    if (op === "update" || op === "pretrans") {
+      if (Array.isArray(arg)) {
+        for (const x of arg) {
+          if (Array.isArray(x)) {
+            if (x[0] === "new" && x[1]) { if (!st.objs[x[1]]) st.objs[x[1]] = newObj(x[1], x[2]); }
+            else if (x[0] === "del" && x[1]) { delete st.objs[x[1]]; }
+          } else if (x && typeof x === "object" && x.name) applyParam(x, st);
+        }
+      }
+      i += 2; continue;
+    }
+    if (op === "trans") { st.trans = arg; i += 2; continue; }
+    if (op === "wait") { i += 2; continue; }
+    if (op === "msgoff") { st.msgoff = true; i += 1; continue; }
+    if (op === "msgchange") { st.msgoff = false; i += 2; continue; }
+    i += 1;
+  }
+}
+
+/** lines 扁平元素流 → 行（TEXT/OBJ/CMD/STR） */
+function parseStream(scene) {
+  const L = scene.lines || [], out = [], byText = {};
+  let i = 0;
+  while (i < L.length) {
+    const e = L[i];
+    if (typeof e === "number" && Array.isArray(L[i + 1])) {
+      out.push({ kind: "TEXT", outer: e, node: L[i + 1], li: i });
+      byText[e] = out.length - 1; i += 2; continue;
+    }
+    if (typeof e === "string") { out.push({ kind: "STR", v: e, li: i }); i++; continue; }
+    if (Array.isArray(e)) {
+      if (typeof e[0] === "number" && e[1] && typeof e[1] === "object" && !Array.isArray(e[1]))
+        out.push({ kind: "OBJ", node: e, li: i });
+      else out.push({ kind: "CMD", v: e, li: i });
+      i++; continue;
+    }
+    out.push({ kind: "?", v: e, li: i }); i++;
+  }
+  return { rows: out, byText };
+}
+
+/** 累积到第 rowIdx 行的舞台状态 */
+function buildStage(rows, scene, rowIdx) {
+  const st = { objs: {}, bgm: null, se: [], trans: null, movie: null, msgoff: false };
+  for (let i = 0; i <= rowIdx && i < rows.length; i++) {
+    const r = rows[i];
+    if (r.kind === "OBJ") applyNodeData(r.node[1] && r.node[1].data, st);
+    else if (r.kind === "CMD") applyCmd(r.v, st);
+    else if (r.kind === "TEXT") {
+      const tr = scene.texts ? scene.texts[r.outer - 1] : null;
+      if (tr && tr[5]) applyNodeData(tr[5].data, st);
+    }
+  }
+  return st;
+}
+
+// 图片元数据取值 helper
+function fileOf(red) {
+  if (!red) return null;
+  const f = red.imageFile;
+  if (Array.isArray(f)) return f.length ? f[f.length - 1].file : null;
+  return f ? f.file : null;
+}
+function optsOf(red) {
+  if (!red) return null;
+  let f = red.imageFile;
+  if (Array.isArray(f)) f = f.length ? f[f.length - 1] : null;
+  return (f && f.options) || null;
+}
+function afyOf(red) { const o = optsOf(red); return o && o.afy != null ? o.afy : null; }
+function resOf(red) { const o = optsOf(red); return o && o.resolution != null ? o.resolution : null; }
+function faceOf(red) { const o = optsOf(red); return (o && o.face) || ""; }
+function resScaleOf(red) {
+  const rv = resOf(red);
+  if (rv == null) return 1;
+  const n = Number(rv);
+  return isFinite(n) && n > 0 ? 100 / n : 1;
+}
+
+/** 口型：按 vols[t] 换掉 face 的「口」那一半 */
+function lipFaceOf(o, face, imgMeta, visNames, vols, who, t) {
+  if (!face || !o || !vols || !vols.length) return face;
+  const ok = (who != null && who !== "" && o.name === who) ||
+    (visNames && visNames.length === 1 && visNames[0] === o.name && (who == null || visNames.indexOf(who) < 0));
+  if (!ok) return face;
+  const lv = vols[Math.min(t, vols.length - 1)];
+  if (lv == null) return face;
+  const parts = String(face).split(":");
+  const mouth = parts[1] || "";
+  if (!mouth) return face;
+  const cand = mouth + (lv ? String(lv) : "");
+  if (!(imgMeta && imgMeta.lipmap) || imgMeta.lipmap[cand] === undefined) return face;
+  parts[1] = cand;
+  return parts[0] + ":" + parts[1];
+}
+
+module.exports = {
+  MS_TO_FRAME, accelK, evalAnim, propAt, newObj, applyParam, applyNodeData,
+  applyCmd, parseStream, buildStage, fileOf, optsOf, afyOf, resOf, resScaleOf, faceOf, lipFaceOf,
+};

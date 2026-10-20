@@ -319,13 +319,13 @@ class StageRenderer(
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
-        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h)
         surfW = w; surfH = h
         val s = minOf(w / 960f, h / 544f)
-        GLES20.glViewport(
-            ((w - 960 * s) / 2).toInt(), ((h - 544 * s) / 2).toInt(),
-            (960 * s).toInt(), (544 * s).toInt()
-        )
+        val vx = ((w - 960 * s) / 2).toInt(); val vy = ((h - 544 * s) / 2).toInt()
+        val vw = (960 * s).toInt(); val vh = (544 * s).toInt()
+        GLES20.glViewport(vx, vy, vw, vh)
+        // 对位用：把「舞台在 Surface 里的像素矩形」打出来，截图比对脚本据此换算
+        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh)
     }
 
     // ---- 帧耗时统计（每 60 帧打一行，用来判断卡顿是代码 spike 还是模拟器基线）----
@@ -1024,8 +1024,79 @@ class StageRenderer(
     private var curX = -999f
     private var curY = -999f
     private var titleDbg = 0
+    private var menuDbg = 0
+    private var screenDbg = 0
+    private var mpDbg = 0
     private val titlePageTex = HashMap<String, Int>()
     private val titlePageSize = HashMap<String, Pair<Int, Int>>()
+
+    // ---------------- CONTINUE 子菜单（LOAD / QUICK LOAD） ----------------
+    // 全部走数据，不自己写缓动：
+    //   展开 = `TITLEMENU/show2`（17 帧 @60fps；`load`/`quick load` 在 t=10→15 从 opa 0 淡入，
+    //          t=16 的 `base` 层直接嵌套 `TITLE_MENU_BASE/normal2`，所以稳态就是 normal2）；
+    //   收起 = `TITLEMENU/hide3`（17 帧，t=5 起 load/quick load 的 opa 归 0）；
+    //   稳态 = `TITLE_MENU_BASE/normal2`，`param` 拖时间轴 —— 0 = 光标压 LOAD 行、1 = QUICK LOAD 行。
+    // 命中框是 960×544 舞台坐标的实测值（work/_rec_submenu.md §4）。
+    private val SUB_LAYER = floatArrayOf(44f, 192f, 191f, 59f)
+    private val SUB_LOAD = floatArrayOf(44f, 197f, 152f, 33f)
+    private val SUB_QLOAD = floatArrayOf(44f, 230f, 165f, 33f)
+    /** 0 = 收起，1 = 展开（含展开动画），2 = 收数组中 */
+    @Volatile private var subMode = 0
+    /** 展开/收起的起点，单位是**菜单帧**（和 elapsed 同一根时钟，截屏对位时可复现） */
+    @Volatile private var subF0 = -1f
+    /** 子层光标落在哪一行：0 = LOAD、1 = QUICK LOAD（就是 normal2 里 cursor 的两帧） */
+    @Volatile private var subSel = 0
+    fun setSubSel(i: Int) { subSel = if (i == 1) 1 else 0 }
+
+    /**
+     * 调试用：把子层钉在展开动画第 f 帧（`--ei subf 12`，配 `tfreeze` 用）。
+     * 展开动画只有 17 帧（283 ms），screencap 抓不稳，靠这个能把任意一帧固定下来对比。
+     * 用独立的 subPin 而不是改 subF0：`setTitle` 会重置子层状态，钉帧不能跟着丢。
+     */
+    @Volatile private var subPin = -1f
+    fun setSubFrame(f: Int) { subPin = f.toFloat(); subMode = 1 }
+
+    private fun menuFrames(): Float = (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f * 60f
+
+    /** 展开子层：默认选中 LOAD（原版 10.167 s 粉条落到 LOAD 那一行） */
+    fun expandSubMenu() {
+        if (subMode == 1) return
+        // 菜单 62 帧的出场还没走完就先等它走完，避免两段动画互相盖
+        subF0 = maxOf(menuFrames(), 61f)
+        subSel = 0
+        subMode = 1
+        android.util.Log.i("Plamemo", "sub expand f0=" + subF0.toInt())
+    }
+
+    /** 收起子层（指针离开 CONTINUE ∪ 子层时调用） */
+    fun collapseSubMenu() {
+        if (subMode != 1) return
+        subF0 = menuFrames()
+        subMode = 2
+        android.util.Log.i("Plamemo", "sub collapse f0=" + subF0.toInt())
+    }
+
+    /** 子层是否在场（含动画期；收数组中返回 true，让调用方吞掉这一下点击） */
+    fun isSubOpen(): Boolean = subMode != 0
+
+    private fun inRect(r: FloatArray, x: Float, y: Float) =
+        x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
+
+    /**
+     * 指针是否还在「CONTINUE ∪ 子层」里。CONTINUE 数据框是 (154,165,159,23)，
+     * 实测文字下沿到 y≈193、而子层上沿 y=192，这里把 CONTINUE 框补到 193 让两块连起来。
+     */
+    fun inContinueOrSub(x: Float, y: Float): Boolean {
+        if (x >= 154f && x <= 313f && y >= 165f && y <= 193f) return true
+        return inRect(SUB_LAYER, x, y)
+    }
+
+    /** 子层里的按钮：load / quick load / null */
+    fun subMenuHit(x: Float, y: Float): String? {
+        if (inRect(SUB_LOAD, x, y)) return "load"
+        if (inRect(SUB_QLOAD, x, y)) return "quick load"
+        return null
+    }
 
     /** 切到某个标题状态（card / menu / …）；传 null 关闭标题，回到剧本 */
     fun setTitle(state: String?) {
@@ -1035,6 +1106,7 @@ class StageRenderer(
         titleState = state
         titleT0 = android.os.SystemClock.uptimeMillis()
         titleDy = 0f
+        subMode = 0; subF0 = -1f; subSel = 0
         // 原版进菜单时总有一项是高亮的：默认停在第一项
         hoverLabel = if (state == "menu") "new game" else null
         android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
@@ -1045,6 +1117,8 @@ class StageRenderer(
     @Volatile private var dlgState: String? = null
     @Volatile private var dlgText: String = ""
     @Volatile private var dlgT0 = 0L
+    /** 退场动画的起点（>0 表示正在播 `hide`，播完自动清 dlgState） */
+    @Volatile private var dlgHideAt = 0L
     private var dlgDoc: org.json.JSONObject? = null
     private val dlgPageTex = HashMap<String, Int>()
     private val dlgPageSize = HashMap<String, Pair<Int, Int>>()
@@ -1057,10 +1131,15 @@ class StageRenderer(
         dlgState = state
         dlgText = text
         dlgT0 = android.os.SystemClock.uptimeMillis()
+        dlgHideAt = 0L
         android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null))
     }
 
-    fun clearDialog() { dlgState = null; dlgText = "" }
+    /** 点掉弹窗：先播数据里的 `hide`（29 帧 / 483 ms），播完由 drawDialog 自己清掉 */
+    fun clearDialog() {
+        if (dlgState != null && dlgHideAt == 0L) dlgHideAt = android.os.SystemClock.uptimeMillis()
+        if (dlgState == null) { dlgText = "" }
+    }
 
     /**
      * 按 PC 的系统文本键显示对话框（config/text.psb 的 DIALOG_SAVING / DIALOG_READING …）。
@@ -1106,23 +1185,50 @@ class StageRenderer(
 
     private fun drawDialog() {
         val st = dlgState ?: return
-        val doc = dlgDoc ?: return
-        val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
-        if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog " + st + " parts=" + arr.length() + " text=" + dlgText)
-        val fadeIn = ((android.os.SystemClock.uptimeMillis() - dlgT0) / 160f).coerceIn(0f, 1f)
-        for (i in 0 until arr.length()) {
-            val p = arr.getJSONArray(i)
-            val page = dlgPage(p.getString(0))
-            if (dlgDbg < 4) android.util.Log.i("Plamemo", "dlg part " + p.getString(0) + " tex=" + page +
-                " at=" + p.getDouble(5) + "," + p.getDouble(6) + " size=" + p.getDouble(7) + "x" + p.getDouble(8))
-            if (page == 0) continue
-            val (pw, ph) = dlgPageSize[p.getString(0)] ?: (1024 to 1024)
-            drawQuad(page, pw.toFloat(), ph.toFloat(),
-                p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
-                p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
-                p.getDouble(5).toFloat(), p.getDouble(6).toFloat(),
-                p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
-                1f, 1f, 1f, p.optDouble(9, 1.0).toFloat() * fadeIn)
+        // 走统一的 motion 渲染：pm_dialog 的 canvas 是 1280×720，按 960/1280 缩进舞台并垂直居中，
+        // 不再用各面板自己写死的 0.75。dlgState 形如 "NOTIFY_normal" → 对象 NOTIFY / 状态 normal。
+        val us = st.lastIndexOf('_')
+        val dobj = if (us > 0) st.substring(0, us) else st
+        val dstate = if (us > 0) st.substring(us + 1) else "normal"
+        val now = android.os.SystemClock.uptimeMillis()
+        // 出场/退场按数据播：`NOTIFY/show` = 35 帧（583 ms，back 淡入 + 窗口弹出），
+        // `NOTIFY/hide` = 29 帧（483 ms）。之前是自造的 160 ms 整体淡入。
+        var dstate2 = dstate
+        var dt = 0f
+        if (dlgHideAt > 0L) {
+            dt = (now - dlgHideAt) / 1000f * 60f
+            dstate2 = "hide"
+            if (dt > 30f) { dlgState = null; dlgHideAt = 0L; return }
+        } else {
+            dt = (now - dlgT0) / 1000f * 60f
+            val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
+            dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
+        }
+        val fadeIn = 1f
+        val mdoc = motion("pm_dialog")
+        if (mdoc != null && mdoc.hasObject(dobj)) {
+            if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
+            val k = 960f / mdoc.w
+            val dyOff = (544f - mdoc.h * k) / 2f
+            val parts = mdoc.parts(dobj, dstate2, dt, mapOf("select" to 0, "disable" to 0))
+            drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
+        } else {
+            // 兜底：老的烘焙表路径
+            val doc = dlgDoc ?: return
+            val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
+            if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(baked) " + st + " parts=" + arr.length() + " text=" + dlgText)
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONArray(i)
+                val page = dlgPage(p.getString(0))
+                if (page == 0) continue
+                val (pw, ph) = dlgPageSize[p.getString(0)] ?: (1024 to 1024)
+                drawQuad(page, pw.toFloat(), ph.toFloat(),
+                    p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+                    p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
+                    p.getDouble(5).toFloat(), p.getDouble(6).toFloat(),
+                    p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
+                    1f, 1f, 1f, p.optDouble(9, 1.0).toFloat() * fadeIn)
+            }
         }
         // 文字：引擎用系统字体画在窗口里（pm_dialog 只给框，没有字符串）
         if (dlgText.isNotEmpty()) {
@@ -1174,6 +1280,67 @@ class StageRenderer(
 
     fun clearScreen() { screenStateName = null }
 
+    // ===== 存档槽位（pm_saveload）=====
+    // 槽位不是静态 layer，而是引擎按 motioninfo 的 6 个按钮实例化的：
+    //   override.nut:7421 MyPageSaveLoadModeFunction
+    //   FILE_PANEL_NUM = 6、layer = "thumbnail_%02d"、col = i%2、row = i/2  ⇒ 2 列 × 3 行
+    // 每格尺寸来自 `Save_thumbnail/bt` 的两个 type-1 层（基准单位 16）：
+    //   thumbnail: zx 11.125, zy 6.25 → 178×100（16:9 缩略图）
+    //   area     : zx 27,     zy 8    → 432×128（格子）
+    // 缩略图相对格子中心的偏移 (-117,-1) 也来自同一层。
+    // ⚠️ 网格的 gapX/gapY 是按「2×3 居中于 915×476 页面」推的，引擎里可能还有几像素的偏移。
+    private val slotTex = HashMap<Int, Int>()
+    private val slotDim = HashMap<Int, Pair<Int, Int>>()
+    private val slotPending = HashMap<Int, android.graphics.Bitmap?>()
+
+    fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) { slotPending[i] = bmp }
+
+    private fun flushSlotPending() {
+        if (slotPending.isEmpty()) return
+        for ((i, bmp) in slotPending) {
+            slotTex[i]?.let { GLES20.glDeleteTextures(1, intArrayOf(it), 0) }
+            slotTex.remove(i)
+            if (bmp == null) continue
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            slotTex[i] = id[0]
+            slotDim[i] = bmp.width to bmp.height
+        }
+        slotPending.clear()
+    }
+
+    /** 在存档页上铺 6 个槽位的缩略图（页面框 915×476 的中心在画布 (23,0)） */
+    private fun drawSaveSlots(k: Float, dyOff: Float) {
+        flushSlotPending()
+        if (slotTex.isEmpty()) return
+        val cellW = 432f
+        val cellH = 128f
+        val gapX = (915f - cellW * 2) / 2f
+        val gapY = (476f - cellH * 3) / 2f
+        for (i in 0 until 6) {
+            val t = slotTex[i] ?: continue
+            val col = i % 2
+            val row = i / 2
+            val cx = 480f + 23f - 915f / 2f + gapX + cellW / 2f + col * cellW
+            val cy = 272f + 0f - 476f / 2f + gapY + cellH / 2f + row * cellH
+            val (tw, th) = slotDim[i] ?: (320 to 180)
+            val w = 178f * k
+            val h = 100f * k
+            val x = (cx - 117f) * k - w / 2f
+            val y = (cy - 1f) * k - h / 2f + dyOff
+            resetRot(); setBlend(0)
+            drawQuad(t, tw.toFloat(), th.toFloat(), 0f, 0f, tw.toFloat(), th.toFloat(),
+                x, y, w, h, 1f, 1f, 1f, 1f)
+        }
+        setBlend(0)
+    }
+
     private fun screenPage(name: String): Int {
         screenPageTex[name]?.let { return it }
         return try {
@@ -1199,6 +1366,39 @@ class StageRenderer(
 
     private fun drawScreen() {
         val st = screenStateName ?: return
+        // 统一走 motion 渲染。画面对象名按面板而定：
+        //  · pm_extra_panel → `BG/normal`（PANEL/normal 只是 4 个按钮的包围区）
+        //  · pm_saveload    → `SAVE` / `LOAD` 等（按 setScreen 的 state 名挑，取不到就用 SAVE）
+        val mdoc = motion(screenMotion)
+        if (mdoc != null) {
+            val k = 960f / mdoc.w
+            val dyOff = (544f - mdoc.h * k) / 2f
+            val prm = mapOf("select" to 0, "disable" to 0)
+            // EXTRA 面板的四个标签是**独立对象**（bt_album / bt_music / bt_movie / bt_diary），
+            // 而 `BG/normal` 本身没有 parameterize，所以选中态只能按对象传 select：
+            //   0=off（灰）、1=on（粉）、2=over。录屏里选中项是粉字 + 实心圆点 + 粉色横线。
+            val selFor: Map<String, Int> = if (screenMotion == "pm_extra_panel") {
+                listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
+                    .mapIndexed { i, n -> n to (if (i == extraSel) extraSelState else 0) }.toMap()
+            } else emptyMap()
+            val parts = ArrayList<MotionDoc.Part>()
+            val picks = ArrayList<String>()
+            if (mdoc.hasObject("BG")) picks.add("BG")
+            for (cand in listOf(st.uppercase(), "SAVE", "LOAD", "PANEL")) {
+                if (cand != st.uppercase() && mdoc.hasObject(cand) && !picks.contains(cand)) picks.add(cand)
+                if (cand == st.uppercase() && mdoc.hasObject(cand) && !picks.contains(cand)) picks.add(cand)
+            }
+            for (o in picks) {
+                val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
+                parts.addAll(mdoc.parts(o, stt, 0f, prm, selFor))
+            }
+            if (parts.isNotEmpty()) {
+                if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
+                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // 槽位叠加暂不启用：位置对不上（见 195/196 号记录的结论），留待读准引擎的实例原点再接
+                return
+            }
+        }
         val doc = screenDoc ?: return
         val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
         for (i in 0 until arr.length()) {
@@ -1339,8 +1539,290 @@ class StageRenderer(
             1f, 1f, 1f, 1f)
     }
 
+    // ===== 数据驱动的 motion 面板（pm_title 原始 JSON，运行时求值） =====
+    // 卡片→菜单那 552 px 上移**不在渲染器里写曲线**：`TITLEMENU/show` 的 `bg` 段首帧写着
+    // `ccc:2`，MotionDoc 按引擎语义去 `pm_title.json` 顶层 `easing[2]` 求值（自然三次样条，
+    // `p` 是节点二阶导、端点 0）。已校验：①把 4 条曲线的 (x,y,p) 代进自然样条三对角方程，
+    // 全部内部节点相对误差 0.0000；②用 easing[2] 反算录屏 17 个逐帧位移 → rms 0.1 px / max 0.2 px
+    // （线性插值差 259 px；之前那版 17 点查表差 45 px）。所以这里既不留查表也不留拟合参数。
+    // `zcc`（出现在 `isla`、`bt_START/on`）是同一套索引的缩放通道曲线，暂未接入
+    // （会改动卡片胶囊与图章，没有参考可验证）。
+    @Volatile private var titleParam = 0          // menu 的 param（0..5 = 菜单项/ISLA）
+    fun setTitleParam(i: Int) { titleParam = i }
+    /** 调试用：跳过 label 以该前缀开头的部件（隔离某一层做 A/B） */
+    @Volatile private var motionSkip: String? = null
+    fun setMotionSkip(s: String?) { motionSkip = s }
+    /** 调试用：把标题屏的 motion 时钟钉在某一帧（逐帧对位用，`--ei tfreeze N`） */
+    @Volatile private var titleFreeze = -1f
+    fun setTitleFreeze(f: Float) { titleFreeze = f }
+    @Volatile private var opa0On = false
+    /** EXTRA 面板当前选中项（0..3 = album/music/movie/diary）与它的 select 值（1=on / 2=over） */
+    @Volatile private var extraSel = 1
+    @Volatile private var extraSelState = 1
+    fun setOpa0(b: Boolean) { opa0On = b }
+    @Volatile private var motionOnly: String? = null
+    fun setMotionOnly(s: String?) { motionOnly = s }
+
+    // 每个包（pm_title / pm_dialog / pm_extra_panel …）一份 MotionDoc；贴图按「包/页」缓存
+    private val motionDocs = HashMap<String, MotionDoc?>()
+    private val motionPageTex = HashMap<String, Int>()
+    private val motionPageSize = HashMap<String, Pair<Int, Int>>()
+
+    private fun motion(pkg: String = "pm_title"): MotionDoc? {
+        if (motionDocs.containsKey(pkg)) return motionDocs[pkg]
+        val d = try {
+            val s = assets.open("motion/" + pkg + ".json").bufferedReader().use { it.readText() }
+            MotionDoc(s).also {
+                android.util.Log.i("Plamemo", "motion " + pkg + ": " + it.w + "x" + it.h + " / " + it.pages().size + " 页 / easing " + it.easingCount() + " 条")
+            }
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "motion load fail " + pkg + ": " + e); null
+        }
+        motionDocs[pkg] = d
+        return d
+    }
+
+    /** 无损 PNG（assets/motion/<包>/tex#00N-texture.png）——UI 不能走有损 WebP */    private fun motionPage(pkg: String, name: String): Int {
+        val key = pkg + "/" + name
+        motionPageTex[key]?.let { return it }
+        return try {
+            // 关键：必须 **inPremultiplied = false**。
+            // BitmapFactory 默认把 ARGB_8888 解成「内存中预乘 alpha」的位图，
+            // 而我们的着色器是按「直通 alpha」写的（color.rgb * uColor，再 SRC_ALPHA 混合），
+            // 于是 alpha 被乘了两次 —— 表现就是整屏偏暗、白色罩层变成一圈灰环。
+            val opt = BitmapFactory.Options().apply { inPremultiplied = false }
+            val bmp = assets.open("motion/" + pkg + "/" + name + "-texture.png")
+                .use { BitmapFactory.decodeStream(it, null, opt) } ?: return 0
+            motionPageSize[key] = bmp.width to bmp.height
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            motionPageTex[key] = id[0]
+            id[0]
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "motion page fail " + key + ": " + e); 0
+        }
+    }
+
+    /**
+     * 把一个 doc 的部件按 k 缩放、垂直居中放进 960×544 舞台后绘制。
+     * 原版各面板的 canvas 不一样（pm_title 960×544、pm_dialog/pm_extra_* 1280×720），
+     * 以前是每个面板各写一套 0.75 硬编码；现在统一由 doc 的 screenSize 换算。
+     */
+    private fun drawMotionParts(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float,
+                                alpha: Float, dy: Float = 0f) {
+        if (alpha <= 0.004f) return
+        val doc = motion(pkg) ?: return
+        if (mpDbg++ < 24) {
+            android.util.Log.i("Plamemo", "drawMotionParts " + pkg + " n=" + parts.size + " k=" + k + " dy=" + dyOff + " a=" + alpha)
+            for (i in 0 until minOf(3, parts.size)) {
+                val q = parts[i]
+                android.util.Log.i("Plamemo", "   part " + q.label + " " + q.tex + "/" + q.icon +
+                        " @" + q.cx.toInt() + "," + q.cy.toInt() + " " + q.sx + "x" + q.sy + " opa=" + q.opa)
+            }
+        }
+        for (p in parts) {
+            val opa = p.opa * alpha
+            if (opa <= 0.004f) continue
+            motionOnly?.let { if (!p.label.startsWith(it)) continue }
+            motionSkip?.let { if (p.label.startsWith(it)) continue }
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val pg = motionPage(pkg, p.tex); if (pg == 0) continue
+            val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
+            val w = ic.w * p.sx * k
+            val h = ic.h * p.sy * k
+            val x = (p.cx - ic.ox * p.sx) * k
+            val y = (p.cy - ic.oy * p.sy) * k + dyOff + dy
+            if (p.angle != 0f) {
+                val rad = Math.toRadians(p.angle.toDouble())
+                rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
+                rotPx = x + w / 2f; rotPy = y + h / 2f
+            } else resetRot()
+            setBlend(p.bm)
+            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h, x, y, w, h, 1f, 1f, 1f, opa)
+        }
+        resetRot(); setBlend(0)
+    }
+
+    // ===== 粒子（`type=4` 发射器；默认关闭，`--ei particles 1` 打开）=====
+    // ⚠️ 数据只给了 prt{fmin,fmax,vmin,vmax,zmin,zmax} + angle + 区域缩放，
+    //    没有官方说明「多久发一次」「粒子寿命怎么取」。这里按最保守的假设置：
+    //    每 particle 帧发一次、寿命取粒子动作的 lastTime、沿 angle 方向直线走。
+    //    没有 PC 动态参考前不对参数做微调，先用开关把它和数据链路建起来。
+    private class Px {
+        var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
+        var sc = 1f; var age = 0f; var life = 48f
+        var obj = ""; var st = ""
+    }
+    private val pxList = ArrayList<Px>()
+    private var pxTick = 0
+    @Volatile private var particlesOn = false
+    fun setParticles(b: Boolean) { particlesOn = b }
+
+    private fun updateParticles(doc: MotionDoc, emitters: List<MotionDoc.Part>) {
+        val rnd = java.util.Random()
+        pxTick++
+        for (e in emitters) {
+            if (e.pMotions.isEmpty()) continue
+            if (pxList.size >= e.pMax) break
+            if (pxTick % e.pInterval != 0) continue
+            val n = (e.pFmin + rnd.nextFloat() * (e.pFmax - e.pFmin)).toInt().coerceAtLeast(1)
+            repeat(n) {
+                if (pxList.size >= e.pMax) return@repeat
+                val p = Px()
+                p.x = e.cx + (rnd.nextFloat() - 0.5f) * e.eW
+                p.y = e.cy + (rnd.nextFloat() - 0.5f) * e.eH
+                val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)
+                val ang = Math.toRadians((e.angle + (rnd.nextFloat() - 0.5f) * 20f).toDouble())
+                p.vx = (Math.cos(ang) * sp).toFloat()
+                p.vy = (Math.sin(ang) * sp).toFloat()
+                p.sc = e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
+                val m = e.pMotions[rnd.nextInt(e.pMotions.size)]
+                p.obj = m.first; p.st = m.second
+                p.life = 48f
+                pxList.add(p)
+            }
+        }
+        val it = pxList.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            p.x += p.vx; p.y += p.vy; p.age += 1f
+            if (p.age >= p.life) it.remove()
+        }
+        // 画：把粒子动作在该年龄的部件搬到粒子位置
+        for (p in pxList) {
+            val sub = doc.parts(p.obj, p.st, p.age)
+            for (q in sub) {
+                val ic = doc.icon(q.tex, q.icon) ?: continue
+                val pg = motionPage("pm_title", q.tex); if (pg == 0) continue
+                val (pw, ph) = motionPageSize["pm_title/" + q.tex] ?: (1024 to 1024)
+                val w = ic.w * q.sx * p.sc
+                val h = ic.h * q.sy * p.sc
+                val x = p.x + (q.cx - ic.ox * q.sx) * p.sc
+                val y = p.y + (q.cy - ic.oy * q.sy) * p.sc
+                resetRot()
+                setBlend(17)
+                drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                    x, y, w, h, 1f, 1f, 1f, q.opa * p.sc)
+            }
+        }
+        setBlend(0)
+    }
+    private fun drawTitleMotion(): Boolean {
+        val st = titleState ?: return false
+        val doc = motion() ?: return false
+        val obj: String
+        val state: String
+        when (st) {
+            "card" -> { obj = "TITLE_BG"; state = "normal" }
+            "menu" -> { obj = "TITLE_MENU_BASE"; state = "normal" }
+            else -> return false
+        }
+        if (!doc.hasObject(obj)) return false
+        // 20:9 屏的信箱底色：卡片白、菜单深蓝（原版菜单背景由 tmenu_bg 自己铺满）
+        if (st == "card") drawSolid(-400f, -400f, 1760f, 1344f, 1f, 1f, 1f, 1f)
+        else drawSolid(-400f, -400f, 1760f, 1344f, 0.04f, 0.06f, 0.15f, 1f)
+
+        val elapsed = if (titleFreeze >= 0f) titleFreeze
+                      else (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f * 60f
+        // 三个离散参数必须给默认值：
+        //  · param   = 菜单项（TITLE_MENU_BASE/normal 的 parameter，0..5，拖动光标）
+        //  · select  = 按钮四态（bt_*/select 的 parameter，0..4 → off/on/over/out/press）
+        //  · disable = 控件禁用（bt_*/bt 的 parameter，0..1；=1 时切到 opa:0 那一帧）
+        // 缺了它们，`bt` 包装层会被时间轴推到 t≥1 的 opa:0 帧 —— アイラ 图章就是这样丢的。
+        val params = mapOf("param" to titleParam, "select" to 0, "disable" to 0)
+        // 卡片是两层：`TITLE_BG/stop`（onStartup 建的底） + `TITLE_BG/normal`（TITLE 面板 InitBG 建的前景，
+        // 带 Press START 与旋转的摩天轮）。只画一层会明显偏灰 —— 原版是两层白罩叠加出来的近白底。
+        //
+        // 菜单出场按原版数据：`TITLEMENU/show` 62 帧（面板 tex#009 从 y=497 滑到 -55、t=31 夜景底出现、
+        // 标签按 34/38/42/46/50 依次淡入、图章 49..57 缩放淡入），到 **t=61 才切到静态 `base`**
+        // （= TITLE_MENU_BASE/normal）。卡片层在原版里一直留着（`titleMenu` 只在 ret != main_menu 时才销毁），
+        // 所以菜单期间卡片仍画在底下。
+        // 每趟是 (对象, 状态, 该趟自己的时钟帧)：子层动画和菜单出场动画各有各的 t。
+        val passes = ArrayList<Triple<String, String, Float>>()
+        when (st) {
+            "card" -> {
+                passes.add(Triple("TITLE_BG", "stop", elapsed))
+                passes.add(Triple("TITLE_BG", "normal", elapsed))
+            }
+            "menu" -> {
+                passes.add(Triple("TITLE_BG", "stop", elapsed))
+                passes.add(Triple("TITLE_BG", "normal", elapsed))
+                fun steady() {
+                    if (elapsed < 61f) passes.add(Triple("TITLEMENU", "show", elapsed))
+                    else passes.add(Triple("TITLE_MENU_BASE", "normal", elapsed))
+                }
+                // CONTINUE 子层：sf = 子层自己的帧（用菜单帧计，可复现）
+                val sf = if (subPin >= 0f) subPin else elapsed - subF0
+                val sm = if (subPin >= 0f) 1 else subMode
+                when {
+                    // 展开动画：`TITLEMENU/show2` 自带 load/quick load 的淡入，t=16 的 base 层就是 normal2
+                    sm == 1 && sf >= 0f && sf < 16f -> passes.add(Triple("TITLEMENU", "show2", sf))
+                    // 展开稳态：`TITLE_MENU_BASE/normal2`（param 0/1 决定光标压在 LOAD / QUICK LOAD 行）
+                    sm == 1 && sf >= 16f -> passes.add(Triple("TITLE_MENU_BASE", "normal2", elapsed))
+                    // 收起动画：`TITLEMENU/hide3`（t=5 起 load/quick load 归 0）
+                    sm == 2 && sf >= 0f && sf < 17f -> passes.add(Triple("TITLEMENU", "hide3", sf))
+                    else -> { if (subPin < 0f && subMode == 2) subMode = 0; steady() }
+                }
+            }
+            else -> passes.add(Triple(obj, state, elapsed))
+        }
+        val parts = ArrayList<MotionDoc.Part>()
+        doc.opaZeroAsUnset = opa0On
+        // `select` 按对象给：光标停在 ISLA 项（param=5）时，徽章走 over 态（数据里 bt_ISLA/over
+        // 会多画一层 isla_hi 描边）。其它按钮暂时保持 off。
+        val selectFor = mapOf("bt_ISLA" to (if (titleParam == 5) 2 else 0))
+        // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
+        val subParams = params + ("param" to subSel)
+        for ((o, s2, t2) in passes) {
+            if (!doc.hasObject(o)) continue
+            val pr = if (o == "TITLEMENU" && (s2 == "show2" || s2 == "normal2" || s2 == "hide3")) subParams
+                     else if (o == "TITLE_MENU_BASE" && s2 == "normal2") subParams
+                     else params
+            parts.addAll(doc.parts(o, s2, t2, pr, selectFor))
+        }
+        if (titleDbg++ < 2) {
+            android.util.Log.i("Plamemo", "motion " + st + " parts=" + parts.size + " t=" + elapsed.toInt())
+        }
+        // 出场/动画期每 20 帧打一行，确认 elapsed 在走、切换点（t=61）有没有崩
+        if (st == "menu" && menuDbg++ % 20 == 0) {
+            android.util.Log.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
+        }
+        drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
+        if (particlesOn) {
+            val emitters = parts.filter { it.emitter }
+            if (emitters.isNotEmpty()) updateParticles(doc, emitters)
+        }
+        return true
+    }
+
+    private var blendCur = -1
+    /**
+     * 按部件的 `bm` 设混合：
+     *  · 0  = 普通 alpha（绝大多数层）
+     *  · 17 = 加法（光标/星屑的发光）——`bm` 在数据里只有 17 / 19 两个值，且 17 全出现在发光件上
+     *  · 19 = 网格：贴图本身就是「浅灰 + 半透明」，用普通 alpha 就是原版那种很淡的格线
+     *        （早先按「裸正片叠底」实现会把目标 alpha 一起乘掉，Surface 变透明 → 整屏黑）
+     * 必须无条件设置：舞台/文字/转场那边也会改混合，缓存跳过会让标题屏继承到错误的方程。
+     */
+    private fun setBlend(bm: Int) {
+        blendCur = bm
+        GLES20.glEnable(GLES20.GL_BLEND)
+        when (bm) {
+            17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
+            else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        }
+    }
+
     /** 画标题：按 title.json 的部件表逐层贴图；Press START 那一条按 1.2 s 周期脉动 */
     private fun drawTitle() {
+        if (drawTitleMotion()) return
         val st = titleState ?: return
         val doc = titleDoc ?: return
         val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
