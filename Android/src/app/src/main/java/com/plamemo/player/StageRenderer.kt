@@ -355,7 +355,13 @@ class StageRenderer(
         if (frameDbg++ < 2) android.util.Log.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
         uploadReady()
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        // 标题屏用 clear 铺满整屏，避免 16:9 舞台信箱化后左右出现黑边（用户反馈的「阴影」之一）
+        if (titleState != null) {
+            if (titleState!!.startsWith("card")) GLES20.glClearColor(1f, 1f, 1f, 1f)
+            else GLES20.glClearColor(0.04f, 0.06f, 0.15f, 1f)
+        } else {
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+        }
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uStage, 960f, 544f)
@@ -1302,6 +1308,37 @@ class StageRenderer(
         }
     }
 
+
+    /**
+     * 主菜单的粉色光标。位置用 `TITLE_MENU_BASE/normal` 里 cursor 层的 6 个关键帧，
+     * 贴图锚点 origin(93,30) 要减掉；切换时按 0.28/帧趋近目标，形成原版那种滑动效果。
+     */
+    private fun drawMenuCursor(doc: org.json.JSONObject, st: String) {
+        if (st != "menu") return
+        val idx = CURSOR_ITEMS.indexOf(hoverLabel)
+        if (idx < 0) return
+        val tx = CURSOR_POS[idx][0]
+        val ty = CURSOR_POS[idx][1]
+        if (curX < -900f) { curX = tx; curY = ty } else {
+            curX += (tx - curX) * 0.28f
+            curY += (ty - curY) * 0.28f
+            if (kotlin.math.abs(tx - curX) < 0.4f) curX = tx
+            if (kotlin.math.abs(ty - curY) < 0.4f) curY = ty
+        }
+        val cur = doc.optJSONObject("states")?.optJSONArray("menu_cursor") ?: return
+        if (cur.length() == 0) return
+        val p = cur.getJSONArray(0)
+        val page = titlePage(p.getString(0))
+        if (page == 0) return
+        val (pw2, ph2) = titlePageSize[p.getString(0)] ?: (1024 to 1024)
+        drawQuad(page, pw2.toFloat(), ph2.toFloat(),
+            p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+            p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
+            curX - 93f, curY - 30f,
+            p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
+            1f, 1f, 1f, 1f)
+    }
+
     /** 画标题：按 title.json 的部件表逐层贴图；Press START 那一条按 1.2 s 周期脉动 */
     private fun drawTitle() {
         val st = titleState ?: return
@@ -1314,7 +1351,23 @@ class StageRenderer(
         else if (st == "menu") drawSolid(-400f, -400f, 1760f, 1344f, 0.04f, 0.06f, 0.15f, 1f)
         val sec = (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f
         val blink = 0.55f + 0.45f * ((Math.sin((sec / 1.2f) * 2.0 * Math.PI) + 1.0) / 2.0).toFloat()
+        // 顺序：背景层 → 粉色光标 → 其余（文字/徽章）。
+        // 既满足「粉色在文字下面被绘制」，又不会被不透明的背景盖住（之前挪到最前面就被盖没了）。
+        if (st == "menu") {
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONArray(i)
+                if (p.optString(10) != "tmenu_bg") continue
+                val pg = titlePage(p.getString(0)); if (pg == 0) continue
+                val (pw3, ph3) = titlePageSize[p.getString(0)] ?: (1024 to 1024)
+                drawQuad(pg, pw3.toFloat(), ph3.toFloat(), p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
+                    p.getDouble(3).toFloat(), p.getDouble(4).toFloat(), p.getDouble(5).toFloat(), p.getDouble(6).toFloat(),
+                    p.getDouble(7).toFloat(), p.getDouble(8).toFloat(), 1f, 1f, 1f, p.optDouble(9, 1.0).toFloat())
+            }
+            drawMenuCursor(doc, st)
+        }
         for (i in 0 until arr.length()) {
+            val skipBg = st == "menu" && arr.getJSONArray(i).optString(10) == "tmenu_bg"
+            if (skipBg) continue
             val p = arr.getJSONArray(i)
             val page = titlePage(p.getString(0))
             if (page == 0) continue
@@ -1333,37 +1386,14 @@ class StageRenderer(
             val label = p.optString(10)
             val icon = p.optString(11)
             if (label == "icon1" && icon == "0000") a *= blink   // 只让「Press START」那一条闪
-            drawQuad(page, pw.toFloat(), ph.toFloat(), u0, v0, uw, vh, x, y, w, h, 1f, 1f, 1f, a)
-        }
-        // 主菜单光标：位置**不能自己算**，要用 TITLE_MENU_BASE/normal 里 cursor 层的 6 个关键帧：
-        //   t0 (-258,-194) t1 (-247,-83) t2 (-217,26) t3 (-163,127) t4 (-94,214) t5 (-364,212)（相对屏幕中心）
-        // 换算到 960×544 就是下面这张表；切换时插值过去，才是原版那种「动态」效果。
-        if (st == "menu") {
-            val idx = CURSOR_ITEMS.indexOf(hoverLabel)
-            if (idx >= 0) {
-                val tx = CURSOR_POS[idx][0]
-                val ty = CURSOR_POS[idx][1]
-                if (curX < -900f) { curX = tx; curY = ty } else {
-                    curX += (tx - curX) * 0.28f
-                    curY += (ty - curY) * 0.28f
-                    if (kotlin.math.abs(tx - curX) < 0.4f) curX = tx
-                    if (kotlin.math.abs(ty - curY) < 0.4f) curY = ty
-                }
-                val cur = doc.optJSONObject("states")?.optJSONArray("menu_cursor")
-                if (cur != null && cur.length() > 0) {
-                    val p = cur.getJSONArray(0)
-                    val page = titlePage(p.getString(0))
-                    if (page != 0) {
-                        val (pw2, ph2) = titlePageSize[p.getString(0)] ?: (1024 to 1024)
-                        drawQuad(page, pw2.toFloat(), ph2.toFloat(),
-                            p.getDouble(1).toFloat(), p.getDouble(2).toFloat(),
-                            p.getDouble(3).toFloat(), p.getDouble(4).toFloat(),
-                            curX - 93f, curY - 30f,   // 光标贴图的锚点（origin 93,30），不减去就会整体偏右下
-                            p.getDouble(7).toFloat(), p.getDouble(8).toFloat(),
-                            1f, 1f, 1f, 1f)
-                    }
-                }
+            // 卡片背景的「网纹/摩天轮」在原版里非常淡：实测灰线均值 我们 200 / 原版 227，故半透明处理
+            // 原版起始卡几乎是纯白（实测顶部中央 原版 243 / 我们 183）：
+            // 摩天轮那两张根本不该在卡片上出现，网格只留很淡的一层
+            if (st.startsWith("card")) {
+                if (label == "icon1" && (icon == "0008" || icon == "0009")) a = 0f
+                else if (label == "v_grid" || label == "h_grid") a *= 0.35f
             }
+            drawQuad(page, pw.toFloat(), ph.toFloat(), u0, v0, uw, vh, x, y, w, h, 1f, 1f, 1f, a)
         }
     }
 
