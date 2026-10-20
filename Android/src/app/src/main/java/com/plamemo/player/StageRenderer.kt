@@ -1835,10 +1835,15 @@ class StageRenderer(
 
     private var blendCur = -1
     /**
-     * **判据实验开关**（默认关，`--ei pilladd 1` 打开）：把「有 `color` 位、但没有 `bm` 位」的帧
-     * 当加法画。依据只有**数据相关**（全库 7 个带 color 位的帧都是发光件，其中 2 帧恰好是
-     * 胶囊闪光副本且没写 bm），**没有引擎侧读点证据**，所以只作为可开关实验，
-     * 用来回答「加法画能不能复现录屏的 ×2 峰值」——能复现只是必要条件，不是证明。
+     * **实测校准开关**（默认关，`--ei pilladd 1` 打开）：把「有 `color` 位、但没有 `bm` 位」的帧
+     * 当加法画。
+     *
+     * ⚠️ 源码已经否定这个读法：FreeMote `MmoBuilder.cs` 的默认内容是 `{"bm", 16}`，而
+     * `bm & 0x0F = 0` 对应混合表 idx0（普通 alpha）——也就是说「没写 bm」= **通常 alpha**，
+     * `color` 位只表示本帧写了颜色（`MmoEnums.MmoFrameMask`，bit 9），不参与混合。
+     * 见 `docs/源码结论.md`。
+     * 这个开关只用于**复现 PC 录屏里的 1 Hz ×2 闪光**（幅度 2.02 vs 参考 1.99、衰减 30 帧 vs 26–30），
+     * 属于"实测校准"而非"按数据实现"，**不进默认路径**。
      */
     @Volatile private var pillAddColor = false
     fun setPillAdd(b: Boolean) { pillAddColor = b }

@@ -263,7 +263,10 @@ class MotionDoc(src: String) {
             if (co != null && co.length() > 1) co.optDouble(1, 0.0).toFloat() else 0f,
             c.optDouble("zx", 1.0).toFloat(), c.optDouble("zy", 1.0).toFloat(),
             opa, c.optDouble("angle", 0.0).toFloat(),
-            c.optInt("bm", 0),
+            // 缺省 bm 按 **16**（源码口径：FreeMote `MmoBuilder.cs` 的 DefaultFrameListContent 里
+            // `{"bm", 16.ToPsbNumber()}`；16&0x0F=0 → 混合表 idx0 = 普通 alpha）。
+            // 帧上的 `mask` 位 0x20000 才表示"本帧显式写了 bm"，没写就沿用默认 16。
+            c.optInt("bm", 16),
             mo?.optDouble("timeOffset", 0.0)?.toFloat() ?: 0f,
             true,
             c.optInt("ccc", -1), c.optInt("zcc", -1),
