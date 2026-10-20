@@ -136,10 +136,21 @@ powershell -ExecutionPolicy Bypass -File Android\tools\soak_adb.ps1 -Taps 40
 
 ```
 .gitignore 忽略：Android/assets/  game/  GUI/  out/  test/  口型*/  字体(font)/
-                build/  .gradle/  *.apk  work/  _smoke/  _soak/
+                build/  .cxx/  .gradle/  *.apk  work/  _smoke/  _soak/
+                Android/psv/  Android/64bit/  *.bin *.dll *.lib *.psb *.psb.m *.chm *.mp4 *.exe
 ```
 
 首个提交：`a587df2`（3.2 MiB）—— 标题界面复刻、启动流程、文档与工具。
-远端已配置 `origin = https://github.com/<GitHub 用户>/pm.git`，但**本机没有 GitHub 凭据**，
-`git push` 报 `could not read Username for 'https://github.com'`（`gh` CLI 也没装）。
-要推上去需要：① 用户提供 PAT，或 ② 在本机执行一次 `git push` 手动登录，或 ③ 装 `gh auth login`。
+
+**远端已打通（2026-10-20）**：改用 **SSH**，不再是 HTTPS。
+
+| 项 | 值 |
+|---|---|
+| remote | `git@github.com:<GitHub 用户>/pm.git`（仓库已存在，私有） |
+| 认证 | `~/.ssh/id_rsa`（RSA 3072，指纹 `SHA256:MHMyNSHGF4BR/A937J6/BWqwzH7D4/rKIRxAjRXvx9c`，已加到 GitHub 账号 `<GitHub 用户>`） |
+| 分支 | 本地 `main` ↔ `origin/main`（原 `master` 已改名）；远端原有一条 GitHub 自动生成的 1 行 README（`2cb29f2`），首推时被 `--force-with-lease` 覆盖 |
+| 首推 | `28f0243`（3.3 MiB / 136 objects），已用 `git clone --depth 1` 回读验证 300 文件、HEAD 一致 |
+| 日常 | `git push` 即可，无需再输凭据（`ssh -T git@github.com` 应回 `Hi <GitHub 用户>!`） |
+
+> 早前那条「必须 PAT / 手动登录 / 装 gh」的记录已作废：`gh` 仍没装、`GCM 2.9.1` 也没用上，走的是 SSH。
+> 之前 HTTPS 报的 `could not read Username` 是凭据层失败，与网络无关（对照测试 `ls-remote` 公开仓库正常）。
