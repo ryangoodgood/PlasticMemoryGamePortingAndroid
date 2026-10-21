@@ -101,7 +101,61 @@ adb shell wm size reset
 
 标题/菜单/存档页回归：`python work/verify_start.py` → 应在 **2.384 / 0.77x / 1.89x** 附近。
 
-## 七、未完成 / 不知道
+## 七、行为规格（脚本层取证，接线时的唯一依据）
+
+> 出处：`work/_sc_extra.md`（70 KB，逐条 `文件:行` + 原文），脚本在 `work/script_src/*.nut`。
+> 标记：`【脚本】` = 直接读出的；`【数据】` = 回查已解包 motion/config JSON 得到的。
+
+### 7.1 四行入口与页面
+
+| 左侧行 | 入口函数【脚本】 | 页面板 | 内容 |
+|---|---|---|---|
+| ALBUM | `title_extra_album` | `pm_extra_album`（`motion="show"`、`forcus=0`） | `cgmode` 89 组 |
+| MUSIC | `title_extra_music` | `pm_extra_music` | `musicmode` 52 首 |
+| MOVIE | `title_extra_movie` | `pm_extra_movie` | `moviemode` 8 部 |
+| **DIARY** | `title_extra_memory` | **`pm_extra_memory`（21 格）** | `replaymode` 81 条；**点格子才进 `pm_extra_diary` 正文页** |
+
+⇒ **没有"第四个页面板"**：DIARY 行先开 memory 页，再由格子进 `pm_extra_diary` 的正文页（一页一条，`m_page_max = getCgCount() = 81`）。
+
+### 7.2 各页交互（脚本原文要点）
+
+| 页面 | 点一格 | 翻页 / 滚动 | 返回 |
+|---|---|---|---|
+| ALBUM | `playCg(n)` → `execCg` → `checkAppFunc("execCgView")` | **L/R（key 512/256）→ `setMotion("left"/"right", true)`** + `setupPanel(∓1)`；另有 `FlickControl(120)` 横甩 | cancel → `onProcess("cancel")` → 回 EXTRA hub |
+| MUSIC | `selectMusic(n)` + `playMusic()` → `musicObj.play(name, loop)` | **行滚动**：5 行 ×1 列，`m_pos_max = 52-5 = 47`；Up/Down（key 64/128）→ `setMotion("up"/"down", true)`；`SwipeControl(60)`；repeat 键（2048）→ 4 态（无/全曲/单曲/随机），写变量 `repeat` | 同上 |
+| MOVIE | `startMovie(n)` → `setMotion("hide2")` → 播；结束时 `setMotion("show2")` + 打已读 | **没有翻页**（8 部塞 3×3=9 格，`m_pos_max = 0`） | 同上 |
+| MEMORY | `showDiary(n)`（`n += m_pos*m_columns`）→ 写 `focus/pos` + `m_next_func="extra_diary"` | **行滚动**：7 列 ×3 行 = 21 格、共 12 行、`m_pos_max = 12-3 = 9`；`slider` + `SwipeControl(80)` | 同上 |
+| DIARY 正文 | — | Prev/Next（key 512/256）→ `setMotion("prev"/"next")` + 变量 `text`/`text_base` | `shutDown()` → `onProcess(m_page)` → **回 memory 页** |
+
+### 7.3 左侧标签列
+
+- 点一行**不发任何 motion**，只改变量 `item_%02d::select`（0=off / 1=on / 2=over / 3=out；当前项 = 2，旧的 on/over 退 3）【脚本】；
+- 选中态的**动画由数据承担**：`pm_extra_panel` 的 `bt_album|bt_music|bt_movie|bt_diary` 的 `select` 子状态（0..4）【数据】；
+- **没有左右方向**：点一行 = `hide`(31 帧) 关当前页 + 重开目标页 `show`【脚本+数据】；
+- 这解释了 §四 的"选中圈"为什么每包写死在自己那行 —— 它跟 `select` 变量是两套并行的视觉，不互相驱动。
+
+### 7.4 MEMORY 格子的三态变量
+
+`bt_XX::type = [0]/1000`、`bt_XX::comment = [0]%1000`、`bt_XX::unread = !getArraySystemFlag("diary",n,1)`、`setDisable(bt_XX, …)`【脚本】。
+⇒ 21 格的内容/角标**全部由这三个变量驱动**，不是由参数扫出来的 —— 这是 Android 端接 MEMORY 格子的正确入口。
+
+### 7.5 comment 栏（底部蓝带 + 箭头）
+
+`pm_extra_panel` 的 `BG/comment_album|music|movie|diary`（各 20 帧）负责，脚本侧只在进页/选格时把当前的"说明文本"交给面板（详见 `_sc_extra.md` §四）。
+
+### 7.6 三个容易做错的细节（都是脚本原文）
+
+1. **左侧标签列的"可视块"在背景层，`PANEL` 层是透明热区**：可见的底图 + 4 行 Tab + comment 带画在 `m_extraBg`（`::BasicLayer`，priority 5，**在面板之下**）；
+   而 `PANEL` 里的 `bt_01..04` 全是 **`opa:0` 的透明热区**（priority 22，只用于点击命中）。
+   ⇒ Android 端**命中检测要用 `PANEL` 的 `area`/`bt_*` 矩形，但视觉要从 `BG/normal` + `bt_*` 的 select 子状态来**，两者父坐标系可能差 16 px/单位，需换算后实测对齐。
+2. **点格子后 13 帧 `::sync()` 防误触**（`override.nut` 3562 / 4602 / 5219 / 5619，≈0.22 s）——数据里查不到，只能从脚本读出来；不照抄会出现"连点两下跳两页"。
+3. **`toNext()` 的变量名是错的**（`override.nut:5931-5932` 写 `textbase`/`rext`，正确应是 `text_base`/`text`）⇒ 日记"下一页"方向其实没设变量。要 1:1 就得照抄这个 bug（`toPrev()` 是对的）。
+
+另外两条与资源有关：
+- **CG 全屏查看器是独立面板** `pm_extra_cgview.psb`（`MyApplication.execCgView` 打开，priority 26）——**还没进 assets**，接 ALBUM 点击时要补；
+- **DIARY 正文不是文本而是图**：`pm_extra_diary` 的 `page` 对象 `text`/`text_base` 各 `lastTime=82`，帧 1..81 = 81 篇正文的**图集帧**；`replaymode` 的 `.txt` 只用于解锁判定。⇒ 实现是"把 N+1 当月牙帧号"，不是自己排版文字。
+
+## 八、未完成 / 不知道
 
 1. **点击交互**未接：格子点击（CG 全屏查看 / 播放 BGM / 播放影片 / 打开日记）、翻页按钮 `L/R`、滚动条拖动、标签列点击切换页面；
 2. **进场/出场动画**未接：面板有 `show/hide/left/right`（31 帧）与 `up/down_scroll` 等状态，目前只画稳态 `normal`；
