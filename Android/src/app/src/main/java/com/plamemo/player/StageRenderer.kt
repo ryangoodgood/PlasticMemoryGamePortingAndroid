@@ -1506,17 +1506,7 @@ class StageRenderer(
                             Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f }
                     }
                 else shell
-                val shellDraw = if (screenMotion == "pm_extra_movie") {
-                    val bx = slotBoxes(mdoc, "movie", stt, prm, tNow)
-                    val cnt = configList("moviemode").size
-                    if (cnt in 1 until bx.size) {
-                        bx.drop(cnt).fold(shellNoCells) { acc, r ->
-                            acc.filterNot { q ->
-                                Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f
-                            }
-                        }
-                    } else shellNoCells
-                } else shellNoCells
+                val shellDraw = shellNoCells
                 drawMotionParts(screenMotion, shellDraw, k, dyOff, 1f)
                 drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
@@ -1552,7 +1542,16 @@ class StageRenderer(
             for (o in picks) {
                 val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
-                parts.addAll(mdoc.parts(o, stt, 0f, prm, selFor))
+                // EXTRA 页面板：用引擎的 `setDisable` 机制隐藏"没有内容的格子"（例如 MOVIE 只有 8 部片），
+        // 这是 `override.nut` 里 `setDisable(_name, 1)` 的等价物，不再是"按尺寸猜着过滤部件"。
+        // 注意：这里的 `o` 是**对象名**（BG / PANEL …），不是包里的面板名；
+        // 格子层挂在 PANEL 对象下，所以按"当前是哪一屏"判断，而不是按对象名。
+        val dis = if (screenMotion == "pm_extra_movie") {
+            val cnt = configList("moviemode").size
+            if (cnt in 1 until 9) (cnt + 1..9).map { "bt_%02d".format(it) }.toSet() else emptySet()
+        } else emptySet()
+        parts.addAll(if (dis.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
+                     else mdoc.partsWithVars(o, stt, 0f, prm, emptyMap(), dis, selFor))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
@@ -1818,7 +1817,9 @@ class StageRenderer(
                     val g = if (groups.isNotEmpty()) groups[gi] else listOf(p.icon)
                     picked.add("no=" + (gi + 1) + ":" + p.tex + "/" + p.icon)
                     if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
-                    drawSlotPart(pkg, doc, p, b.cx + cellDx * k, b.cy + cellDy * k, k, dyOff, 1f)
+                    // 位置直接取格子层 `bt_XX` 在**当前状态/时刻**的位置：容器一动格子就跟着动
+                    val pos = cellStagePos(doc, "album", state, i, t) ?: floatArrayOf(b.cx, b.cy)
+                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
                     drawn++
                     // NEW 角标：数据里是 `thumbnail/new/lay/new`（41×17 的 `album_movie_new`，
                     // t=0 coord(0,0)、t=1 coord(32,32) 两帧）。判据：组**已解锁**但**还有没读过的变体**。
@@ -1896,7 +1897,8 @@ class StageRenderer(
                     val slot = i + 1
                     if (slot > n) continue
                     val p = slotPart(doc, "thumbnail", "on_parts", "no", slot) ?: continue
-                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    val pos = cellStagePos(doc, "movie", state, i, t) ?: floatArrayOf(b.cx, b.cy)
+                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
                     drawn++
                 }
                 // 聚焦框：`thumbnail/on` 里 label=`waku_b` 的部件（album#000 的 234×128 `album_movie_active`）
@@ -1931,7 +1933,8 @@ class StageRenderer(
                     // 实测出现"格子空白 + NEW 跑到面板外"⇒ 回退到只画标题图；
                     // 类型图标/未读角标要接的话，得先解决"子状态部件坐标 vs 槽心"的换算（见 docs §八）。
                     val p = slotPart(doc, "bt_memory", "oncomment", "comment", slot) ?: continue
-                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    val pos = cellStagePos(doc, "memory", state, i, t) ?: floatArrayOf(b.cx, b.cy)
+                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
                     drawn++
                 }
                 if (slotDbg % 60 == 0) {
@@ -2264,6 +2267,27 @@ class StageRenderer(
         extraSelState = 1
         extraOpenTab(i)
         return "open"
+    }
+
+    /**
+     * 第 i 格（0 基）在当前状态/时刻的**舞台坐标** —— 直接问数据里那个格子层（`bt_XX`）的位置。
+     *
+     * 为什么要这样：格子是我们**另画**的（面板自带的格子只能吃面板级参数，没法每格不同），
+     * 所以以前是"槽心 + 手算容器位移"，容器一动就容易脱节（闪、漂、留残影）。
+     * 现在把格子"绑"到它自己的层上：`layerOffset` 会把**所有祖先**（`list_lay`/`scroll_lay`/`clip`…）
+     * 的 coord 累加起来，容器怎么动，取到的位置就怎么动 —— 物理上不可能脱节。
+     *
+     * 层名规则来自数据：album 是 `bt_00..08`（0 基），music 是 `bt_01..05`、movie `bt_01..09`、
+     * memory `bt_00..20`（1 基）—— 两种都试，取到就用。
+     */
+    private fun cellStagePos(doc: MotionDoc, obj: String, state: String, i: Int, t: Float): FloatArray? {
+        // 编号从 0 还是从 1 开始，**按数据判断**：album/memory 有 `bt_00`（0 基），
+        // music/movie 只有 `bt_01..`（1 基）。不能两种都试 —— 1 基面板里 `bt_01` 会同时命中
+        // 第 1 格和第 2 格（实测 movige 第 1、2 格叠在一起）。
+        val zeroBased = doc.layerOffset(obj, state, "bt_00", t) != null
+        val lb = "bt_%02d".format(if (zeroBased) i else i + 1)
+        val o = doc.layerOffset(obj, state, lb, t) ?: return null
+        return floatArrayOf(doc.w / 2f + o[0], doc.h / 2f + o[1])
     }
 
     /** 收起当前页面（等同取消键）：播 `hide` 31 帧后回菜单，选中不变 */

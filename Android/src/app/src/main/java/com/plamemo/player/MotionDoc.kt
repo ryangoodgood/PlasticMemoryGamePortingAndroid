@@ -494,7 +494,8 @@ class MotionDoc(src: String) {
             if (nested) {
                 // 嵌套状态用自己的时钟：全局 elapsed + 该帧的 timeOffset
                 val nt = elapsed + c.timeOffset
-                sample(c.src, c.icon, nt, nt, params, ox + c.cx, oy + c.cy,
+                // `setVariable("层名::变量", v)`：进这个嵌套层时把它自己的变量并进子树参数
+                sample(c.src, c.icon, nt, nt, varsFor(L.label, params), ox + c.cx, oy + c.cy,
                     opaMul * (c.opa / 255f), out, depth + 1, selectFor)
             } else {
                 val ic = icon(c.src, c.icon)
@@ -519,6 +520,7 @@ class MotionDoc(src: String) {
                 if (L.type == 7) curClip = clipRectOf(c, ox, oy)
                 for (ch in L.children) sampleLayers(listOf(ch), tt, elapsed, params,
                     ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+                // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
                 curClip = oldClip
             }
             continue
@@ -559,9 +561,12 @@ class MotionDoc(src: String) {
 
     private fun sampleLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Int>,
                              ox: Float, oy: Float, opaMul: Float, out: MutableList<Part>, depth: Int,
-                             selectFor: Map<String, Int> = emptyMap()) {
+                             selectFor: Map<String, Int> = emptyMap(),
+                             layerVars: Map<String, Int> = emptyMap()) {
         if (depth > 6) return
         for (L in layers) {
+            // `setDisable(层名, 1)`：整层（含子树）不出部件
+            if (L.label.isNotEmpty() && curDisabled.contains(L.label)) continue
             val sg = segAt(L.frames, t)
             val i = if (sg != null) sg[0].toInt() else -1
             val t0 = if (sg != null) sg[1] else 0f
@@ -615,6 +620,58 @@ class MotionDoc(src: String) {
         val out = ArrayList<Part>(24)
         sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         return out
+    }
+
+    /**
+     * 和 [parts] 一样，但支持**按层名绑变量** —— 对应引擎的 `setVariable("bt_03::comment", n)`
+     * （`override.nut` 里逐个格子调用的就是这套：`setVariable(_name + "::no", v)`、
+     * `_name + "::new"`、`setDisable(_name, 1)`）。
+     *
+     * `layerVars` 的 key 形如 `"bt_03::comment"`：采样递归到 label 为 `bt_03` 的嵌套层时，
+     * 把它后面的变量并进该子树的 `params`。这样**每格可以有不同参数**，
+     * 面板自带的格子层就能直接画出正确内容 —— 不需要另画格子、也不需要手工补偿容器位移。
+     *
+     * `disabled` = 被 `setDisable(name, 1)` 关掉的层名集合：该层**整体不出部件**
+     * （对应原版把没内容的格子隐藏，例如 MOVIE 只有 8 部片时的第 9 格）。
+     */
+    fun partsWithVars(obj: String, state: String, elapsed: Float,
+                      params: Map<String, Int> = emptyMap(),
+                      layerVars: Map<String, Int> = emptyMap(),
+                      disabled: Set<String> = emptySet(),
+                      selectFor: Map<String, Int> = emptyMap()): List<Part> {
+        val out = ArrayList<Part>(24)
+        curVars = layerVars
+        curDisabled = disabled
+        try {
+            sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
+        } finally {
+            curVars = emptyMap()
+            curDisabled = emptySet()
+        }
+        return out
+    }
+
+    /** 当前生效的"按层绑定的变量"（`partsWithVars` 期间有效） */
+    private var curVars: Map<String, Int> = emptyMap()
+
+    /** 当前生效的"被 setDisable 关掉的层名" */
+    private var curDisabled: Set<String> = emptySet()
+
+    /** 子树参数：命中的 `层名::变量` 覆盖到这一层之下的 `params` */
+    private fun varsFor(layerLabel: String, params: Map<String, Int>): Map<String, Int> {
+        if (curVars.isEmpty() || layerLabel.isEmpty()) return params
+        val pre = layerLabel + "::"
+        var extra: MutableMap<String, Int>? = null
+        for ((k, v) in curVars) {
+            if (k.startsWith(pre)) {
+                if (extra == null) extra = HashMap()
+                extra[k.substring(pre.length)] = v
+            }
+        }
+        if (extra == null) return params
+        val m = HashMap(params)
+        m.putAll(extra)
+        return m
     }
 
     /** 命中测试用：返回 (label, 屏幕矩形)；rect = [x,y,w,h]，中心坐标系换算成左上角 */
@@ -698,6 +755,8 @@ class MotionDoc(src: String) {
                            out: MutableList<AreaBox>, depth: Int, selectFor: Map<String, Int>) {
         if (depth > 6) return
         for (L in layers) {
+            // `setDisable(层名, 1)`：整层（含子树）不出部件
+            if (L.label.isNotEmpty() && curDisabled.contains(L.label)) continue
             val sg = segAt(L.frames, t)
             val i = if (sg != null) sg[0].toInt() else -1
             val cur = if (i >= 0) contentOf(L.frames, i) else null
