@@ -26,7 +26,7 @@
 | M4 | `♪NOW PLAYING`（`bt_panel/nowplaying`，**`lastTime=81`**，121 是 MEMORY 的 NEW） | 数据 | ✅ | 同 M2 截图 |
 | M5 | 拖动只走 `*_scroll`、键盘只走 `up/down`；`dy=-240 → rows=4` | L4370-4421 | ✅ | `work/_ex8_shots/music3/m3_swiped.png` |
 | M6 | 滑块位置由连续参数 `slider`(=pos/max) | L4366-4367 | ✅ | 截图中滑块随滚动移动 |
-| M7 | 点行 → 播 BGM | L4602 / L4638 | ⚠️ | 瘦包无音频，全量包待验 |
+| M7 | 点行 → 播 BGM | L4602 / L4638 | ✅ | **全量包验收 21/21**：`bgm start pcm=15708160 sr=48000 ch=2` |
 
 ## 三、面板：MOVIE（`pm_extra_movie` / `movie`）
 
@@ -36,7 +36,7 @@
 | V2 | 第 9 格整格不可见（`disable`=1 ⇒ 数据里 opa=0） | L5166/L5172 | ✅ | 同上（右下为空） |
 | V3 | 未读 NEW | L5178-5185 | ✅ | 同上 |
 | V4 | 聚焦框 `waku_b`（`select`=2 ⇒ `thumbnail/over`） | 数据 + motionpanel | ✅ | 同上（第 1 格蓝框） |
-| V5 | 点格 → 播影片（13 帧防误触 + 等 `hide2` 播完） | L5219-5222 / L5061-5067 | ⚠️ | 瘦包无影片，全量包待验 |
+| V5 | 点格 → 播影片（13 帧防误触 + 等 `hide2` 播完） | L5219-5222 / L5061-5067 | ✅ | 全量包实测：`extra cell tab=2 i=0 idx=0 name=op` → `boot movie: op` |
 | V6 | cancel 收起（播片中不可用） | L5242-5251 | ✅ | 验收返回栈项 |
 
 ## 四、面板：MEMORY / DIARY（`pm_extra_memory` / `memory`、`pm_extra_diary` / `diary`）
@@ -64,6 +64,9 @@
 | G4 | 面板 `show`/`hide` 过渡（31 帧，无跳帧） | motionpanel L4991 | ✅ | 逐帧录屏 `work/_ux/ent6` |
 | G5 | 顶部工具条只属于 ADV，不在 EXTRA/标题出现 | 原版无此 UI | ✅ | `work/_shots_extra/diary_page4.png`（无 bar） |
 | G6 | 新存档四页全空 = 原版行为（初值出自 `config/backup.psb` 的 `titledata0`，全零） | system.nut L217/224、1055-1066 | ✅ | `work/_ex8_shots/fresh5/sheet.png` |
+
+| G7 | 标题界面"白送"两条已读：`playTitleBgm()`→`setFileReaded(pm_bgm048)`、`titleMovie()`→`pm_bgm046` | application.nut:592-599、override.nut:7285-7292 | ✅ | 代码两处补 `Flow.readed.add` |
+| G8 | 拖动滚动节流：`m_swipe_val += 1/14` 每帧 ⇒ 一行 ≈14 帧 ≈233 ms | L6190-6206 | ✅ | `lastDragScrollMs` 门槛 + 日志 `拖动节流 Nms < 233ms` |
 
 ## 六、可复跑命令
 
