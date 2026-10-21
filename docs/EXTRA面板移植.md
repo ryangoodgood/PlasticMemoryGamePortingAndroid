@@ -152,15 +152,24 @@ adb shell wm size reset
 3. **`toNext()` 的变量名是错的**（`override.nut:5931-5932` 写 `textbase`/`rext`，正确应是 `text_base`/`text`）⇒ 日记"下一页"方向其实没设变量。要 1:1 就得照抄这个 bug（`toPrev()` 是对的）。
 
 另外两条与资源有关：
-- **CG 全屏查看器是独立面板** `pm_extra_cgview.psb`（`MyApplication.execCgView` 打开，priority 26）——**还没进 assets**，接 ALBUM 点击时要补；
-- **DIARY 正文不是文本而是图**：`pm_extra_diary` 的 `page` 对象 `text`/`text_base` 各 `lastTime=82`，帧 1..81 = 81 篇正文的**图集帧**；`replaymode` 的 `.txt` 只用于解锁判定。⇒ 实现是"把 N+1 当月牙帧号"，不是自己排版文字。
+- **CG 全屏查看器是独立面板** `pm_extra_cgview.psb`（`MyApplication.execCgView` 打开，priority 26）——**已进 assets**（`fetch_motion_assets.ps1` 已加）；实测点 ALBUM 第一格能显示 `pm_ev001a.webp`（960×544）。
+- **DIARY 正文不是文本而是图**：`pm_extra_diary` 的 `page` 对象 `text`/`text_base` 各 **83 帧（t=0 空，t=1..81 = 81 篇）**，每帧 `content.src/icon` 指向图集（例 t=1 `tex#002/0003`、t=2 `tex#004/0014`）⇒ 实现是"第 N 篇 = 画 `page/text` 于 **t = N+1**"，不是自己排版文字；`replaymode` 的 `.txt` 只用于解锁判定。
+
+### 7.7 页翻转没有按钮（重要，别再猜矩形）
+
+`pm_extra_album` 的 `motioninfo` 里**只有 9 个格子按钮（`bt_00..08` → `playCg(n)`）和一个 `cancel`**，**没有任何 prev/next 按钮**；
+`album/normal` 渲染出的 28 个部件里也没有 L/R 箭头 —— 画面上那个 `L ◀ 01/10 ▶ R` 是**底板图集 `album#001/album_win` 里烘死的装饰/键盘提示**。
+
+⇒ 手机端正确的翻页输入是：**横甩**（ALBUM/DIARY，脚本 `FlickControl(120)`）、**竖滑**（MUSIC/MEMORY，`SwipeControl(60/80)`）；
+键盘语义是 key 512/256（左右）与 64/128（上下）。**不要给 pager 造点击矩形**（早期版本那样做，实测 `extra tap 414,45 → miss`）。
 
 ## 八、未完成 / 不知道
 
-1. **点击交互**未接：格子点击（CG 全屏查看 / 播放 BGM / 播放影片 / 打开日记）、翻页按钮 `L/R`、滚动条拖动、标签列点击切换页面；
-2. **进场/出场动画**未接：面板有 `show/hide/left/right`（31 帧）与 `up/down_scroll` 等状态，目前只画稳态 `normal`；
+1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；
+2. **进场/出场动画**：面板 `show`(31 帧) 已在切页时播放；`hide`/`left`/`right`/`up/down_scroll` 未接；
 3. **组内变体翻页**（ALBUM 同组 A/B/C）缺运行时状态源；
 4. **NEW 角标 / 未读角标 / 正在播放高亮 / 逐行置灰**缺运行时状态源；
+5. **BGM 音频资产缺失**（2026-10-21 实测）：`E:\PAD\解包\freemote\sound` 不存在、递归搜 `*.ogg/*.wav/*.mp3/*.at3/*.oma` 在解包树/游戏目录/`Android/assets` 里 **各 0 个** ⇒ MUSIC 只能做选中态，**播放在补上 sound 包之前不可能**；
 5. **MOVIE 缩略图 ↔ 影片名**：缩略图 icon 是 `tex#002/0010..0016`（无语义），配置包只有 8 个名字，对应关系数据里没写 ⇒ 影片格**未做解锁判定**（只能假定顺序 = `moviemode`）；
 6. **MEMORY 格子内容**：数据里只有"条目标题图"，没有 CG 缩略图分支；
 7. 滑块中间位置是**推导**（线性插值），非数据。
