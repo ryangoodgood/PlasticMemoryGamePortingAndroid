@@ -2329,7 +2329,11 @@ class StageRenderer(
      */
     fun extraBack(): String? {
         if (!extraIsOpen()) return null
-        if (extraCgTex > 0 || extraCgPending != null) { extraCgClear = true; extraCgName = null; return "cg" }
+        if (extraCgTex > 0 || extraCgPending != null) {
+            extraCgClear = true; extraCgName = null
+            android.util.Log.i("Plamemo", "extra: cg close → back to page")
+            return "cg"
+        }
         if (diaryIdx >= 0) {
             android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx + " → memory")
             diaryIdx = -1
