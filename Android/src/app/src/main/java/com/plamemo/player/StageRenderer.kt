@@ -1825,6 +1825,9 @@ class StageRenderer(
      * -1 = 只在 EXTRA 菜单（左侧标签板）；0..3 = 已进入某一页（标签板 + 页面板合成）。
      * 【EX7】`albumSelfDraw` 这个"手绘格子"开关已删除：格子一律由面板自己画。
      */
+    /** 上次拖动滚动的时刻（节流用：14 帧 ≈ 233 ms 一行） */
+    private var lastDragScrollMs = 0L
+
     @Volatile private var extraTab = -1
 
     /** MUSIC 的「变量摘要」日志只在 (pos, sel, focus) 变化时打一行，避免每帧刷屏 */
@@ -2503,6 +2506,18 @@ class StageRenderer(
                 // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）
                 // —— 拖动**只**走 `*_scroll`（唯一触发点 SwipeControl L6211/L6223）。
                 // 走这条状态，面板自己的 `scroll` 容器 + `bt_06`/`bt_21..27` 预填槽才会一起动。
+                // 拖动节流：脚本 `m_swipe_val += 1/14`（每帧加），攒满 1 才走一行（L6190-6206）
+                // ⇒ 一行 ≈ **14 帧** @60fps ≈ 233 ms。我们的事件是"按次"而不是"按帧"，
+                // 所以用同一常量折成时间门槛；键盘（非 drag）不走这个门槛（脚本也只给 SwipeControl 限速）。
+                if (drag) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastDragScrollMs < 233L) {
+                        android.util.Log.i("Plamemo", "extra: $head 拖动节流 " +
+                                (now - lastDragScrollMs) + "ms < 233ms(14 帧，脚本 m_swipe_val += 1/14)")
+                        return "scroll-throttle"
+                    }
+                    lastDragScrollMs = now
+                }
                 val stt = when {
                     drag && d > 0 -> "down_scroll"
                     drag && d < 0 -> "up_scroll"

@@ -534,7 +534,10 @@ class MainActivity : AppCompatActivity() {
         item("设置") { showSettings() }
         item("退出") { finish() }
         // PC 标题界面会播 TITLEBGM（override.nut:6444 把它设成 "pm_bgm048"）
-        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
+        // 原版 `playTitleBgm()`（application.nut:592-599）播完就 `setFileReaded(TITLEBGM)`，
+        // `TITLEBGM = "pm_bgm048"`（override.nut:6444）⇒ 进标题界面即把这条曲子记成"已听"。
+        // 不写这句，我们的全新存档会比原版**少**一条已读（MUSIC 第 44 号会一直空着）。
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048"); Flow.readed.add("pm_bgm048") }
         ov.addView(col, FrameLayout.LayoutParams(-1, -1))
         rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
         titleOverlay = ov
@@ -1036,7 +1039,10 @@ class MainActivity : AppCompatActivity() {
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048") }
+        // 原版 `playTitleBgm()`（application.nut:592-599）播完就 `setFileReaded(TITLEBGM)`，
+        // `TITLEBGM = "pm_bgm048"`（override.nut:6444）⇒ 进标题界面即把这条曲子记成"已听"。
+        // 不写这句，我们的全新存档会比原版**少**一条已读（MUSIC 第 44 号会一直空着）。
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048"); Flow.readed.add("pm_bgm048") }
         log("title: menu (TITLEMENU/show 62f)")
     }
 
@@ -1053,6 +1059,8 @@ class MainActivity : AppCompatActivity() {
         if (!opEnabled) return
         ui.postDelayed({
             if (opEnabled && renderer.titleStateName() == "card") {
+                // 原版 `titleMovie()`（override.nut:7285-7292）：`playMovie(OPMOVIE)` 后 `setFileReaded("pm_bgm046")`。
+                Flow.readed.add("pm_bgm046")
                 playBootMovie("op") {
                     if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
