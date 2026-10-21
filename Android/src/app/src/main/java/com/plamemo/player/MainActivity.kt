@@ -307,6 +307,9 @@ class MainActivity : AppCompatActivity() {
                         // 和标题菜单的 `param`（menu 项 0..5）不是一回事，走单独入口。
                         if (intent.hasExtra("mparam")) renderer.setScreenParam(mparam0)
                         if (intent.getIntExtra("mparts", 0) == 1) renderer.setGeomDump(true)
+                        // `--ei mbase 1`：把 EXTRA 左侧标签板（pm_extra_panel）跟页面板合成一帧，
+                        // 用来确认页面板左边缘那组 circle/line 是不是标签行「选中」的圈+下划线
+                        if (intent.getIntExtra("mbase", 0) == 1) renderer.setScreenBase(true)
                         if (mscreen == "pm_saveload") {
                             // 面板的 6 格对应存档槽 1..6（slot0.png 是自动存档，不占格子）
                             for (i in 0 until 6) {

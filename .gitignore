@@ -1,5 +1,12 @@
 # ---- 素材/游戏本体：8.7 GB，不进仓库 ----
-Android/assets/
+# 用 `Android/assets/*`（而不是 `Android/assets/`）：后者会把目录本身忽略掉，
+# git 不再往里走，下面的 `!` 例外就永远生效不了。
+Android/assets/*
+# 例外：EXTRA 面板的**内容清单**（游戏配置包解出来的 4 个小 JSON，共 ~7 KB）。
+# 它们是界面「条目顺序/条数/页数」的唯一来源（见 docs/EXTRA面板移植.md），
+# 不放进仓库的话别人 clone 下来跑不起来；体积可忽略，且不含大图/音频。
+!Android/assets/config/
+!Android/assets/config/*.json
 game/
 GUI/
 out/

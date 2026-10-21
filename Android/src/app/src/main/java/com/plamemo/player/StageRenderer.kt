@@ -1301,7 +1301,13 @@ class StageRenderer(
         "pm_extra_memory" to "memory"
     )
 
-    /** 面板自己的离散参数（`--ei mparam N`）：album 的页码数字、memory 的注释打字机进度 */
+    /**
+     * 面板自己的离散参数（`--ei mparam N`），含义按面板：
+     *   · album  → 页码（0 基）
+     *   · music  → 列表第一行的曲目下标（0 基，滚动偏移）
+     *   · movie  → 聚焦格（0..8）
+     *   · memory → 列表第一格的回想下标（0 基，滚动偏移）
+     */
     @Volatile private var screenParam = 0
     fun setScreenParam(i: Int) { screenParam = i }
 
@@ -1371,7 +1377,7 @@ class StageRenderer(
             drawn++
         }
         setBlend(0)
-        if (slotDbg++ % 60 == 0) {
+        if (slotDbg % 60 == 0) {
             android.util.Log.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
                     " drawn=" + drawn + " rects=" + sb)
         }
@@ -1417,8 +1423,10 @@ class StageRenderer(
             // `disable` = 禁用态；`param`/`count`/`title` 是**面板自己的**参数 id
             // （album 的 `counter/digit.count`、memory 的 `memory/title.title`）。
             // MotionDoc 只按**各对象自己的** `parameter` 表取键，多传的键不会被误用。
+            // `repeat` = MUSIC 顶部三态（`repeat/repeat` 的 parameter：1=REPEAT ALL 2=REPEAT
+            // 3=RANDOM；0 时 cursor 层在 t=0 是终止帧 ⇒ 三态都不选，见 GEOM 的 cursor 帧）。
             val prm = mapOf(
-                "select" to 0, "disable" to 0,
+                "select" to 0, "disable" to 0, "repeat" to 1,
                 "param" to screenParam, "count" to screenParam, "title" to screenParam
             )
             val parts = mdoc.parts(extraObj, stt, 0f, prm)
@@ -1428,7 +1436,17 @@ class StageRenderer(
                             "/" + stt + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
                 }
                 if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, prm, k, dyOff)
-                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // 合成：EXTRA 左侧标签板先画（`--ei mbase 1`），页面板叠在它上面。
+                if (screenBase) drawExtraBasePanel()
+                // 两个「壳」要由内容层接管，先别画：
+                //  · album 的 4 个 `digit`（`counter/digit` 的 count=0 帧，全是 0）→ 改画真实页码；
+                //  · music 的 `knob`（`base_slider/slider` 的 slider=0 帧）→ 改画按曲目索引插值的位置。
+                val shell = parts.filter { p ->
+                    !(screenMotion == "pm_extra_album" && p.label == "digit") &&
+                            !(screenMotion == "pm_extra_music" && p.label == "knob")
+                }
+                drawMotionParts(screenMotion, shell, k, dyOff, 1f)
+                drawExtraContent(screenMotion, mdoc, parts, k, dyOff)
                 return
             }
         }
@@ -1523,6 +1541,353 @@ class StageRenderer(
 
     /** 日志里统一 1 位小数（Locale.US，避免某些机型打出逗号小数点） */
     private fun f1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
+
+    // ================= EXTRA 面板的「内容层」：把空壳填成能用（里程碑 2）=================
+    /**
+     * 四个包的数据模型是同一套，全部从 JSON 读出来 —— 这一节**没有一个格子坐标、没有一个条目名**：
+     *
+     *   · 一屏 = `*_lay` 容器里挂 N 个 type=3 实例层 `bt_NN`（`src`=内容对象、`icon`=状态名）；
+     *   · 每个实例层内部 = 底板 + 一个**带离散参数的子状态**，子状态里每个条目是一帧：
+     *       album  → `thumbnail/on_parts`   param `no`      0..89（0=占位 `album_movie_bank`）
+     *       movie  → `thumbnail/on_parts`   param `no`      0..8 （0=占位 `tex#001/0001`）
+     *       music  → `bt_panel/on_parts`    param `no`      0..52（0=无内容，1..52=52 首曲名图）
+     *       memory → `bt_memory/oncomment`  param `comment` 0..81（0=无内容，1..81=81 条回想标题图）
+     *   · 槽位矩形 = `MotionDoc.areaBoxes()` 里 label=`bt_NN`、area=`area` 的 type=1 层
+     *     （`thumbnail/disable` 与 `bt_panel/bt` 都写了 `area` 面积层）；
+     *   · 页码 = `album/normal` 里 `counter_lay` 的 4 个 `digit` 部件（`counter/digit` 的 param
+     *     `count` 0..9 就是 `pagenum_0..9` 十个字形）加中间的 `slash`（`pagenum_par`）。
+     *
+     * 一次 `parts()` 只能给一组参数，所以「9 格各显示不同 CG」必须**按格分别问数据**：
+     * 每个槽单独调 [slotPart] 取该条目的部件，再按 [drawSlotPart] 画到槽心。
+     */
+    private class SlotBox(val label: String, val cx: Float, val cy: Float, val w: Float, val h: Float)
+
+    /** 槽位表：`areaBoxes` 里 `bt_NN` 那些面积层，按 NN 数字排序（编号是数据自己的） */
+    private fun slotBoxes(doc: MotionDoc, obj: String, state: String,
+                          prm: Map<String, Int>): List<SlotBox> =
+        doc.areaBoxes(obj, state, 0f, prm)
+            .filter { it.label.startsWith("bt_") }
+            .sortedBy { it.label.removePrefix("bt_").toIntOrNull() ?: 999 }
+            .map { SlotBox(it.label, it.x + it.w / 2f, it.y + it.h / 2f, it.w, it.h) }
+
+    /** 子状态在参数取 v 时的第一个部件；该取值没有内容时返回 null（music 的 no=0 就是这样） */
+    private fun slotPart(doc: MotionDoc, obj: String, state: String, key: String, v: Int):
+            MotionDoc.Part? = doc.parts(obj, state, 0f, mapOf(key to v)).firstOrNull()
+
+    /**
+     * 条目数：把参数从 1 往上逐个问数据，直到取到的部件**连续两次**与上一个不同值相同。
+     * 依据：MotionDoc 把越界的离散参数钳到 `rangeEnd`（`coerceIn(0f, div)`），所以一旦越过条目
+     * 上限，取到的部件恒定 —— 不需要把 89/52/8/81 这些数字写进代码。
+     */
+    private val slotCountCache = HashMap<String, Int>()
+    private fun slotCount(doc: MotionDoc, obj: String, state: String, key: String,
+                          cap: Int = 400): Int {
+        val ck = "$obj/$state/$key"
+        slotCountCache[ck]?.let { return it }
+        var prev: String? = null
+        var last = 0
+        var same = 0
+        for (v in 1..cap) {
+            val p = slotPart(doc, obj, state, key, v) ?: break
+            val cur = p.tex + "/" + p.icon
+            if (cur == prev) { if (++same >= 2) break } else { same = 0; last = v }
+            prev = cur
+        }
+        slotCountCache[ck] = last
+        android.util.Log.i("Plamemo", "slotCount " + ck + " = " + last)
+        return last
+    }
+
+    /** 把一个图集 icon 按「它自己的 w/h + origin」画到舞台 (cx,cy) 为中心 */
+    private fun drawSlotPart(pkg: String, doc: MotionDoc, p: MotionDoc.Part,
+                             cx: Float, cy: Float, k: Float, dyOff: Float, alpha: Float) {
+        val ic = doc.icon(p.tex, p.icon) ?: return
+        val pg = motionPage(pkg, p.tex); if (pg == 0) return
+        val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
+        resetRot(); setBlend(blendFor(p))
+        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+            (cx - ic.ox * p.sx) * k, (cy - ic.oy * p.sy) * k + dyOff,
+            ic.w * p.sx * k, ic.h * p.sy * k, 1f, 1f, 1f, p.opa * alpha)
+        setBlend(0)
+    }
+
+    /** 调试：把 EXTRA 左侧四行标签板（`pm_extra_panel`）一起画在页面板**下面**（`--ei mbase 1`） */
+    @Volatile private var screenBase = false
+    fun setScreenBase(b: Boolean) { screenBase = b }
+
+    /** 页面板 ↔ EXTRA 左侧第几行标签（album/music/movie/memory = 0..3，与 `pm_extra_panel` 的 bt_* 一致） */
+    private fun extraTabOf(motion: String): Int = when (motion) {
+        "pm_extra_album" -> 0
+        "pm_extra_music" -> 1
+        "pm_extra_movie" -> 2
+        "pm_extra_memory" -> 3
+        else -> -1
+    }
+
+    /**
+     * 把 EXTRA 的**左侧标签板**（`pm_extra_panel` 的 `BG/normal` + `PANEL/normal`）先画一遍。
+     * 为什么要它：`album/music/movie/memory` 四个页面板里都有一组 `circle_l/circle_s/line_l/line_r`
+     * （`menu_外まる選択` / `menu_中丸選択` / `menu_線選択` / `menu_線選択2`），它们落在底板左边的
+     * x=0..193 —— 正好是 `pm_extra_panel` 左侧标签列的横向范围。这组件是「当前选中那一行」的
+     * 圈 + 下划线，原版是**标签板 + 页面板合成**的，所以只看单张页面板会像"碎片"。
+     * 位置仍全部来自数据（`pm_extra_panel` 的 `BG/normal` 自己写的 coord），这里不挪一格。
+     */
+    private fun drawExtraBasePanel() {
+        val base = motion("pm_extra_panel") ?: return
+        val bk = 960f / base.w
+        val bd = (544f - base.h * bk) / 2f
+        val tab = extraTabOf(screenMotion)
+        // 选中的那行点亮（select=1=on），其余=off；每个 bt_* 是独立对象，按对象名传 select。
+        val selFor = listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
+            .mapIndexed { i, n -> n to (if (i == tab) 1 else 0) }.toMap()
+        val prm = mapOf("select" to 0, "disable" to 0)
+        val parts = ArrayList<MotionDoc.Part>()
+        for (o in listOf("BG", "PANEL")) {
+            if (!base.hasObject(o)) continue
+            val stt = if (base.stateNames(o).contains("normal")) "normal"
+                      else base.stateNames(o).firstOrNull() ?: "normal"
+            parts.addAll(base.parts(o, stt, 0f, prm, selFor))
+        }
+        if (parts.isNotEmpty()) {
+            if (slotDbg % 60 == 0) {
+                android.util.Log.i("Plamemo", "extraBase pm_extra_panel tab=" + tab + " parts=" + parts.size)
+            }
+            drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
+        }
+    }
+
+    /**
+     * 面板内容层（在底板之后画）。
+     * 返回 true = 这一屏的内容槽由这里接管（页码/缩略图/曲名/回想），否则什么都不做。
+     */
+    private fun drawExtraContent(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
+                                 k: Float, dyOff: Float) {
+        slotDbg++
+        val prm = mapOf("select" to 0, "disable" to 0)
+        when (pkg) {
+            // ── ALBUM：2 位当前页 / 2 位总页数 + 9 格 CG 缩略图 ──
+            "pm_extra_album" -> {
+                val boxes = slotBoxes(doc, "album", "normal", prm)
+                // 内容顺序/页数以配置包 `cgmode` 为准（89 组）；面板自己的 `no` 只给缩略图。
+                val groups = configGroups("cgmode")
+                val n = if (groups.isNotEmpty()) groups.size else slotCount(doc, "thumbnail", "on_parts", "no")
+                val per = if (boxes.isEmpty()) 0 else boxes.size
+                val pages = if (per > 0) (n + per - 1) / per else 1
+                val page = screenParam.coerceIn(0, maxOf(0, pages - 1))
+                var drawn = 0
+                for ((i, b) in boxes.withIndex()) {
+                    val gi = page * per + i                 // 组下标（0 基）；面板里 no = gi+1
+                    if (gi >= n) continue
+                    val p = slotPart(doc, "thumbnail", "on_parts", "no", gi + 1) ?: continue
+                    // 解锁判定：组内**任一**变体已读就算解锁（`readedFiles` 是小写名）
+                    val g = if (groups.isNotEmpty()) groups[gi] else listOf(p.icon)
+                    if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
+                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    drawn++
+                }
+                drawAlbumDigits(pkg, doc, parts, page + 1, pages, k, dyOff)
+                if (slotDbg % 60 == 0) {
+                    android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
+                            " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
+                            " cells=" + per + " drawn=" + drawn +
+                            " boxes=" + boxes.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) })
+                }
+            }
+            // ── MUSIC：5 行曲名（顺序 = 配置包 musicmode 的 52 首）+ 右侧滑块位置 ──
+            "pm_extra_music" -> {
+                val rows = slotBoxes(doc, "music", "normal", prm)
+                val names = configList("musicmode")
+                val n = if (names.isNotEmpty()) names.size
+                        else slotCount(doc, "bt_panel", "on_parts", "no")
+                val off = screenParam.coerceIn(0, maxOf(0, n - rows.size))
+                var drawn = 0
+                val shown = ArrayList<String>()
+                for ((i, b) in rows.withIndex()) {
+                    val slot = off + i + 1
+                    if (slot > n) continue
+                    val p = slotPart(doc, "bt_panel", "on_parts", "no", slot) ?: continue
+                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    drawn++
+                    if (names.size >= slot) shown.add(names[slot - 1])
+                }
+                drawMusicSlider(pkg, doc, parts, off, n, k, dyOff)
+                if (slotDbg % 60 == 0) {
+                    android.util.Log.i("Plamemo", "music rows=" + rows.size + " items=" + n +
+                            " panelSlots=" + slotCount(doc, "bt_panel", "on_parts", "no") +
+                            " first=" + (off + 1) + " drawn=" + drawn +
+                            " names=" + shown.joinToString(","))
+                }
+            }
+            // ── MOVIE：8 部影片填 9 格（3×3，顺序 = 配置包 moviemode）+ `waku_b` 聚焦框 ──
+            "pm_extra_movie" -> {
+                val boxes = slotBoxes(doc, "movie", "normal", prm)
+                val names = configList("moviemode")
+                val n = if (names.isNotEmpty()) names.size
+                        else slotCount(doc, "thumbnail", "on_parts", "no")
+                var drawn = 0
+                for ((i, b) in boxes.withIndex()) {
+                    val slot = i + 1
+                    if (slot > n) continue
+                    val p = slotPart(doc, "thumbnail", "on_parts", "no", slot) ?: continue
+                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    drawn++
+                }
+                // 聚焦框：`thumbnail/on` 里 label=`waku_b` 的部件（album#000 的 234×128 `album_movie_active`）
+                val focus = screenParam.coerceIn(0, maxOf(0, boxes.size - 1))
+                val waku = doc.parts("thumbnail", "on", 0f).firstOrNull { it.label == "waku_b" }
+                if (waku != null && boxes.isNotEmpty()) {
+                    val b = boxes[focus]
+                    drawSlotPart(pkg, doc, waku, b.cx, b.cy, k, dyOff, 1f)
+                }
+                if (slotDbg % 60 == 0) {
+                    android.util.Log.i("Plamemo", "movie cells=" + boxes.size + " items=" + n +
+                            " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
+                            " focus=" + focus + " drawn=" + drawn +
+                            " names=" + names.joinToString(","))
+                }
+            }
+            // ── MEMORY：21 格（7×3）回想（81 条 = 配置包 replaymode，滚动偏移由 mparam 给）──
+            "pm_extra_memory" -> {
+                val boxes = slotBoxes(doc, "memory", "normal", prm)
+                val entries = configGroups("replaymode")
+                val n = if (entries.isNotEmpty()) entries.size
+                        else slotCount(doc, "bt_memory", "oncomment", "comment")
+                val off = screenParam.coerceIn(0, maxOf(0, n - boxes.size))
+                var drawn = 0
+                val shown = ArrayList<String>()
+                for ((i, b) in boxes.withIndex()) {
+                    val slot = off + i + 1
+                    if (slot > n) continue
+                    val p = slotPart(doc, "bt_memory", "oncomment", "comment", slot) ?: continue
+                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    drawn++
+                    if (entries.size >= slot) shown.add(entries[slot - 1].firstOrNull() ?: "")
+                }
+                if (slotDbg % 60 == 0) {
+                    android.util.Log.i("Plamemo", "memory cells=" + boxes.size + " entries=" + n +
+                            " panelSlots=" + slotCount(doc, "bt_memory", "oncomment", "comment") +
+                            " first=" + (off + 1) + " drawn=" + drawn + " scenes=" + shown.joinToString(","))
+                }
+            }
+        }
+    }
+
+    /**
+     * ALBUM 页码。四个 `digit` 部件是数据给的落点（`cur_x0/cur_0x`、`max_x0/max_0x`），
+     * 中间那个 `slash` 是 `pagenum_par` —— 用它把两位「当前页」和两位「总页数」分开：
+     * slash 左边的位数 = 当前页位数，右边 = 总页数位数（数据里都是 2 位）。
+     * 每位字形同样问数据：`counter/digit` 传 `count`=0..9 取到的那一帧就是该数字的图。
+     */
+    private fun drawAlbumDigits(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
+                                cur: Int, max: Int, k: Float, dyOff: Float) {
+        val digits = parts.filter { it.label == "digit" }.sortedBy { it.cx }
+        val slash = parts.firstOrNull { it.label == "slash" } ?: return
+        if (digits.isEmpty()) return
+        val curSlots = digits.filter { it.cx < slash.cx }
+        val maxSlots = digits.filter { it.cx >= slash.cx }
+        val cs = cur.coerceIn(0, 99).toString().padStart(curSlots.size, '0')
+        val ms = max.coerceIn(0, 99).toString().padStart(maxSlots.size, '0')
+        for ((i, d) in curSlots.withIndex()) putDigit(pkg, doc, d, cs.getOrNull(i), k, dyOff)
+        for ((i, d) in maxSlots.withIndex()) putDigit(pkg, doc, d, ms.getOrNull(i), k, dyOff)
+        if (slotDbg % 60 == 0) {
+            android.util.Log.i("Plamemo", "albumDigits \"$cs/$ms\" cur@" +
+                    curSlots.joinToString(",") { f1(it.cx) } + " max@" +
+                    maxSlots.joinToString(",") { f1(it.cx) } + " digit@" + f1(slash.cx))
+        }
+    }
+
+    private fun putDigit(pkg: String, doc: MotionDoc, slot: MotionDoc.Part, ch: Char?,
+                         k: Float, dyOff: Float) {
+        if (ch == null || !ch.isDigit()) return
+        val p = slotPart(doc, "counter", "digit", "count", ch - '0') ?: return
+        drawSlotPart(pkg, doc, p, slot.cx, slot.cy, k, dyOff, slot.opa)
+    }
+
+    // ===== 游戏自己的内容配置包（`assets/config/`，FreeMote 解包 config 包得到）=====
+    /**
+     * 四个 EXTRA 面板的**内容顺序**不在 motion 包里，而在配置包：
+     *   · `cgmode.json`     `{"0":{"list":[[组号,"PM_EV001A","PM_EV001B"],…]}}` → ALBUM 的 89 组
+     *     （组 = 一个格子；组内 A/B/C 是同一格可翻的变体，`filelist.json` 的 184 条是二手清单，少了 1 条）；
+     *   · `musicmode.json`  52 首 BGM 的顺序（`PM_BGM048` 夹在 044 之后，还有 044a/044b 两个变体）；
+     *   · `moviemode.json`  8 项 `["op","PM_MV001",…]` → MOVIE 的 9 格前 8 格；
+     *   · `replaymode.json` `{"0":{"list":[[id,"PM1-01.txt","*diary_PM1-01"],…]}}` → MEMORY 的 81 条。
+     * 面板自己的 `*_on_parts` 帧只负责**缩略图长什么样**；顺序、页数、解没解锁都以这里为准。
+     */
+    private val configCache = HashMap<String, Any>()
+
+    /** `assets/config/<name>.json` 的原文（顶层可能是数组也可能是对象，两种都要认） */
+    private fun configText(name: String): String? {
+        (configCache["T/" + name] as? String)?.let { return it }
+        val s = runCatching {
+            assets.open("config/" + name + ".json").bufferedReader().use { it.readText() }
+        }.getOrNull()
+        if (s != null) {
+            configCache["T/" + name] = s
+            android.util.Log.i("Plamemo", "config " + name + ".json " + s.length + " chars")
+        } else {
+            android.util.Log.i("Plamemo", "config " + name + ".json <missing>")
+        }
+        return s
+    }
+
+    /** `musicmode` / `moviemode`：顶层是扁平名字数组 */
+    @Suppress("UNCHECKED_CAST")
+    private fun configList(name: String): List<String> {
+        (configCache["L/" + name] as? List<String>)?.let { return it }
+        val s = configText(name)?.trim() ?: return emptyList()
+        val out = ArrayList<String>()
+        if (s.startsWith("[")) {
+            val a = org.json.JSONArray(s)
+            for (i in 0 until a.length()) out.add(a.optString(i))
+        } else {
+            val j = org.json.JSONObject(s)
+            for (k in j.keys()) {
+                val a = j.optJSONArray(k) ?: continue
+                for (i in 0 until a.length()) out.add(a.optString(i))
+            }
+        }
+        configCache["L/" + name] = out
+        return out
+    }
+
+    /** `cgmode` / `replaymode`：`{"0":{"list":[[组号, 名字…],…]}}` → 每组去掉组号的字符串表 */
+    @Suppress("UNCHECKED_CAST")
+    private fun configGroups(name: String): List<List<String>> {
+        (configCache["G/" + name] as? List<List<String>>)?.let { return it }
+        val s = configText(name)?.trim() ?: return emptyList()
+        val out = ArrayList<List<String>>()
+        val j = runCatching { org.json.JSONObject(s) }.getOrNull() ?: return emptyList()
+        val sec = j.optJSONObject("0") ?: j
+        val list = sec.optJSONArray("list")
+        if (list != null) for (i in 0 until list.length()) {
+            val e = list.optJSONArray(i) ?: continue
+            val g = ArrayList<String>()
+            for (k in 1 until e.length()) g.add(e.optString(k))    // [0] 是组号 / 场景 id
+            out.add(g)
+        }
+        configCache["G/" + name] = out
+        return out
+    }
+
+    /**
+     * MUSIC 右侧滑块。数据只给了两端：`base_slider/slider` 的 param `slider` 有 0/1 两帧，
+     * knob（`tex#000/0024`）的 coord y 分别是 −170 / +170。所以：
+     *   · 两端位置**来自数据**（把 slider 传 0/1 取到的部件 cy 之差）；
+     *   · 中间位置按「当前曲目下标 / 曲目总数」线性插值 —— 这条插值规则数据里没有，代码里注明。
+     */
+    private fun drawMusicSlider(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
+                                off: Int, n: Int, k: Float, dyOff: Float) {
+        val knob = parts.firstOrNull { it.label == "knob" } ?: return
+        val p0 = slotPart(doc, "base_slider", "slider", "slider", 0) ?: return
+        val p1 = slotPart(doc, "base_slider", "slider", "slider", 1) ?: return
+        val f = if (n > 1) (off.toFloat() / (n - 1)).coerceIn(0f, 1f) else 0f
+        val cy = knob.cy + (p1.cy - p0.cy) * f
+        drawSlotPart(pkg, doc, knob, knob.cx, cy, k, dyOff, 1f)
+        if (slotDbg % 60 == 0) {
+            android.util.Log.i("Plamemo", "musicSlider f=" + f + " knob@" + f1(knob.cx) + "," + f1(cy) +
+                    " ends=" + f1(p0.cy) + ".." + f1(p1.cy))
+        }
+    }
 
     /** 面板的点击：按 y 落在哪一行判断（圆点 y=91/138/185/232，行高 47） */
     fun screenRow(x: Float, y: Float): String? {

@@ -1,0 +1,114 @@
+# EXTRA 内部四个面板的移植（数据驱动，无手写坐标）
+
+> 状态：**面板本体已可用**（ALBUM / MUSIC / MOVIE / DIARY 四个页面板 + 左侧标签列合成）。
+> 未完成：点击交互、进场/出场动画、组内变体翻页、正在播放高亮 —— 见 §七。
+> 相关提交：`7cc6691`（面板接入）、本轮（页码/九格/五行/合成）。
+> 取证记录：`work/_ex2_notes.md`、`work/_ex2_geom_*.txt`、`work/_ex_spec.md`（若有）。
+
+## 一、它替代了什么
+
+之前 EXTRA 的五个子页（CG 图鉴 / BGM / 影片 / 日记 / 回想）是 `GalleryActivity` 里的
+**Kotlin 自绘网格**（行列坐标写在代码里）。现在改成**原版 motion 面板**：由 `MotionDoc`
+解释 `pm_extra_*` 的 PSB，几何全部来自 JSON 的 layer 树 + `source.<page>.icon`。
+
+## 二、数据来源（唯一来源，不含猜测）
+
+| 用途 | 文件 | 说明 |
+|---|---|---|
+| 面板美术/几何 | `assets/motion/pm_extra_{album,music,movie,memory}/` | 4 个包，`screenSize` 全 960×544（k=1，无缩放） |
+| 左侧标签列 | `assets/motion/pm_extra_panel/` | `BG/normal` 四行 + `PANEL/normal` |
+| **条目顺序/条数/页数** | `assets/config/{cgmode,musicmode,moviemode,replaymode}.json` | 游戏配置包解出来的原文，**进仓库**（例外规则见 `.gitignore`） |
+| 解锁状态 | `assets/unlocks.json` / `flow` 的 `readed` | 只用来查"解没解锁" |
+
+获取/补齐资源：`Android/tools/fetch_motion_assets.ps1`（幂等，从外部解包树拷 8 个 motion 包 + 4 个 config json）。
+
+配置包与面板的对照（`work/_ex2_notes.md` 日志原值）：
+
+| 面板 | 配置包 | 条目 | 面板 slotCount | 每屏格数 | 结果 |
+|---|---|---|---|---|---|
+| ALBUM | `cgmode` 89 组 | 89 | 89 | 9 | **10 页**（`01/10`…`10/10`） |
+| MUSIC | `musicmode` | 52 | 52 | 5 | 首屏 001–005 |
+| MOVIE | `moviemode` | 8 | 8 | 9 | 8 填满 + 第 9 格占位 |
+| DIARY | `replaymode` | 81 | 81 | 21 | 首屏 21 条 |
+
+交叉校验：`cgmode` 89 组的**首变体小写名**与 `thumbnail/on_parts` 的 `tumbs` t=1..89 帧 icon **逐条相等且同序**；
+`filelist.cg`=184，而 `cgmode` 组内变体合计 **185** —— 旧清单少 1 条，以配置包为准。
+
+## 三、四个面板的渲染配方
+
+所有面板：`screenSize` 960×544、底板状态 `normal`（`lastTime=1`，取 t=0）。
+
+### 3.1 ALBUM（`pm_extra_album`）
+- 底板：`album/normal` 的 `album#001/album_win` **745×471 @(215,20)**；
+- 九格：`album_movie_base` + `album_movie_bank` **210×118**，中心 x=358/588/818、y=144/274/404；
+  实际用 `areaBoxes()` 的 `bt_00..bt_08` 取矩形（中心 357/587/817 × 143/273/403）；
+- 每格内容：`thumbnail/on_parts` 的 `no` 参数（t=1..89 → 216×120 缩略图；t=0 = `album_movie_bank` 占位）；
+- 页码：`album/normal` 里 `counter_lay` 的 **4 个 `digit` 位**（中心 x=316/332/364/380, y=46）+ `slash`(348)，
+  字形由 **`counter/digit` 的 `count` 0..9** 逐位取；左右分组按 slash 的 x 分（数据里 `cur_x0/cur_0x`、`max_x0/max_0x`）；
+- 解锁判定：**组内任一变体已读**（用图标名判断会漏掉 B/C 已读的组）。
+
+### 3.2 MUSIC（`pm_extra_music`）
+- 底板 `music/normal`；5 行 `panel` **674×58** @x=239、y=**87/167/247/327/407**（间距 80）；
+- 行标题：`bt_panel/on_parts` 的 `no`（顺序 = `musicmode` 的 52 首，含 `PM_BGM044a/044b`、`PM_BGM048` 的原始次序）；
+- 表头：`base1/base2/base3` @x=266/395/485, y=39（REPEAT ALL / REPEAT / RANDOM 三态）；
+- 滑块：`knob` 12×54 @(930,77)；两端取自数据（slider=0/1 → y=102/442），中间按索引**线性插值**（推导，非数据）。
+
+### 3.3 MOVIE（`pm_extra_movie`）
+- 底板 `movie/normal`；9 格 `base`+`tumbs` **212×120**，x0=252/482/712、y0=84/214/344；
+- 顺序 = `moviemode` 的 8 项（`op`,`PM_MV001`,`PM_MV002`,`PM_MV003`,`PM_MV004`,`PM_MV012`,`PM_MV010`,`PM_MV011`）；
+- 聚焦框 `waku_b`：`thumbnail/on` 里 label=`waku_b` 的部件（`album#000` 的 234×128 `album_movie_active`）。
+
+### 3.4 DIARY（`pm_extra_memory`）
+- 底板 `memory/normal`；**21 格 7×3**，底部滑块；
+- 格子内容是**条目标题图**：`bt_memory/oncomment`（"ストーリー01 / 仕事01… / 休息01…"），
+  **不是 CG 缩略图**（任务书里"有 CG 的场景用缩略图"在数据里没有对应参数，故未实现）。
+
+## 四、左侧标签列必须与该页面板**合成**画
+
+`album/music/movie/memory` 各自的 `line_l/line_r/circle_l/circle_s` 落在 x=0..193 的左边缘，
+它们不是面板装饰，而是**左侧标签列"选中那一行"的圈 + 下划线**。证据链（全部来自数据）：
+
+1. 四个层的 `parameterize = null`，`album` 六个状态的 `parameter` 全为 `[]` ⇒ **没有参数能移动它们**；
+2. 位置来自父容器：`circle_l` 自身无 coord、中心 (37,99) ⇒ 父级 `panel_lay` 的 coord = **(−443,−173)**；
+3. `pm_extra_panel/BG/normal` 的四行 `外まる非選択` coord = **(−443,−173)(−443,−126)(−443,−79)(−443,−32)**，
+   第一个正好等于 album 的 `panel_lay` 锚点；
+4. 四张页面板同一组件的中心 y = album **99** / music **147** / movie **193** / memory **239**，与上面四行 y **一一对齐**
+   ⇒ 每个包把自己的"选中圈"写死在自己那一行，**不需要参数**。
+
+⇒ 结论："**无参数定位，但位置信息在数据里（各包容器 coord）**"，不是"数据里没有"。
+叠放顺序：**`pm_extra_panel` 先、页面板后**（`BG` 是整屏底，若在上会盖掉窗口）。
+调试开关：`--ei mbase 1`（默认 0，正式流程尚未改为默认——见 §七）。
+
+## 五、代码入口
+
+| 位置 | 作用 |
+|---|---|
+| `StageRenderer.EXTRA_PANEL_OBJ` | 包名 → 底板对象名（album/music/movie/memory），**不含坐标** |
+| `StageRenderer.drawScreen()` | 四个页面板分支 + `mbase` 合成分支 |
+| `StageRenderer.setScreenParam(i)` | 面板自己的离散参数（`--ei mparam`），与标题菜单的 `param` 无关 |
+| `StageRenderer.setGeomDump(true)` | `--ei mparts 1` 打印 `GEOM` 几何表（label/icon/x/y/w/h/中心/zx/zy/opa/bm） |
+| `MainActivity` | `--es mscreen <pkg> --es mstate <state> [--ei mparam N] [--ei mbase 1] [--ei mparts 1]` |
+
+## 六、验证方法
+
+```powershell
+# 1:1 截图（960×670 = 960×544 舞台 + 顶部 65 px 状态栏 + 底部 61 px 导航栏）
+adb shell wm size 960x670
+adb shell am start -n com.plamemo.player/.MainActivity --es mscreen pm_extra_album --es mstate normal --ei mbase 1 --ei mparam 0
+adb shell screencap -p /sdcard/a.png; adb pull /sdcard/a.png work/_smoke/a.png
+adb shell wm size reset
+```
+
+标题/菜单/存档页回归：`python work/verify_start.py` → 应在 **2.384 / 0.77x / 1.89x** 附近。
+
+## 七、未完成 / 不知道
+
+1. **点击交互**未接：格子点击（CG 全屏查看 / 播放 BGM / 播放影片 / 打开日记）、翻页按钮 `L/R`、滚动条拖动、标签列点击切换页面；
+2. **进场/出场动画**未接：面板有 `show/hide/left/right`（31 帧）与 `up/down_scroll` 等状态，目前只画稳态 `normal`；
+3. **组内变体翻页**（ALBUM 同组 A/B/C）缺运行时状态源；
+4. **NEW 角标 / 未读角标 / 正在播放高亮 / 逐行置灰**缺运行时状态源；
+5. **MOVIE 缩略图 ↔ 影片名**：缩略图 icon 是 `tex#002/0010..0016`（无语义），配置包只有 8 个名字，对应关系数据里没写 ⇒ 影片格**未做解锁判定**（只能假定顺序 = `moviemode`）；
+6. **MEMORY 格子内容**：数据里只有"条目标题图"，没有 CG 缩略图分支；
+7. 滑块中间位置是**推导**（线性插值），非数据。
+
+以上每一条都写明了"缺什么"，没有用猜测填补。
