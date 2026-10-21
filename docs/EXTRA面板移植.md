@@ -219,6 +219,14 @@ adb shell wm size reset
    而 `off` 自身 `parameter=[]`。**同一帧叠三个子状态会算错位置**：各子状态部件自带 `cx/cy`，本渲染器按"槽心"定位格子
    （`drawSlotPart` 不吃部件自身 cx/cy），实测出现"格子空白 + NEW 跑到面板外"，故回退成只画 `oncomment`（现状正确）。
    要接这两个，得先统一"子状态部件坐标 → 槽心"的换算。
+   **2026-10-21 第二轮诊断（加到 `MotionDoc.sample()` 的临时日志）得到更根本的原因**：
+   面板 `memory/normal` 的 `bt_lay` 下**已经嵌了 21 个 `bt_XX` 细胞层**，它们会在面板级
+   `parts()` 里被递归求值，而那时传下去的是**面板级 prm**（`select/disable/repeat/param/count/title`），
+   不含 `comment`/`type`；日志实测 `prmDbg ontype params={select..title} range={type=4.0}`。
+   ⇒ **一个 `params` map 表达不了"每格不同的 `comment`/`type`"**（引擎是按 UI 控件逐格绑参的），
+   所以只能像现在这样**逐格单独调 `parts()` 再手工定位**；而 `off` 里三个子状态的嵌套偏移
+   （`comment` (0,48)、`onunread` (0,400)）与槽心之间的**尺度换算没有数据可依**（细胞层是否带 zx/zy 缩放没查到），
+   这就是"类型图标/未读角标"至今没接的真正原因。
 7. 滑块中间位置是**推导**（线性插值），非数据。
 
 以上每一条都写明了"缺什么"，没有用猜测填补。
