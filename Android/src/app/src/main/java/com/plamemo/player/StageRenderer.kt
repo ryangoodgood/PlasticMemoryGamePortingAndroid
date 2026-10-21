@@ -1335,6 +1335,7 @@ class StageRenderer(
     private val slotDim = HashMap<Int, Pair<Int, Int>>()
     private val slotPending = HashMap<Int, android.graphics.Bitmap?>()
     private var slotDbg = 0
+    private var transDbg = 0
 
     fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) { slotPending[i] = bmp }
 
@@ -1430,7 +1431,7 @@ class StageRenderer(
             // （lastTime=1 的静态帧）。**方向**：数据里只有 `show`（从右进）这一条进场曲线；
             // `album/left` / `album/right` 才是真·翻页动画（18 格胶片 + type=7 `clip` 裁剪窗），
             // 本渲染器还没有 clip 层，所以左右翻页都借用 `show`，不自己造反向曲线（见 notes）。
-            val trT = extraTransFrame(mdoc.stateLastTime(transState, "show"))
+            val trT = extraTransFrame(mdoc.stateLastTime(extraObj, transState))
             // 出场：按数据里的 `hide`（31 帧）滑出，播完才切回菜单（见 startExtraHide）
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
             if (hideDone && names.contains("hide")) {
@@ -1446,6 +1447,10 @@ class StageRenderer(
             }
             val stt = if (names.contains(want)) want
                       else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+            if (trT >= 0f && transDbg++ % 6 == 0) {
+                android.util.Log.i("Plamemo", "transDbg want=" + want + " stt=" + stt + " trT=" + f1(trT) +
+                        " transState=" + transState + " names=" + names.joinToString(","))
+            }
             val tNow = when (stt) {
                 "show", "left", "right" -> trT.coerceAtLeast(0f)
                 "hide" -> hfT.coerceAtLeast(0f)
@@ -1729,7 +1734,24 @@ class StageRenderer(
         when (pkg) {
             // ── ALBUM：2 位当前页 / 2 位总页数 + 9 格 CG 缩略图 ──
             "pm_extra_album" -> {
-                val boxes = slotBoxes(doc, "album", state, prm, t)
+                // 槽位矩形固定取 `normal`：过渡态（`left`/`right`）的 area 数量不同（实测 21 个），
+                // 用过渡态会算出不同的每页格数（9→21），总页数就从 10 变成 5。
+                val boxes = slotBoxes(doc, "album", "normal", prm, 0f)
+                // 翻页过渡：`left`/`right` 状态下动画在 `scroll_lay` 容器上（t=0 (±11520,0) → t=30 (0,0)），
+                // 而 9 格是本渲染器手绘的 ⇒ 把容器的当前位移加到槽心上，格子才会跟着滑。
+                // 同时取 `clip`（type=7）的矩形，用 glScissor 裁出面板窗口。
+                val transScroll = if (state == "left" || state == "right")
+                    doc.layerOffset("album", state, "scroll_lay", t) else null
+                val cellDx = transScroll?.get(0) ?: 0f
+                val cellDy = transScroll?.get(1) ?: 0f
+                val clipRect = if (state == "left" || state == "right")
+                    doc.layerClip("album", state, "clip", t) else null
+                clipRect?.let { applyClip(it, k, dyOff) }
+                if ((state == "left" || state == "right") && slotDbg % 3 == 0) {
+                    android.util.Log.i("Plamemo", "album trans state=" + state + " t=" + f1(t) +
+                            " scroll=" + (transScroll?.joinToString(",") { f1(it) } ?: "null") +
+                            " clip=" + (clipRect?.joinToString(",") { f1(it) } ?: "null"))
+                }
                 // 内容顺序/页数以配置包 `cgmode` 为准（89 组）；面板自己的 `no` 只给缩略图。
                 val groups = configGroups("cgmode")
                 val n = if (groups.isNotEmpty()) groups.size else slotCount(doc, "thumbnail", "on_parts", "no")
@@ -1747,16 +1769,20 @@ class StageRenderer(
                     val g = if (groups.isNotEmpty()) groups[gi] else listOf(p.icon)
                     picked.add("no=" + (gi + 1) + ":" + p.tex + "/" + p.icon)
                     if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
-                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    drawSlotPart(pkg, doc, p, b.cx + cellDx * k, b.cy + cellDy * k, k, dyOff, 1f)
                     drawn++
                     // NEW 角标：数据里是 `thumbnail/new/lay/new`（41×17 的 `album_movie_new`，
                     // t=0 coord(0,0)、t=1 coord(32,32) 两帧）。判据：组**已解锁**但**还有没读过的变体**。
                     if (g.any { !Flow.readed.contains(it.lowercase()) }) {
-                        drawThumbNew(doc, p, b.cx, b.cy, k, dyOff)
+                        drawThumbNew(doc, p, b.cx + cellDx * k, b.cy + cellDy * k, k, dyOff)
                         newBadges++
                     }
                 }
-                drawAlbumDigits(pkg, doc, parts, page + 1, pages, k, dyOff)
+                // 裁剪窗只服务 9 格：画完就关，别影响后面的页码/标签板
+                if (clipRect != null) applyClip(null, k, dyOff)
+                // 页码始终取 `normal` 状态的部件：过渡态（`left`/`right`）的 `counter_lay` 排布不同，
+                // 直接用会让总页数显示错（实测 02/05 而不是 02/10）。
+                drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff)
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
                             " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +

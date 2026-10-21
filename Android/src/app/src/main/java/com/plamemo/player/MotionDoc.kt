@@ -117,6 +117,76 @@ class MotionDoc(src: String) {
     private var curClip: FloatArray? = null
 
     /**
+     * 取某状态里**指定 label 的层**在时刻 t 的累计位移（含祖先 coord；单位 px，中心坐标系）。
+     *
+     * 用途：EXTRA 的 9 格缩略图是**本渲染器手绘**的（按 `areaBoxes` 槽心），而翻页动画在
+     * `scroll_lay` 这类**容器**上（如 `album/right` 的 `scroll_lay` t=0 `(11520,0)` → t=30 `(0,0)`）。
+     * 容器层不产生部件，所以只能直接问它的坐标，才能让手绘的格子跟着一起滑。
+     *
+     * 返回 null = 这个状态里没有该 label 的层。
+     */
+    fun layerOffset(obj: String, state: String, label: String, t: Float): FloatArray? {
+        val s = st(obj, state) ?: return null
+        var found: FloatArray? = null
+        fun walk(L: Layer, ox: Float, oy: Float) {
+            if (found != null) return
+            val sg = segAt(L.frames, t)
+            var cx = ox; var cy = oy
+            if (sg != null) {
+                val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
+                val cur = contentOf(L.frames, i)
+                if (cur != null) {
+                    var c = cur
+                    if (t1 > t0) {
+                        val nx = contentOf(L.frames, i + 1)
+                        if (nx != null) c = lerp(cur, nx, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
+                    }
+                    cx += c.cx; cy += c.cy
+                }
+            }
+            if (L.label == label) { found = floatArrayOf(cx, cy); return }
+            for (ch in L.children) walk(ch, cx, cy)
+        }
+        for (L in s.layers) walk(L, 0f, 0f)
+        return found
+    }
+
+    /**
+     * 取某状态里 label 为 `label` 的 **type=7 裁剪层**在时刻 t 的绝对矩形 `[x,y,w,h]`（左上角+宽高）。
+     * 与 [layerOffset] 同一套遍历；`zx/zy` 按"尺寸（单位×16=px）"解释（见 [clipRectOf] 的注释）。
+     */
+    fun layerClip(obj: String, state: String, label: String, t: Float): FloatArray? {
+        val s = st(obj, state) ?: return null
+        var found: FloatArray? = null
+        fun walk(L: Layer, ox: Float, oy: Float) {
+            if (found != null) return
+            val sg = segAt(L.frames, t)
+            var cx = ox; var cy = oy
+            var zx = 1f; var zy = 1f
+            if (sg != null) {
+                val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
+                val cur = contentOf(L.frames, i)
+                if (cur != null) {
+                    var c = cur
+                    if (t1 > t0) {
+                        val nx = contentOf(L.frames, i + 1)
+                        if (nx != null) c = lerp(cur, nx, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
+                    }
+                    cx += c.cx; cy += c.cy; zx = c.zx; zy = c.zy
+                }
+            }
+            if (L.label == label && L.type == 7) {
+                val cw = zx * 16f; val chh = zy * 16f
+                found = floatArrayOf(cx - cw / 2f, cy - chh / 2f, cw, chh)
+                return
+            }
+            for (ch in L.children) walk(ch, cx, cy)
+        }
+        for (L in s.layers) walk(L, 0f, 0f)
+        return found
+    }
+
+    /**
      * type=7 裁剪窗的舞台矩形。数据：`pm_extra_album` 的 `album/left|right` 里 `clip` 层的一帧是
      * `{"coord":[120,10],"zx":23,"zy":13,"mask":98}`（mask 98 = coord+zx+zy 都有）——
      * 这里的 `zx/zy` 是**尺寸（单位，×16 = px）**，不是普通图层的缩放系数；`coord` 是**中心**。

@@ -210,11 +210,12 @@ adb shell wm size reset
    `left`/`right` 与 type=7 **clip 裁剪窗**已接（2026-10-21：`MotionDoc` 给部件加 `clip` 矩形，来自 `clip` 层帧的
    `coord`+`zx/zy`（如 `{"coord":[120,10],"zx":23,"zy":13}` ⇒ 368×208 @(1920,160)）；渲染器按 `onSurfaceChanged`
    记下的 `viewS/viewX/viewY` 换算成 `glScissor`）。
-   **逐帧录屏验证结果：播 `left`/`right` 是「框内空白」** —— `screenrecord` 4 s 抽 120 帧，量第一格左边界，
-   只有翻页那一帧跳变、**没有滑动过程**。原因已定位：动画在 **`scroll_lay` 容器**上（`right` 的 `scroll_lay`
-   是 t=0 `(11520,0)` → t=30 `(0,0)`，type 3 补间），而我们的 9 格是**按 `areaBoxes` 独立手绘**的、不跟它位移。
-   ⇒ 已**回退成 `show`**（整体滑入，肉眼可见），代码里写明；要还原真·翻页，得让"格子绘制"跟随 `scroll_lay` 位移
-   并落在 `clip` 窗口内（渲染器结构改动，未做）。`up/down_scroll` 同理未接；
+   2026-10-21 已把"格子跟着容器滑"补上：`MotionDoc.layerOffset()` 取 `scroll_lay` 在过渡时刻的位移，
+   `drawExtraContent` 把它加到 9 格的槽心上 ⇒ **翻页时胶片会从右边滑进来**（逐帧录屏可见：扫描行在过渡期间"无内容"，
+   因为格子已滑到画面右侧，之后回到位）。同时修正两处**过渡态专属 bug**：槽位矩形与页码都必须取 `normal` 状态
+   （过渡态的 area 是 21 个、`counter_lay` 排布也不同，直接用会把每页格数算成 21、总页数显示成 5）。
+   **仍未做**：`clip`（type=7）的绝对矩形还没校准（实测累积出 `[-76,-102,368,208]`，落在画面外）⇒ 过渡期间**不裁剪**，
+   格子会越过面板边缘；`up/down_scroll` 未接；
 3. **组内变体翻页**（ALBUM 同组 A/B/C）缺运行时状态源；
 4. **NEW 角标 / 未读角标 / 正在播放高亮 / 逐行置灰**缺运行时状态源；
 5. ~~**BGM 音频资产缺失**~~ **→ 已更正（2026-10-21，子代理实测推翻）**：`sound` 包**不在** `Android/assets`，而在 **`Android/psv/`**（`sound_body.bin` 97.7 MB + `sound_info.psb.m.json`），由 `Android/src/app/build.gradle.kts:34` 的
