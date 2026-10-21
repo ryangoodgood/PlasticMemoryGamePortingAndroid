@@ -1819,10 +1819,14 @@ class StageRenderer(
                 for ((i, b) in boxes.withIndex()) {
                     val slot = off + i + 1
                     if (slot > n) continue
+                    // 一格 = `bt_memory/oncomment` 的标题图（param `comment` 1..81）。
+                    // 曾试图一次画 `off` 的整棵子树（ontype/oncomment/onunread），但三点叠加后
+                    // 位置全乱（各子状态部件自带 cx/cy 偏移，而格子是本渲染器按槽心定位的），
+                    // 实测出现"格子空白 + NEW 跑到面板外"⇒ 回退到只画标题图；
+                    // 类型图标/未读角标要接的话，得先解决"子状态部件坐标 vs 槽心"的换算（见 docs §八）。
                     val p = slotPart(doc, "bt_memory", "oncomment", "comment", slot) ?: continue
                     drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
                     drawn++
-                    if (entries.size >= slot) shown.add(entries[slot - 1].firstOrNull() ?: "")
                 }
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "memory cells=" + boxes.size + " entries=" + n +

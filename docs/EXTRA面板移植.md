@@ -210,7 +210,11 @@ adb shell wm size reset
    `decoded pm_bgm001 riff@540 bytes=2454568 pcm=15708160` / `bgm start pcm=15708160 sr=48000 ch=2` ⇒ **BGM 播放链路通**。
    ⚠️ 教训：只查 `Android/assets` 会得出"没有音频"的错结论，**必须看 `build.gradle.kts` 的 assets 目录合并**。
 5. **MOVIE 缩略图 ↔ 影片名**：缩略图 icon 是 `tex#002/0010..0016`（无语义），配置包只有 8 个名字，对应关系数据里没写 ⇒ 影片格**未做解锁判定**（只能假定顺序 = `moviemode`）；
-6. **MEMORY 格子内容**：数据里只有"条目标题图"，没有 CG 缩略图分支；
+6. **MEMORY 格子的"类型图标 + 未读角标"未接**（2026-10-21 试过并回退）：数据上它们是 `bt_memory/off` 的三个子状态
+   ——`ontype`(param `type` 0..4)、`oncomment`(param `comment` 0..81)、`onunread`(param `unread` 0..1，内部再嵌 `NEW`)；
+   而 `off` 自身 `parameter=[]`。**同一帧叠三个子状态会算错位置**：各子状态部件自带 `cx/cy`，本渲染器按"槽心"定位格子
+   （`drawSlotPart` 不吃部件自身 cx/cy），实测出现"格子空白 + NEW 跑到面板外"，故回退成只画 `oncomment`（现状正确）。
+   要接这两个，得先统一"子状态部件坐标 → 槽心"的换算。
 7. 滑块中间位置是**推导**（线性插值），非数据。
 
 以上每一条都写明了"缺什么"，没有用猜测填补。
