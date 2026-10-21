@@ -1827,6 +1827,40 @@ class StageRenderer(
      */
     @Volatile private var extraTab = -1
 
+    /** MUSIC 的「变量摘要」日志只在 (pos, sel, focus) 变化时打一行，避免每帧刷屏 */
+    private var lastMusicVarsLog = ""
+
+    /**
+     * 页面内的**格内焦点**（页局部下标，0 基；MUSIC 0..4、MEMORY 0..20）。
+     *
+     * 原版这个量叫 `m_focus`，**由引擎维护**：`MotionPanel.moveCursor`（motionpanel.nut:4581-4639）
+     * 按 `motioninfo` 的 `columns/rows`（pm_extra_music/pm_extra_memory 各写 1×5 / 7×3）
+     * 换格，`setMotionFocus` 再回调脚本的 `FocusChange(old,focus)`（override.nut:4566-4569 MUSIC、
+     * 5580-5595 MEMORY）写回 `m_focus`。脚本**只读**它，两处：
+     *   · MUSIC  `case 64` 要求 `m_focus < m_colmuns*1`、`case 128` 要求 `m_focus >= m_colmuns*(m_rows-1)`
+     *            （override.nut:4434 / 4451）；
+     *   · MEMORY `case 64` 同理（L5534）、`case 128` 同理（L5551）。
+     * 也就是说**方向键先挪格内焦点，焦点到了顶行/底行才滚一页**。
+     *
+     * 本渲染器没有独立的格内光标层，所以只建模「焦点落在哪一格」这一个量：
+     *   · 点格 → 焦点落在该格（引擎 onPress → moveCursor/鼠标焦点）；
+     *   · 方向键在**非边缘行** → 只挪焦点（引擎 moveCursor 那一步）；
+     *   · 到了边缘行 → 才滚（脚本条件原样）。
+     * 它同时也是 `select` 变量的来源（引擎 `setSelect`：onInit→`enterFlag?1:0`、onEnter→2，
+     * motionpanel.nut:860-862 / 892-900）—— 原版打开面板就 `setMotionFocus(m_focus=0)`
+     * （MUSIC override.nut:4365、MEMORY L5423），所以第 1 格从一开始就是「选中」态。
+     * 参考帧 `work/_rec_extra_tmp/st_20.00.png`（原版 MUSIC，第 1 行高亮）与
+     * `st_45.30.png`（原版 DIARY，第 1 格带 cursor）就是这个状态。
+     */
+    @Volatile private var pageFocus = 0
+    fun extraPageFocus(): Int = pageFocus
+
+    /** 点格时把格内焦点挪过去（返回的 i 是页局部下标，与 `bt_NN` 编号同一套） */
+    fun extraSetPageFocus(i: Int) {
+        if (i < 0) return
+        pageFocus = i
+    }
+
     /** 已经进过正文页的回想下标（`setArraySystemFlag("diary", n, 1, 1)`，override.nut L5950） */
     private val diarySeen = HashSet<Int>()
 
@@ -1961,6 +1995,7 @@ class StageRenderer(
     fun extraEnterMenu(keepSel: Boolean = false) {
         extraTab = -1
         screenParam = 0
+        pageFocus = 0
         // 刚进 EXTRA 时**不选中任何一行**（用户报的第 1 条）：-1 = 没有选中项，
         // 所有 `bt_*` 都拿 select=0（off = 灰字 + 空心圈）。只有真的移到某行才点亮。
         // `keepSel = true` 用于「收起页面」：PC 里按取消键收起右侧容器后，**红色选中不变**。
@@ -2026,6 +2061,73 @@ class StageRenderer(
         val shift = index % count * bits
         val v = (Flow.sys["sys_" + field] ?: 0.0).toInt()
         return (v shr shift) and mask
+    }
+
+    // ---------------- MEMORY 的解锁判据：rdscene（场景已读），不是 rdfile ----------------
+
+    /**
+     * `rdscene` 表：键 = `scenelist.scn` 的 `storage + target`，值 = `rdscene[N] = {select, text}`
+     * 两个 int16。数据来自 `assets/unlocks.json` 的 `scenes`（PC 存档导出），
+     * MainActivity 用 [setSceneReaded] 装进来。
+     */
+    @Volatile private var sceneReaded: Map<String, IntArray> = emptyMap()
+    fun setSceneReaded(m: Map<String, IntArray>) { sceneReaded = m }
+
+    /**
+     * `ReplayModeFunction.isCgView(info)` + `isSceneReaded(sceneId)` —— **MEMORY（DIARY）格子的解锁判据**。
+     *
+     * 脚本原文（system.nut:1286-1318）：
+     * ```
+     * local scene = info[1].tolower();                     // L1309
+     * local label = info.len() > 2 ? info[2] : null;        // L1310
+     * if (label != null && label.len() > 0 && label.charAt(0) != "*") label = "*" + label;  // L1312-1315
+     * return this.isSceneReaded(scene + label);            // L1317
+     * ```
+     * `isSceneReaded(id)` = `getReaded(id) > 0`（savesystem.nut:949-952）；
+     * `getReaded` = `rdscene[sceneIdMap.getId(id)].text`（savesystem.nut:915-925）；
+     * `sceneIdMap` 来自 `scenario/scenelist.scn`，它的 `map` 键就是 `storage + target` **原样拼接**：
+     * `GUI/资源/scenario/scenelist.scn.m.json` 的 `map` 里确实有 `"pm1-01.txt*diary_PM1-01" → 63`
+     * —— 正是上式拼出来的串（`pm1-01.txt` 小写 + `*diary_PM1-01` 保留原样）。
+     *
+     * 我们的导出用的是 `storage + "|" + target`
+     * （`Android/tools/make_unlocks.js:44` `const key = s.storage + "|" + s.target`），
+     * 所以这里按同一拼法查，判据 `t > 0`（= `getReaded(...) > 0`）。
+     *
+     * ⚠️ **不能用 `Flow.readed` 判 MEMORY**：那是 `rdfile`（资源已读位，名字形如 `pm_ev001a`），
+     * 里面没有 `.txt` 场景条目 —— 用它判会永远为假，DIARY 页 21 格全空就是这么来的。
+     * 实测（`work/_ex8_probe2.py`）：81 条 `replaymode` 里 60 条的键命中 `unlocks.json.scenes`
+     * 且 `t` 全 > 0，另外 21 条在导出里根本没有（= 未读）。
+     */
+    private fun sceneReadedAt(idx: Int): Boolean {
+        val e = configGroups("replaymode").getOrNull(idx) ?: return false
+        val scene = e.firstOrNull()?.lowercase() ?: return false
+        if (scene.isEmpty()) return false
+        var label = e.getOrNull(1) ?: ""
+        if (label.isNotEmpty() && !label.startsWith("*")) label = "*" + label
+        val rec = sceneReaded[scene + "|" + label] ?: return false
+        return (rec.getOrNull(1) ?: 0) > 0        // rdscene[..].text > 0
+    }
+
+    /**
+     * `isMusicOpen(n)`（system.nut:1490-1529）：
+     * ```
+     * if (::musicAllSeen || ::allSeen) return true;                    // L1494
+     * local info = this.bgmlist[n];
+     * case "string": return this.getFileReaded(info);                   // L1503-1504
+     * ```
+     * `config/musicmode.json` 是**扁平字符串数组**（52 条，`"PM_BGM001"`…），所以走 string 分支
+     * ⇒ `getFileReaded("PM_BGM001")`；而 `getFileReaded` 先 `filename.tolower()` 再去 rdfile 查
+     * （savesystem.nut:1030-1044）⇒ 查的是 `pm_bgm001`。
+     *
+     * `::musicAllSeen` 的初值是 false（init.nut:471），**全脚本没有任何赋值**（只有
+     * `if (::musicAllSeen || ::allSeen)` 这种读，见 override.nut:4921/4990、system.nut:1373/1494）
+     * ⇒ 它恒等于 `::allSeen`。rdfile 的替身是 `Flow.readed`（`unlocks.json` 的 `readedFiles`，
+     * 导出时已是小写，见 Android/tools/make_unlocks.js:51）。
+     */
+    private fun musicOpen(name: String?): Boolean {
+        if (allSeen) return true
+        if (name.isNullOrEmpty()) return false
+        return Flow.readed.contains(name.lowercase())
     }
 
     /**
@@ -2105,24 +2207,54 @@ class StageRenderer(
                 // `no = _val+1`（`on_parts` 54 帧 = 帧 0 空 + 帧 1..52 = 52 张曲名图）。
                 // MUSIC **没有 disable/new**（规格 §3.2），所以不写。
                 val n = configList("musicmode").size
+                val names = configList("musicmode")
                 for (i in 0 until 5) {
                     val idx = param + i
                     val nm = "bt_%02d".format(i + 1)
-                    // `isMusicOpen(_val)` = musicAllSeen || allSeen || getFileReaded/getSystemFlag
-                    v[nm + "::no"] = if (idx < n) (idx + 1).toFloat() else 0f
+                    // `setupPanel` L4354-4360 逐字：先 `setVariable(_name, 0)`，
+                    // **只有** `isMusicOpen(_val)` 为真才写 `_val+1`。
+                    // `isMusicOpen`（system.nut:1490-1529）：`musicAllSeen || allSeen` 直接真；
+                    // 否则 bgmlist[n] 是字符串 ⇒ `getFileReaded("pm_bgm0NN")`（tolower 后在 rdfile 里）。
+                    // 漏掉这个判据的话，**全新存档也会把 52 首曲名全画出来**（实测 fresh=1 时如此，
+                    // 见 work/_ex8_shots/fresh4/music.png 的旧版）。
+                    v[nm + "::no"] = if (idx < n && musicOpen(names.getOrNull(idx))) (idx + 1).toFloat() else 0f
                     // `setPlayingIcon()` L4638-4672：先全清 0，再把正在播的那行置 1
+                    // （`m_no - m_pos` 那一行 → `bt_panel/playing` 的 `playing=1`：帧 1 = ‖ 图标
+                    //   `tex#000/0003` + 挂上 `bt_panel/nowplaying` 那条 ♪NOW PLAYING 动画，
+                    //   见 `bt_panel/playing.nowplaying` 的 t=1 帧）
                     v[nm + "::playing"] = if (musicSel == idx) 1f else 0f
-                    // 引擎按焦点写 select（motionpanel.nut:849-910）；我们只有"当前光标行"这一个概念，
-                    // 所以选中行给 1（on = 高亮底板 tex#000/0011），其余 0（off）。
-                    v[nm + "::select"] = if (musicSel == idx) 1f else 0f
+                    // `select` = **格内焦点**（引擎 `setSelect`，motionpanel.nut:849-910）：
+                    //   1(on) = 高亮底板 `tex#000/0011`（674×58），0(off) = `tex#000/0010`。
+                    // 焦点在 [pageFocus]，点行/方向键挪焦点时更新（见 extraNav 的门槛）。
+                    v[nm + "::select"] = if (pageFocus == i) 1f else 0f
                 }
                 // ── 滚动预填：bt_06（唯一的窗口外槽）· L4370-4421 ──
                 val move = when (state) { "up" -> -1; "down" -> +1; "up_scroll" -> -1; "down_scroll" -> +1; else -> 0 }
                 if (move != 0) {
                     val val0 = if (move < 0) (param + 1 + 5) else (param - 1 + 1)
                     val nm = "bt_06"
-                    v[nm + "::no"] = if (val0 - 1 in 0 until n) val0.toFloat() else 0f
+                    // 预填槽同样要过 `isMusicOpen(_val-1)`（L4381 / L4407）
+                    v[nm + "::no"] =
+                        if (val0 - 1 in 0 until n && musicOpen(names.getOrNull(val0 - 1))) val0.toFloat() else 0f
                     v[nm + "::playing"] = if (musicSel == val0 - 1) 1f else 0f
+                }
+                // 一条**变即打**的摘要：MUSIC 的三件事（曲名帧号 `no` / 选中 `select` / 播放 `playing`）
+                // 逐行落日志，验收时不用猜画面。低频：只在 (pos, sel, focus) 变化时打一行。
+                val key = "m/$param/$musicSel/$pageFocus"
+                if (key != lastMusicVarsLog) {
+                    lastMusicVarsLog = key
+                    val sb = StringBuilder()
+                    for (i in 0 until 5) {
+                        val idx = param + i
+                        val nm = "bt_%02d".format(i + 1)
+                        if (i > 0) sb.append(" | ")
+                        sb.append(nm).append(" idx=").append(idx)
+                        sb.append(" no=").append(v[nm + "::no"] ?: 0f)
+                        sb.append(" select=").append(v[nm + "::select"] ?: 0f)
+                        sb.append(" playing=").append(v[nm + "::playing"] ?: 0f)
+                    }
+                    android.util.Log.i("Plamemo", "extra: music vars pos=$param sel=$musicSel " +
+                            "focus=$pageFocus :: $sb")
                 }
             }
             "movie" -> {
@@ -2157,20 +2289,18 @@ class StageRenderer(
                 val ids = configIds("replaymode")       // replaymode 每条的 [0] = 组号（cgmodelist[_val][0]）
                 fun open(i: Int): Boolean {
                     // `isCgOpen` = 列表项非空 && (::allSeen || isCgView)（override.nut L5657）
-                    if (allSeen) return true
-                    val e = entries.getOrNull(i) ?: return false
-                    val scene = e.firstOrNull()?.lowercase() ?: return false
-                    if (scene.isEmpty()) return false
-                    // `isCgView` = `isSceneReaded(info[1].tolower() + info[2])`（system.nut:1279-1318）；
-                    // 本移植只记了"文件已读"，所以两种写法都认：`<txt>` 与 `<txt>*<tag>`
-                    if (Flow.readed.contains(scene)) return true
-                    val tag = e.getOrNull(1)?.lowercase() ?: return false
-                    return Flow.readed.contains(scene + tag)
+                    // `isCgView` 在本类是**重写版**：查 rdscene（场景已读），见 [sceneReadedAt]
+                    return allSeen || sceneReadedAt(i)
                 }
                 for (r in 0 until 3) for (c in 0 until 7) {
                     val k = c + r * 7
                     val nm = "bt_%02d".format(k)
                     v[nm + "::disable"] = 1f
+                    // `select` = 格内焦点（引擎 `setSelect`，motionpanel.nut:849-910）：
+                    //   1(on) 比 off 多一层 `cursor`（`bt_memory/on` 里的 tex#000/0002）；
+                    //   原版打开面板就 `setMotionFocus(m_focus=0)`（L5423），所以第 1 格带 cursor ——
+                    //   参考帧 `work/_rec_extra_tmp/st_45.30.png` 左上角那圈青色描边。
+                    v[nm + "::select"] = if (pageFocus == k) 1f else 0f
                     val idx = param + k
                     if (idx >= entries.size) continue
                     // 清零三个参数再解锁（脚本 L5401-L5404 的顺序）
@@ -2223,23 +2353,28 @@ class StageRenderer(
         val m = HashMap<String, Float>()
         when (obj) {
             "music" -> {
+                // `m_pos_max = getMusicCount() - m_rows`（override.nut L4304）；`m_colmuns = 1`（L4288）
+                // ⇒ 我们的 `param`（格）= `m_pos`（行），所以滑块直接用 param。
                 val n = configList("musicmode").size
-                val maxPos = maxOf(1, n - 5)
-                m["slider"] = (param.toFloat() / maxPos).coerceIn(0f, 1f)
+                val cols = maxOf(1, extraCols())
+                val rowsVisible = maxOf(1, extraCells() / cols)
+                val maxPos = maxOf(1, n - rowsVisible)
+                m["slider"] = ((param / cols).toFloat() / maxPos).coerceIn(0f, 1f)
             }
             "memory" -> {
+                // `m_pos_max = ceil(getCgCount()/m_columns) - m_rows`（override.nut L5331-L5338）
+                // `slider = m_pos / m_pos_max`（L5427-5428）—— 注意 `m_pos` 是**行**，我们的
+                // `param` 是**格**（= m_pos*7），所以先除列数（L5395 的 `m_pos*this.m_columns`）。
                 val entries = configGroups("replaymode")
                 val n = entries.size
-                val rows = maxOf(1, (n + 6) / 7)
-                val maxPos = maxOf(1, rows - 3)
-                m["slider"] = (param.toFloat() / maxPos).coerceIn(0f, 1f)
-                // setupTitle(n)：n = m_focus + m_pos*7，我们没有格内焦点 ⇒ 取列表首格
-                val idx = param
-                val scene = entries.getOrNull(idx)?.firstOrNull()?.lowercase() ?: ""
-                val tag = entries.getOrNull(idx)?.getOrNull(1)?.lowercase() ?: ""
-                val seen = allSeen || (scene.isNotEmpty() &&
-                        (Flow.readed.contains(scene) || Flow.readed.contains(scene + tag)))
-                m["title"] = if (seen) (idx + 1).toFloat() else 0f
+                val cols = maxOf(1, extraCols())
+                val rowsVisible = maxOf(1, extraCells() / cols)
+                val posRows = param / cols
+                val maxPos = maxOf(1, (n + cols - 1) / cols - rowsVisible)
+                m["slider"] = (posRows.toFloat() / maxPos).coerceIn(0f, 1f)
+                // setupTitle(n)：`n = m_focus + m_pos*columns`（L5425），`isCgOpen(n) ? n+1 : 0`（L5500-5507）
+                val idx = pageFocus + param
+                m["title"] = if (allSeen || sceneReadedAt(idx)) (idx + 1).toFloat() else 0f
             }
         }
         return m
@@ -2253,6 +2388,7 @@ class StageRenderer(
         val fromPage = extraTab >= 0
         extraTab = i
         screenParam = 0
+        pageFocus = 0
         screenBase = true
         extraCgClear = true
         diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
@@ -2271,11 +2407,13 @@ class StageRenderer(
      *                       DIARY 正文翻一篇（key 512/256 → `toPrev()/toNext()`，5790-5848）
      *   "up"   / "down" —— MUSIC / MEMORY 滚一行（key 64/128 → `pageUp/pageDown`，4433-4465 / 5524-5578）
      *
-     * `via` 只用于日志（"key" / "flick" / "swipe"），不影响行为。
+     * `via` 只用于日志（"key" / "flick" / "swipe" / "drag"），不影响行为。
+     * `drag` = 这次调用来自**拖动**（`SwipeControl`）：只有拖动才允许用 `up_scroll`/`down_scroll`；
+     * 键盘只走 `pageUp/pageDown` 的 `up`/`down`（override.nut:4571-4583、5597-5607、6211/6223）。
      * 返回 null = 这一步没有可用动作（例如 MOVIE 页没有翻页：`MyMovieModeFunction` 5073-5285 里
      * 没有 512/256/64/128，也没有 Flick/SwipeControl —— 脚本层确定没有翻页）。
      */
-    fun extraNav(action: String, via: String): String? {
+    fun extraNav(action: String, via: String, drag: Boolean = false): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) return null     // 看 CG 时不吃方向输入
         // ① DIARY 正文页：只认 prev / next（一篇一页）
@@ -2319,22 +2457,62 @@ class StageRenderer(
                 val cols = columnsOf(boxes)
                 val n = if (extraTab == 1) configList("musicmode").size
                         else configGroups("replaymode").size
-                val rowsTotal = (n + cols - 1) / cols
                 val rowsVisible = maxOf(1, boxes.size / cols)
-                val maxPos = maxOf(0, (rowsTotal - rowsVisible) * cols)
+                // `m_pos_max`（**行**单位）：MUSIC = getMusicCount() - m_rows（override.nut L4304）；
+                // MEMORY = ceil(getCgCount()/m_columns) - m_rows（L5331-L5338）。
+                // MUSIC 走前者、MEMORY 走后者，两者数据恰好都等于"总行数 - 可见行数"，
+                // 但这里按脚本各自的式子写，免得换数据时口径不同。
+                val posMaxRows = if (extraTab == 1) maxOf(0, n - rowsVisible)
+                                 else maxOf(0, (n + cols - 1) / cols - rowsVisible)
+                val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
+                // ── 键盘：**先过脚本的焦点门槛**（不是无条件滚）──
+                //   MUSIC  override.nut L4433-4448（上）/ L4450-4465（下）
+                //   MEMORY override.nut L5533-5548（上）/ L5550-5565（下）
+                //   上：`if (m_focus < m_colmuns*1)`；下：`if (m_focus >= m_colmuns*(m_rows-1))`
+                // 门槛不成立时，方向键交给引擎的格内光标（moveCursor，motionpanel.nut:4611-4632）：
+                // 焦点在页内换一行，**不滚**。滚动本身是 `m_pos--/m_pos++`（先夹边界）再
+                // `pageUp()/pageDown()`（L4444/L4461、L5544/L5561）。
+                if (!drag) {
+                    val fr = (pageFocus / cols).coerceIn(0, rowsVisible - 1)
+                    if (d < 0 && fr > 0) {
+                        pageFocus = (pageFocus - cols).coerceAtLeast(0)
+                        android.util.Log.i("Plamemo", "extra: $head key up → 焦点 ${fr}→${pageFocus / cols}" +
+                                "（未到顶行，不滚；脚本 L" + (if (extraTab == 1) "4434" else "5534") + "）")
+                        return "focus:" + pageFocus
+                    }
+                    if (d > 0 && fr < rowsVisible - 1) {
+                        pageFocus = (pageFocus + cols).coerceAtMost(boxes.size - 1)
+                        android.util.Log.i("Plamemo", "extra: $head key down → 焦点 ${fr}→${pageFocus / cols}" +
+                                "（未到底行，不滚；脚本 L" + (if (extraTab == 1) "4451" else "5551") + "）")
+                        return "focus:" + pageFocus
+                    }
+                }
+                // ── 滚一行：`m_pos--/++` 越界就夹住、**且不播动画**（脚本 `if (m_pos < 0) m_pos = 0
+                //    else pageUp();` —— 夹住时那条 else 不执行）──
                 val old = screenParam
-                screenParam = (screenParam + d * cols).coerceIn(0, maxPos)
+                val oldRow = old / cols
+                val newRow = oldRow + d
+                if (newRow < 0 || newRow > posMaxRows) {
+                    android.util.Log.i("Plamemo", "extra: $head $via $action 撞墙 pos=$oldRow" +
+                            " max=$posMaxRows（脚本夹住不动）")
+                    return "scroll-edge"
+                }
+                screenParam = newRow * cols
                 // 脚本 `pageUp/pageDown`：`setMotion("up"/"down", true)` + `setupPanel(∓1)`
                 // （override.nut L4571-4583 / L5597-5607）。数据里 `music|memory/up|down` 就是
-                // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）。
+                // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）
+                // —— 拖动**只**走 `*_scroll`（唯一触发点 SwipeControl L6211/L6223）。
                 // 走这条状态，面板自己的 `scroll` 容器 + `bt_06`/`bt_21..27` 预填槽才会一起动。
-                transStart(if (d > 0) "down" else "up")
-                // 面板名取包名（DIARY 行的面板是 `pm_extra_memory`，日志里写 MEMORY 更清楚）
-                val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
-                android.util.Log.i("Plamemo", "extra: " + head + " $via " + action + " pos " +
-                        old + "→" + screenParam + " cell(rows " + (old / cols) + "→" +
-                        (screenParam / cols) + ") cols=" + cols + " rows=" +
-                        rowsVisible + "/" + rowsTotal + " max=" + maxPos)
+                val stt = when {
+                    drag && d > 0 -> "down_scroll"
+                    drag && d < 0 -> "up_scroll"
+                    d > 0 -> "down"
+                    else -> "up"
+                }
+                transStart(stt)
+                android.util.Log.i("Plamemo", "extra: $head $via $action → $stt pos " +
+                        oldRow + "→" + newRow + " cell=" + screenParam + " cols=" + cols +
+                        " rows=" + rowsVisible + " max=" + posMaxRows + " focus=" + pageFocus)
                 return "scroll:" + screenParam
             }
         }
@@ -2348,6 +2526,29 @@ class StageRenderer(
         if (boxes.isEmpty()) return 1
         val xs = boxes.map { Math.round(it[0] + it[2] / 2f) }.distinct()
         return maxOf(1, xs.size)
+    }
+
+    /**
+     * [columnsOf] 的缓存版（面板几何在一页里是常量，没必要每帧都算一遍 `areaBoxes`）。
+     * 缓存键是包名，换页自动失效 —— 所以不会串到别的面板上。
+     */
+    private var colsCachePkg = ""
+    private var colsCacheVal = 0
+    private var cellsCacheVal = 0
+    private fun extraCols(): Int {
+        if (screenMotion != colsCachePkg || colsCacheVal <= 0) {
+            val boxes = extraCellRects()
+            colsCacheVal = columnsOf(boxes)
+            cellsCacheVal = boxes.size
+            colsCachePkg = screenMotion
+        }
+        return colsCacheVal
+    }
+
+    /** 可见格数（同上，一并缓存）；可见行数 = 它 / 列数 */
+    private fun extraCells(): Int {
+        if (screenMotion != colsCachePkg || cellsCacheVal <= 0) extraCols()
+        return maxOf(1, cellsCacheVal)
     }
 
     // ---- 甩动/滑动阈值（脚本数值搬运；**单位未定 → 初值，待实机校准**）----
@@ -2364,6 +2565,12 @@ class StageRenderer(
     private val FLICK_MAX_HOLD_FRAMES = 60
     /** Swipe 的时长下限：`s_swipe_limit = 10`（6019），按住 ≤10 帧不算滑动（6094） */
     private val SWIPE_MIN_HOLD_FRAMES = 10
+    /**
+     * `dragdiff = 5`（motionpanel.nut:1111）：`onMouseMove` 里 `abs(dragx-x) > dragdiff` 或
+     * `abs(dragy-y) > dragdiff` 即 `dragstart = true`，于是 `onMouseUp` 走 `onMotionDrag`，
+     * **不**再执行按钮的 `exp`（1181-1204）。所以"位移 ≤5px"才是点击。
+     */
+    private val DRAG_DIFF = 5f
     /**
      * 脚本 `SwipeControl:6104` 的守卫：`m_touch_base_x > 432 || m_touch_x > 432` 直接 return。
      * 432 的单位也没写（按 480 宽 = 右 10%，按 960 宽 = 右 55%），硬套会让右半屏不能滑，
@@ -2427,8 +2634,18 @@ class StageRenderer(
             val r = extraNav(act, "flick")
             return r ?: "ignored:none"
         }
-        // ② 纵向滑动：MUSIC（60 px/行） / MEMORY（80 px/行）
-        if ((extraTab == 1 || extraTab == 3) && diaryIdx < 0 && ady >= SWIPE_PX_MUSIC && ady > adx) {
+        // ② 纵向滑动：MUSIC（`SwipeControl(this, 60)` L4306） / MEMORY（`SwipeControl(this, 80)` L5345）
+        //    **门槛照抄 SwipeControl**：
+        //      · `_touching` 期间 `m_touch_count++`，超过 `s_swipe_limit = 10` 才 `m_swipe = true`（6092-6097）；
+        //      · 松手时 `!m_swipe || m_touch_base_x > 432 || m_touch_x > 432` 直接 return（6104）；
+        //      · `_move_length = (m_touch_current - m_touch_base).tointeger()`（6110），
+        //        `_pos = _move_length / m_scale`（6111，Squirrel 整数除法 = 向零取整）；
+        //      · `_pos == 0` 时用 `m_scale/4` 这个因子补 ±1（6114-6124）；
+        //      · `m_target = m_pos - _pos`，夹到 `[0, m_pos_max]`（6126-6136），两端撞墙直接 return（6138-6156）。
+        //    "算不算一次拖动"用 `dragdiff = 5`（motionpanel.nut:1111：按键/触摸移动 >5px 即进入 drag，
+        //    `onMouseUp` 走 `onMotionDrag` 而**不**执行按钮 `exp` ⇒ 不再当点击）。旧写法用的
+        //    `ady >= 60` 是"一行的高度"，比 dragdiff 大得多，会让 20~59px 的拖动既滚不动也被当点击。
+        if ((extraTab == 1 || extraTab == 3) && diaryIdx < 0 && ady > DRAG_DIFF && ady > adx) {
             if (holdFrames <= SWIPE_MIN_HOLD_FRAMES) {
                 android.util.Log.i("Plamemo", "extra: swipe ignored (hold=" + holdFrames + "f <= " +
                         SWIPE_MIN_HOLD_FRAMES + "f, 脚本 s_swipe_limit)")
@@ -2440,24 +2657,42 @@ class StageRenderer(
                 return "ignored:xguard"
             }
             val scale = if (extraTab == 3) SWIPE_PX_MEMORY else SWIPE_PX_MUSIC
-            // 脚本是整数除法：_pos = (_touch_current - _touch_base).tointeger() / m_scale
-            val steps = (ady / scale).toInt().coerceAtLeast(1)
-            val act = if (dy > 0f) "up" else "down"          // 往下拉 = 往回滚（6110/6111/6219-6229）
-            android.util.Log.i("Plamemo", "extra: swipe dy=" + f1(dy) + " scale=" + scale +
-                    " steps=" + steps + " hold=" + holdFrames + "f tab=" + extraTab)
+            // `_pos`：向零取整的整数除法（Kotlin `Float.toInt()` 就是向零取整）
+            var steps = (dy / scale).toInt()
+            // `_pos == 0` 但位移够大 ⇒ 补 ±1。反编译里 `_pos_adjust = _pos`（L6112）把这段写成了死代码，
+            // 按规格 §6.3/§8 与 `m_scale/4` 这个因子的原意，用**原始位移**判。
+            if (steps == 0 && ady >= scale / 4f) steps = if (dy > 0f) 1 else -1
+            val cols = extraCols()
+            val posNow = screenParam / cols
+            // `m_target = m_pos - _pos`，夹到 [0, m_pos_max]（L6126-6136）
+            val n = if (extraTab == 1) configList("musicmode").size else configGroups("replaymode").size
+            val rowsVisible = maxOf(1, extraCells() / cols)
+            val posMaxRows = if (extraTab == 1) maxOf(0, n - rowsVisible)
+                             else maxOf(0, (n + cols - 1) / cols - rowsVisible)
+            val target = (posNow - steps).coerceIn(0, posMaxRows)
+            val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
+            android.util.Log.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " scale=" + scale +
+                    " steps=$steps hold=${holdFrames}f pos=$posNow target=$target max=$posMaxRows")
+            // 两端撞墙 / 一步都不动：脚本直接 return（L6138-6161），既不滚也不当点击
+            if (target == posNow) return "ignored:edge"
+            // 逐行走：方向按 `m_target - m_pos` 的符号（L6207/L6219），只有拖动才用 `*_scroll`
+            val act = if (target < posNow) "up" else "down"
             var last: String? = null
             var moved = 0
-            for (i in 0 until steps) {
-                val r = extraNav(act, "swipe")
+            while (true) {
+                val r = extraNav(act, "swipe", drag = true)
                 if (r == null || r == "edge" || r.startsWith("scroll-edge")) break
                 if (r.startsWith("scroll:")) moved++
                 last = r
+                if (moved >= Math.abs(target - posNow)) break
             }
-            android.util.Log.i("Plamemo", "extra: swipe done steps=" + steps + " moved=" + moved +
-                    " last=" + last)
-            return last ?: "ignored:none"
+            android.util.Log.i("Plamemo", "extra: $head swipe done rows=" + Math.abs(target - posNow) +
+                    " moved=$moved last=$last")
+            return last ?: "ignored:edge"
         }
-        if (adx < FLICK_PX && ady < SWIPE_PX_MUSIC) return null   // 位移太小 ⇒ 当点击处理
+        // 位移都在 `dragdiff` 之内 ⇒ 真点击（motionpanel.nut:1111 / 1181-1204：
+        // 按键/触摸移动 >5px 就进 drag，`onMouseUp` 走 `onMotionDrag`，**不**执行按钮 `exp`）
+        if (adx <= DRAG_DIFF && ady <= DRAG_DIFF) return null
         android.util.Log.i("Plamemo", "extra: gesture dx=" + f1(dx) + " dy=" + f1(dy) +
                 " hold=" + holdFrames + "f → 无匹配方向（tab=" + extraTab + " diary=" + diaryIdx + "）")
         return "ignored:axis"

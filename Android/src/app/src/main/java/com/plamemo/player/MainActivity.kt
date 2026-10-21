@@ -62,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingBgm = ""
     /** 场景已读表（来自 PC systemdata 的 rdscene）：key -> [select 位图, 已读文本数] */
     private val sceneReaded = HashMap<String, IntArray>()
+    /** `--ei fresh 1`：本次运行按「全新存档」处理（不导入 unlocks.json，见 loadUnlocks） */
+    private var freshSave = false
     /** 当前这句是否读过（决定「跳过」要不要停在这里） */
     private var curIsRead = false
     private var curWho = ""
@@ -305,6 +307,16 @@ class MainActivity : AppCompatActivity() {
         }
         // 调试：钉住一个情绪符号看落位（--es emoname PM_EM002）
         intent?.getStringExtra("emoname")?.let { n -> ui.postDelayed({ renderer.setEmoTest(n); view.requestRender() }, 1500) }
+        // --ei fresh 1：复现"**全新存档**"（PC 版 `config/backup.psb` 的 `systemdata` 全零态，见
+        // work/_ex8_notes.md §3）。等价于标题菜单的「开始新游戏」：清掉本地存档 + `Flow.resetAll()`，
+        // 并且**跳过 unlocks.json 的 PC 存档导入**（否则一进程起来就是"导入过存档"的状态，
+        // 看不到真正的未解锁表现）。只用于验收/截图，正常流程不传这个参数。
+        if (intent?.getIntExtra("fresh", 0) == 1) {
+            freshSave = true
+            getSharedPreferences("save", 0).edit().clear().apply()
+            Flow.resetAll()
+            log("fresh=1 → 全新存档（清本地存档 + 不导入 unlocks.json）")
+        }
         loadFlags()
         loadUnlocks()
 
@@ -538,6 +550,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun loadUnlocks() {
         try {
+            // 全新存档：不导入 PC 存档（否则 rdfile/rdscene/sysflag 一上来就是"通关过的"状态）
+            if (freshSave) {
+                renderer.setSceneReaded(sceneReaded)
+                log("unlocks: fresh=1 → 跳过 unlocks.json 导入（rdfile/rdscene/sysflag 全空）")
+                return
+            }
             val j = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
             val rd = j.optJSONArray("readedFiles")
             if (rd != null && Flow.readed.isEmpty()) for (i in 0 until rd.length()) {
@@ -550,6 +568,10 @@ class MainActivity : AppCompatActivity() {
                 val o = sc.getJSONObject(k)
                 sceneReaded[k] = intArrayOf(o.optInt("s", 0), o.optInt("t", 0))
             }
+            // 回想（MEMORY/DIARY）的解锁判据查的是 **rdscene**（场景已读文本数），不是 rdfile
+            // （`ReplayModeFunction.isCgView`，system.nut:1286-1318 + `isSceneReaded` savesystem.nut:949-952）。
+            // 渲染器要这份表才能判 `isCgOpen`（StageRenderer.sceneReadedAt）。
+            renderer.setSceneReaded(sceneReaded)
             val fl = j.optJSONObject("flags")
             if (fl != null) for (k in fl.keys()) if (!Flow.sys.containsKey("sys_" + k)) Flow.sys["sys_" + k] = fl.getDouble(k)
             // 文字速度与自动间隔：引擎 envplayer.nut:3227/3228
@@ -879,6 +901,9 @@ class MainActivity : AppCompatActivity() {
                 val tab = renderer.extraTabIndex()
                 val idx = renderer.extraItemIndex(i)
                 val name = renderer.extraItemName(i)
+                // 格内焦点跟着点击走（引擎 onPress → 焦点落在被点的按钮上，motionpanel.nut:1206-1217），
+                // `select` 变量就是它（MUSIC 的高亮底板 / MEMORY 的 cursor）。
+                renderer.extraSetPageFocus(i)
                 log("extra cell tab=" + tab + " i=" + i + " idx=" + idx + " name=" + (name ?: "<none>"))
                 when (tab) {
                     // ALBUM：全屏看那张 CG（图在 assets/webp/image/<名字>.psb.m/<名字>.webp）
