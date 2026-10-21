@@ -177,7 +177,9 @@ class MotionDoc(src: String) {
             }
             if (L.label == label && L.type == 7) {
                 val cw = zx * 16f; val chh = zy * 16f
-                found = floatArrayOf(cx - cw / 2f, cy - chh / 2f, cw, chh)
+                // 数据坐标是**以画布中心为原点**的（contentOf 里 coord 按 px 原样取），
+                // 这里换上舞台中心，返回 [x,y,w,h]（左上角 + 宽高，960x544 舞台坐标）。
+                found = floatArrayOf(w / 2f + cx - cw / 2f, h / 2f + cy - chh / 2f, cw, chh)
                 return
             }
             for (ch in L.children) walk(ch, cx, cy)

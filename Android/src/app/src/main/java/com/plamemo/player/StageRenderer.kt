@@ -1742,8 +1742,14 @@ class StageRenderer(
                 // 同时取 `clip`（type=7）的矩形，用 glScissor 裁出面板窗口。
                 val transScroll = if (state == "left" || state == "right")
                     doc.layerOffset("album", state, "scroll_lay", t) else null
-                val cellDx = transScroll?.get(0) ?: 0f
-                val cellDy = transScroll?.get(1) ?: 0f
+                // 位移取「当前帧 − 末帧」：`layerOffset` 会把祖先 coord 一起累加，
+                // 直接当偏移用会多算一截（实测 t=2.6 得 764.6，而真正的滑动量应 ≤720）。
+                val scrollEnd = if (state == "left" || state == "right")
+                    doc.layerOffset("album", state, "scroll_lay", doc.stateLastTime("album", state)) else null
+                val cellDx = (transScroll?.get(0) ?: 0f) - (scrollEnd?.get(0) ?: 0f)
+                val cellDy = (transScroll?.get(1) ?: 0f) - (scrollEnd?.get(1) ?: 0f)
+                // `clip`（type=7）矩形：`layerClip` 已换算成舞台坐标（画布中心 + 数据坐标）——
+                // 实测 `right` 的窗口是 (404,170) 368×208，正落在面板的 9 格区域上。
                 val clipRect = if (state == "left" || state == "right")
                     doc.layerClip("album", state, "clip", t) else null
                 clipRect?.let { applyClip(it, k, dyOff) }
