@@ -207,7 +207,10 @@ adb shell wm size reset
 1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；
 2. **进场/出场动画**：`show`(31 帧) 切页时播、**`hide`(31 帧) 出场时也播了**（2026-10-21：返回键从页面板回菜单时，
    先按数据时间轴播 `hide` 再切菜单，日志 `extra: page → menu (hide transition, pm_extra_xxx)` → 0.5 s 后 `extra: menu`）；
-   `left`/`right`（翻页）与 `up/down_scroll`（滚动）仍未接 —— 它们带 type=7 的 **clip 裁剪窗**，渲染器还没有 clip 层；
+   `left`/`right` 已**改用数据里的真·翻页状态**并接上 type=7 **clip 裁剪窗**（2026-10-21：
+   `MotionDoc` 给部件加 `clip` 矩形（来自 `clip` 层帧的 `coord`+`zx/zy`，如 `{"coord":[120,10],"zx":23,"zy":13}` ⇒ 368×208 @(1920,160)），
+   渲染器按 `onSurfaceChanged` 记下的 `viewS/viewX/viewY` 换算成 `glScissor`）；
+   **但滑动是否肉眼可见还没验**（120 ms 抓帧仍是终态布局，需要逐帧录屏才能确认）；`up/down_scroll` 未接；
 3. **组内变体翻页**（ALBUM 同组 A/B/C）缺运行时状态源；
 4. **NEW 角标 / 未读角标 / 正在播放高亮 / 逐行置灰**缺运行时状态源；
 5. ~~**BGM 音频资产缺失**~~ **→ 已更正（2026-10-21，子代理实测推翻）**：`sound` 包**不在** `Android/assets`，而在 **`Android/psv/`**（`sound_body.bin` 97.7 MB + `sound_info.psb.m.json`），由 `Android/src/app/build.gradle.kts:34` 的

@@ -77,6 +77,10 @@ class StageRenderer(
 
     @Volatile private var surfW = 0
     @Volatile private var surfH = 0
+    /** 舞台 → Surface 的映射（scissor 用）：surf = (stage * viewS) + viewX/viewY，y 轴要翻转 */
+    @Volatile private var viewS = 1f
+    @Volatile private var viewX = 0
+    @Volatile private var viewY = 0
 
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
         captureCb = cb
@@ -324,6 +328,8 @@ class StageRenderer(
         val vx = ((w - 960 * s) / 2).toInt(); val vy = ((h - 544 * s) / 2).toInt()
         val vw = (960 * s).toInt(); val vh = (544 * s).toInt()
         GLES20.glViewport(vx, vy, vw, vh)
+        // scissor（type=7 裁剪窗）需要把舞台坐标换算到 Surface 像素：先除 s、加 vx/vy，再翻 y。
+        viewS = s; viewX = vx; viewY = vy
         // 对位用：把「舞台在 Surface 里的像素矩形」打出来，截图比对脚本据此换算
         android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh)
     }
@@ -1424,7 +1430,7 @@ class StageRenderer(
             // （lastTime=1 的静态帧）。**方向**：数据里只有 `show`（从右进）这一条进场曲线；
             // `album/left` / `album/right` 才是真·翻页动画（18 格胶片 + type=7 `clip` 裁剪窗），
             // 本渲染器还没有 clip 层，所以左右翻页都借用 `show`，不自己造反向曲线（见 notes）。
-            val trT = extraTransFrame(mdoc.stateLastTime(extraObj, "show"))
+            val trT = extraTransFrame(mdoc.stateLastTime(transState, "show"))
             // 出场：按数据里的 `hide`（31 帧）滑出，播完才切回菜单（见 startExtraHide）
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
             if (hideDone && names.contains("hide")) {
@@ -1434,13 +1440,14 @@ class StageRenderer(
             }
             val want = when {
                 hfT >= 0f && names.contains("hide") -> "hide"
+                trT >= 0f && names.contains(transState) -> transState
                 trT >= 0f && names.contains("show") -> "show"
                 else -> st
             }
             val stt = if (names.contains(want)) want
                       else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
             val tNow = when (stt) {
-                "show" -> trT.coerceAtLeast(0f)
+                "show", "left", "right" -> trT.coerceAtLeast(0f)
                 "hide" -> hfT.coerceAtLeast(0f)
                 else -> 0f
             }
@@ -2092,6 +2099,14 @@ class StageRenderer(
         transOn = true
     }
 
+    /** 进场/翻页用的状态名：`show`（切页）/ `left`、`right`（ALBUM 真·翻页，带 clip 裁剪窗） */
+    private var transState = "show"
+    private fun transStart(state: String = "show") {
+        transState = state
+        transT0 = android.os.SystemClock.uptimeMillis()
+        transOn = true
+    }
+
     // ---- 出场过渡：页面板 → EXTRA 菜单时播数据里的 `hide`（31 帧）----
     // 依据：四个包都有 `hide` 状态、`lastTime=31`；`album/hide` 的 `list_lay` 关键帧是
     // t=0 (108,-16) → t=15 (880,-16) → t=30，正好是 `show` 的倒放（滑出右侧）。
@@ -2204,7 +2219,9 @@ class StageRenderer(
                 val pages = maxOf(1, (n + per - 1) / per)
                 val old = screenParam
                 screenParam = ((screenParam + d) % pages + pages) % pages
-                transStart()
+                // ALBUM 的翻页动画在数据里是 `left`/`right`（不是 `show`）：它们把 9 格胶片放在
+                // type=7 的 `clip` 裁剪窗里横向滑动 —— 这里按方向选状态，裁剪由渲染器的 scissor 负责。
+                transStart(if (d < 0) "left" else "right")
                 android.util.Log.i("Plamemo", "extra: album $via " + action + " page " +
                         (old + 1) + "→" + (screenParam + 1) + "/" + pages)
                 return "page:" + screenParam
@@ -2941,10 +2958,35 @@ class StageRenderer(
                 rotPx = x + w / 2f; rotPy = y + h / 2f
             } else resetRot()
             setBlend(blendFor(p))
+            applyClip(p.clip, k, dyOff + dy)
             drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h, x, y, w, h, 1f, 1f, 1f, opa)
         }
+        applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
     }
+
+    /**
+     * 裁剪窗（type=7 `clip`）→ `glScissor`。`clip` 是**舞台坐标**的 `[x,y,w,h]`（左上角+宽高），
+     * 这里按 `onSurfaceChanged` 记下的 `viewS/viewX/viewY` 换算成 Surface 像素，并翻转 y（GL 原点在左下）。
+     * 传 null = 关闭裁剪。只在矩形变化时发 GL 调用。
+     */
+    private fun applyClip(clip: FloatArray?, k: Float, dyOff: Float) {
+        if (clip == null) {
+            if (clipOn) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); clipOn = false }
+            return
+        }
+        val s = viewS
+        val x = (clip[0] * k * s + viewX).toInt()
+        // 舞台 y 向下；Surface 像素 y 向上 ⇒ 用 (544 - (y + h)) 翻
+        val yTop = (clip[1] * k + dyOff)
+        val y = ((544f - (yTop + clip[3] * k)) * s + viewY).toInt()
+        val w = (clip[2] * k * s).toInt()
+        val h = (clip[3] * k * s).toInt()
+        if (w <= 0 || h <= 0) return
+        if (!clipOn) { GLES20.glEnable(GLES20.GL_SCISSOR_TEST); clipOn = true }
+        GLES20.glScissor(x, y, w, h)
+    }
+    private var clipOn = false
 
     // ===== 粒子（`type=4` 发射器；默认关闭，`--ei particles 1` 打开）=====
     // 数据给的字段：`particle`(发射间隔帧) / `particleMaxNum` / `particleDeleteOutsideScreen`

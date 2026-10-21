@@ -86,6 +86,12 @@ class MotionDoc(src: String) {
         /** 本帧是否写了 `color`（`mask` 位 0x200）—— 判据实验用，见 [Content.hasColor] */
         var hasColor = false
         var label = ""
+        /**
+         * 裁剪窗（type=7 的 `clip` 层）：**960×544 舞台坐标**里的矩形 `[x, y, w, h]`（左上角 + 宽高），
+         * null = 不裁剪。数据出处：`pm_extra_album` 的 `album/left|right` 里
+         * `clip` 层的一帧 `{"coord":[120,10],"zx":23,"zy":13,"mask":98}` ⇒ 368×208 px @(1920,160)。
+         */
+        var clip: FloatArray? = null
         // type=4 粒子发射器（目标为空的部件）
         var emitter = false
         var pFmin = 3f; var pFmax = 5f        // 每次发射个数
@@ -107,6 +113,20 @@ class MotionDoc(src: String) {
     private val iconCache = HashMap<String, Icon?>()
     private val easings = ArrayList<Easing>()              // 顶层 easing（引擎的缓动曲线表）
     private var dbg = 0
+    /** 当前生效的裁剪窗（type=7 clip 层）；null = 不裁剪。采样过程中按栈式进出。 */
+    private var curClip: FloatArray? = null
+
+    /**
+     * type=7 裁剪窗的舞台矩形。数据：`pm_extra_album` 的 `album/left|right` 里 `clip` 层的一帧是
+     * `{"coord":[120,10],"zx":23,"zy":13,"mask":98}`（mask 98 = coord+zx+zy 都有）——
+     * 这里的 `zx/zy` 是**尺寸（单位，×16 = px）**，不是普通图层的缩放系数；`coord` 是**中心**。
+     * 返回 `[x, y, w, h]`（左上角 + 宽高，960×544 舞台坐标）。
+     */
+    private fun clipRectOf(c: Content, ox: Float, oy: Float): FloatArray {
+        val cw = c.zx * 16f
+        val ch = c.zy * 16f
+        return floatArrayOf(ox + c.cx - cw / 2f, oy + c.cy - ch / 2f, cw, ch)
+    }
 
     init {
         val j = JSONObject(src)
@@ -414,13 +434,18 @@ class MotionDoc(src: String) {
                     p.angle = c.angle
                     p.bm = c.bm
                     p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                    p.clip = curClip
                     out.add(p)
                 }
             }
             // children 叠在自身之上
             if (L.children.isNotEmpty()) {
+                // type=7 = 裁剪窗（`clip`）：子树整体进 scissor（矩形来自该层自己的 coord/zx/zy）
+                val oldClip = curClip
+                if (L.type == 7) curClip = clipRectOf(c, ox, oy)
                 for (ch in L.children) sampleLayers(listOf(ch), tt, elapsed, params,
                     ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+                curClip = oldClip
             }
             continue
         }
@@ -497,10 +522,16 @@ class MotionDoc(src: String) {
                 p.opa = opaMul * (c.opa / 255f)
                 p.angle = c.angle; p.bm = c.bm
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                p.clip = curClip
                 out.add(p)
             }
-            if (L.children.isNotEmpty()) sampleLayers(L.children, t, elapsed, params,
-                ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+            if (L.children.isNotEmpty()) {
+                val oldClip = curClip
+                if (L.type == 7) curClip = clipRectOf(c, ox, oy)
+                sampleLayers(L.children, t, elapsed, params,
+                    ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+                curClip = oldClip
+            }
         }
     }
 
