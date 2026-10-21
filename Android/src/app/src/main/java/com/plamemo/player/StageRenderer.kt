@@ -1458,6 +1458,10 @@ class StageRenderer(
                 }
                 drawMotionParts(screenMotion, shell, k, dyOff, 1f)
                 drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
+                // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
+                // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
+                // 所以两张都画也不会透出格子（见 drawDiaryPage 的注释）。
+                if (diaryIdx >= 0 && screenMotion == "pm_extra_memory") drawDiaryPage()
                 if (extraCgTex > 0 || extraCgPending != null) drawExtraCg()
                 return
             }
@@ -1717,6 +1721,17 @@ class StageRenderer(
                 val off = screenParam.coerceIn(0, maxOf(0, n - rows.size))
                 var drawn = 0
                 val shown = ArrayList<String>()
+                // 选中行高亮（本轮新增）：`bt_panel/on` 的 `panel` 部件 = `tex#000/0011` **674×58**
+                // （source.tex#000.icon.0011 的 width/height/originX/originY = 674/58/337/29），
+                // 正好是一行底板的尺寸 ⇒ 把它按**该行矩形中心**画就是"选中态"，
+                // 这里仍然没有行坐标：中心来自 areaBoxes 的 `bt_NN`（[slotBoxes]）。
+                // 行底板的 off 版（tex#000/0010）是 `bt_panel/bt → select=0 → off` 画的，先画它再叠高亮。
+                if (musicSel in off until (off + rows.size)) {
+                    val b = rows[musicSel - off]
+                    doc.parts("bt_panel", "on", 0f)
+                        .firstOrNull { it.label == "panel" }
+                        ?.let { drawSlotPart(pkg, doc, it, b.cx, b.cy, k, dyOff, 1f) }
+                }
                 for ((i, b) in rows.withIndex()) {
                     val slot = off + i + 1
                     if (slot > n) continue
@@ -1729,7 +1744,7 @@ class StageRenderer(
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "music rows=" + rows.size + " items=" + n +
                             " panelSlots=" + slotCount(doc, "bt_panel", "on_parts", "no") +
-                            " first=" + (off + 1) + " drawn=" + drawn +
+                            " first=" + (off + 1) + " drawn=" + drawn + " sel=" + musicSel +
                             " names=" + shown.joinToString(","))
                 }
             }
@@ -1926,7 +1941,18 @@ class StageRenderer(
     //
     // 这一节里**没有任何手写坐标**：所有矩形都从 `pm_extra_panel` / `pm_extra_*` 的
     // `MotionDoc.areaBoxes()`（type=1 面积层）与 `parts()`（叶子部件 + `source.*.icon`）算出来。
-    // 数据里确实没有的东西（ALBUM 的 L / R 按钮）在 [extraPagerRects] 的注释里写明。
+    //
+    // 【里程碑 4 更正】上一版这里有一个 `extraPagerRects()`，用「页码条 4 个 digit + slash 的
+    // 绘制矩形求并集、按 slash 中心切左右半」当 ALBUM 的上一页/下一页命中区 —— 那是**猜的**：
+    //   · `pm_extra_album.psb.json` 的 `motioninfo` 里**只有 9 个格子按钮**（`bt_00..bt_08` →
+    //     `playCg(n)`）+ 一个 `cancel` 按钮，**没有任何 prev / next 按钮**；
+    //   · `album/normal` 渲染出来的 28 个部件里也没有 L / R 箭头（GEOM 表里只有 digit/slash/cell）；
+    //   · 画面上那个「L ◀ 01/10 ▶ R」胶囊是**图集底板 `album#001/album_win` 里烘死的装饰**（745×471
+    //     整窗，见 `assets/motion/pm_extra_album/album#001-texture.png`）。
+    // ⇒ 已删除。脚本侧的翻页输入只有两种：**键盘 key 512/256** 与 **`FlickControl(120)` 横甩**
+    //   （override.nut:3171 / 3375-3402 / 3407-3441）；MUSIC/MEMORY 是 key 64/128 +
+    //   `SwipeControl(60/80)` 竖滑（4306 / 5345 / 6017-6247）；DIARY 正文是 key 512/256 +
+    //   `FlickControl(120)`（5722 / 5790-5848 / 5851-5904）。见 [extraSwipe] / [extraNav]。
     // ============================================================================
 
     /** 左侧四行的名字（只用于派发，不参与几何） */
@@ -1956,6 +1982,56 @@ class StageRenderer(
 
     /** 当前页下标（-1 = EXTRA 菜单；0..3 = album/music/movie/diary） */
     fun extraTabIndex(): Int = extraTab
+
+    // ---- MILESTONE 4：MUSIC 选中态 / DIARY 正文页 / 13 帧防误触 ----
+
+    /**
+     * MUSIC 当前选中曲目（**绝对下标**，0..51；-1 = 还没点过）。
+     * 脚本侧同一个状态是 `this.m_no = n`（override.nut:4608，`n = focus + m_pos*m_colmuns`），
+     * 播放走 `selectMusic(n)` + `playMusic()`。这里只记下标 + 高亮，播放由 MainActivity 调。
+     */
+    @Volatile private var musicSel = -1
+    fun extraMusicSel(): Int = musicSel
+    fun extraMusicSelect(abs: Int) {
+        val n = configList("musicmode").size
+        if (n > 0) musicSel = abs.coerceIn(0, n - 1) else musicSel = abs
+        android.util.Log.i("Plamemo", "extra: music select idx=" + musicSel +
+                " name=" + (configList("musicmode").getOrNull(musicSel) ?: "<none>"))
+    }
+
+    /**
+     * DIARY 正文页当前是第几篇（**0 基**）；-1 = 没打开（看到的是 MEMORY 的 21 格）。
+     * 见 [drawDiaryPage] / [diaryTotal] 的注释（数据来源 = `pm_extra_diary` 的 `page/text_base`）。
+     */
+    @Volatile private var diaryIdx = -1
+    @Volatile private var diaryDbg = 0
+    fun extraDiaryIdx(): Int = diaryIdx
+    fun extraDiaryIsOpen(): Boolean = diaryIdx >= 0
+
+    /**
+     * 13 帧防误触（只有脚本里有，数据里没有）：
+     * `override.nut` 的四个"点一格"入口后面都跟着 `for(local i=0;i<13;i++) ::sync();`
+     *   · 3562  ALBUM  `playCg(n)`（点格子看 CG）
+     *   · 4602  MUSIC  `playPlayMusic(n)`（点行放 BGM）
+     *   · 5219  MOVIE  `Math.floor` → `startMovie(n)`
+     *   · 5619  MEMORY `showDiary(n)`（点格子开日记）
+     * 13 帧 @60fps = 0.2167 s —— 用**帧计数**照抄，不写 220 ms。
+     * 语义：某次格子点击**生效**后记下当帧，此后 13 帧内的下一次格子点击一律忽略。
+     */
+    private val EXTRA_CELL_SYNC_FRAMES = 13
+    @Volatile private var extraCellGuardAt = -100000
+
+    /** 到本帧为止，距上次"格子点击生效"是否已经过了 13 帧（可点） */
+    fun extraCellGuardOk(): Boolean = frameNo() - extraCellGuardAt >= EXTRA_CELL_SYNC_FRAMES
+
+    /** 距上次生效的帧数（日志用；负数 = 从没生效过） */
+    fun extraCellGuardAge(): Int = frameNo() - extraCellGuardAt
+
+    /** 格子点击生效 → 记水位（脚本里那 13 次 `::sync()`） */
+    fun extraCellGuardMark() { extraCellGuardAt = frameNo() }
+
+    /** GL 已画过的帧数（240 ms 内 13 帧的判据；onDrawFrame 每次 +1，RENDERMODE_CONTINUOUSLY 时 ≈60/s） */
+    fun frameNo(): Int = frameCount
 
     /** 是否处在 EXTRA（菜单或某一页）；MainActivity 用它决定点击派发/返回键 */
     fun extraIsOpen(): Boolean = screenStateName != null &&
@@ -1988,6 +2064,7 @@ class StageRenderer(
         screenBase = false
         transOn = false
         extraCgClear = true
+        diaryIdx = -1
         setScreen("pm_extra_panel", "normal")
         // 把算出来的行矩形打进日志：报告里的命中表直接抄这里，不是手写坐标
         android.util.Log.i("Plamemo", "extra: menu (pm_extra_panel/normal) rows=" +
@@ -2004,50 +2081,214 @@ class StageRenderer(
         screenParam = 0
         screenBase = true
         extraCgClear = true
+        diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
         setScreen(EXTRA_TAB_PKG[i], "normal")
         transStart()
         android.util.Log.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
                 EXTRA_TAB_PKG[i] + " show@31f cells=" +
-                extraCellRects().joinToString(" | ") { r -> rectStr(r) } +
-                (if (i == 0) " pager=" + extraPagerRects()?.let { (a, b) ->
-                    "prev" + rectStr(a) + " next" + rectStr(b)
-                } else ""))
+                extraCellRects().joinToString(" | ") { r -> rectStr(r) })
     }
 
-    /** 翻页 / 列表滚动（d = -1 上一页、+1 下一页）；条目数以 config 包为准 */
-    fun extraPageBy(d: Int) {
-        if (extraTab < 0) return
-        val per = maxOf(1, extraCellRects().size)
+    /**
+     * 翻页 / 滚动的**唯一入口**（键盘与甩动都走这里，两条输入不许各写一套）。
+     *
+     * `action` 用脚本的语义命名：
+     *   "prev" / "next" —— ALBUM 翻一页（key 512/256 → `m_pageLeft/Right`，override.nut:3375-3402）；
+     *                       DIARY 正文翻一篇（key 512/256 → `toPrev()/toNext()`，5790-5848）
+     *   "up"   / "down" —— MUSIC / MEMORY 滚一行（key 64/128 → `pageUp/pageDown`，4433-4465 / 5524-5578）
+     *
+     * `via` 只用于日志（"key" / "flick" / "swipe"），不影响行为。
+     * 返回 null = 这一步没有可用动作（例如 MOVIE 页没有翻页：`MyMovieModeFunction` 5073-5285 里
+     * 没有 512/256/64/128，也没有 Flick/SwipeControl —— 脚本层确定没有翻页）。
+     */
+    fun extraNav(action: String, via: String): String? {
+        if (!extraIsOpen()) return null
+        if (extraCgTex > 0 || extraCgPending != null) return null     // 看 CG 时不吃方向输入
+        // ① DIARY 正文页：只认 prev / next（一篇一页）
+        if (diaryIdx >= 0) {
+            val d = when (action) { "prev" -> -1; "next" -> +1; else -> return null }
+            val total = diaryTotal()
+            if (total <= 0) return null
+            val old = diaryIdx
+            // 脚本 toPrev/toNext 到边界就停（5826-5828 把 m_page 夹回 m_page_max-1），不回绕
+            diaryIdx = (diaryIdx + d).coerceIn(0, total - 1)
+            if (diaryIdx == old) {
+                android.util.Log.i("Plamemo", "extra: diary $via $action at edge idx=" + diaryIdx + "/" + total)
+                return "diary-edge"
+            }
+            android.util.Log.i("Plamemo", "extra: diary $via " + action + " → idx=" + diaryIdx +
+                    " frame=t=" + (diaryIdx + 1) + "/" + total)
+            return "diary:" + diaryIdx
+        }
+        if (extraTab < 0) return null
+        val boxes = extraCellRects()
+        val per = maxOf(1, boxes.size)
         when (extraTab) {
+            // ② ALBUM：翻页，且**回绕**（脚本 3378-3382 / 3393-3397 与 3417-3420 / 3431-3435 都是 wrap）
             0 -> {
+                val d = when (action) { "prev" -> -1; "next" -> +1; else -> return null }
                 val n = configGroups("cgmode").size
                 val pages = maxOf(1, (n + per - 1) / per)
-                screenParam = (screenParam + d).coerceIn(0, pages - 1)
+                val old = screenParam
+                screenParam = ((screenParam + d) % pages + pages) % pages
+                transStart()
+                android.util.Log.i("Plamemo", "extra: album $via " + action + " page " +
+                        (old + 1) + "→" + (screenParam + 1) + "/" + pages)
+                return "page:" + screenParam
             }
-            1 -> {
-                val n = configList("musicmode").size
-                screenParam = (screenParam + d).coerceIn(0, maxOf(0, n - per))
+            // ③ MUSIC / MEMORY：滚一行。一"行"= 面板的列数（数据：格子中心 x 的去重个数），
+            //    MUSIC 5 行 ×1 列 ⇒ 1 格；MEMORY 7 列 ×3 行 ⇒ 一行 7 格。
+            1, 3 -> {
+                val d = when (action) { "up" -> -1; "down" -> +1; else -> return null }
+                val cols = columnsOf(boxes)
+                val n = if (extraTab == 1) configList("musicmode").size
+                        else configGroups("replaymode").size
+                val rowsTotal = (n + cols - 1) / cols
+                val rowsVisible = maxOf(1, boxes.size / cols)
+                val maxPos = maxOf(0, (rowsTotal - rowsVisible) * cols)
+                val old = screenParam
+                screenParam = (screenParam + d * cols).coerceIn(0, maxPos)
+                transStart()
+                // 面板名取包名（DIARY 行的面板是 `pm_extra_memory`，日志里写 MEMORY 更清楚）
+                val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
+                android.util.Log.i("Plamemo", "extra: " + head + " $via " + action + " pos " +
+                        old + "→" + screenParam + " cell(rows " + (old / cols) + "→" +
+                        (screenParam / cols) + ") cols=" + cols + " rows=" +
+                        rowsVisible + "/" + rowsTotal + " max=" + maxPos)
+                return "scroll:" + screenParam
             }
-            3 -> {
-                val n = configGroups("replaymode").size
-                screenParam = (screenParam + d).coerceIn(0, maxOf(0, n - per))
-            }
-            else -> return
         }
-        transStart()
-        android.util.Log.i("Plamemo", "extra: page " + screenParam + " (tab=" + extraTab + " d=" + d + ")")
+        android.util.Log.i("Plamemo", "extra: " + EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase() +
+                " $via " + action + " → 无翻页（MOVIE）")
+        return null
+    }
+
+    /** 一屏的列数 = 格子中心 x 的去重个数（MUSIC=1、MEMORY=7、ALBUM/MOVIE=3）。纯几何，无魔数 */
+    private fun columnsOf(boxes: List<FloatArray>): Int {
+        if (boxes.isEmpty()) return 1
+        val xs = boxes.map { Math.round(it[0] + it[2] / 2f) }.distinct()
+        return maxOf(1, xs.size)
+    }
+
+    // ---- 甩动/滑动阈值（脚本数值搬运；**单位未定 → 初值，待实机校准**）----
+    /**
+     * `FlickControl(this, 120)`（override.nut:3171 ALBUM / 5722 DIARY）里的 120。
+     * 脚本里单位没写（`getMovePos()` 的坐标系没有文档），这里按 **960×544 舞台像素**取初值。
+     * 判据同脚本：`if (abs(_move) >= m_scale) flick = ±1`（6329-6342）。
+     */
+    private val FLICK_PX = 120f
+    /** `SwipeControl(this, 60)`（4306 MUSIC）= 60 px 一行；`SwipeControl(this, 80)`（5345 MEMORY）= 80 px 一行 */
+    private val SWIPE_PX_MUSIC = 60f
+    private val SWIPE_PX_MEMORY = 80f
+    /** Flick 的时长上限：`s_flick_limit = 60`（6253），按住超过 60 帧松手就不算甩动（6318） */
+    private val FLICK_MAX_HOLD_FRAMES = 60
+    /** Swipe 的时长下限：`s_swipe_limit = 10`（6019），按住 ≤10 帧不算滑动（6094） */
+    private val SWIPE_MIN_HOLD_FRAMES = 10
+    /**
+     * 脚本 `SwipeControl:6104` 的守卫：`m_touch_base_x > 432 || m_touch_x > 432` 直接 return。
+     * 432 的单位也没写（按 480 宽 = 右 10%，按 960 宽 = 右 55%），硬套会让右半屏不能滑，
+     * 所以**默认关**，要复现原版守卫时 `--ei xguard 1`。
+     */
+    @Volatile private var swipeXGuard = false
+    fun setSwipeXGuard(b: Boolean) { swipeXGuard = b }
+    private val SWIPE_GUARD_X = 432f
+
+    /**
+     * 甩动 / 滑动（脚本的 `FlickControl` / `SwipeControl`）。
+     *
+     * 单位：**未定**。脚本里 `getMovePos()` 的坐标系没有写明，而 `FlickControl(120)` /
+     * `SwipeControl(60)` / `SwipeControl(80)` 的第二个参数与它同单位。这里取
+     * **舞台像素（960×544）**——依据是 `init.nut:22-23` 的 `TARGET_SYSTEM="VITA"` ⇒ `::SCWIDTH=960 /
+     * ::SCHEIGHT=544`，而脚本所有 `setVariable` 的坐标、`::SCHEIGHT` 的除法都在这个尺度上。
+     * 若将来实机校准证明输入是窗口像素，则阈值要除以 letterbox 的 scale。**初值，待校准。**
+     *
+     * 方向（照抄脚本，不改手感）：
+     *   · 横甩（ALBUM / DIARY）：`_move = x_now - x_down`（FlickControl:6329）
+     *     `_move >= +120` → flick=+1 → **上一页**；`_move <= -120` → flick=-1 → **下一页**（3409-3441）。
+     *     也就是说"手指往右甩 = 看前一页"。
+     *   · 竖滑（MUSIC / MEMORY）：`_move_length = y_now - y_down`（SwipeControl:6110），
+     *     `_pos = _move_length / scale`，`m_target = m_pos - _pos` ⇒ **手指往下拉 = 往回滚**（6219-6229
+     *     那段打印 `swipe down` 但代码是 `m_pos++`，容易读反，以代码为准）。
+     *
+     * 脚本还带两个门槛，这里一并照抄：
+     *   · Flick 必须**在 60 帧内**松手（`s_flick_limit=60`，6318：`m_touch_count > 60` 直接不算甩动）；
+     *   · Swipe 必须**按住 >10 帧**（`s_swipe_limit=10`，6094）；且起点/终点 x 都 ≤ 432 才算
+     *     （6104）。第二条的单位同样没写，硬套会废掉右半屏，所以做成开关 `--ei xguard 1`
+     *     复现（默认关），见 notes 的"不知道"清单。
+     *
+     * @param holdFrames 手指按住的帧数（MainActivity 用 `frameNo()` 差算）
+     * @return 日志串（`page:3` / `scroll:14` / `diary:5` / `ignored:*`），null = 这次手势不归 EXTRA 管
+     */
+    fun extraSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): String? {
+        if (!extraIsOpen()) return null
+        if (extraCgTex > 0 || extraCgPending != null) return null
+        val dx = x1 - x0; val dy = y1 - y0
+        val adx = Math.abs(dx); val ady = Math.abs(dy)
+        // ① 横向甩动：ALBUM 页 / DIARY 正文页
+        val horizTarget = diaryIdx >= 0 || extraTab == 0
+        if (horizTarget && adx >= FLICK_PX && adx >= ady) {
+            if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
+                android.util.Log.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
+                        FLICK_MAX_HOLD_FRAMES + "f, 脚本 s_flick_limit)")
+                return "ignored:hold"
+            }
+            val act = if (dx > 0f) "prev" else "next"        // 往右甩 = 上一页（脚本 6313-6342 + 3409-3441）
+            val r = extraNav(act, "flick")
+            return r ?: "ignored:none"
+        }
+        // ② 纵向滑动：MUSIC（60 px/行） / MEMORY（80 px/行）
+        if ((extraTab == 1 || extraTab == 3) && diaryIdx < 0 && ady >= SWIPE_PX_MUSIC && ady > adx) {
+            if (holdFrames <= SWIPE_MIN_HOLD_FRAMES) {
+                android.util.Log.i("Plamemo", "extra: swipe ignored (hold=" + holdFrames + "f <= " +
+                        SWIPE_MIN_HOLD_FRAMES + "f, 脚本 s_swipe_limit)")
+                return "ignored:hold"
+            }
+            if (swipeXGuard && (x0 > SWIPE_GUARD_X || x1 > SWIPE_GUARD_X)) {
+                android.util.Log.i("Plamemo", "extra: swipe ignored (x=" + f1(x0) + ".." + f1(x1) +
+                        " > " + SWIPE_GUARD_X + ", 脚本 SwipeControl:6104)")
+                return "ignored:xguard"
+            }
+            val scale = if (extraTab == 3) SWIPE_PX_MEMORY else SWIPE_PX_MUSIC
+            // 脚本是整数除法：_pos = (_touch_current - _touch_base).tointeger() / m_scale
+            val steps = (ady / scale).toInt().coerceAtLeast(1)
+            val act = if (dy > 0f) "up" else "down"          // 往下拉 = 往回滚（6110/6111/6219-6229）
+            android.util.Log.i("Plamemo", "extra: swipe dy=" + f1(dy) + " scale=" + scale +
+                    " steps=" + steps + " hold=" + holdFrames + "f tab=" + extraTab)
+            var last: String? = null
+            var moved = 0
+            for (i in 0 until steps) {
+                val r = extraNav(act, "swipe")
+                if (r == null || r == "edge" || r.startsWith("scroll-edge")) break
+                if (r.startsWith("scroll:")) moved++
+                last = r
+            }
+            android.util.Log.i("Plamemo", "extra: swipe done steps=" + steps + " moved=" + moved +
+                    " last=" + last)
+            return last ?: "ignored:none"
+        }
+        if (adx < FLICK_PX && ady < SWIPE_PX_MUSIC) return null   // 位移太小 ⇒ 当点击处理
+        android.util.Log.i("Plamemo", "extra: gesture dx=" + f1(dx) + " dy=" + f1(dy) +
+                " hold=" + holdFrames + "f → 无匹配方向（tab=" + extraTab + " diary=" + diaryIdx + "）")
+        return "ignored:axis"
     }
 
     /**
      * 返回键的处理，返回：
-     *   "cg"   看完 CG → 回到页面板（真消费掉了）
-     *   "menu" 页面板 → EXTRA 菜单（`pm_extra_panel` 单独）
-     *   "exit" EXTRA 菜单 → 交给 MainActivity 回标题菜单
-     *   null   不在 EXTRA 里
+     *   "cg"    看完 CG → 回到页面板（真消费掉了）
+     *   "diary" DIARY 正文页 → 回 MEMORY 的 21 格（脚本 `shutDown()` → `onProcess(m_page)`
+     *           → `extra_memory`，override.nut:6769-6773）
+     *   "menu"  页面板 → EXTRA 菜单（`pm_extra_panel` 单独）
+     *   "exit"  EXTRA 菜单 → 交给 MainActivity 回标题菜单
+     *   null    不在 EXTRA 里
      */
     fun extraBack(): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) { extraCgClear = true; extraCgName = null; return "cg" }
+        if (diaryIdx >= 0) {
+            android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx + " → memory")
+            diaryIdx = -1
+            return "diary"
+        }
         if (extraTab >= 0) { extraEnterMenu(); return "menu" }
         clearScreen()
         return "exit"
@@ -2110,53 +2351,33 @@ class StageRenderer(
     }
 
     /**
-     * ALBUM 的「上一页 / 下一页」两个命中区。**数据里没有 L / R 按钮**：
-     *   · `pm_extra_album` 的全部对象只有 album / counter / thumbnail，全部层 label 里没有 L、R，
-     *     也没有对应的 `area` 面积层（`areaBoxes("album","normal")` 只回 9 个 `bt_00..08` 格子）；
-     *   · 画面上那个「L ◀ 01/10 ▶ R」胶囊是烘焙进 `album#001` 的 `album_win` 位图里的**像素**
-     *     （745×471 的整窗，见 `assets/motion/pm_extra_album/album#001-texture.png`）。
-     * 所以这里退一步，用**页码条自己的数据矩形**当命中区：`counter_lay` 下 4 个 `digit` +
-     * 中间 `slash` 的绘制矩形求并集（实测 x=310..386、y=38..54），再按 `slash` 的中心切成
-     * 左半 = 上一页、右半 = 下一页。这不是"猜一个框"，是把数据里唯一的页码几何拿来用；
-     * 代价是胶囊里的 ◀ / ▶ 字形本身（约 x=300..310 / 390..400）落在框外，notes 里如实记了。
+     * 【已删除】ALBUM 的「上一页 / 下一页」命中区 `extraPagerRects()`。
+     *
+     * 上一版它是从页码条 `counter/digit` + `slash` 的绘制矩形反推出来的左右两块（按 slash 的
+     * x 切半）。**那是猜的命中区**，实测 `extra tap 414,45 → miss`：
+     *   · `pm_extra_album.psb.json` 的 `motioninfo` 只声明了 9 个格子按钮（`bt_00..bt_08` →
+     *     `playCg(n)`）和 1 个 `cancel`，**没有任何 prev/next 按钮可供命中**；
+     *   · `album/normal` 的 28 个部件里也没有 L / R 箭头 —— 画面上那个「L ◀ … ▶ R」是图集底板
+     *     `album#001` 的 `album_win` 位图里**烘死的装饰/键盘提示**（键位说明，不是可点控件）。
+     *   · 脚本侧真正的翻页输入只有 **key 512/256** 与 **FlickControl(120) 横甩**。
+     * ⇒ 删掉，改由 [extraSwipe]（甩动）/ [extraNav]（键盘）驱动，见 §EXTRA 交互 的头注释。
      */
-    private fun extraPagerRects(): Pair<FloatArray, FloatArray>? {
-        val doc = motion("pm_extra_album") ?: return null
-        val k = 960f / doc.w
-        val dy = (544f - doc.h * k) / 2f
-        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE
-        var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
-        var slashX = Float.NaN
-        var n = 0
-        for (p in doc.parts("album", "normal", 0f, mapOf("select" to 0, "disable" to 0))) {
-            if (p.label != "digit" && p.label != "slash") continue
-            val ic = doc.icon(p.tex, p.icon) ?: continue
-            val px = p.cx - ic.ox * p.sx
-            val py = p.cy - ic.oy * p.sy
-            if (p.label == "slash") slashX = p.cx
-            x0 = minOf(x0, px); y0 = minOf(y0, py)
-            x1 = maxOf(x1, px + ic.w * p.sx); y1 = maxOf(y1, py + ic.h * p.sy)
-            n++
-        }
-        if (n == 0 || slashX.isNaN()) return null
-        return Pair(
-            floatArrayOf(x0 * k, y0 * k + dy, (slashX - x0) * k, (y1 - y0) * k),
-            floatArrayOf(slashX * k, y0 * k + dy, (x1 - slashX) * k, (y1 - y0) * k)
-        )
-    }
 
     /**
-     * EXTRA 的点击派发（全部走上面的数据矩形）。返回值：
+     * EXTRA 的点击派发（全部走数据矩形）。返回值：
      *   "cg"       正在看 CG → 点一下返回
      *   "tab:N"    左侧第 N 行（0=album 1=music 2=movie 3=diary）
-     *   "prev" / "next"  ALBUM 翻页
      *   "cell:N"   页面内第 N 格（顺序 = `bt_NN` 编号，与内容清单同一套）
      *   null       没命中
+     * 注：**不再有 "prev"/"next"** —— 翻页只认甩动/键盘，见 [extraSwipe] / [extraNav]。
      */
     fun extraHit(x: Float, y: Float): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) return "cg"
-        // ① 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
+        // ① DIARY 正文页整屏盖住 MEMORY：正文页上没有格子可点，只有返回键/甩动翻篇
+        //    （`pm_extra_diary` motioninfo 里唯一的按钮是 `cancel`，bind "B" = 返回键）。
+        if (diaryIdx >= 0) return null
+        // ② 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
         //    （`mbase` 默认开），所以进了页面之后左列仍然在画面上、仍然是切页入口。
         val rows = extraTabRowRects()
         for (i in rows.indices) {
@@ -2164,13 +2385,6 @@ class StageRenderer(
             if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
         }
         if (extraTab < 0) return null
-        // ② 页面内的翻页（只有 ALBUM 有页码条）
-        if (extraTab == 0) {
-            extraPagerRects()?.let { (a, b) ->
-                if (x >= a[0] && x <= a[0] + a[2] && y >= a[1] && y <= a[1] + a[3]) return "prev"
-                if (x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]) return "next"
-            }
-        }
         // ③ 格子
         val cells = extraCellRects()
         for (i in cells.indices) {
@@ -2178,6 +2392,22 @@ class StageRenderer(
             if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "cell:$i"
         }
         return null
+    }
+
+    /**
+     * 当前页第 i 格对应的**绝对条目下标**（清单里的下标，0 基）：
+     *   album  → 第 (页码 × 格数 + i) 组；music / memory → 滚动偏移 + i；movie → i
+     */
+    fun extraItemIndex(i: Int): Int {
+        val tab = extraTab
+        if (tab < 0) return -1
+        val per = maxOf(1, extraCellRects().size)
+        return when (tab) {
+            0 -> screenParam * per + i
+            1, 3 -> screenParam + i
+            2 -> i
+            else -> -1
+        }
     }
 
     /**
@@ -2190,17 +2420,90 @@ class StageRenderer(
     fun extraItemName(i: Int): String? {
         val tab = extraTab
         if (tab < 0) return null
-        val per = maxOf(1, extraCellRects().size)
+        val k = extraItemIndex(i)
         return when (tab) {
             0 -> {
-                val grp = configGroups("cgmode").getOrNull(screenParam * per + i) ?: return null
+                val grp = configGroups("cgmode").getOrNull(k) ?: return null
                 grp.firstOrNull { Flow.readed.contains(it.lowercase()) }
             }
-            1 -> configList("musicmode").getOrNull(screenParam + i)
-            2 -> configList("moviemode").getOrNull(i)
-            3 -> configGroups("replaymode").getOrNull(screenParam + i)?.firstOrNull()
+            1 -> configList("musicmode").getOrNull(k)
+            2 -> configList("moviemode").getOrNull(k)
+            3 -> configGroups("replaymode").getOrNull(k)?.firstOrNull()
             else -> null
         }
+    }
+
+    // ---------------- DIARY 正文页（`pm_extra_diary`，MILESTONE 4）----------------
+    //
+    // 数据（`assets/motion/pm_extra_diary/pm_extra_diary.json`）：
+    //   · 对象 `diary` 的稳态是 `normal`（lastTime=1）：`base` = tex#000/0000 **960×544 整屏底**
+    //     （source.tex#000.icon.0000 的 width/height = 960/544，origin 480/272）、
+    //     `info` = tex#001/0001 360×31 @coord(0,244)、`left_lay` 里的 type=3 子层 `left_page`
+    //     写着 `src:"page"` / `icon:"text_base"` ⇒ **正文由 `page` 对象画**。
+    //   · 对象 `page`：`text` 与 `text_base` 都 `lastTime=82`，参数表
+    //     `{"id":"text_base","division":81,"rangeBegin":0,"rangeEnd":81}`（`text` 的 id 叫 `test`）。
+    //     `text_base` 的 layer `text`：帧 **t=0 是空 content**，t=1..81 = 81 篇正文的**图集帧**
+    //     （t=1 `tex#002/0003`、t=2 `tex#004/0014`、t=3 `tex#002/0015` …；`tex#002` 66 张 + `tex#004` 15 张 = 81）；
+    //     另有一层 `capa01_02`：每篇的小标题（`tex#003` 81 张，coord −16,180）。
+    //   · 脚本侧同一个数：`_panel.setVariable("text_base", this.m_page + 1)`（override.nut:5775 / 5916）
+    //     ⇒ **第 N 篇（0 基）= 参数 `text_base` = N+1**。这就是"把 N+1 当帧号"的出处；
+    //     本渲染器只是把该参数喂给 `parts()`，**不自己排版任何文字**（文本引擎不在本轮范围）。
+
+    /** 正文总篇数：取 `page/text_base` 的 lastTime−1（=81），并与 `replaymode` 的条数取小（两边都是 81） */
+    private fun diaryTotal(): Int {
+        val d = motion("pm_extra_diary") ?: return 0
+        val byFrames = d.stateLastTime("page", "text_base").toInt() - 1
+        val byCfg = configGroups("replaymode").size
+        val n = if (byCfg > 0) minOf(byFrames, byCfg) else byFrames
+        if (diaryDbg == 0) {
+            android.util.Log.i("Plamemo", "diary: total frames=" + byFrames + " cfg=" + byCfg +
+                    " → " + n + " (page/text_base lastTime=" + d.stateLastTime("page", "text_base") + ")")
+        }
+        return maxOf(0, n)
+    }
+
+    /**
+     * 打开第 i 篇（0 基）。返回 false = 不在 MEMORY 页 / 下标越界 / 资产缺失。
+     * 调用方（MainActivity）负责 13 帧防误触与替换的日志。
+     */
+    fun extraDiaryOpen(i: Int): Boolean {
+        if (extraTab != 3) return false          // 正文只挂在 MEMORY（左侧第 4 行 DIARY）上
+        val total = diaryTotal()
+        if (total <= 0) {
+            android.util.Log.i("Plamemo", "diary: pm_extra_diary/page 取不到帧数 → 不打开")
+            return false
+        }
+        diaryIdx = i.coerceIn(0, total - 1)
+        diaryDbg = 1                             // 让 drawDiaryPage 打一行
+        android.util.Log.i("Plamemo", "diary: open idx=" + diaryIdx + "/" + total +
+                " frame=t=" + (diaryIdx + 1) +
+                " txt=" + (configGroups("replaymode").getOrNull(diaryIdx)?.firstOrNull() ?: "<none>"))
+        return true
+    }
+
+    /** 只在 GL 线程调用（[drawScreen] 的 pm_extra_memory 分支之后） */
+    private fun drawDiaryPage() {
+        val d = motion("pm_extra_diary") ?: return
+        val k = 960f / d.w                        // screenSize 960×544 ⇒ k=1、dyOff=0（仍按 doc 算）
+        val dyOff = (544f - d.h * k) / 2f
+        val total = diaryTotal()
+        if (total <= 0) return
+        val v = (diaryIdx + 1).coerceIn(1, total)
+        // `test` 是 `page/text` 的参数 id，`text_base` 是 `page/text_base` 的 —— 两个都喂，谁用到谁取。
+        val prm = mapOf("text_base" to v, "test" to v)
+        val names = d.stateNames("diary")
+        val stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+        val parts = d.parts("diary", stt, 0f, prm)
+        if (parts.isEmpty()) {
+            if (diaryDbg <= 3) android.util.Log.i("Plamemo", "diary: draw " + stt + " parts=0（贴图没加载？）")
+            return
+        }
+        if (diaryDbg <= 3) {
+            diaryDbg++
+            android.util.Log.i("Plamemo", "diary: draw " + stt + " idx=" + diaryIdx + " t=" + v +
+                    " parts=" + parts.size + " " + parts.joinToString(",") { p -> p.label + ":" + p.tex + "/" + p.icon })
+        }
+        drawMotionParts("pm_extra_diary", parts, k, dyOff, 1f)
     }
 
     // ---------------- 全屏看一张 CG（只做「打开 + 返回」）----------------
@@ -2390,10 +2693,24 @@ class StageRenderer(
     private val motionPageTex = HashMap<String, Int>()
     private val motionPageSize = HashMap<String, Pair<Int, Int>>()
 
+    /**
+     * motion JSON 有两种落盘布局，都要认（`androidResources.noCompress` 只影响压缩，不影响路径）：
+     *   · `assets/motion/<pkg>.json`           —— pm_title / pm_dialog / pm_saveload / pm_extra_panel
+     *                                             / pm_extra_album / pm_extra_music / pm_extra_movie / pm_extra_memory
+     *   · `assets/motion/<pkg>/<pkg>.json`     —— **只有 pm_extra_diary 是这种**：抓包脚本把 JSON 和
+     *                                             `tex#00N-texture.png` 一起放进了它自己的目录。
+     * 先试第一种，再试第二种；两个都没有才把异常抛给上面的 catch（→ 日志 `motion load fail`）。
+     */
+    private fun loadMotionJson(pkg: String): String = try {
+        assets.open("motion/" + pkg + ".json").bufferedReader().use { it.readText() }
+    } catch (e: Throwable) {
+        assets.open("motion/" + pkg + "/" + pkg + ".json").bufferedReader().use { it.readText() }
+    }
+
     private fun motion(pkg: String = "pm_title"): MotionDoc? {
         if (motionDocs.containsKey(pkg)) return motionDocs[pkg]
         val d = try {
-            val s = assets.open("motion/" + pkg + ".json").bufferedReader().use { it.readText() }
+            val s = loadMotionJson(pkg)
             MotionDoc(s).also {
                 android.util.Log.i("Plamemo", "motion " + pkg + ": " + it.w + "x" + it.h + " / " + it.pages().size + " 页 / easing " + it.easingCount() + " 条")
             }

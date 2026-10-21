@@ -98,6 +98,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var skipBtn: Button
     /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
     private var swallowUp = false
+    /** EXTRA 手势：按下点（Surface 像素）与按下时的 GL 帧号（甩动判定用，见 StageRenderer.extraSwipe） */
+    private var downX = 0f
+    private var downY = 0f
+    private var downFrame = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +136,9 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EXTRA 的手势起点：甩动判定要「按下点 → 松手点」的位移 + 按住帧数
+                        // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
+                        downX = e.x; downY = e.y; downFrame = renderer.frameNo()
                         if (renderer.titleStateName() == "menu") {
                             val p = renderer.screenToStage(e.x, e.y)
                             if (renderer.isSubOpen()) {
@@ -157,7 +164,24 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    android.view.MotionEvent.ACTION_UP -> { if (swallowUp) swallowUp = false else tapAt(e.x, e.y) }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
+                        // ① EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
+                        if (renderer.extraIsOpen()) {
+                            val a = renderer.screenToStage(downX, downY)
+                            val b = renderer.screenToStage(e.x, e.y)
+                            val hold = renderer.frameNo() - downFrame
+                            val r = renderer.extraSwipe(a[0], a[1], b[0], b[1], hold)
+                            if (r != null) {
+                                log("extra gesture from " + a[0].toInt() + "," + a[1].toInt() + " to " +
+                                        b[0].toInt() + "," + b[1].toInt() + " hold=" + hold + "f → " + r)
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
+                        }
+                        // ② 不是手势（位移小）→ 当点击
+                        tapAt(e.x, e.y)
+                    }
                 }
                 true
             }
@@ -296,6 +320,15 @@ class MainActivity : AppCompatActivity() {
                         renderer.extraEnterMenu()
                         val et = intent.getIntExtra("extratab", 0)
                         if (et in 1..4) renderer.extraOpenTab(et - 1)
+                        // --ei diary N：直接打开第 N 篇正文（0 基，用于截图/命中测试；正式流程是点 MEMORY 格子）
+                        if (intent.hasExtra("diary")) {
+                            val n = intent.getIntExtra("diary", 0)
+                            renderer.extraOpenTab(3)
+                            val ok = renderer.extraDiaryOpen(n)
+                            log("diary=" + n + " → open=" + ok + " idx=" + renderer.extraDiaryIdx())
+                        }
+                        // --ei xguard 1：复现脚本 SwipeControl:6104 的 x>432 守卫（默认关，见 notes）
+                        renderer.setSwipeXGuard(intent.getIntExtra("xguard", 0) == 1)
                         log("extra=1 extratab=" + et + " → extraIsOpen=" + renderer.extraIsOpen())
                         return@runOnUiThread
                     }
@@ -709,13 +742,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 返回键（里程碑 3）：EXTRA 的层级是
-     *   看 CG → 页面板 → EXTRA 菜单（`pm_extra_panel` 单独）→ 标题菜单
+     * 返回键（里程碑 3/4）：EXTRA 的层级是
+     *   看 CG → DIARY 正文页 → 页面板 → EXTRA 菜单（`pm_extra_panel` 单独）→ 标题菜单
      * 每一层都由渲染器按当前状态判断（见 StageRenderer.extraBack），不在这里重复状态机。
      */
     override fun onBackPressed() {
         when (renderer.extraBack()) {
             "cg" -> { view.requestRender(); return }
+            "diary" -> { view.requestRender(); return }
             "menu" -> { view.requestRender(); return }
             "exit" -> {
                 renderer.setTitle("menu")
@@ -726,6 +760,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
         super.onBackPressed()
+    }
+
+    /**
+     * 键盘翻页/滚动（里程碑 4）。脚本用的是自己的 pad 位掩码
+     * （`L/R = key 512/256`、`Up/Down = 64/128`，util.nut:448-475 的键表），Android 没有这套
+     * 键值，但**方向键语义一致**，所以映射成 DPAD：
+     *   KEYCODE_DPAD_LEFT(21)  → "prev"   （ALBUM 上一页 / DIARY 上一篇）
+     *   KEYCODE_DPAD_RIGHT(22) → "next"
+     *   KEYCODE_DPAD_UP(19)    → "up"     （MUSIC/MEMORY 往回滚一行）
+     *   KEYCODE_DPAD_DOWN(20)  → "down"
+     * 只在 EXTRA 打开时接管；其它状态原样交回系统（不改变剧本/标题的按键行为）。
+     * 实测入口：`adb shell input keyevent 21|22|19|20`。
+     */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (renderer.extraIsOpen()) {
+            val act = when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "prev"
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> "next"
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> "up"
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+                else -> null
+            }
+            if (act != null) {
+                val r = renderer.extraNav(act, "key")
+                log("extra key " + act + " → " + (r ?: "无动作"))
+                view.requestRender()
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun pokeUi() {
@@ -750,8 +814,10 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * EXTRA 的命中派发。`hit` 由渲染器用**数据矩形**算出来（见 StageRenderer.extraHit）：
-     *   "tab:N" → 切到第 N 页；"prev"/"next" → 翻页；"cell:N" → 打开第 N 格内容；"cg" → 关掉 CG。
+     *   "tab:N" → 切到第 N 页；"cell:N" → 打开第 N 格内容；"cg" → 关掉 CG。
      * 格子内容名来自 config 包（cgmode / musicmode / moviemode / replaymode），这里不写清单。
+     *
+     * **没有 "prev"/"next"**：翻页只认甩动（[StageRenderer.extraSwipe]）与方向键（[onKeyDown]）。
      */
     private fun dispatchExtra(hit: String) {
         when {
@@ -762,21 +828,29 @@ class MainActivity : AppCompatActivity() {
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
             }
-            hit == "prev" || hit == "next" -> {
-                renderer.extraPageBy(if (hit == "prev") -1 else 1)
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                view.requestRender()
-            }
             hit.startsWith("cell:") -> {
                 val i = hit.removePrefix("cell:").toIntOrNull() ?: return
+                // 13 帧防误触（`override.nut` 3562 / 4602 / 5219 / 5619 的 `::sync()`×13；
+                // 13 帧 @60fps = 0.2167 s）。**帧计数**判定，不是 220 ms 定时器。
+                if (!renderer.extraCellGuardOk()) {
+                    log("extra cell i=" + i + " ignored: 13f guard (age=" +
+                            renderer.extraCellGuardAge() + "f < 13f)")
+                    return
+                }
                 val tab = renderer.extraTabIndex()
+                val idx = renderer.extraItemIndex(i)
                 val name = renderer.extraItemName(i)
-                log("extra cell tab=" + tab + " i=" + i + " name=" + (name ?: "<none>"))
+                log("extra cell tab=" + tab + " i=" + i + " idx=" + idx + " name=" + (name ?: "<none>"))
                 when (tab) {
                     // ALBUM：全屏看那张 CG（图在 assets/webp/image/<名字>.psb.m/<名字>.webp）
                     0 -> {
-                        if (name == null) return
+                        if (name == null) {
+                            // 未解锁的格子：脚本 `isCgOpen(n)` 为假就直接 return（3571-3574），不播不闪
+                            log("extra: album cell " + i + " 未解锁/无内容 → 不打开（脚本 isCgOpen 分支）")
+                            return
+                        }
                         val n = name.lowercase()
+                        renderer.extraCellGuardMark()
                         pool.execute {
                             val bmp = runCatching {
                                 assets.open("webp/image/$n.psb.m/$n.webp")
@@ -789,14 +863,28 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    // MUSIC：用现有播放器放这首 BGM（musicmode 的名字是小写文件基名）
-                    1 -> if (name != null) pool.execute { decodeAndPlayBgm(name.lowercase()) }
+                    // MUSIC：选中态（`bt_panel/on` 的行底板）+ 记下当前曲目 + 放这首 BGM。
+                    // 音频来自 `Android/psv`（`sound_body.bin` + `sound_info.psb.m.json`，构建时并进
+                    // assets，见 app/build.gradle.kts:34）—— 实测能解码能出声，见 notes 的日志。
+                    1 -> {
+                        if (name == null) return
+                        renderer.extraMusicSelect(idx)
+                        renderer.extraCellGuardMark()
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        view.requestRender()
+                        pool.execute { decodeAndPlayBgm(name.lowercase()) }
+                    }
                     // MOVIE：用现有影片播放器，播完回到面板（不推进剧本）
-                    2 -> if (name != null) playBootMovie(name) { view.requestRender() }
-                    // DIARY/MEMORY：交给现有日程阅读器（GalleryActivity 的「日程」页）
+                    2 -> { if (name != null) { renderer.extraCellGuardMark(); playBootMovie(name) { view.requestRender() } } }
+                    // DIARY/MEMORY：在 GL 里打开 `pm_extra_diary` 正文页（不再跳 GalleryActivity）。
+                    // 第 k 条回想 ↔ 正文第 k 篇（`replaymode` 81 条 ↔ `page` 帧 t=1..81）。
                     3 -> {
-                        GalleryActivity.pendingTab = 4
-                        startActivity(android.content.Intent(this, GalleryActivity::class.java))
+                        if (idx < 0) return
+                        if (!renderer.extraDiaryOpen(idx)) { log("extra diary: open fail idx=" + idx); return }
+                        renderer.extraCellGuardMark()
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        view.requestRender()
+                        log("extra diary open idx=" + idx + " name=" + (name ?: "<none>"))
                     }
                 }
             }
@@ -1530,14 +1618,31 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Throwable) { }
     }
 
+    /**
+     * 放一首 BGM。索引/包来自 PSV：`sound_info.psb.m.json` + `sound_body.bin`，
+     * 它们在 `Android/psv/` 下、构建时并进 APK 的 assets（`app/build.gradle.kts:34`），
+     * 所以 `pm_bgm0xx` 是**真能解出来**的（实测见 notes）。这里只加一条防御：
+     * 索引里没有这个名字时打一次日志并退出，**不静默、也不假成功**。
+     */
     private fun decodeAndPlayBgm(name: String) {
         try {
-            val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
+            if (!soundIdx.containsKey(name.lowercase(Locale.US))) {
+                logOnce("bgm idx miss: " + name + "（sound_info 里没有这条；assets/sound_body.bin 缺?）")
+                return
+            }
+            val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: run {
+                logOnce("bgm decode fail: " + name)
+                return
+            }
             val sr = Atrac9.sampleRate()
             val cn = Atrac9.channels()
             ui.post { AudioPlayer.playBgm(pcm, sr, cn) }
-        } catch (e: Throwable) { }
+        } catch (e: Throwable) { logOnce("bgm error " + name + ": " + e) }
     }
+
+    /** 只打一次的日志（避免连续点击刷屏） */
+    private val loggedOnce = HashSet<String>()
+    private fun logOnce(s: String) { if (loggedOnce.add(s)) log(s) }
 
     private fun decodeAndPlaySe(name: String) {
         try {
