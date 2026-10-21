@@ -1490,13 +1490,21 @@ class StageRenderer(
                 // 滑入时会露出"九张一样的图/同一行曲名"（用户报的第 2 条闪烁）。
                 // 我们自己的格子（下面 drawExtraContent 画的）带着正确的每格内容，会跟着窗口滑，
                 // 所以过渡时只保留背景/窗口/装饰，格子由我们画。
+                // 槽位矩形必须取 `normal`：过渡态的 area 数量/位置都不同（实测 album/show 有 21 个 area），
+                // 用它当滤除范围会把**窗口底板**也一并滤掉（实测滑入时只剩格子、没有白窗口）。
                 val cellRectsForShell = if (screenMotion.startsWith("pm_extra_") && screenMotion != "pm_extra_panel")
-                    runCatching { slotBoxes(mdoc, EXTRA_PANEL_OBJ[screenMotion] ?: "", stt, prm, tNow) }.getOrDefault(emptyList())
+                    runCatching { slotBoxes(mdoc, EXTRA_PANEL_OBJ[screenMotion] ?: "", "normal", prm, 0f) }.getOrDefault(emptyList())
                 else emptyList()
+                // 只滤**尺寸不超过一格**的部件：窗口底板/标题条的中心可能正好落在中间那格的矩形里，
+                // 只按"中心在格内"判断会把底板一起滤掉（实测滑入时只剩格子、没有白窗口）。
                 val shellNoCells = if (cellRectsForShell.isNotEmpty() && (stt == "show" || stt == "hide" ||
                         stt == "left" || stt == "right"))
-                    shell.filterNot { q -> cellRectsForShell.any { r ->
-                        Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f } }
+                    shell.filterNot { q ->
+                        val ic = mdoc.icon(q.tex, q.icon)
+                        val small = ic == null || (ic.w * q.sx <= 260f && ic.h * q.sy <= 140f)
+                        small && cellRectsForShell.any { r ->
+                            Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f }
+                    }
                 else shell
                 val shellDraw = if (screenMotion == "pm_extra_movie") {
                     val bx = slotBoxes(mdoc, "movie", stt, prm, tNow)
@@ -2171,16 +2179,14 @@ class StageRenderer(
     fun extraIsOpen(): Boolean = screenStateName != null &&
             (extraTab >= 0 || screenMotion == "pm_extra_panel")
 
-    private fun transStart() {
-        transT0 = android.os.SystemClock.uptimeMillis()
-        transOn = true
-    }
-
     /** 进场/翻页用的状态名：`show`（切页）/ `left`、`right`（ALBUM 真·翻页，带 clip 裁剪窗） */
     private var transState = "show"
     private fun transStart(state: String = "show") {
         transState = state
-        transT0 = android.os.SystemClock.uptimeMillis()
+        // 数据里 `show` 的 `list_lay` 是 t=0 (880) → t=15 仍 (880) → t=30 (108)：
+        // **前 15 帧原地保持、后 15 帧才滑**。PC 录屏里点完标签**立即**开始滑入
+        // （逐帧量：滑入约 8~10 帧完成），所以这里把时间轴从第 15 帧起播。
+        transT0 = android.os.SystemClock.uptimeMillis() - 250L
         transOn = true
     }
 
@@ -2253,14 +2259,11 @@ class StageRenderer(
             android.util.Log.i("Plamemo", "extra: tap row=" + i + " (页面开着) → 收起，选中保持 " + extraSel)
             return "close"
         }
-        if (i == extraSel) {
-            extraOpenTab(i)
-            return "open"
-        }
+        // 用户要求：**点一下就打开**（两步式太累）；选中态同时更新为这一行。
         extraSel = i
         extraSelState = 1
-        android.util.Log.i("Plamemo", "extra: select row=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → 只选中，未展开")
-        return "select"
+        extraOpenTab(i)
+        return "open"
     }
 
     /** 收起当前页面（等同取消键）：播 `hide` 31 帧后回菜单，选中不变 */
