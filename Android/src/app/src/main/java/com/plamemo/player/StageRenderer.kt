@@ -1466,7 +1466,26 @@ class StageRenderer(
                 "select" to 0, "disable" to 0, "repeat" to 1,
                 "param" to screenParam, "count" to screenParam, "title" to screenParam
             )
-            val parts = mdoc.parts(extraObj, stt, tNow, prm)
+            // EXTRA 页面板的**唯一**采样入口：按脚本给每格绑变量（`bt_XX::no/new/disable` + 页码 `cur_0x::count` 等），
+        // 面板自己的格子就会画出正确内容；这条路径也是 transition（show/hide/left/right）走的同一条。
+        val extraVars = extraPanelVars(extraObj, screenParam)
+        val extraDis = extraPanelDisabled(extraObj, screenParam)
+        // 有内容的格子 = "本页范围内" 的那些（脚本里就是没被 setDisable(1) 的）
+        val extraEnabled = HashSet<String>()
+        if (extraObj == "album") {
+            val n = configGroups("cgmode").size; val per = 9
+            for (i in 0 until per) if (screenParam * per + i < n) extraEnabled.add("bt_%02d".format(i))
+        } else if (extraObj == "music") {
+            for (i in 1..5) extraEnabled.add("bt_%02d".format(i))
+        } else if (extraObj == "movie") {
+            val n = configList("moviemode").size
+            for (i in 1..minOf(9, n)) extraEnabled.add("bt_%02d".format(i))
+        }
+        val parts = mdoc.partsWithVars(extraObj, stt, tNow, prm, extraVars, extraDis, enabled = extraEnabled)
+        if (slotDbg % 30 == 0) android.util.Log.i("Plamemo", "extraDraw pkg=" + screenMotion +
+            " obj=" + extraObj + " stt=" + stt + " param=" + screenParam +
+            " vars=" + extraVars.size + " dis=" + extraDis.size + " parts=" + parts.size +
+            " lab=" + parts.take(14).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon })
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) {
                     android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
@@ -1525,7 +1544,13 @@ class StageRenderer(
             // EXTRA 面板的四个标签是**独立对象**（bt_album / bt_music / bt_movie / bt_diary），
             // 而 `BG/normal` 本身没有 parameterize，所以选中态只能按对象传 select：
             //   0=off（灰）、1=on（粉）、2=over。录屏里选中项是粉字 + 实心圆点 + 粉色横线。
-            val selFor: Map<String, Int> = if (screenMotion == "pm_extra_panel") {
+            // 规格 §2：选中态写的是 **`item_0N::select`**（m_extraBg = pm_extra_panel 的 BG 层），
+        // 值 0/1/2/3 = off/on/over/out；不是按对象传 select。
+        val itemVars = HashMap<String, Int>()
+        if (screenMotion == "pm_extra_panel") {
+            for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == extraSel) extraSelState else 0
+        }
+        val selFor: Map<String, Int> = if (screenMotion == "pm_extra_panel") {
                 listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
                     .mapIndexed { i, n -> n to (if (i == extraSel) extraSelState else 0) }.toMap()
             } else emptyMap()
@@ -1546,12 +1571,44 @@ class StageRenderer(
         // 这是 `override.nut` 里 `setDisable(_name, 1)` 的等价物，不再是"按尺寸猜着过滤部件"。
         // 注意：这里的 `o` 是**对象名**（BG / PANEL …），不是包里的面板名；
         // 格子层挂在 PANEL 对象下，所以按"当前是哪一屏"判断，而不是按对象名。
+        // ── EXTRA 页面板：完全按脚本给**每格**绑变量（`override.nut` L3260-3288）──
+        // 脚本原文：`_name = format("bt_%02d", _col + _row*m_colmuns)`；
+        //   setDisable(_name,1) → 超出条目的格子隐藏；
+        //   setVariable(_name+"::no", _val+1) 已解锁才设，`::new` = 未读；
+        //   页码走 `cur_x0::count` / `cur_0x::count` / `max_x0::count` / `max_0x::count`（L3602-3605）。
+        // 这样面板**自己的格子**就会画出正确缩略图/NEW/页码 —— 不再需要我们另画。
+        val vars = HashMap<String, Int>()
+        val disSet = HashSet<String>()
+        if (screenMotion == "pm_extra_album") {
+            val gs = configGroups("cgmode")
+            val per = 9
+            val pg = screenParam
+            for (i in 0 until per) {
+                val v = pg * per + i
+                val nm = "bt_%02d".format(i)
+                if (v >= gs.size) { disSet.add(nm); continue }
+                vars[nm + "::disable"] = 0
+                vars[nm + "::no"] = 0
+                vars[nm + "::new"] = 0
+                val group = gs[v]
+                if (group.any { Flow.readed.contains(it.lowercase()) }) {
+                    vars[nm + "::no"] = v + 1
+                    vars[nm + "::new"] = if (group.any { !Flow.readed.contains(it.lowercase()) }) 1 else 0
+                }
+            }
+            val pgn = pg + 1
+            val pmax = maxOf(1, (gs.size + per - 1) / per)
+            vars["cur_x0::count"] = pgn / 10
+            vars["cur_0x::count"] = pgn % 10
+            vars["max_x0::count"] = pmax / 10
+            vars["max_0x::count"] = pmax % 10
+        }
         val dis = if (screenMotion == "pm_extra_movie") {
             val cnt = configList("moviemode").size
             if (cnt in 1 until 9) (cnt + 1..9).map { "bt_%02d".format(it) }.toSet() else emptySet()
         } else emptySet()
-        parts.addAll(if (dis.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
-                     else mdoc.partsWithVars(o, stt, 0f, prm, emptyMap(), dis, selFor))
+        parts.addAll(if (dis.isEmpty() && vars.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
+                     else mdoc.partsWithVars(o, stt, 0f, prm, vars, dis, selFor))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
@@ -1738,15 +1795,18 @@ class StageRenderer(
         val bd = (544f - base.h * bk) / 2f
         val tab = extraTabOf(screenMotion)
         // 选中的那行点亮（select=1=on），其余=off；每个 bt_* 是独立对象，按对象名传 select。
-        val selFor = listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
-            .mapIndexed { i, n -> n to (if (i == tab) 1 else 0) }.toMap()
+        // 规格 §2：选中态写 **`item_01..item_04::select`**（在 m_extraBg = pm_extra_panel 的 BG 上），
+        // 0=off 1=on 2=over 3=out；不是"按对象传 select"。
+        val itemVars = HashMap<String, Int>()
+        for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == tab) 1 else 0
+        val selFor = emptyMap<String, Int>()
         val prm = mapOf("select" to 0, "disable" to 0)
         val parts = ArrayList<MotionDoc.Part>()
         for (o in listOf("BG", "PANEL")) {
             if (!base.hasObject(o)) continue
             val stt = if (base.stateNames(o).contains("normal")) "normal"
                       else base.stateNames(o).firstOrNull() ?: "normal"
-            parts.addAll(base.parts(o, stt, 0f, prm, selFor))
+            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, emptySet(), selFor))
         }
         if (parts.isNotEmpty()) {
             if (slotDbg % 60 == 0) {
@@ -1819,7 +1879,7 @@ class StageRenderer(
                     if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
                     // 位置直接取格子层 `bt_XX` 在**当前状态/时刻**的位置：容器一动格子就跟着动
                     val pos = cellStagePos(doc, "album", state, i, t) ?: floatArrayOf(b.cx, b.cy)
-                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
+                    if (albumSelfDraw) drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
                     drawn++
                     // NEW 角标：数据里是 `thumbnail/new/lay/new`（41×17 的 `album_movie_new`，
                     // t=0 coord(0,0)、t=1 coord(32,32) 两帧）。判据：组**已解锁**但**还有没读过的变体**。
@@ -1833,8 +1893,9 @@ class StageRenderer(
                 // 页码始终取 `normal` 状态的部件：过渡态（`left`/`right`）的 `counter_lay` 排布不同，
                 // 直接用会让总页数显示错（实测 02/05 而不是 02/10）。
                 // 页码属于窗口内容：过渡时跟着窗口一起滑（PC 录屏里 01/10 是随窗口进来的）
-                drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff,
-                    cellDx, cellDy)
+                if (albumSelfDraw)
+                    drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff,
+                        cellDx, cellDy)
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
                             " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
@@ -1863,7 +1924,7 @@ class StageRenderer(
                         .firstOrNull { it.label == "panel" }
                         ?.let { drawSlotPart(pkg, doc, it, b.cx, b.cy, k, dyOff, 1f) }
                 }
-                for ((i, b) in rows.withIndex()) {
+                for ((i, b) in if (albumSelfDraw) rows.withIndex().toList() else emptyList()) {
                     val slot = off + i + 1
                     if (slot > n) continue
                     val p = slotPart(doc, "bt_panel", "on_parts", "no", slot) ?: continue
@@ -2109,6 +2170,12 @@ class StageRenderer(
     )
 
     /** -1 = 只在 EXTRA 菜单（左侧标签板）；0..3 = 已进入某一页（标签板 + 页面板合成） */
+    /**
+     * 是否保留"手绘格子/曲名/页码"这套旧实现（`--ei selfdraw 1`）。
+     * 默认 **false**：按规格让**面板自己的格子**画（变量驱动，与 PC 同构）。
+     */
+    @Volatile var albumSelfDraw = false
+
     @Volatile private var extraTab = -1
 
     // 入场 / 翻页过渡（数据里的 `show` 状态，31 帧）
@@ -2186,10 +2253,10 @@ class StageRenderer(
     private var transState = "show"
     private fun transStart(state: String = "show") {
         transState = state
-        // 数据里 `show` 的 `list_lay` 是 t=0 (880) → t=15 仍 (880) → t=30 (108)：
-        // **前 15 帧原地保持、后 15 帧才滑**。PC 录屏里点完标签**立即**开始滑入
-        // （逐帧量：滑入约 8~10 帧完成），所以这里把时间轴从第 15 帧起播。
-        transT0 = android.os.SystemClock.uptimeMillis() - 250L
+        // 规格（work/_spec_album_music.md §1）：脚本走 `openMenuPanel(..., motion="show")` →
+        // `MotionPanel._show` → `mplayer.play(elm.motion)`，**没有任何等待/跳帧**，
+        // 所以时间轴从 0 开始，数据里 `show` 前 15 帧保持不动就照它保持。
+        transT0 = android.os.SystemClock.uptimeMillis()
         transOn = true
     }
 
@@ -2296,6 +2363,71 @@ class StageRenderer(
         startExtraHide()
         android.util.Log.i("Plamemo", "extra: 左列空白/取消 → 收起页面，选中保持 " + extraSel)
         return true
+    }
+
+    /**
+     * EXTRA 页面板的**每格变量**（完全按脚本 `override.nut`）：
+     *   ALBUM  L3260-3288 / L3602-3605：`bt_%02d::no`(=CG 下标+1)、`::new`(未读)、`::disable`；
+     *          页码 `cur_x0/cur_0x/max_x0/max_0x::count`。
+     *   MUSIC/MOVIE/MEMORY 的对应赋值见 `MyMusicModeFunction` / `MyMovieModeFunction` / `MyMemoryModeFunction`。
+     * 返回 "层名::变量" → 值。
+     */
+    private fun extraPanelVars(obj: String, param: Int): Map<String, Int> {
+        val v = HashMap<String, Int>()
+        when (obj) {
+            "album" -> {
+                val gs = configGroups("cgmode"); val per = 9; val pg = param
+                for (i in 0 until per) {
+                    val idx = pg * per + i
+                    val nm = "bt_%02d".format(i)
+                    if (idx >= gs.size) continue
+                    v[nm + "::disable"] = 0
+                    v[nm + "::no"] = 0
+                    v[nm + "::new"] = 0
+                    val g = gs[idx]
+                    if (g.any { Flow.readed.contains(it.lowercase()) }) {
+                        v[nm + "::no"] = idx + 1
+                        v[nm + "::new"] = if (g.any { !Flow.readed.contains(it.lowercase()) }) 1 else 0
+                    }
+                }
+                val pgn = pg + 1
+                val pmax = maxOf(1, (gs.size + per - 1) / per)
+                v["cur_x0::count"] = pgn / 10
+                v["cur_0x::count"] = pgn % 10
+                v["max_x0::count"] = pmax / 10
+                v["max_0x::count"] = pmax % 10
+            }
+            "music" -> {
+                // 规格 work/_spec_album_music.md §3：MUSIC 格子是 `bt_01..bt_05`（1 基），
+                // 只写两个变量：`no`（帧号 = row+pos+1，`on_parts` 54 帧 = 空 + 52 张曲名图）与 `playing`。
+                // 曲名图的位置由 `name` 节点 coord [-280,0] 决定，面板自己画 ⇒ 不需要我们手绘、也没有 65px。
+                val n = configList("musicmode").size
+                for (i in 0 until 5) {
+                    val idx = param + i
+                    val nm = "bt_%02d".format(i + 1)
+                    v[nm + "::no"] = if (idx < n) idx + 1 else 0
+                    v[nm + "::playing"] = if (musicSel == idx) 1 else 0
+                }
+            }
+        }
+        return v
+    }
+
+    /** `setDisable(层名, 1)` 的那部分：超出条目数的格子整层不出部件 */
+    private fun extraPanelDisabled(obj: String, param: Int): Set<String> {
+        val d = HashSet<String>()
+        when (obj) {
+            "album" -> {
+                val n = configGroups("cgmode").size
+                val per = 9
+                for (i in 0 until per) if (param * per + i >= n) d.add("bt_%02d".format(i))
+            }
+            "movie" -> {
+                val n = configList("moviemode").size
+                if (n in 1 until 9) for (i in n + 1..9) d.add("bt_%02d".format(i))
+            }
+        }
+        return d
     }
 
     /** 点左侧第 i 行 → 切到该页；`mbase` = 左侧标签板自动合成（正式流程默认开） */

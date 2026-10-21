@@ -491,11 +491,22 @@ class MotionDoc(src: String) {
                 continue
             }
             val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
+            if (L.label.startsWith("bt_") && dbgLayer < 12) {
+                dbgLayer++
+                android.util.Log.i("Plamemo", "smpBT layer=" + L.label + " type=" + L.type +
+                    " src=" + c.src + " icon=" + c.icon + " en=" + curEnabled.contains(L.label) +
+                    " dis=" + curDisabled.contains(L.label) +
+                    " vars=" + curVars.filterKeys { it.startsWith(L.label + "::") })
+            }
             if (nested) {
                 // 嵌套状态用自己的时钟：全局 elapsed + 该帧的 timeOffset
                 val nt = elapsed + c.timeOffset
+                // `setDisable(层名, 0)`：把该实例从作者态（`disable`）切到 `on`（有内容的格子）
+                var instState = c.icon
+                if (L.label.isNotEmpty() && curEnabled.contains(L.label) &&
+                    stateNames(c.src).contains("on")) instState = "on"
                 // `setVariable("层名::变量", v)`：进这个嵌套层时把它自己的变量并进子树参数
-                sample(c.src, c.icon, nt, nt, varsFor(L.label, params), ox + c.cx, oy + c.cy,
+                sample(c.src, instState, nt, nt, varsFor(L.label, params), ox + c.cx, oy + c.cy,
                     opaMul * (c.opa / 255f), out, depth + 1, selectFor)
             } else {
                 val ic = icon(c.src, c.icon)
@@ -638,15 +649,18 @@ class MotionDoc(src: String) {
                       params: Map<String, Int> = emptyMap(),
                       layerVars: Map<String, Int> = emptyMap(),
                       disabled: Set<String> = emptySet(),
-                      selectFor: Map<String, Int> = emptyMap()): List<Part> {
+                      selectFor: Map<String, Int> = emptyMap(),
+                      enabled: Set<String> = emptySet()): List<Part> {
         val out = ArrayList<Part>(24)
         curVars = layerVars
         curDisabled = disabled
+        curEnabled = enabled
         try {
             sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         } finally {
             curVars = emptyMap()
             curDisabled = emptySet()
+            curEnabled = emptySet()
         }
         return out
     }
@@ -657,7 +671,25 @@ class MotionDoc(src: String) {
     /** 当前生效的"被 setDisable 关掉的层名" */
     private var curDisabled: Set<String> = emptySet()
 
-    /** 子树参数：命中的 `层名::变量` 覆盖到这一层之下的 `params` */
+    /**
+     * 当前生效的"被 `setDisable(name, 0)` **打开**的层名"。
+     *
+     * 数据事实（`pm_extra_album`）：每个格子 `bt_00` 是 type=3 的嵌套实例，
+     * 作者态写的是 `src=thumbnail, icon=disable` —— 也就是**默认停在 `disable` 状态**（空框）。
+     * 而 `thumbnail` 对象里另有 `on` 状态（`base` + `thumbnail`(→`on_parts`) + `new` + `waku_b`），
+     * `on_parts` 正是"按 `no` 选一张 CG 缩略图"的那层。脚本用 `setDisable(_name, 0)` 打开格子、
+     * `setVariable(_name + "::no", _val+1)` 选图（override.nut L3262-3284）。
+     * ⇒ 打开 = 把该实例的状态从 `disable` 换成 `on`。
+     */
+    private var curEnabled: Set<String> = emptySet()
+    private var dbgVars = 0
+    private var dbgLayer = 0
+
+    /**
+     * 子树参数：命中的 `层名::变量` 覆盖到这一层之下的 `params`。
+     * 变量名完全按脚本走：`override.nut` L3266-3284 用 `bt_XX::no` / `bt_XX::new`，
+     * L3309-3316 用 `bt_XX::disable`（翻页时给"另一组格子"赋值）。
+     */
     private fun varsFor(layerLabel: String, params: Map<String, Int>): Map<String, Int> {
         if (curVars.isEmpty() || layerLabel.isEmpty()) return params
         val pre = layerLabel + "::"
@@ -669,6 +701,8 @@ class MotionDoc(src: String) {
             }
         }
         if (extra == null) return params
+        if (dbgVars++ < 12) android.util.Log.i("Plamemo",
+            "varsFor layer=" + layerLabel + " -> " + extra.entries.joinToString(",") { it.key + "=" + it.value })
         val m = HashMap(params)
         m.putAll(extra)
         return m
