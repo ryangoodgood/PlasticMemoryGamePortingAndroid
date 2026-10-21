@@ -811,7 +811,18 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    /**
+     * 触摸时短暂显示顶部工具条（AUTO/跳过/回想/图鉴/存档）。
+     *
+     * **只在 ADV（正文）里显示**：这条工具条是本移植自己的调试/便利 UI，原版在标题卡、主菜单、
+     * EXTRA 界面上**没有**它（PC 里 EXTRA 是 `motion/pm_extra_*.psb` 的整屏面板，界面上没有这些按钮）。
+     * 不隐藏的话，点 EXTRA 的格子会被工具条吃掉（实测点 DIARY 第 1 格弹出工具条、正文页打不开）。
+     */
     private fun pokeUi() {
+        if (renderer.extraIsOpen() || renderer.isTitle()) {
+            bar.visibility = View.GONE
+            return
+        }
         bar.visibility = View.VISIBLE
         ui.removeCallbacks(hideBar)
         ui.postDelayed(hideBar, 3000)
