@@ -155,7 +155,21 @@ adb shell wm size reset
 - **CG 全屏查看器是独立面板** `pm_extra_cgview.psb`（`MyApplication.execCgView` 打开，priority 26）——**已进 assets**（`fetch_motion_assets.ps1` 已加）；实测点 ALBUM 第一格能显示 `pm_ev001a.webp`（960×544）。
 - **DIARY 正文不是文本而是图**：`pm_extra_diary` 的 `page` 对象 `text`/`text_base` 各 **83 帧（t=0 空，t=1..81 = 81 篇）**，每帧 `content.src/icon` 指向图集（例 t=1 `tex#002/0003`、t=2 `tex#004/0014`）⇒ 实现是"第 N 篇 = 画 `page/text` 于 **t = N+1**"，不是自己排版文字；`replaymode` 的 `.txt` 只用于解锁判定。
 
-### 7.7 页翻转没有按钮（重要，别再猜矩形）
+### 7.8 手势已实测通过（2026-10-21）
+
+用 `adb shell input swipe` 在模拟器上实测（`wm size 960x670`、`--ei extra 1 --ei extratab N`）：
+
+| 手势 | 实测日志 | 结果 |
+|---|---|---|
+| MUSIC 竖滑 240 px / 400 ms | `extra: swipe dy=-239.7 scale=60.0 steps=3 hold=24f tab=1` → `pos 0→1→2→3`，`moved=3`；面板变成 `first=4 drawn=5 names=PM_BGM004..008` | ✅ 按 `abs(dy)/60` 走 3 行（脚本是**整数截断** `tointeger()/m_scale`，239.7/60=3.99 → 3，不是 4） |
+| MEMORY 竖滑 240 px / 400 ms | 画面从「ストーリー01 / 仕事01…」滚到「仕事14…休息18」，底部 comment 变「仕事13 サラの回収」 | ✅ 按行滚动（7 列 × 3 行，一行 7 格） |
+| ALBUM 横甩 | `extra: album flick prev/next page 1→2 / 2→1`（含 wrap `1→10`） | ✅ |
+| DIARY 横甩 | `diary flick next → idx=1 frame=t=2` / `prev → idx=0 frame=t=1` | ✅ |
+| 快速竖滑 150 ms（≈9 帧） | `extra: swipe ignored (hold=9f <= 10f, 脚本 s_swipe_limit)` | ✅ **符合脚本**（`s_swipe_limit = 10`），不是 bug |
+
+⇒ 之前"只走 1 行"是**测试用的甩动太短**（dy≈60），不是实现问题；**手势这块可以结案**。
+
+### 7.9 页翻转没有按钮（重要，别再猜矩形）
 
 `pm_extra_album` 的 `motioninfo` 里**只有 9 个格子按钮（`bt_00..08` → `playCg(n)`）和一个 `cancel`**，**没有任何 prev/next 按钮**；
 `album/normal` 渲染出的 28 个部件里也没有 L/R 箭头 —— 画面上那个 `L ◀ 01/10 ▶ R` 是**底板图集 `album#001/album_win` 里烘死的装饰/键盘提示**。
