@@ -182,6 +182,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         // ② 不是手势（位移小）→ 当点击
+                        // 看 CG 时，点击 = 切换 `pm_extra_cgview` 的 disp（脚本 changeDisp：disp=1-disp + 播 show/hide）
+                        if (renderer.extraCgOpen()) {
+                            renderer.toggleExtraCgUi()
+                            view.requestRender()
+                            log("extra: cg click → cgview disp=" + renderer.extraCgUiVisible())
+                            return@setOnTouchListener true
+                        }
                         tapAt(e.x, e.y)
                     }
                 }

@@ -198,6 +198,10 @@ adb shell wm size reset
 - 右甩无动作（脚本没有 prev，明确回 `cg-prev-none`）；
 - 退出：脚本 `done()` 是"SE cancel → fade_out → `m_hide=true` → `setMotion("hide")`（31 帧）"；我们目前直接关闭（**差 hide 那 31 帧**，见 §八）。
 
+- **UI 切换**（2026-10-21 接上）：看 CG 时点一下 = 切 `pm_extra_cgview` 的 `disp`（脚本 `changeDisp` 就是 `disp=1-disp`+播 show/hide）。
+  该面板 `cgview/show` 里只有一个 **32×32 的 `base` @(0,0)**（canvas 1280×720 ⇒ k=0.75、dy=(544−720·0.75)/2=2），
+  实测叠上去**肉眼看不出内容**（图集那一格基本透明）⇒ 视觉贡献≈0，但状态机与点击行为已按数据/脚本接好，日志 `extra: cgview disp=show|hide`。
+  注：CG 的**关闭**仍由返回键直接关，脚本 `done()` 里那 31 帧 `hide` 动画未做（见 §八）。
 ## 八、未完成 / 不知道
 
 1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；

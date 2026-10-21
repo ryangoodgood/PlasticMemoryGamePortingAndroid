@@ -2632,7 +2632,33 @@ class StageRenderer(
             extraCgW.toFloat(), extraCgH.toFloat(),
             (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, 1f)
         setBlend(0)
+        // CG 查看器的 UI 层：`pm_extra_cgview` 的 `cgview/show` 里只有一个 32×32 的 `base`
+        // （数据 coord (0,0)），`motioninfo` 用 `disp`/`changeDisp` 切 show/hide。
+        // 它的 canvas 是 **1280×720** ⇒ 缩放 k=960/1280=0.75、dy=(544−720·0.75)/2。
+        if (extraCgUiShow) {
+            val cd = motion("pm_extra_cgview")
+            if (cd != null) {
+                val k2 = 960f / cd.w
+                val dy2 = (544f - cd.h * k2) / 2f
+                for (p in cd.parts("cgview", "show", 0f)) {
+                    drawSlotPart("pm_extra_cgview", cd, p,
+                        p.cx * k2, p.cy * k2, k2, dy2, 1f)
+                }
+            }
+        }
     }
+
+    /** 看 CG 时点一下：切换 `pm_extra_cgview` 的 `disp`（脚本 `changeDisp` 就是 `disp = 1-disp` + 播 show/hide） */
+    @Volatile private var extraCgUiShow = true
+    fun toggleExtraCgUi(): Boolean {
+        extraCgUiShow = !extraCgUiShow
+        android.util.Log.i("Plamemo", "extra: cgview disp=" + (if (extraCgUiShow) "show" else "hide"))
+        return extraCgUiShow
+    }
+    fun extraCgUiVisible(): Boolean = extraCgUiShow
+
+    /** 当前是否正在看 CG（MainActivity 用它决定"点击 = 切 cgview UI"） */
+    fun extraCgOpen(): Boolean = extraCgTex > 0 || extraCgPending != null
 
     /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */
     @Volatile private var hoverLabel: String? = null
