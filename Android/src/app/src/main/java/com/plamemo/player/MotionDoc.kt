@@ -1,4 +1,4 @@
-package com.plamemo.player
+﻿package com.plamemo.player
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,9 +67,31 @@ class MotionDoc(src: String) {
          */
         val particleDeleteOutside: Boolean = false
     )
+    /**
+     * 一个离散/连续参数（数据 `layer.parameter[i]`）。
+     *
+     * 只有两种，判据是数据自己的 `discretization` 字段（全仓扫过，见 `work/_ex7_notes.md` §3）：
+     *  · `discretization:1`（离散）：`division == rangeEnd`（`no` 89、`comment` 81、`select` 4、`count` 9…），
+     *    **取值就是帧号**；
+     *  · `discretization:0`（连续）：值是 `[rangeBegin, rangeEnd]` 里的比例，
+     *    帧号 = `(v − rangeBegin)/(rangeEnd − rangeBegin) × division`
+     *    （`scroll` 的帧正好到 t=30 = division；`slider` 的两帧在 t=0/t=1 = division）。
+     * 全仓连续参数只有 6 个：`pm_extra_{music,memory}` 的 `base_slider/slider` 与
+     * `music|memory/{up,down}_scroll` 的 `scroll`。
+     */
+    class ParamSpec(val division: Float, val discrete: Boolean, val lo: Float, val hi: Float) {
+        /** 把外部给的值换算成该状态时间轴上的帧位置 */
+        fun frameOf(v: Float): Float {
+            if (discrete) return v.coerceIn(0f, division)
+            val span = hi - lo
+            val u = if (span > 0.000001f) (v - lo) / span else 0f
+            return (u.coerceIn(0f, 1f)) * division
+        }
+    }
+
     class State(
         val lastTime: Float, val loopTime: Float,
-        val layers: List<Layer>, val priority: JSONArray, val paramRange: Map<String, Float>
+        val layers: List<Layer>, val priority: JSONArray, val paramRange: Map<String, ParamSpec>
     )
 
     /** 一个待绘制的部件（已换算成绝对屏幕坐标，中心为原点） */
@@ -109,6 +131,16 @@ class MotionDoc(src: String) {
 
     val w: Float
     val h: Float
+    /**
+     * 递归上限。**不是**"够用就行"的经验值，而是按数据里最深的实例链算出来的：
+     * EXTRA 的 MEMORY 格子是
+     * `memory/normal → bt_lay → bt_NN → bt_memory/bt → select → off → base → ontype`（7 跳），
+     * 而同一格的小标题还要再深两跳：
+     * `off → base(:ontype) → comment_lay → comment → bt_memory/oncomment`（9 跳）。
+     * 旧上限 6 正好把「小标题」和「NEW 角标」整条链切掉 —— 画面上只剩类型图标，
+     * 取证见 `work/_ex7_notes.md` §6。取 12 留一倍余量（数据里没有环，纯防御）。
+     */
+    private val MAX_DEPTH = 12
     private val pages = HashMap<String, JSONObject>()      // 页名 → source 节点
     private val objects = HashMap<String, JSONObject>()    // 对象名 → motion 节点
     private val stateCache = HashMap<String, State>()
@@ -119,88 +151,30 @@ class MotionDoc(src: String) {
     private var curClip: FloatArray? = null
 
     /**
-     * 取某状态里**指定 label 的层**在时刻 t 的累计位移（含祖先 coord；单位 px，中心坐标系）。
-     *
-     * 用途：EXTRA 的 9 格缩略图是**本渲染器手绘**的（按 `areaBoxes` 槽心），而翻页动画在
-     * `scroll_lay` 这类**容器**上（如 `album/right` 的 `scroll_lay` t=0 `(11520,0)` → t=30 `(0,0)`）。
-     * 容器层不产生部件，所以只能直接问它的坐标，才能让手绘的格子跟着一起滑。
-     *
-     * 返回 null = 这个状态里没有该 label 的层。
-     */
-    fun layerOffset(obj: String, state: String, label: String, t: Float): FloatArray? {
-        val s = st(obj, state) ?: return null
-        var found: FloatArray? = null
-        fun walk(L: Layer, ox: Float, oy: Float) {
-            if (found != null) return
-            val sg = segAt(L.frames, t)
-            var cx = ox; var cy = oy
-            if (sg != null) {
-                val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
-                val cur = contentOf(L.frames, i)
-                if (cur != null) {
-                    var c = cur
-                    if (t1 > t0) {
-                        val nx = contentOf(L.frames, i + 1)
-                        if (nx != null) c = lerp(cur, nx, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
-                    }
-                    cx += c.cx; cy += c.cy
-                }
-            }
-            if (L.label == label) { found = floatArrayOf(cx, cy); return }
-            for (ch in L.children) walk(ch, cx, cy)
-        }
-        for (L in s.layers) walk(L, 0f, 0f)
-        return found
-    }
-
-    /**
-     * 取某状态里 label 为 `label` 的 **type=7 裁剪层**在时刻 t 的绝对矩形 `[x,y,w,h]`（左上角+宽高）。
-     * 与 [layerOffset] 同一套遍历；`zx/zy` 按"尺寸（单位×16=px）"解释（见 [clipRectOf] 的注释）。
-     */
-    fun layerClip(obj: String, state: String, label: String, t: Float): FloatArray? {
-        val s = st(obj, state) ?: return null
-        var found: FloatArray? = null
-        fun walk(L: Layer, ox: Float, oy: Float) {
-            if (found != null) return
-            val sg = segAt(L.frames, t)
-            var cx = ox; var cy = oy
-            var zx = 1f; var zy = 1f
-            if (sg != null) {
-                val i = sg[0].toInt(); val t0 = sg[1]; val t1 = sg[2]
-                val cur = contentOf(L.frames, i)
-                if (cur != null) {
-                    var c = cur
-                    if (t1 > t0) {
-                        val nx = contentOf(L.frames, i + 1)
-                        if (nx != null) c = lerp(cur, nx, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
-                    }
-                    cx += c.cx; cy += c.cy; zx = c.zx; zy = c.zy
-                }
-            }
-            if (L.label == label && L.type == 7) {
-                val cw = zx * 16f; val chh = zy * 16f
-                // 数据坐标是**以画布中心为原点**的（contentOf 里 coord 按 px 原样取），
-                // 这里换上舞台中心，返回 [x,y,w,h]（左上角 + 宽高，960x544 舞台坐标）。
-                found = floatArrayOf(w / 2f + cx - cw / 2f, h / 2f + cy - chh / 2f, cw, chh)
-                return
-            }
-            for (ch in L.children) walk(ch, cx, cy)
-        }
-        for (L in s.layers) walk(L, 0f, 0f)
-        return found
-    }
-
-    /**
      * type=7 裁剪窗的舞台矩形。数据：`pm_extra_album` 的 `album/left|right` 里 `clip` 层的一帧是
-     * `{"coord":[120,10],"zx":23,"zy":13,"mask":98}`（mask 98 = coord+zx+zy 都有）——
-     * 这里的 `zx/zy` 是**尺寸（单位，×16 = px）**，不是普通图层的缩放系数；`coord` 是**中心**。
+     * `{"coord":[120,10],"zx":23,"zy":13,"mask":98}`（mask 98 = coord+zx+zy 都有）；
+     * `coord` 是**中心**，`zx/zy` 不是普通图层的缩放系数。
+     *
+     * 单位是 **32 px / 单位**（= 半宽半高 16px 单位）。这不是拍脑袋，是拿**三个面板的滚动区实测反推**的
+     * （`zx*16` 只有一半，会把胶片裁掉一半，实测出图见 `work/_ex7_shots/turn_right/t01_right.png`）：
+     *
+     * | clip | 数据 zx×zy | ×32 ⇒ 像素 | 该面板真正的格子区（由 `bt_NN` 的 coord 与 icon 尺寸算） |
+     * |---|---|---|---|
+     * | `memory/up|down|*_scroll` | 21×9  | 672×288 | 7 列 × 96 = 672、3 行：(80−(−120)) + 88 = 288 |
+     * | `music/up|down|*_scroll`  | 22×12 | 704×384 | 行宽 674、5 行：4×80 + 58 = 378 |
+     * | `album/left|right`        | 23×13 | 736×416 | 3 列：(350−(−110)) + 234 = 694、3 行：(140−(−120)) + 128 = 388 |
+     *
+     * 三个都刚好把滚动区包住（比格子区大 0~40 px 的留边），`zx*16` 则只有一半。
      * 返回 `[x, y, w, h]`（左上角 + 宽高，960×544 舞台坐标）。
      */
     private fun clipRectOf(c: Content, ox: Float, oy: Float): FloatArray {
-        val cw = c.zx * 16f
-        val ch = c.zy * 16f
+        val cw = c.zx * CLIP_UNIT
+        val ch = c.zy * CLIP_UNIT
         return floatArrayOf(ox + c.cx - cw / 2f, oy + c.cy - ch / 2f, cw, ch)
     }
+
+    /** type=7 裁剪窗 `zx/zy` 的像素单位（见 [clipRectOf] 的三面板算式） */
+    private val CLIP_UNIT = 32f
 
     init {
         val j = JSONObject(src)
@@ -277,13 +251,20 @@ class MotionDoc(src: String) {
         val layers = ArrayList<Layer>()
         val la = mv.optJSONArray("layer")
         if (la != null) for (i in 0 until la.length()) layers.add(layerOf(la.getJSONObject(i)))
-        val params = HashMap<String, Float>()
+        val params = HashMap<String, ParamSpec>()
         val pa = mv.optJSONArray("parameter")
         if (pa != null) for (i in 0 until pa.length()) {
             val p = pa.getJSONObject(i)
             val id = p.optString("id")
             val div = p.optDouble("division", 0.0).toFloat()
-            if (id.isNotEmpty() && div > 0f) params[id] = div
+            if (id.isNotEmpty() && div > 0f) {
+                params[id] = ParamSpec(
+                    div,
+                    p.optInt("discretization", 1) != 0,
+                    p.optDouble("rangeBegin", 0.0).toFloat(),
+                    p.optDouble("rangeEnd", div.toDouble()).toFloat()
+                )
+            }
         }
         val s = State(
             mv.optDouble("lastTime", 1.0).toFloat(),
@@ -410,23 +391,27 @@ class MotionDoc(src: String) {
     /**
      * 求值：把一个状态在 t（帧）时的部件按「从后到前」追加进 out。
      * @param elapsed 全局已播帧数（给嵌套状态当自己的时钟；摩天轮/胶囊就是靠它循环）
-     * @param params  离散参数（param / select）；命中时用取值当时间轴位置
+     * @param params  参数（离散：帧号；连续：0..1 比例，见 [ParamSpec]）
      */
     fun sample(obj: String, state: String, t: Float, elapsed: Float,
-               params: Map<String, Int>, ox: Float, oy: Float, opaMul: Float,
+               params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
                out: MutableList<Part>, depth: Int = 0,
-               selectFor: Map<String, Int> = emptyMap()) {
-        if (depth > 6) return
+               selectFor: Map<String, Float> = emptyMap()) {
+        if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
         // `select` 按「对象」给值：按钮的悬停/按下是每个 bt_* 各自的状态，
         // 用一个全局 select 会把所有按钮一起点亮。所以外层可以按对象名覆盖。
-        val prm: Map<String, Int> = selectFor[obj]?.let { params + ("select" to it) } ?: params
-        // 离散参数：直接拖动整条时间线
+        val prm: Map<String, Float> = selectFor[obj]?.let { params + ("select" to it) } ?: params
+        // 参数：直接拖动整条时间线（离散取原值、连续乘 division，见 [ParamSpec]）。
+        // **没传的变量取数据里的 `rangeBegin`（= 初始值），不是"放任自流"**：
+        // 脚本 `setVariable(name, v)` 只是改一个本来就有初值的量。以前这里只在"传了"时才拖，
+        // 于是没传的变量会跟着状态自己的时钟往前跑 —— 实测后果：
+        // ALBUM 翻页时 `bt_09..17`（脚本只写 no/disable，不写 new）的 `thumbnail/new`
+        // 从时钟 0 一路播到帧 1，**凭空多出 9 个 NEW 角标**（`work/_ex7_shots/turn3/t01_right.png`
+        // 左侧那列 NEW 就是它）。取初值 0 后角标消失，与原版一致。
         var tt = t
-        for ((k, v) in s.paramRange) {
-            prm[k]?.let { pv ->
-                tt = pv.toFloat().coerceIn(0f, s.paramRange[k] ?: pv.toFloat())
-            }
+        for ((k, ps) in s.paramRange) {
+            tt = ps.frameOf(prm[k] ?: ps.lo)
         }
         // 循环：`loopTime` = **循环下界**，回绕到 loopTime，周期 = lastTime − loopTime。
         // 出处（E-mote 运行时 `emotedriver.dll` 的静态逆向，见 `docs/源码结论.md` §五）：
@@ -435,6 +420,20 @@ class MotionDoc(src: String) {
         //     ⇒ t ← t − (lastTime − loopTime)，`bt_START/on` 的 101−40 = 61 帧 = 实测周期
         //   · `loopEnd` 只存在于 `.mmo` 的命令行解析（timeline 命令），motion 运行时里**没有**
         // 摩天轮（615 帧）与光标脉动（61 帧）都靠它一直转/一直闪；不做取模就会在 lastTime 处「停住」。
+        tt = loopTimeOf(s, tt)
+        val order = orderAt(s, tt)
+        // 数组首元素 = 最前面 → 反过来从最后画起
+        for (oi in order.size - 1 downTo 0) {
+            val li = order[oi]
+            val L = s.layers.getOrNull(li) ?: continue
+            if (L.type == 1) continue                     // area / 文字框：只用于命中与落点
+            emitLayer(obj, state, L, tt, elapsed, params, ox, oy, opaMul, out, depth, selectFor)
+        }
+    }
+
+    /** `loopTime` 回绕（见 [sample] 里的逆向结论）。抽出来是因为 areaBoxes 也要用同一套。 */
+    private fun loopTimeOf(s: State, t: Float): Float {
+        var tt = t
         if (s.loopTime >= 0f && s.lastTime > 0f) {
             val len = s.lastTime
             val from = if (s.loopTime <= 0f) 0f else s.loopTime
@@ -444,105 +443,104 @@ class MotionDoc(src: String) {
                 tt = from + (if (d < 0f) d + span else d)
             }
         }
-        val order = orderAt(s, tt)
-        // 数组首元素 = 最前面 → 反过来从最后画起
-        for (oi in order.size - 1 downTo 0) {
-            val li = order[oi]
-            val L = s.layers.getOrNull(li) ?: continue
-            if (L.type == 1) continue                     // area / 文字框：只用于命中与落点
-            val sg = segAt(L.frames, tt)
-            val i = if (sg != null) sg[0].toInt() else -1
-            val t0 = if (sg != null) sg[1] else 0f
-            val t1 = if (sg != null) sg[2] else 0f
-            val cur = if (i >= 0) contentOf(L.frames, i) else null
-            if (cur == null) {
-                // 容器层自身没有 content（帧只是 {t:0,type:0} 终止标记 —— pm_saveload 的
-                // `thumbnail` 容器就是这样包着 6 个槽的）。以前这里 `?: continue` 会把
-                // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
-                // 只把同一套 ox/oy/opaMul 继续往下传给 children。
-                if (L.children.isNotEmpty())
-                    sampleLayers(L.children, tt, elapsed, params, ox, oy, opaMul, out, depth + 1, selectFor)
-                continue
+        return tt
+    }
+
+    /**
+     * 画**一层**（含它的 children）。`sample()` 与「children 递归」共用这一条路径 ——
+     * 这是本轮的**核心修正**：旧代码把「按层绑变量（`层名::变量`）」只写在 `sample()` 里，
+     * 而 `bt_NN` 这类格子层是**容器的子层**，递归走的是另一条 `sampleLayers()`，
+     * 于是 `setVariable("bt_01::no", v)` 永远进不去 ⇒ EXTRA 四页的格子全落到帧 0
+     * （MUSIC 曲名空、ALBUM 全占位图）。取证见 `work/_ex7_notes.md` §1。
+     */
+    private fun emitLayer(obj: String, state: String, L: Layer, tt: Float, elapsed: Float,
+                          params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
+                          out: MutableList<Part>, depth: Int, selectFor: Map<String, Float>) {
+        if (depth > MAX_DEPTH) return
+        // `setVariable("层名::变量", v)`：该层自己的变量并进它**整棵子树**的参数
+        val vars = varsFor(L.label, params)
+        val sg = segAt(L.frames, tt)
+        val i = if (sg != null) sg[0].toInt() else -1
+        val t0 = if (sg != null) sg[1] else 0f
+        val t1 = if (sg != null) sg[2] else 0f
+        val cur = if (i >= 0) contentOf(L.frames, i) else null
+        if (cur == null) {
+            // 容器层自身没有 content（帧只是 {t:0,type:0} 终止标记 —— pm_saveload 的
+            // `thumbnail` 容器就是这样包着 6 个槽的）。以前这里 `?: continue` 会把
+            // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
+            // 只把同一套 ox/oy/opaMul 继续往下传给 children。
+            for (ch in L.children)
+                emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor)
+            return
+        }
+        var c = cur
+        if (t1 > t0) {
+            val nxt = contentOf(L.frames, i + 1)
+            if (nxt != null) {
+                val f = ((tt - t0) / (t1 - t0)).coerceIn(0f, 1f)
+                // 段内缓动：段首帧写的 `ccc` → 顶层 `easing` 的第 N 条曲线；
+                // 没写就保持线性（不全局改，别的面板/段还是原来的行为）。
+                // 例：`TITLEMENU/show` 的 `bg` t=0 帧 `ccc:2` —— 卡片→菜单那 552 px 的上移，
+                // 用 easing[2] 的自然样条算出来的位置与 PC 录屏逐帧差 0.1 px（线性差 259 px）。
+                val ef = if (cur.ccc >= 0) easeAt(cur.ccc, f)
+                         else easeFor["$obj/$state/" + L.label]?.invoke(f, t0, t1) ?: f
+                c = lerp(cur, nxt, ef)
             }
-            var c = cur
-            if (t1 > t0) {
-                val nxt = contentOf(L.frames, i + 1)
-                if (nxt != null) {
-                    val f = ((tt - t0) / (t1 - t0)).coerceIn(0f, 1f)
-                    // 段内缓动：段首帧写的 `ccc` → 顶层 `easing` 的第 N 条曲线；
-                    // 没写就保持线性（不全局改，别的面板/段还是原来的行为）。
-                    // 例：`TITLEMENU/show` 的 `bg` t=0 帧 `ccc:2` —— 卡片→菜单那 552 px 的上移，
-                    // 用 easing[2] 的自然样条算出来的位置与 PC 录屏逐帧差 0.1 px（线性差 259 px）。
-                    val ef = if (cur.ccc >= 0) easeAt(cur.ccc, f)
-                             else easeFor["$obj/$state/" + L.label]?.invoke(f, t0, t1) ?: f
-                    c = lerp(cur, nxt, ef)
-                }
+        }
+        // 先画**自身**、再画 children —— 顺序依据是数据里的扁平层序：
+        // `bt_START/on` 的 `layerIndexMap={"icon1":3,"レイヤ1":4}`、`priority=[4,3,2,1,0]`，
+        // 扁平下标 0..4 = base(0) / 加法子层(1,2) / t=70 副本(3) / 粒子(4)，**0 在最里面**。
+        // 也就是说「父层在下、children 在上」。旧实现先递归 children、后画自身，
+        // 加法子层（t=20/22 的 bm:17）一直被不透明的胶囊底色盖住 ——
+        // 实测：t=25 时部件表里确有两发 `bm:17@0.50/0.70`，但画面像素等于"单绘"（ratio 1.05）。
+        // 改正后 children 叠在底色之上，加法发光才可见。
+        if (L.type == 4) {
+            // 粒子发射器：本身不画东西，交给渲染器做模拟
+            out.add(emitterPart(L, c, ox, oy, opaMul, i))
+            return
+        }
+        val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
+        if (nested) {
+            // 嵌套状态用自己的时钟：全局 elapsed + 该帧的 timeOffset。
+            // 实例状态**永远**是数据里写的 `icon`（`bt_00` 的 `thumbnail/disable`、`bt_01` 的
+            // `bt_panel/bt`）—— 解锁/选中都在那个状态机自己的 `disable`/`select` 参数里，
+            // 不需要、也不允许在这里"换状态"（旧 `curEnabled` 就是那样猜错的，见 notes §1.6）。
+            val nt = elapsed + c.timeOffset
+            sample(c.src, c.icon, nt, nt, vars, ox + c.cx, oy + c.cy,
+                opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+        } else {
+            val ic = icon(c.src, c.icon)
+            if (ic != null) {
+                val p = Part()
+                p.tex = c.src; p.icon = c.icon; p.label = L.label
+                p.cx = ox + c.cx
+                p.cy = oy + c.cy
+                p.sx = c.zx; p.sy = c.zy
+                p.opa = opaMul * (c.opa / 255f)
+                p.angle = c.angle
+                p.bm = c.bm
+                p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                p.clip = curClip
+                out.add(p)
             }
-            // 先画**自身**、再画 children —— 顺序依据是数据里的扁平层序：
-            // `bt_START/on` 的 `layerIndexMap={"icon1":3,"レイヤ1":4}`、`priority=[4,3,2,1,0]`，
-            // 扁平下标 0..4 = base(0) / 加法子层(1,2) / t=70 副本(3) / 粒子(4)，**0 在最里面**。
-            // 也就是说「父层在下、children 在上」。旧实现先递归 children、后画自身，
-            // 加法子层（t=20/22 的 bm:17）一直被不透明的胶囊底色盖住 ——
-            // 实测：t=25 时部件表里确有两发 `bm:17@0.50/0.70`，但画面像素等于"单绘"（ratio 1.05）。
-            // 改正后 children 叠在底色之上，加法发光才可见。
-            if (L.type == 4) {
-                // 粒子发射器：本身不画东西，交给渲染器做模拟
-                out.add(emitterPart(L, c, ox, oy, opaMul, i))
-                continue
-            }
-            val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
-            if (L.label.startsWith("bt_") && dbgLayer < 12) {
-                dbgLayer++
-                android.util.Log.i("Plamemo", "smpBT layer=" + L.label + " type=" + L.type +
-                    " src=" + c.src + " icon=" + c.icon + " en=" + curEnabled.contains(L.label) +
-                    " dis=" + curDisabled.contains(L.label) +
-                    " vars=" + curVars.filterKeys { it.startsWith(L.label + "::") })
-            }
-            if (nested) {
-                // 嵌套状态用自己的时钟：全局 elapsed + 该帧的 timeOffset
-                val nt = elapsed + c.timeOffset
-                // `setDisable(层名, 0)`：把该实例从作者态（`disable`）切到 `on`（有内容的格子）
-                var instState = c.icon
-                if (L.label.isNotEmpty() && curEnabled.contains(L.label) &&
-                    stateNames(c.src).contains("on")) instState = "on"
-                // `setVariable("层名::变量", v)`：进这个嵌套层时把它自己的变量并进子树参数
-                sample(c.src, instState, nt, nt, varsFor(L.label, params), ox + c.cx, oy + c.cy,
-                    opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-            } else {
-                val ic = icon(c.src, c.icon)
-                if (ic != null) {
-                    val p = Part()
-                    p.tex = c.src; p.icon = c.icon; p.label = L.label
-                    p.cx = ox + c.cx
-                    p.cy = oy + c.cy
-                    p.sx = c.zx; p.sy = c.zy
-                    p.opa = opaMul * (c.opa / 255f)
-                    p.angle = c.angle
-                    p.bm = c.bm
-                    p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
-                    p.clip = curClip
-                    out.add(p)
-                }
-            }
-            // children 叠在自身之上
-            if (L.children.isNotEmpty()) {
-                // type=7 = 裁剪窗（`clip`）：子树整体进 scissor（矩形来自该层自己的 coord/zx/zy）
-                val oldClip = curClip
-                if (L.type == 7) curClip = clipRectOf(c, ox, oy)
-                for (ch in L.children) sampleLayers(listOf(ch), tt, elapsed, params,
+        }
+        // children 叠在自身之上
+        if (L.children.isNotEmpty()) {
+            // type=7 = 裁剪窗（`clip`）：子树整体进 scissor（矩形来自该层自己的 coord/zx/zy）
+            val oldClip = curClip
+            if (L.type == 7) curClip = clipRectOf(c, ox, oy)
+            for (ch in L.children)
+                emitLayer(obj, state, ch, tt, elapsed, vars,
                     ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-                // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
-                curClip = oldClip
-            }
-            continue
+            // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
+            curClip = oldClip
         }
     }
 
     /**
      * 把 type=4 层做成一个「发射器部件」。抽成公共函数是因为它可能出现在**两层位置**：
      *  · 状态顶层（`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）→ 走 [sample]；
-     *  · 某个层的 children 里（`bt_START/on` 的 `アイラ1` 挂在 `layer[1]` 下面）→ 走 [sampleLayers]。
-     * 早先只有 [sample] 处理 type=4，卡片那个发射器因此**从未发射过**（不会报错，只是没有粒子）。
+     *  · 某个层的 children 里（`bt_START/on` 的 `アイラ1` 挂在 `layer[1]` 下面）→ 走 [emitLayer]。
      */
     private fun emitterPart(L: Layer, c: Content, ox: Float, oy: Float, opaMul: Float, i: Int): Part {
         val p = Part()
@@ -570,64 +568,9 @@ class MotionDoc(src: String) {
         return p
     }
 
-    private fun sampleLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Int>,
-                             ox: Float, oy: Float, opaMul: Float, out: MutableList<Part>, depth: Int,
-                             selectFor: Map<String, Int> = emptyMap(),
-                             layerVars: Map<String, Int> = emptyMap()) {
-        if (depth > 6) return
-        for (L in layers) {
-            // `setDisable(层名, 1)`：整层（含子树）不出部件
-            if (L.label.isNotEmpty() && curDisabled.contains(L.label)) continue
-            val sg = segAt(L.frames, t)
-            val i = if (sg != null) sg[0].toInt() else -1
-            val t0 = if (sg != null) sg[1] else 0f
-            val t1 = if (sg != null) sg[2] else 0f
-            val cur = if (i >= 0) contentOf(L.frames, i) else null
-            if (cur == null) {
-                // 同 sample()：没有 content 的容器层不产生部件，但 children 要照常递归。
-                if (L.children.isNotEmpty())
-                    sampleLayers(L.children, t, elapsed, params, ox, oy, opaMul, out, depth + 1, selectFor)
-                continue
-            }
-            var c = cur
-            if (t1 > t0) {
-                val nxt = contentOf(L.frames, i + 1)
-                if (nxt != null) c = lerp(cur, nxt, ((t - t0) / (t1 - t0)).coerceIn(0f, 1f))
-            }
-            // type=4：挂在 children 里的发射器（`bt_START/on` 的 `アイラ1`）也要发射
-            // 同 sample()：先自身、再 children（扁平层序里父层在 children 之下）
-            if (L.type == 4) {
-                out.add(emitterPart(L, c, ox, oy, opaMul, i))
-                continue
-            }
-            val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
-            if (nested) {
-                val nt = elapsed + c.timeOffset
-                sample(c.src, c.icon, nt, nt, params, ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-            } else if (icon(c.src, c.icon) != null) {
-                val p = Part()
-                p.tex = c.src; p.icon = c.icon; p.label = L.label
-                p.cx = ox + c.cx; p.cy = oy + c.cy
-                p.sx = c.zx; p.sy = c.zy
-                p.opa = opaMul * (c.opa / 255f)
-                p.angle = c.angle; p.bm = c.bm
-                p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
-                p.clip = curClip
-                out.add(p)
-            }
-            if (L.children.isNotEmpty()) {
-                val oldClip = curClip
-                if (L.type == 7) curClip = clipRectOf(c, ox, oy)
-                sampleLayers(L.children, t, elapsed, params,
-                    ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
-                curClip = oldClip
-            }
-        }
-    }
-
     /** 便捷入口：状态在 elapsed 帧时的部件（从后到前） */
-    fun parts(obj: String, state: String, elapsed: Float, params: Map<String, Int> = emptyMap(),
-              selectFor: Map<String, Int> = emptyMap()): List<Part> {
+    fun parts(obj: String, state: String, elapsed: Float, params: Map<String, Float> = emptyMap(),
+              selectFor: Map<String, Float> = emptyMap()): List<Part> {
         val out = ArrayList<Part>(24)
         sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         return out
@@ -638,62 +581,51 @@ class MotionDoc(src: String) {
      * （`override.nut` 里逐个格子调用的就是这套：`setVariable(_name + "::no", v)`、
      * `_name + "::new"`、`setDisable(_name, 1)`）。
      *
-     * `layerVars` 的 key 形如 `"bt_03::comment"`：采样递归到 label 为 `bt_03` 的嵌套层时，
-     * 把它后面的变量并进该子树的 `params`。这样**每格可以有不同参数**，
+     * `layerVars` 的 key 形如 `"bt_03::comment"`：采样递归到 label 为 `bt_03` 的层时，
+     * 把它后面的变量并进该层**整棵子树**的 `params`。这样**每格可以有不同参数**，
      * 面板自带的格子层就能直接画出正确内容 —— 不需要另画格子、也不需要手工补偿容器位移。
      *
-     * `disabled` = 被 `setDisable(name, 1)` 关掉的层名集合：该层**整体不出部件**
-     * （对应原版把没内容的格子隐藏，例如 MOVIE 只有 8 部片时的第 9 格）。
+     * 没有 `disabled`/`enabled` 参数：`setDisable(name, v)` 在引擎里就是
+     * `setVariable("name::disable", v)`（motionpanel.nut:391-395），所以"隐藏/解锁"也要写成
+     * `layerVars["bt_09::disable"] = 1f`，由数据自己的 `disable` 参数决定画出什么。
+     *
+     * @param t     面板自己那条时间轴的位置（`show`/`hide`/`left`/`right` 的过渡帧）
+     * @param clock 嵌套实例自己的时钟（帧）。**必须和 `t` 分开**：原版每个格子按钮是一个独立
+     *   MotionPlayer，切到 `over`/`press` 后从自己的 t=0 往前播（`thumbnail/over` 的
+     *   `waku_b` t=0 是 `opa:0`、t=10 才淡入 —— 时钟恒为 0 时聚焦框永远不可见）。
+     *   调用方传一个**单调递增的帧计数**即可。
      */
-    fun partsWithVars(obj: String, state: String, elapsed: Float,
-                      params: Map<String, Int> = emptyMap(),
-                      layerVars: Map<String, Int> = emptyMap(),
-                      disabled: Set<String> = emptySet(),
-                      selectFor: Map<String, Int> = emptyMap(),
-                      enabled: Set<String> = emptySet()): List<Part> {
+    fun partsWithVars(obj: String, state: String, t: Float,
+                      params: Map<String, Float> = emptyMap(),
+                      layerVars: Map<String, Float> = emptyMap(),
+                      selectFor: Map<String, Float> = emptyMap(),
+                      clock: Float = t): List<Part> {
         val out = ArrayList<Part>(24)
         curVars = layerVars
-        curDisabled = disabled
-        curEnabled = enabled
         try {
-            sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
+            sample(obj, state, t, clock, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         } finally {
             curVars = emptyMap()
-            curDisabled = emptySet()
-            curEnabled = emptySet()
         }
         return out
     }
 
     /** 当前生效的"按层绑定的变量"（`partsWithVars` 期间有效） */
-    private var curVars: Map<String, Int> = emptyMap()
-
-    /** 当前生效的"被 setDisable 关掉的层名" */
-    private var curDisabled: Set<String> = emptySet()
-
-    /**
-     * 当前生效的"被 `setDisable(name, 0)` **打开**的层名"。
-     *
-     * 数据事实（`pm_extra_album`）：每个格子 `bt_00` 是 type=3 的嵌套实例，
-     * 作者态写的是 `src=thumbnail, icon=disable` —— 也就是**默认停在 `disable` 状态**（空框）。
-     * 而 `thumbnail` 对象里另有 `on` 状态（`base` + `thumbnail`(→`on_parts`) + `new` + `waku_b`），
-     * `on_parts` 正是"按 `no` 选一张 CG 缩略图"的那层。脚本用 `setDisable(_name, 0)` 打开格子、
-     * `setVariable(_name + "::no", _val+1)` 选图（override.nut L3262-3284）。
-     * ⇒ 打开 = 把该实例的状态从 `disable` 换成 `on`。
-     */
-    private var curEnabled: Set<String> = emptySet()
-    private var dbgVars = 0
-    private var dbgLayer = 0
+    private var curVars: Map<String, Float> = emptyMap()
 
     /**
      * 子树参数：命中的 `层名::变量` 覆盖到这一层之下的 `params`。
      * 变量名完全按脚本走：`override.nut` L3266-3284 用 `bt_XX::no` / `bt_XX::new`，
-     * L3309-3316 用 `bt_XX::disable`（翻页时给"另一组格子"赋值）。
+     * L3309-3316 用 `bt_XX::disable`（翻页时给"另一组格子"赋值），
+     * L5401-5417 用 `bt_XX::type` / `::comment` / `::unread`。
+     *
+     * ⚠️ 这条规则**必须在每一层都生效**（`emitLayer` 里调用），因为格子层是容器的子层，
+     * 见 `work/_ex7_notes.md` §1 的取证。
      */
-    private fun varsFor(layerLabel: String, params: Map<String, Int>): Map<String, Int> {
+    private fun varsFor(layerLabel: String, params: Map<String, Float>): Map<String, Float> {
         if (curVars.isEmpty() || layerLabel.isEmpty()) return params
         val pre = layerLabel + "::"
-        var extra: MutableMap<String, Int>? = null
+        var extra: MutableMap<String, Float>? = null
         for ((k, v) in curVars) {
             if (k.startsWith(pre)) {
                 if (extra == null) extra = HashMap()
@@ -701,20 +633,18 @@ class MotionDoc(src: String) {
             }
         }
         if (extra == null) return params
-        if (dbgVars++ < 12) android.util.Log.i("Plamemo",
-            "varsFor layer=" + layerLabel + " -> " + extra.entries.joinToString(",") { it.key + "=" + it.value })
         val m = HashMap(params)
         m.putAll(extra)
         return m
     }
 
     /** 命中测试用：返回 (label, 屏幕矩形)；rect = [x,y,w,h]，中心坐标系换算成左上角 */
-    fun hitRects(obj: String, state: String, elapsed: Float, params: Map<String, Int> = emptyMap()):
+    fun hitRects(obj: String, state: String, elapsed: Float, params: Map<String, Float> = emptyMap()):
             List<Triple<String, FloatArray, Float>> {
         val res = ArrayList<Triple<String, FloatArray, Float>>()
         val s = st(obj, state) ?: return res
         var tt = elapsed
-        for ((k, v) in s.paramRange) params[k]?.let { tt = it.toFloat() }
+        for ((k, ps) in s.paramRange) tt = ps.frameOf(params[k] ?: ps.lo)
         for (L in s.layers) {
             if (L.type != 1 && L.label.isEmpty()) continue
             val sg = segAt(L.frames, tt) ?: continue
@@ -753,50 +683,42 @@ class MotionDoc(src: String) {
      * 渲染器据此把槽内缩略图贴到**数据给定的矩形**里，不自己推格子。
      */
     fun areaBoxes(obj: String, state: String, elapsed: Float,
-                  params: Map<String, Int> = emptyMap(),
-                  selectFor: Map<String, Int> = emptyMap()): List<AreaBox> {
+                  params: Map<String, Float> = emptyMap(),
+                  selectFor: Map<String, Float> = emptyMap()): List<AreaBox> {
         val out = ArrayList<AreaBox>()
         areaObject(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, "", out, 0, selectFor)
         return out
     }
 
     private fun areaObject(obj: String, state: String, t: Float, elapsed: Float,
-                           params: Map<String, Int>, ox: Float, oy: Float, opaMul: Float,
+                           params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
                            inst: String, out: MutableList<AreaBox>, depth: Int,
-                           selectFor: Map<String, Int>) {
-        if (depth > 6) return
+                           selectFor: Map<String, Float>) {
+        if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
-        val prm: Map<String, Int> = selectFor[obj]?.let { params + ("select" to it) } ?: params
+        val prm: Map<String, Float> = selectFor[obj]?.let { params + ("select" to it) } ?: params
         var tt = t
-        for ((k, v) in s.paramRange) prm[k]?.let { pv -> tt = pv.toFloat().coerceIn(0f, v) }
-        if (s.loopTime >= 0f && s.lastTime > 0f) {
-            val len = s.lastTime
-            val from = if (s.loopTime <= 0f) 0f else s.loopTime
-            val span = len - from
-            if (span > 0.0001f && tt >= len) {
-                val d = (tt - from) % span
-                tt = from + (if (d < 0f) d + span else d)
-            }
-        }
+        for ((k, ps) in s.paramRange) tt = ps.frameOf(prm[k] ?: ps.lo)
+        tt = loopTimeOf(s, tt)
         val order = orderAt(s, tt)
         val layers = ArrayList<Layer>(order.size)
         for (oi in order.size - 1 downTo 0) s.layers.getOrNull(order[oi])?.let { layers.add(it) }
         areaLayers(layers, tt, elapsed, params, ox, oy, opaMul, inst, out, depth, selectFor)
     }
 
-    private fun areaLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Int>,
+    private fun areaLayers(layers: List<Layer>, t: Float, elapsed: Float, params: Map<String, Float>,
                            ox: Float, oy: Float, opaMul: Float, inst: String,
-                           out: MutableList<AreaBox>, depth: Int, selectFor: Map<String, Int>) {
-        if (depth > 6) return
+                           out: MutableList<AreaBox>, depth: Int, selectFor: Map<String, Float>) {
+        if (depth > MAX_DEPTH) return
         for (L in layers) {
-            // `setDisable(层名, 1)`：整层（含子树）不出部件
-            if (L.label.isNotEmpty() && curDisabled.contains(L.label)) continue
+            // 合同一套「按层绑变量」：面积框也要吃 `bn_NN::disable` 之类的参数
+            val vars = varsFor(L.label, params)
             val sg = segAt(L.frames, t)
             val i = if (sg != null) sg[0].toInt() else -1
             val cur = if (i >= 0) contentOf(L.frames, i) else null
             if (cur == null) {
-                if (L.children.isNotEmpty())
-                    areaLayers(L.children, t, elapsed, params, ox, oy, opaMul, inst, out, depth + 1, selectFor)
+                for (ch in L.children)
+                    areaLayers(listOf(ch), t, elapsed, vars, ox, oy, opaMul, inst, out, depth + 1, selectFor)
                 continue
             }
             val nx = ox + cur.cx
@@ -808,13 +730,14 @@ class MotionDoc(src: String) {
                     cur.zx * unit, cur.zy * unit, nopa))
             }
             if (L.children.isNotEmpty())
-                areaLayers(L.children, t, elapsed, params, nx, ny, nopa, inst, out, depth + 1, selectFor)
+                for (ch in L.children)
+                    areaLayers(listOf(ch), t, elapsed, vars, nx, ny, nopa, inst, out, depth + 1, selectFor)
             val nested = cur.src.isNotEmpty() && !cur.src.startsWith("tex#") && objects.containsKey(cur.src)
             if (nested) {
                 // 实例层（type=3）自己的 label 就是「第几个槽」（thumbnail_01..06）；
                 // 其它嵌套（状态机里的 bt→off 之类）沿用外层实例名。
                 val nt = elapsed + cur.timeOffset
-                areaObject(cur.src, cur.icon, nt, nt, params, nx, ny, nopa,
+                areaObject(cur.src, cur.icon, nt, nt, vars, nx, ny, nopa,
                     if (L.type == 3) L.label else inst, out, depth + 1, selectFor)
             }
         }

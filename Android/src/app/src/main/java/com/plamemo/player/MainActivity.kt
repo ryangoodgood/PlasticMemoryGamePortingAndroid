@@ -326,6 +326,9 @@ class MainActivity : AppCompatActivity() {
                     if (intent?.getIntExtra("extra", 0) == 1) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         renderer.setTitle(null)
+                        // --ei allseen 1：等价于脚本里的全局 `::allSeen`（override.nut L3612 等），
+                        // 让 isCgOpen / isMusicOpen / isMovieOpen 一律通过（图鉴/回想全解锁）。
+                        renderer.setAllSeen(intent.getIntExtra("allseen", 0) == 1)
                         renderer.extraEnterMenu()
                         val et = intent.getIntExtra("extratab", 0)
                         if (et in 1..4) renderer.extraOpenTab(et - 1)

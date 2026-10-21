@@ -1216,7 +1216,7 @@ class StageRenderer(
             if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
-            val parts = mdoc.parts(dobj, dstate2, dt, mapOf("select" to 0, "disable" to 0))
+            val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
             // 兜底：老的烘焙表路径
@@ -1335,7 +1335,8 @@ class StageRenderer(
     private val slotDim = HashMap<Int, Pair<Int, Int>>()
     private val slotPending = HashMap<Int, android.graphics.Bitmap?>()
     private var slotDbg = 0
-    private var transDbg = 0
+    /** extraDraw 摘要的上一行 key（状态/页码变化时必打一行） */
+    private var lastExtraLog = ""
 
     fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) { slotPending[i] = bmp }
 
@@ -1364,10 +1365,10 @@ class StageRenderer(
      * （`Save_thumbnail/bt` 的 `thumbnail` 面积层，178×100），这里不写任何格子坐标。
      * 槽号直接取实例层名 `thumbnail_01..06` 的尾号（槽位是数据里的 6 个 type=3 层）。
      */
-    private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, selFor: Map<String, Int>,
+    private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, selFor: Map<String, Float>,
                               k: Float, dyOff: Float) {
         flushSlotPending()
-        val boxes = doc.areaBoxes(obj, state, 0f, mapOf("select" to 0, "disable" to 0), selFor)
+        val boxes = doc.areaBoxes(obj, state, 0f, mapOf<String, Float>("select" to 0f, "disable" to 0f), selFor)
         var drawn = 0
         val sb = StringBuilder()
         for (b in boxes) {
@@ -1384,7 +1385,9 @@ class StageRenderer(
             drawn++
         }
         setBlend(0)
-        if (slotDbg % 60 == 0) {
+        // 低频摘要（每 60 个 GL 帧一行）：用 `frameCount` 而不是 `slotDbg` ——
+        // `slotDbg` 只在 EXTRA 分支里自增，别处用它取模会变成"每帧都打"。
+        if (frameCount % 60 == 0) {
             android.util.Log.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
                     " drawn=" + drawn + " rects=" + sb)
         }
@@ -1447,12 +1450,10 @@ class StageRenderer(
             }
             val stt = if (names.contains(want)) want
                       else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
-            if (trT >= 0f && transDbg++ % 6 == 0) {
-                android.util.Log.i("Plamemo", "transDbg want=" + want + " stt=" + stt + " trT=" + f1(trT) +
-                        " transState=" + transState + " names=" + names.joinToString(","))
-            }
             val tNow = when (stt) {
-                "show", "left", "right" -> trT.coerceAtLeast(0f)
+                // 过渡/翻页/滚动都跑同一个时钟（`transStart` 记的起点），帧数上限取该状态的 lastTime
+                "show", "left", "right",
+                "up", "down", "up_scroll", "down_scroll" -> trT.coerceAtLeast(0f)
                 "hide" -> hfT.coerceAtLeast(0f)
                 else -> 0f
             }
@@ -1463,71 +1464,43 @@ class StageRenderer(
             // `repeat` = MUSIC 顶部三态（`repeat/repeat` 的 parameter：1=REPEAT ALL 2=REPEAT
             // 3=RANDOM；0 时 cursor 层在 t=0 是终止帧 ⇒ 三态都不选，见 GEOM 的 cursor 帧）。
             val prm = mapOf(
-                "select" to 0, "disable" to 0, "repeat" to 1,
-                "param" to screenParam, "count" to screenParam, "title" to screenParam
+                "select" to 0f, "disable" to 0f, "repeat" to 1f,
+                "param" to screenParam.toFloat(), "count" to screenParam.toFloat(),
+                "title" to screenParam.toFloat()
             )
-            // EXTRA 页面板的**唯一**采样入口：按脚本给每格绑变量（`bt_XX::no/new/disable` + 页码 `cur_0x::count` 等），
-        // 面板自己的格子就会画出正确内容；这条路径也是 transition（show/hide/left/right）走的同一条。
-        val extraVars = extraPanelVars(extraObj, screenParam)
-        val extraDis = extraPanelDisabled(extraObj, screenParam)
-        // 有内容的格子 = "本页范围内" 的那些（脚本里就是没被 setDisable(1) 的）
-        val extraEnabled = HashSet<String>()
-        if (extraObj == "album") {
-            val n = configGroups("cgmode").size; val per = 9
-            for (i in 0 until per) if (screenParam * per + i < n) extraEnabled.add("bt_%02d".format(i))
-        } else if (extraObj == "music") {
-            for (i in 1..5) extraEnabled.add("bt_%02d".format(i))
-        } else if (extraObj == "movie") {
-            val n = configList("moviemode").size
-            for (i in 1..minOf(9, n)) extraEnabled.add("bt_%02d".format(i))
-        }
-        val parts = mdoc.partsWithVars(extraObj, stt, tNow, prm, extraVars, extraDis, enabled = extraEnabled)
-        if (slotDbg % 30 == 0) android.util.Log.i("Plamemo", "extraDraw pkg=" + screenMotion +
-            " obj=" + extraObj + " stt=" + stt + " param=" + screenParam +
-            " vars=" + extraVars.size + " dis=" + extraDis.size + " parts=" + parts.size +
-            " lab=" + parts.take(14).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon })
+            // ── EXTRA 页面板：**唯一**采样入口，也是 transition（show/hide/left/right）走的那条 ──
+            // 每个格子都是面板里的 type=3 实例层；脚本用 `setVariable("<层名>::<变量>", v)` 逐格绑参
+            // （override.nut L3245-3363 ALBUM / L4338-4422 MUSIC / L5150-5194 MOVIE / L5382-5489 MEMORY），
+            // `setDisable(name,v)` 在引擎里就是 `setVariable("name::disable", v)`（motionpanel.nut:391-395）。
+            // 这里只做同一件事：把变量表交给 MotionDoc，**格子 / 曲名 / 页码 / NEW / 聚焦框全部由面板画**。
+            // 渲染器不再手绘任何格子，也不再对容器位移做补偿 —— 格子是面板的部件，天然跟着动画走。
+            val extraVars = extraPanelVars(extraObj, screenParam, stt)
+            val extraPrm = prm + extraPanelPrms(extraObj, screenParam)
+            // `t = tNow` 是**面板**的时间轴（show/hide/left/right 的过渡帧）；
+            // `clock` 是**格子实例**自己的时钟（每格是独立 MotionPlayer，切到 over/press 后从自己的
+            // t=0 往前播）。两者混用会让 `thumbnail/over` 的 `waku_b` 永远停在 `opa:0`。
+            val parts = mdoc.partsWithVars(extraObj, stt, tNow, extraPrm, extraVars,
+                clock = frameCount.toFloat())
+            // 保留**一条低频摘要**：状态/页码变化时必打一行（翻页只持续 31 帧，抽样会漏掉），
+            // 其余时间每 60 帧一行心跳。这一行是 EXTRA 面板唯一的常驻日志，
+            // 够用来核对"每格变量有没有进去、面板画出多少部件"（见 work/_ex7_notes.md §4）。
+            val logKey = screenMotion + "/" + stt + "/" + screenParam
+            if (logKey != lastExtraLog || slotDbg++ % 60 == 0) {
+                lastExtraLog = logKey
+                android.util.Log.i("Plamemo", "extraDraw pkg=" + screenMotion +
+                    " obj=" + extraObj + " stt=" + stt + " param=" + screenParam +
+                    " vars=" + extraVars.size + " prm=" + extraPrm.size + " parts=" + parts.size +
+                    " lab=" + parts.take(16).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon })
+            }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) {
                     android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
                             "/" + stt + " t=" + f1(tNow) + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
                 }
-                if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, prm, k, dyOff)
-                // 合成：EXTRA 左侧标签板先画。正式流程（`extraTab` ≥ 0）里**默认开**；
-                // 调试路径仍由 `--ei mbase 1` 控制（见 notes「mbase 默认值」）。
+                if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, extraPrm, k, dyOff)
+                // 合成：EXTRA 左侧标签板先画（`pm_extra_panel` 的 BG + PANEL，位置全来自它自己的数据）。
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
-                // 两个「壳」要由内容层接管，先别画：
-                //  · album 的 4 个 `digit`（`counter/digit` 的 count=0 帧，全是 0）→ 改画真实页码；
-                //  · music 的 `knob`（`base_slider/slider` 的 slider=0 帧）→ 改画按曲目索引插值的位置。
-                val shell = parts.filter { p ->
-                    !(screenMotion == "pm_extra_album" && p.label == "digit") &&
-                            !(screenMotion == "pm_extra_music" && p.label == "knob")
-                }
-                // MOVIE 只有 8 部片：面板自带 9 个格子（第 9 格会画出占位图），
-                // PC 录屏里第 9 格是**空**的 ⇒ 把落在"超出条目数"的格子矩形里的部件滤掉。
-                // 矩形来自 areaBoxes（数据），不是手写坐标。
-                // 过渡期间把面板自带的格子部件藏起来：它们用的是**面板级参数**（每格都是默认内容），
-                // 滑入时会露出"九张一样的图/同一行曲名"（用户报的第 2 条闪烁）。
-                // 我们自己的格子（下面 drawExtraContent 画的）带着正确的每格内容，会跟着窗口滑，
-                // 所以过渡时只保留背景/窗口/装饰，格子由我们画。
-                // 槽位矩形必须取 `normal`：过渡态的 area 数量/位置都不同（实测 album/show 有 21 个 area），
-                // 用它当滤除范围会把**窗口底板**也一并滤掉（实测滑入时只剩格子、没有白窗口）。
-                val cellRectsForShell = if (screenMotion.startsWith("pm_extra_") && screenMotion != "pm_extra_panel")
-                    runCatching { slotBoxes(mdoc, EXTRA_PANEL_OBJ[screenMotion] ?: "", "normal", prm, 0f) }.getOrDefault(emptyList())
-                else emptyList()
-                // 只滤**尺寸不超过一格**的部件：窗口底板/标题条的中心可能正好落在中间那格的矩形里，
-                // 只按"中心在格内"判断会把底板一起滤掉（实测滑入时只剩格子、没有白窗口）。
-                val shellNoCells = if (cellRectsForShell.isNotEmpty() && (stt == "show" || stt == "hide" ||
-                        stt == "left" || stt == "right"))
-                    shell.filterNot { q ->
-                        val ic = mdoc.icon(q.tex, q.icon)
-                        val small = ic == null || (ic.w * q.sx <= 260f && ic.h * q.sy <= 140f)
-                        small && cellRectsForShell.any { r ->
-                            Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f }
-                    }
-                else shell
-                val shellDraw = shellNoCells
-                drawMotionParts(screenMotion, shellDraw, k, dyOff, 1f)
-                drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
+                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
                 // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
                 // 所以两张都画也不会透出格子（见 drawDiaryPage 的注释）。
@@ -1540,19 +1513,21 @@ class StageRenderer(
         if (mdoc != null) {
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
-            val prm = mapOf("select" to 0, "disable" to 0)
+            val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
             // EXTRA 面板的四个标签是**独立对象**（bt_album / bt_music / bt_movie / bt_diary），
             // 而 `BG/normal` 本身没有 parameterize，所以选中态只能按对象传 select：
             //   0=off（灰）、1=on（粉）、2=over。录屏里选中项是粉字 + 实心圆点 + 粉色横线。
             // 规格 §2：选中态写的是 **`item_0N::select`**（m_extraBg = pm_extra_panel 的 BG 层），
-        // 值 0/1/2/3 = off/on/over/out；不是按对象传 select。
-        val itemVars = HashMap<String, Int>()
-        if (screenMotion == "pm_extra_panel") {
-            for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == extraSel) extraSelState else 0
-        }
-        val selFor: Map<String, Int> = if (screenMotion == "pm_extra_panel") {
+            // 值 0/1/2/3 = off/on/over/out；不是按对象传 select。
+            val itemVars = HashMap<String, Float>()
+            if (screenMotion == "pm_extra_panel") {
+                for (i in 1..4)
+                    itemVars["item_%02d::select".format(i)] =
+                        (if (i - 1 == extraSel) extraSelState else 0).toFloat()
+            }
+            val selFor: Map<String, Float> = if (screenMotion == "pm_extra_panel") {
                 listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
-                    .mapIndexed { i, n -> n to (if (i == extraSel) extraSelState else 0) }.toMap()
+                    .mapIndexed { i, n -> n to (if (i == extraSel) extraSelState else 0).toFloat() }.toMap()
             } else emptyMap()
             val parts = ArrayList<MotionDoc.Part>()
             val picks = ArrayList<String>()
@@ -1567,48 +1542,8 @@ class StageRenderer(
             for (o in picks) {
                 val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
-                // EXTRA 页面板：用引擎的 `setDisable` 机制隐藏"没有内容的格子"（例如 MOVIE 只有 8 部片），
-        // 这是 `override.nut` 里 `setDisable(_name, 1)` 的等价物，不再是"按尺寸猜着过滤部件"。
-        // 注意：这里的 `o` 是**对象名**（BG / PANEL …），不是包里的面板名；
-        // 格子层挂在 PANEL 对象下，所以按"当前是哪一屏"判断，而不是按对象名。
-        // ── EXTRA 页面板：完全按脚本给**每格**绑变量（`override.nut` L3260-3288）──
-        // 脚本原文：`_name = format("bt_%02d", _col + _row*m_colmuns)`；
-        //   setDisable(_name,1) → 超出条目的格子隐藏；
-        //   setVariable(_name+"::no", _val+1) 已解锁才设，`::new` = 未读；
-        //   页码走 `cur_x0::count` / `cur_0x::count` / `max_x0::count` / `max_0x::count`（L3602-3605）。
-        // 这样面板**自己的格子**就会画出正确缩略图/NEW/页码 —— 不再需要我们另画。
-        val vars = HashMap<String, Int>()
-        val disSet = HashSet<String>()
-        if (screenMotion == "pm_extra_album") {
-            val gs = configGroups("cgmode")
-            val per = 9
-            val pg = screenParam
-            for (i in 0 until per) {
-                val v = pg * per + i
-                val nm = "bt_%02d".format(i)
-                if (v >= gs.size) { disSet.add(nm); continue }
-                vars[nm + "::disable"] = 0
-                vars[nm + "::no"] = 0
-                vars[nm + "::new"] = 0
-                val group = gs[v]
-                if (group.any { Flow.readed.contains(it.lowercase()) }) {
-                    vars[nm + "::no"] = v + 1
-                    vars[nm + "::new"] = if (group.any { !Flow.readed.contains(it.lowercase()) }) 1 else 0
-                }
-            }
-            val pgn = pg + 1
-            val pmax = maxOf(1, (gs.size + per - 1) / per)
-            vars["cur_x0::count"] = pgn / 10
-            vars["cur_0x::count"] = pgn % 10
-            vars["max_x0::count"] = pmax / 10
-            vars["max_0x::count"] = pmax % 10
-        }
-        val dis = if (screenMotion == "pm_extra_movie") {
-            val cnt = configList("moviemode").size
-            if (cnt in 1 until 9) (cnt + 1..9).map { "bt_%02d".format(it) }.toSet() else emptySet()
-        } else emptySet()
-        parts.addAll(if (dis.isEmpty() && vars.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
-                     else mdoc.partsWithVars(o, stt, 0f, prm, vars, dis, selFor))
+                parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
+                             else mdoc.partsWithVars(o, stt, 0f, prm, itemVars, selFor))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
@@ -1645,7 +1580,7 @@ class StageRenderer(
      *   `GEOM <序号> <label> <page>/<icon> x=.. y=.. w=.. h=.. c=.. zx=.. zy=.. opa=.. bm=..`
      * 另外把 type=1 面积层（碰撞框 / 文字框）也打一遍：`GEOMAREA <实例名> <area> x/y/w/h`。
      */
-    private fun dumpExtraGeom(mdoc: MotionDoc, obj: String, state: String, prm: Map<String, Int>,
+    private fun dumpExtraGeom(mdoc: MotionDoc, obj: String, state: String, prm: Map<String, Float>,
                               k: Float, dyOff: Float) {
         geomDone = true
         val parts = mdoc.parts(obj, state, 0f, prm)
@@ -1675,98 +1610,35 @@ class StageRenderer(
     /** 日志里统一 1 位小数（Locale.US，避免某些机型打出逗号小数点） */
     private fun f1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
 
-    // ================= EXTRA 面板的「内容层」：把空壳填成能用（里程碑 2）=================
+    // ================= EXTRA 面板的「内容层」（里程碑 2 / EX7 重写）=================
     /**
-     * 四个包的数据模型是同一套，全部从 JSON 读出来 —— 这一节**没有一个格子坐标、没有一个条目名**：
+     * 四个包的数据模型是同一套，全部从 JSON 读出来 —— 这一节只保留**命中测试**用到的几何：
      *
      *   · 一屏 = `*_lay` 容器里挂 N 个 type=3 实例层 `bt_NN`（`src`=内容对象、`icon`=状态名）；
-     *   · 每个实例层内部 = 底板 + 一个**带离散参数的子状态**，子状态里每个条目是一帧：
-     *       album  → `thumbnail/on_parts`   param `no`      0..89（0=占位 `album_movie_bank`）
-     *       movie  → `thumbnail/on_parts`   param `no`      0..8 （0=占位 `tex#001/0001`）
-     *       music  → `bt_panel/on_parts`    param `no`      0..52（0=无内容，1..52=52 首曲名图）
-     *       memory → `bt_memory/oncomment`  param `comment` 0..81（0=无内容，1..81=81 条回想标题图）
-     *   · 槽位矩形 = `MotionDoc.areaBoxes()` 里 label=`bt_NN`、area=`area` 的 type=1 层
-     *     （`thumbnail/disable` 与 `bt_panel/bt` 都写了 `area` 面积层）；
-     *   · 页码 = `album/normal` 里 `counter_lay` 的 4 个 `digit` 部件（`counter/digit` 的 param
-     *     `count` 0..9 就是 `pagenum_0..9` 十个字形）加中间的 `slash`（`pagenum_par`）。
+     *   · 每个实例层内部 = 一个带参数的状态机，格子内容全在里面：
+     *       album  → `thumbnail/disable`(disable) → `thumbnail/bt`(select) → `off/on/…`
+     *                → `on_parts`(no) + `new`
+     *       music  → `bt_panel/bt`(disable) → `bt_panel/select`(select) → `off/on/…`
+     *                → `on_parts`(no) + `playing`
+     *       movie  → 同 album（`thumbnail/disable` → `bt` → `off/on/…`）
+     *       memory → `bt_memory/bt`(disable) → `bt_panel/select`(select) → `off/on/…`
+     *                → `base`(ontype) + `comment_lay/comment`(oncomment) + `onunread`
+     *   · 槽位矩形 = `MotionDoc.areaBoxes()` 里 label=`bt_NN` 的 type=1 面积层
+     *     （`thumbnail/disable`、`bt_panel/bt`、`bt_memory/bt` 都写了 `area` 面积层）。
      *
-     * 一次 `parts()` 只能给一组参数，所以「9 格各显示不同 CG」必须**按格分别问数据**：
-     * 每个槽单独调 [slotPart] 取该条目的部件，再按 [drawSlotPart] 画到槽心。
+     * 【EX7】绘制不再走这里：格子由面板自己的 `bt_NN` 层画（见 `extraPanelVars`）。
+     * 这里只剩**命中矩形** —— 点哪一格仍然要用数据里的面积层，不能手写坐标。
      */
     private class SlotBox(val label: String, val cx: Float, val cy: Float, val w: Float, val h: Float)
 
     /** 槽位表：`areaBoxes` 里 `bt_NN` 那些面积层，按 NN 数字排序（编号是数据自己的） */
     private fun slotBoxes(doc: MotionDoc, obj: String, state: String,
-                          prm: Map<String, Int>, t: Float = 0f): List<SlotBox> =
+                          prm: Map<String, Float>, t: Float = 0f): List<SlotBox> =
         doc.areaBoxes(obj, state, t, prm)
             .filter { it.label.startsWith("bt_") }
             .sortedBy { it.label.removePrefix("bt_").toIntOrNull() ?: 999 }
             .map { SlotBox(it.label, it.x + it.w / 2f, it.y + it.h / 2f, it.w, it.h) }
 
-    /** 子状态在参数取 v 时的第一个部件；该取值没有内容时返回 null（music 的 no=0 就是这样） */
-    private fun slotPart(doc: MotionDoc, obj: String, state: String, key: String, v: Int):
-            MotionDoc.Part? = doc.parts(obj, state, 0f, mapOf(key to v)).firstOrNull()
-
-    /**
-     * 条目数：把参数从 1 往上逐个问数据，直到取到的部件**连续两次**与上一个不同值相同。
-     * 依据：MotionDoc 把越界的离散参数钳到 `rangeEnd`（`coerceIn(0f, div)`），所以一旦越过条目
-     * 上限，取到的部件恒定 —— 不需要把 89/52/8/81 这些数字写进代码。
-     */
-    private val slotCountCache = HashMap<String, Int>()
-    private fun slotCount(doc: MotionDoc, obj: String, state: String, key: String,
-                          cap: Int = 400): Int {
-        val ck = "$obj/$state/$key"
-        slotCountCache[ck]?.let { return it }
-        var prev: String? = null
-        var last = 0
-        var same = 0
-        for (v in 1..cap) {
-            val p = slotPart(doc, obj, state, key, v) ?: break
-            val cur = p.tex + "/" + p.icon
-            if (cur == prev) { if (++same >= 2) break } else { same = 0; last = v }
-            prev = cur
-        }
-        slotCountCache[ck] = last
-        android.util.Log.i("Plamemo", "slotCount " + ck + " = " + last)
-        return last
-    }
-
-    /** 把一个图集 icon 按「它自己的 w/h + origin」画到舞台 (cx,cy) 为中心 */
-    private fun drawSlotPart(pkg: String, doc: MotionDoc, p: MotionDoc.Part,
-                             cx: Float, cy: Float, k: Float, dyOff: Float, alpha: Float) {
-        val ic = doc.icon(p.tex, p.icon) ?: return
-        val pg = motionPage(pkg, p.tex); if (pg == 0) return
-        val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
-        resetRot(); setBlend(blendFor(p))
-        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-            (cx - ic.ox * p.sx) * k, (cy - ic.oy * p.sy) * k + dyOff,
-            ic.w * p.sx * k, ic.h * p.sy * k, 1f, 1f, 1f, p.opa * alpha)
-        setBlend(0)
-    }
-
-    /**
-     * NEW 角标：数据在 `thumbnail/new`（2 帧：t=0 coord(0,0)、t=1 coord(32,32)），
-     * 部件是 41×17 的 `album_movie_new`。这里取 t=0 那一帧，按格子中心画。
-     * 判据由调用方给（组已解锁且还有没读过的变体），本函数只负责画。
-     */
-    private fun drawThumbNew(doc: MotionDoc, thumb: MotionDoc.Part, cx: Float, cy: Float,
-                             k: Float, dyOff: Float) {
-        // 取 t=1 那一帧：数据里 t=0 是 `{"opa":0,"mask":1024}`（透明度从 0 淡入），
-        // t=1 是 `{"coord":[2,2],"mask":2}`（没写 opa ⇒ 复位成默认 = 全不透明）。
-        val p = doc.parts("thumbnail", "new", 1f).firstOrNull() ?: return
-        // 位置 = 格子中心 + **角标部件与缩略图部件的坐标差**（两者同在 `thumbnail` 的局部坐标系里，
-        // 角标外层 `lay` 还有 (-85,-51) 的容器位移；用差值就不用在这里重写那串偏移）。
-        val dx = p.cx - thumb.cx
-        val dy = p.cy - thumb.cy
-        val ic = doc.icon(p.tex, p.icon)
-        if (ic != null && newDbg++ < 6) {
-            android.util.Log.i("Plamemo", "newBadge " + p.tex + "/" + p.icon +
-                    " cell=" + f1(cx) + "," + f1(cy) + " rel=" + f1(dx) + "," + f1(dy) +
-                    " icon=" + ic.w + "x" + ic.h + " opa=" + f1(p.opa))
-        }
-        drawSlotPart("pm_extra_album", doc, p, cx + dx * k, cy + dy * k, k, dyOff, 1f)
-    }
-    private var newDbg = 0
 
     /** 调试：把 EXTRA 左侧四行标签板（`pm_extra_panel`）一起画在页面板**下面**（`--ei mbase 1`） */
     @Volatile private var screenBase = false
@@ -1797,247 +1669,23 @@ class StageRenderer(
         // 选中的那行点亮（select=1=on），其余=off；每个 bt_* 是独立对象，按对象名传 select。
         // 规格 §2：选中态写 **`item_01..item_04::select`**（在 m_extraBg = pm_extra_panel 的 BG 上），
         // 0=off 1=on 2=over 3=out；不是"按对象传 select"。
-        val itemVars = HashMap<String, Int>()
-        for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == tab) 1 else 0
-        val selFor = emptyMap<String, Int>()
-        val prm = mapOf("select" to 0, "disable" to 0)
+        val itemVars = HashMap<String, Float>()
+        for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == tab) 1f else 0f
+        val selFor = emptyMap<String, Float>()
+        val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
         val parts = ArrayList<MotionDoc.Part>()
         for (o in listOf("BG", "PANEL")) {
             if (!base.hasObject(o)) continue
             val stt = if (base.stateNames(o).contains("normal")) "normal"
                       else base.stateNames(o).firstOrNull() ?: "normal"
-            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, emptySet(), selFor))
+            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, selFor))
         }
         if (parts.isNotEmpty()) {
-            if (slotDbg % 60 == 0) {
-                android.util.Log.i("Plamemo", "extraBase pm_extra_panel tab=" + tab + " parts=" + parts.size)
-            }
+            // 不单独打日志：EXTRA 唯一的常驻摘要就是 `extraDraw`（含 tab/parts），这里再打一条是重复。
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
         }
     }
 
-    /**
-     * 面板内容层（在底板之后画）。
-     * 返回 true = 这一屏的内容槽由这里接管（页码/缩略图/曲名/回想），否则什么都不做。
-     */
-    private fun drawExtraContent(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
-                                 k: Float, dyOff: Float, state: String, t: Float) {
-        slotDbg++
-        val prm = mapOf("select" to 0, "disable" to 0)
-        when (pkg) {
-            // ── ALBUM：2 位当前页 / 2 位总页数 + 9 格 CG 缩略图 ──
-            "pm_extra_album" -> {
-                // 槽位矩形固定取 `normal`：过渡态（`left`/`right`）的 area 数量不同（实测 21 个），
-                // 用过渡态会算出不同的每页格数（9→21），总页数就从 10 变成 5。
-                val boxes = slotBoxes(doc, "album", "normal", prm, 0f)
-                // 翻页过渡：`left`/`right` 状态下动画在 `scroll_lay` 容器上（t=0 (±11520,0) → t=30 (0,0)），
-                // 而 9 格是本渲染器手绘的 ⇒ 把容器的当前位移加到槽心上，格子才会跟着滑。
-                // 同时取 `clip`（type=7）的矩形，用 glScissor 裁出面板窗口。
-                // 过渡（`show`/`hide`/`left`/`right`）里，页面板的窗口会整体滑动（`list_lay`），
-                // `left`/`right` 另有 `scroll_lay` 让胶片在窗口里滑。9 格是本渲染器手绘的，
-                // 必须把容器的位移一起加上去，否则**窗口滑进来了、CG 还留在原地**（用户报的第 1 个 bug）。
-                // 位移一律取「当前帧 − 末帧」：`layerOffset` 会把祖先 coord 一起累加。
-                val isTrans = state == "show" || state == "hide" || state == "left" || state == "right"
-                val lastT = doc.stateLastTime("album", state)
-                fun layerDelta(label: String): FloatArray? {
-                    if (!isTrans) return null
-                    val a = doc.layerOffset("album", state, label, t) ?: return null
-                    val b = doc.layerOffset("album", state, label, lastT) ?: return null
-                    return floatArrayOf(a[0] - b[0], a[1] - b[1])
-                }
-                val winDelta = layerDelta("list_lay")
-                val scrDelta = if (state == "left" || state == "right") layerDelta("scroll_lay") else null
-                val cellDx = (winDelta?.get(0) ?: 0f) + (scrDelta?.get(0) ?: 0f)
-                val cellDy = (winDelta?.get(1) ?: 0f) + (scrDelta?.get(1) ?: 0f)
-                // `clip`（type=7）矩形：`layerClip` 已换算成舞台坐标（画布中心 + 数据坐标）——
-                // 实测 `right` 的窗口是 (404,170) 368×208，正落在面板的 9 格区域上。
-                val clipRect = if (state == "left" || state == "right")
-                    doc.layerClip("album", state, "clip", t) else null
-                clipRect?.let { applyClip(it, k, dyOff) }
-                if (isTrans && slotDbg % 3 == 0) {
-                    android.util.Log.i("Plamemo", "album trans state=" + state + " t=" + f1(t) +
-                            " win=" + (winDelta?.joinToString(",") { f1(it) } ?: "null") +
-                            " scroll=" + (scrDelta?.joinToString(",") { f1(it) } ?: "null") +
-                            " clip=" + (clipRect?.joinToString(",") { f1(it) } ?: "null"))
-                }
-                // 内容顺序/页数以配置包 `cgmode` 为准（89 组）；面板自己的 `no` 只给缩略图。
-                val groups = configGroups("cgmode")
-                val n = if (groups.isNotEmpty()) groups.size else slotCount(doc, "thumbnail", "on_parts", "no")
-                val per = if (boxes.isEmpty()) 0 else boxes.size
-                val pages = if (per > 0) (n + per - 1) / per else 1
-                val page = screenParam.coerceIn(0, maxOf(0, pages - 1))
-                var drawn = 0
-                var newBadges = 0
-                val picked = ArrayList<String>(boxes.size)
-                for ((i, b) in boxes.withIndex()) {
-                    val gi = page * per + i                 // 组下标（0 基）；面板里 no = gi+1
-                    if (gi >= n) continue
-                    val p = slotPart(doc, "thumbnail", "on_parts", "no", gi + 1) ?: continue
-                    // 解锁判定：组内**任一**变体已读就算解锁（`readedFiles` 是小写名）
-                    val g = if (groups.isNotEmpty()) groups[gi] else listOf(p.icon)
-                    picked.add("no=" + (gi + 1) + ":" + p.tex + "/" + p.icon)
-                    if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
-                    // 位置直接取格子层 `bt_XX` 在**当前状态/时刻**的位置：容器一动格子就跟着动
-                    val pos = cellStagePos(doc, "album", state, i, t) ?: floatArrayOf(b.cx, b.cy)
-                    if (albumSelfDraw) drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
-                    drawn++
-                    // NEW 角标：数据里是 `thumbnail/new/lay/new`（41×17 的 `album_movie_new`，
-                    // t=0 coord(0,0)、t=1 coord(32,32) 两帧）。判据：组**已解锁**但**还有没读过的变体**。
-                    if (g.any { !Flow.readed.contains(it.lowercase()) }) {
-                        drawThumbNew(doc, p, b.cx + cellDx * k, b.cy + cellDy * k, k, dyOff)
-                        newBadges++
-                    }
-                }
-                // 裁剪窗只服务 9 格：画完就关，别影响后面的页码/标签板
-                if (clipRect != null) applyClip(null, k, dyOff)
-                // 页码始终取 `normal` 状态的部件：过渡态（`left`/`right`）的 `counter_lay` 排布不同，
-                // 直接用会让总页数显示错（实测 02/05 而不是 02/10）。
-                // 页码属于窗口内容：过渡时跟着窗口一起滑（PC 录屏里 01/10 是随窗口进来的）
-                if (albumSelfDraw)
-                    drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff,
-                        cellDx, cellDy)
-                if (slotDbg % 60 == 0) {
-                    android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
-                            " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
-                            " cells=" + per + " drawn=" + drawn + " new=" + newBadges +
-                            " boxes=" + boxes.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) } +
-                            " picked=" + picked.joinToString(","))
-                }
-            }
-            // ── MUSIC：5 行曲名（顺序 = 配置包 musicmode 的 52 首）+ 右侧滑块位置 ──
-            "pm_extra_music" -> {
-                val rows = slotBoxes(doc, "music", state, prm, t)
-                val names = configList("musicmode")
-                val n = if (names.isNotEmpty()) names.size
-                        else slotCount(doc, "bt_panel", "on_parts", "no")
-                val off = screenParam.coerceIn(0, maxOf(0, n - rows.size))
-                var drawn = 0
-                val shown = ArrayList<String>()
-                // 选中行高亮（本轮新增）：`bt_panel/on` 的 `panel` 部件 = `tex#000/0011` **674×58**
-                // （source.tex#000.icon.0011 的 width/height/originX/originY = 674/58/337/29），
-                // 正好是一行底板的尺寸 ⇒ 把它按**该行矩形中心**画就是"选中态"，
-                // 这里仍然没有行坐标：中心来自 areaBoxes 的 `bt_NN`（[slotBoxes]）。
-                // 行底板的 off 版（tex#000/0010）是 `bt_panel/bt → select=0 → off` 画的，先画它再叠高亮。
-                if (musicSel in off until (off + rows.size)) {
-                    val b = rows[musicSel - off]
-                    doc.parts("bt_panel", "on", 0f)
-                        .firstOrNull { it.label == "panel" }
-                        ?.let { drawSlotPart(pkg, doc, it, b.cx, b.cy, k, dyOff, 1f) }
-                }
-                for ((i, b) in if (albumSelfDraw) rows.withIndex().toList() else emptyList()) {
-                    val slot = off + i + 1
-                    if (slot > n) continue
-                    val p = slotPart(doc, "bt_panel", "on_parts", "no", slot) ?: continue
-                    // 曲名是**左对齐**的（PC 录屏：文字紧跟在播放键右侧），不是居中。
-                    // 播放键由 `shell` 按数据位置画在行左端；曲名图标的 origin 也在左端，
-                    // 所以把它的左边缘放到「行左 + 65 px」（65 是从 PC 录屏 964 宽帧上量出来的：
-                    // 文字起点 ≈297、行左 ≈232）。这是**量出来的**，不是数据字段。
-                    val ic0 = doc.icon(p.tex, p.icon)
-                    val titleLeft = b.cx - b.w / 2f + 65f
-                    val tcx = if (ic0 != null) titleLeft + ic0.ox * p.sx else titleLeft
-                    drawSlotPart(pkg, doc, p, tcx, b.cy, k, dyOff, 1f)
-                    drawn++
-                    if (names.size >= slot) shown.add(names[slot - 1])
-                }
-                drawMusicSlider(pkg, doc, parts, off, n, k, dyOff)
-                if (slotDbg % 60 == 0) {
-                    android.util.Log.i("Plamemo", "music rows=" + rows.size + " items=" + n +
-                            " panelSlots=" + slotCount(doc, "bt_panel", "on_parts", "no") +
-                            " first=" + (off + 1) + " drawn=" + drawn + " sel=" + musicSel +
-                            " names=" + shown.joinToString(","))
-                }
-            }
-            // ── MOVIE：8 部影片填 9 格（3×3，顺序 = 配置包 moviemode）+ `waku_b` 聚焦框 ──
-            "pm_extra_movie" -> {
-                val boxes = slotBoxes(doc, "movie", state, prm, t)
-                val names = configList("moviemode")
-                val n = if (names.isNotEmpty()) names.size
-                        else slotCount(doc, "thumbnail", "on_parts", "no")
-                var drawn = 0
-                for ((i, b) in boxes.withIndex()) {
-                    val slot = i + 1
-                    if (slot > n) continue
-                    val p = slotPart(doc, "thumbnail", "on_parts", "no", slot) ?: continue
-                    val pos = cellStagePos(doc, "movie", state, i, t) ?: floatArrayOf(b.cx, b.cy)
-                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
-                    drawn++
-                }
-                // 聚焦框：`thumbnail/on` 里 label=`waku_b` 的部件（album#000 的 234×128 `album_movie_active`）
-                val focus = screenParam.coerceIn(0, maxOf(0, boxes.size - 1))
-                val waku = doc.parts("thumbnail", "on", 0f).firstOrNull { it.label == "waku_b" }
-                if (waku != null && boxes.isNotEmpty()) {
-                    val b = boxes[focus]
-                    drawSlotPart(pkg, doc, waku, b.cx, b.cy, k, dyOff, 1f)
-                }
-                if (slotDbg % 60 == 0) {
-                    android.util.Log.i("Plamemo", "movie cells=" + boxes.size + " items=" + n +
-                            " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
-                            " focus=" + focus + " drawn=" + drawn +
-                            " names=" + names.joinToString(","))
-                }
-            }
-            // ── MEMORY：21 格（7×3）回想（81 条 = 配置包 replaymode，滚动偏移由 mparam 给）──
-            "pm_extra_memory" -> {
-                val boxes = slotBoxes(doc, "memory", state, prm, t)
-                val entries = configGroups("replaymode")
-                val n = if (entries.isNotEmpty()) entries.size
-                        else slotCount(doc, "bt_memory", "oncomment", "comment")
-                val off = screenParam.coerceIn(0, maxOf(0, n - boxes.size))
-                var drawn = 0
-                val shown = ArrayList<String>()
-                for ((i, b) in boxes.withIndex()) {
-                    val slot = off + i + 1
-                    if (slot > n) continue
-                    // 一格 = `bt_memory/oncomment` 的标题图（param `comment` 1..81）。
-                    // 曾试图一次画 `off` 的整棵子树（ontype/oncomment/onunread），但三点叠加后
-                    // 位置全乱（各子状态部件自带 cx/cy 偏移，而格子是本渲染器按槽心定位的），
-                    // 实测出现"格子空白 + NEW 跑到面板外"⇒ 回退到只画标题图；
-                    // 类型图标/未读角标要接的话，得先解决"子状态部件坐标 vs 槽心"的换算（见 docs §八）。
-                    val p = slotPart(doc, "bt_memory", "oncomment", "comment", slot) ?: continue
-                    val pos = cellStagePos(doc, "memory", state, i, t) ?: floatArrayOf(b.cx, b.cy)
-                    drawSlotPart(pkg, doc, p, pos[0], pos[1], k, dyOff, 1f)
-                    drawn++
-                }
-                if (slotDbg % 60 == 0) {
-                    android.util.Log.i("Plamemo", "memory cells=" + boxes.size + " entries=" + n +
-                            " panelSlots=" + slotCount(doc, "bt_memory", "oncomment", "comment") +
-                            " first=" + (off + 1) + " drawn=" + drawn + " scenes=" + shown.joinToString(","))
-                }
-            }
-        }
-    }
-
-    /**
-     * ALBUM 页码。四个 `digit` 部件是数据给的落点（`cur_x0/cur_0x`、`max_x0/max_0x`），
-     * 中间那个 `slash` 是 `pagenum_par` —— 用它把两位「当前页」和两位「总页数」分开：
-     * slash 左边的位数 = 当前页位数，右边 = 总页数位数（数据里都是 2 位）。
-     * 每位字形同样问数据：`counter/digit` 传 `count`=0..9 取到的那一帧就是该数字的图。
-     */
-    private fun drawAlbumDigits(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
-                                cur: Int, max: Int, k: Float, dyOff: Float,
-                                dx: Float = 0f, dy: Float = 0f) {
-        val digits = parts.filter { it.label == "digit" }.sortedBy { it.cx }
-        val slash = parts.firstOrNull { it.label == "slash" } ?: return
-        if (digits.isEmpty()) return
-        val curSlots = digits.filter { it.cx < slash.cx }
-        val maxSlots = digits.filter { it.cx >= slash.cx }
-        val cs = cur.coerceIn(0, 99).toString().padStart(curSlots.size, '0')
-        val ms = max.coerceIn(0, 99).toString().padStart(maxSlots.size, '0')
-        for ((i, d) in curSlots.withIndex()) putDigit(pkg, doc, d, cs.getOrNull(i), k, dyOff, dx, dy)
-        for ((i, d) in maxSlots.withIndex()) putDigit(pkg, doc, d, ms.getOrNull(i), k, dyOff, dx, dy)
-        if (slotDbg % 60 == 0) {
-            android.util.Log.i("Plamemo", "albumDigits \"$cs/$ms\" cur@" +
-                    curSlots.joinToString(",") { f1(it.cx) } + " max@" +
-                    maxSlots.joinToString(",") { f1(it.cx) } + " digit@" + f1(slash.cx))
-        }
-    }
-
-    private fun putDigit(pkg: String, doc: MotionDoc, slot: MotionDoc.Part, ch: Char?,
-                         k: Float, dyOff: Float, dx: Float = 0f, dy: Float = 0f) {
-        if (ch == null || !ch.isDigit()) return
-        val p = slotPart(doc, "counter", "digit", "count", ch - '0') ?: return
-        drawSlotPart(pkg, doc, p, slot.cx + dx * k, slot.cy + dy * k, k, dyOff, slot.opa)
-    }
 
     // ===== 游戏自己的内容配置包（`assets/config/`，FreeMote 解包 config 包得到）=====
     /**
@@ -2106,23 +1754,27 @@ class StageRenderer(
     }
 
     /**
-     * MUSIC 右侧滑块。数据只给了两端：`base_slider/slider` 的 param `slider` 有 0/1 两帧，
-     * knob（`tex#000/0024`）的 coord y 分别是 −170 / +170。所以：
-     *   · 两端位置**来自数据**（把 slider 传 0/1 取到的部件 cy 之差）；
-     *   · 中间位置按「当前曲目下标 / 曲目总数」线性插值 —— 这条插值规则数据里没有，代码里注明。
+     * `cgmode` / `replaymode` 每条列表项的 **[0] 位（组号）**。
+     *
+     * 为什么单独要它：`configGroups()` 故意丢掉 [0]（那是组号/场景 id，不是文件名），
+     * 但 MEMORY 的格子标题/类型图标正是从它算出来的 ——
+     * `selectType(n) = cgmodelist[n][0] / 1000`、`selectComment(n) = cgmodelist[n][0] % 1000`
+     * （override.nut L5510-5522，数据里 4001→type 4 + comment 1、1002→type 1 + comment 2）。
      */
-    private fun drawMusicSlider(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
-                                off: Int, n: Int, k: Float, dyOff: Float) {
-        val knob = parts.firstOrNull { it.label == "knob" } ?: return
-        val p0 = slotPart(doc, "base_slider", "slider", "slider", 0) ?: return
-        val p1 = slotPart(doc, "base_slider", "slider", "slider", 1) ?: return
-        val f = if (n > 1) (off.toFloat() / (n - 1)).coerceIn(0f, 1f) else 0f
-        val cy = knob.cy + (p1.cy - p0.cy) * f
-        drawSlotPart(pkg, doc, knob, knob.cx, cy, k, dyOff, 1f)
-        if (slotDbg % 60 == 0) {
-            android.util.Log.i("Plamemo", "musicSlider f=" + f + " knob@" + f1(knob.cx) + "," + f1(cy) +
-                    " ends=" + f1(p0.cy) + ".." + f1(p1.cy))
+    @Suppress("UNCHECKED_CAST")
+    private fun configIds(name: String): List<Int> {
+        (configCache["I/" + name] as? List<Int>)?.let { return it }
+        val s = configText(name)?.trim() ?: return emptyList()
+        val out = ArrayList<Int>()
+        val j = runCatching { org.json.JSONObject(s) }.getOrNull() ?: return emptyList()
+        val sec = j.optJSONObject("0") ?: j
+        val list = sec.optJSONArray("list")
+        if (list != null) for (i in 0 until list.length()) {
+            val e = list.optJSONArray(i) ?: continue
+            out.add(e.optInt(0, 0))
         }
+        configCache["I/" + name] = out
+        return out
     }
 
     /**
@@ -2169,14 +1821,23 @@ class StageRenderer(
         "pm_extra_album", "pm_extra_music", "pm_extra_movie", "pm_extra_memory"
     )
 
-    /** -1 = 只在 EXTRA 菜单（左侧标签板）；0..3 = 已进入某一页（标签板 + 页面板合成） */
     /**
-     * 是否保留"手绘格子/曲名/页码"这套旧实现（`--ei selfdraw 1`）。
-     * 默认 **false**：按规格让**面板自己的格子**画（变量驱动，与 PC 同构）。
+     * -1 = 只在 EXTRA 菜单（左侧标签板）；0..3 = 已进入某一页（标签板 + 页面板合成）。
+     * 【EX7】`albumSelfDraw` 这个"手绘格子"开关已删除：格子一律由面板自己画。
      */
-    @Volatile var albumSelfDraw = false
-
     @Volatile private var extraTab = -1
+
+    /** 已经进过正文页的回想下标（`setArraySystemFlag("diary", n, 1, 1)`，override.nut L5950） */
+    private val diarySeen = HashSet<Int>()
+
+    /**
+     * 全局 `::allSeen`（脚本里真有的那个全局量）：
+     * `isCgOpen` / `isMusicOpen` / `isMovieOpen` 都写成 `::allSeen || <正常判据>`
+     * （override.nut L3612、L4921、L4990）。打开它等于"图鉴 / 回想 / 音乐全解锁"，
+     * 用于截图对位与验收（默认关 —— 未读状态才是新开档的真实表现）。
+     */
+    @Volatile private var allSeen = false
+    fun setAllSeen(b: Boolean) { allSeen = b }
 
     // 入场 / 翻页过渡（数据里的 `show` 状态，31 帧）
     @Volatile private var transOn = false
@@ -2336,27 +1997,6 @@ class StageRenderer(
         return "open"
     }
 
-    /**
-     * 第 i 格（0 基）在当前状态/时刻的**舞台坐标** —— 直接问数据里那个格子层（`bt_XX`）的位置。
-     *
-     * 为什么要这样：格子是我们**另画**的（面板自带的格子只能吃面板级参数，没法每格不同），
-     * 所以以前是"槽心 + 手算容器位移"，容器一动就容易脱节（闪、漂、留残影）。
-     * 现在把格子"绑"到它自己的层上：`layerOffset` 会把**所有祖先**（`list_lay`/`scroll_lay`/`clip`…）
-     * 的 coord 累加起来，容器怎么动，取到的位置就怎么动 —— 物理上不可能脱节。
-     *
-     * 层名规则来自数据：album 是 `bt_00..08`（0 基），music 是 `bt_01..05`、movie `bt_01..09`、
-     * memory `bt_00..20`（1 基）—— 两种都试，取到就用。
-     */
-    private fun cellStagePos(doc: MotionDoc, obj: String, state: String, i: Int, t: Float): FloatArray? {
-        // 编号从 0 还是从 1 开始，**按数据判断**：album/memory 有 `bt_00`（0 基），
-        // music/movie 只有 `bt_01..`（1 基）。不能两种都试 —— 1 基面板里 `bt_01` 会同时命中
-        // 第 1 格和第 2 格（实测 movige 第 1、2 格叠在一起）。
-        val zeroBased = doc.layerOffset(obj, state, "bt_00", t) != null
-        val lb = "bt_%02d".format(if (zeroBased) i else i + 1)
-        val o = doc.layerOffset(obj, state, lb, t) ?: return null
-        return floatArrayOf(doc.w / 2f + o[0], doc.h / 2f + o[1])
-    }
-
     /** 收起当前页面（等同取消键）：播 `hide` 31 帧后回菜单，选中不变 */
     fun extraClosePage(): Boolean {
         if (extraTab < 0) return false
@@ -2366,68 +2006,243 @@ class StageRenderer(
     }
 
     /**
-     * EXTRA 页面板的**每格变量**（完全按脚本 `override.nut`）：
-     *   ALBUM  L3260-3288 / L3602-3605：`bt_%02d::no`(=CG 下标+1)、`::new`(未读)、`::disable`；
-     *          页码 `cur_x0/cur_0x/max_x0/max_0x::count`。
-     *   MUSIC/MOVIE/MEMORY 的对应赋值见 `MyMusicModeFunction` / `MyMovieModeFunction` / `MyMemoryModeFunction`。
-     * 返回 "层名::变量" → 值。
+     * `getArraySystemFlag(name, index, bits)` —— 逐字照抄 override.nut L7245-7255：
+     * ```
+     * count = 32 / bits;  mask = (1 << bits) - 1
+     * base  = index / count;  shift = index % count * bits
+     * field = format("%s_%02d", name, base)
+     * return getSystemFlag(field) >> shift & mask
+     * ```
+     * ALBUM/MOVIE/MEMORY 都是用 `bits = 1` 的 1 位/条位图（ALBUM L3277/3578、MOVIE L5178、
+     * MEMORY L5410）：`album_00` / `movie_00` / `diary_00` 这类字段，每 32 条压进一个 32 位量。
+     * 位图数据来自 `assets/unlocks.json` 的 `flags`（PC 存档导出），MainActivity 装进
+     * `Flow.sys["sys_<字段>"]`；字段不存在 = 0（全部未读），与引擎 `getSystemFlag` 的缺省一致。
      */
-    private fun extraPanelVars(obj: String, param: Int): Map<String, Int> {
-        val v = HashMap<String, Int>()
+    private fun arrayFlag(name: String, index: Int, bits: Int = 1): Int {
+        if (index < 0) return 0
+        val count = 32 / bits
+        val mask = (1 shl bits) - 1
+        val field = "%s_%02d".format(name, index / count)
+        val shift = index % count * bits
+        val v = (Flow.sys["sys_" + field] ?: 0.0).toInt()
+        return (v shr shift) and mask
+    }
+
+    /**
+     * EXTRA 页面板的**每格变量** —— 逐条照抄脚本 `override.nut`，一个数都不自己算：
+     *   ALBUM  L3245-3363 / L3597-3606 → `bt_0N::no/new/disable` + `cur_x0/cur_0x/max_x0/max_0x::count`
+     *   MUSIC  L4338-4422 / L4638-4672 → `bt_0N::no/playing`（+ `bt_06` 滚动预填）
+     *   MOVIE  L5150-5194            → `bt_0N::no/new/disable`
+     *   MEMORY L5382-5489 / L5491-5508 → `bt_0N::type/comment/unread/disable`（+ `bt_21..27` 预填）
+     *
+     * 「打开/隐藏」全部写成 `::disable`（引擎里 `setDisable(name,v)` 就是 `setVariable("name::disable", v)`，
+     * motionpanel.nut:391-395）—— 由数据里的 `disable` 参数决定画什么：
+     * ALBUM/MOVIE 帧 1 = 整格透明；MEMORY 帧 1 = 占位图 `tex#000/0000`。
+     *
+     * @param param 面板的滚动/翻页位置：album=页码、music/memory=列表首行下标、movie=聚焦格
+     * @param state 当前播的状态名（只有 album 的 `left`/`right` 会让 `bt_09..17` 参与动画）
+     */
+    private fun extraPanelVars(obj: String, param: Int, state: String): Map<String, Float> {
+        val v = HashMap<String, Float>()
         when (obj) {
             "album" -> {
-                val gs = configGroups("cgmode"); val per = 9; val pg = param
+                val gs = configGroups("cgmode")
+                val per = 9
+                val pg = param
+                // ── 当前页：bt_00..bt_08（`_col + _row*3`，0 基）· L3260-3288 ──
                 for (i in 0 until per) {
                     val idx = pg * per + i
                     val nm = "bt_%02d".format(i)
-                    if (idx >= gs.size) continue
-                    v[nm + "::disable"] = 0
-                    v[nm + "::no"] = 0
-                    v[nm + "::new"] = 0
+                    v[nm + "::disable"] = 1f
+                    if (idx >= gs.size) continue          // 超出条目数 ⇒ 保持 disable=1
+                    v[nm + "::disable"] = 0f
+                    v[nm + "::no"] = 0f
+                    v[nm + "::new"] = 0f
                     val g = gs[idx]
-                    if (g.any { Flow.readed.contains(it.lowercase()) }) {
-                        v[nm + "::no"] = idx + 1
-                        v[nm + "::new"] = if (g.any { !Flow.readed.contains(it.lowercase()) }) 1 else 0
+                    // `isCgOpen(_val)` = 列表项非空 && (::allSeen || isCgView)（override.nut L3612）
+                    if (allSeen || g.any { Flow.readed.contains(it.lowercase()) }) {
+                        v[nm + "::no"] = (idx + 1).toFloat()
+                        // `!getArraySystemFlag("album", _val, 1)`（L3277）
+                        v[nm + "::new"] = if (arrayFlag("album", idx) == 0) 1f else 0f
                     }
                 }
+                // ── 翻页预填：bt_09..bt_17（槽位 + m_page_size）· L3295-3362 ──
+                // move<0（左）→ _page = page+1（越界回 0）；move>0（右）→ _page = page-1（越界回 max-1）。
+                // 只写 `no`/`disable`，**不写 `new`**（脚本也是这样，NEW 角标在翻页里不更新）。
+                val turn = when (state) { "left" -> -1; "right" -> +1; else -> 0 }
+                if (turn != 0) {
+                    val pages = maxOf(1, (gs.size + per - 1) / per)
+                    val op = if (turn < 0) {
+                        val p = pg + 1
+                        if (p > pages - 1) 0 else p
+                    } else {
+                        val p = pg - 1
+                        if (p < 0) pages - 1 else p
+                    }
+                    for (i in 0 until per) {
+                        val idx = op * per + i
+                        val nm = "bt_%02d".format(i + per)
+                        v[nm + "::disable"] = 1f
+                        if (idx >= gs.size) continue
+                        v[nm + "::disable"] = 0f
+                        v[nm + "::no"] = 0f
+                        val g = gs[idx]
+                        if (allSeen || g.any { Flow.readed.contains(it.lowercase()) })
+                            v[nm + "::no"] = (idx + 1).toFloat()
+                    }
+                }
+                // ── 页码：update_counter() · L3597-3606 ──
                 val pgn = pg + 1
                 val pmax = maxOf(1, (gs.size + per - 1) / per)
-                v["cur_x0::count"] = pgn / 10
-                v["cur_0x::count"] = pgn % 10
-                v["max_x0::count"] = pmax / 10
-                v["max_0x::count"] = pmax % 10
+                v["cur_x0::count"] = (pgn / 10).toFloat()
+                v["cur_0x::count"] = (pgn % 10).toFloat()
+                v["max_x0::count"] = (pmax / 10).toFloat()
+                v["max_0x::count"] = (pmax % 10).toFloat()
             }
             "music" -> {
-                // 规格 work/_spec_album_music.md §3：MUSIC 格子是 `bt_01..bt_05`（1 基），
-                // 只写两个变量：`no`（帧号 = row+pos+1，`on_parts` 54 帧 = 空 + 52 张曲名图）与 `playing`。
-                // 曲名图的位置由 `name` 节点 coord [-280,0] 决定，面板自己画 ⇒ 不需要我们手绘、也没有 65px。
+                // ── 5 行：bt_01..bt_05（1 基）· L4349-4362 ──
+                // `_val = _col + _row*m_colmuns + m_pos*m_colmuns`（m_colmuns=1）⇒ _val = row + pos；
+                // `no = _val+1`（`on_parts` 54 帧 = 帧 0 空 + 帧 1..52 = 52 张曲名图）。
+                // MUSIC **没有 disable/new**（规格 §3.2），所以不写。
                 val n = configList("musicmode").size
                 for (i in 0 until 5) {
                     val idx = param + i
                     val nm = "bt_%02d".format(i + 1)
-                    v[nm + "::no"] = if (idx < n) idx + 1 else 0
-                    v[nm + "::playing"] = if (musicSel == idx) 1 else 0
+                    // `isMusicOpen(_val)` = musicAllSeen || allSeen || getFileReaded/getSystemFlag
+                    v[nm + "::no"] = if (idx < n) (idx + 1).toFloat() else 0f
+                    // `setPlayingIcon()` L4638-4672：先全清 0，再把正在播的那行置 1
+                    v[nm + "::playing"] = if (musicSel == idx) 1f else 0f
+                    // 引擎按焦点写 select（motionpanel.nut:849-910）；我们只有"当前光标行"这一个概念，
+                    // 所以选中行给 1（on = 高亮底板 tex#000/0011），其余 0（off）。
+                    v[nm + "::select"] = if (musicSel == idx) 1f else 0f
+                }
+                // ── 滚动预填：bt_06（唯一的窗口外槽）· L4370-4421 ──
+                val move = when (state) { "up" -> -1; "down" -> +1; "up_scroll" -> -1; "down_scroll" -> +1; else -> 0 }
+                if (move != 0) {
+                    val val0 = if (move < 0) (param + 1 + 5) else (param - 1 + 1)
+                    val nm = "bt_06"
+                    v[nm + "::no"] = if (val0 - 1 in 0 until n) val0.toFloat() else 0f
+                    v[nm + "::playing"] = if (musicSel == val0 - 1) 1f else 0f
+                }
+            }
+            "movie" -> {
+                // ── 9 格：bt_01..bt_09（1 基）· L5160-5187 ──
+                // 先全 `setDisable(_name, 1)`，只有 `_val < getMovieCount()` 才置 0、写 no/new。
+                // 8 条数据 ⇒ `bt_09` 永远 disable=1 ⇒ 数据里 `thumbnail/disable` 帧 1 是整格 opa=0。
+                val names = configList("moviemode")
+                val n = names.size
+                for (i in 0 until 9) {
+                    val nm = "bt_%02d".format(i + 1)
+                    v[nm + "::disable"] = 1f
+                    if (i >= n) continue
+                    v[nm + "::disable"] = 0f
+                    v[nm + "::no"] = 0f
+                    v[nm + "::new"] = 0f
+                    val name = names[i]
+                    // `isMovieOpen(_val)`：`getFileReaded("pm_mv001")` 这一位（L4986-5025）
+                    if (allSeen || Flow.readed.contains(name.lowercase())) {
+                        v[nm + "::no"] = (i + 1).toFloat()
+                        // `!getArraySystemFlag("movie", _val, 1)`（L5178）—— 数据在 unlocks.json
+                        // 的 `movie_00`（位图：1 位/部片；本存档 = 1 ⇒ 只有第 0 部「op」看过）
+                        v[nm + "::new"] = if (arrayFlag("movie", i) == 0) 1f else 0f
+                    }
+                    // 聚焦格：`select=2`(over) ⇒ `thumbnail/over` 里那句 `waku_b`（聚焦框）
+                    v[nm + "::select"] = if (i == screenParam) 2f else 0f
+                }
+            }
+            "memory" -> {
+                // ── 21 格：bt_00..bt_20（0 基，`_col + _row*7`）· L5391-5421 ──
+                // 每格四变量：type=`no/1000`、comment=`no%1000`、unread、disable（L5401-5418 / L5487-5488）。
+                val entries = configGroups("replaymode")
+                val ids = configIds("replaymode")       // replaymode 每条的 [0] = 组号（cgmodelist[_val][0]）
+                fun open(i: Int): Boolean {
+                    // `isCgOpen` = 列表项非空 && (::allSeen || isCgView)（override.nut L5657）
+                    if (allSeen) return true
+                    val e = entries.getOrNull(i) ?: return false
+                    val scene = e.firstOrNull()?.lowercase() ?: return false
+                    if (scene.isEmpty()) return false
+                    // `isCgView` = `isSceneReaded(info[1].tolower() + info[2])`（system.nut:1279-1318）；
+                    // 本移植只记了"文件已读"，所以两种写法都认：`<txt>` 与 `<txt>*<tag>`
+                    if (Flow.readed.contains(scene)) return true
+                    val tag = e.getOrNull(1)?.lowercase() ?: return false
+                    return Flow.readed.contains(scene + tag)
+                }
+                for (r in 0 until 3) for (c in 0 until 7) {
+                    val k = c + r * 7
+                    val nm = "bt_%02d".format(k)
+                    v[nm + "::disable"] = 1f
+                    val idx = param + k
+                    if (idx >= entries.size) continue
+                    // 清零三个参数再解锁（脚本 L5401-L5404 的顺序）
+                    v[nm + "::type"] = 0f
+                    v[nm + "::comment"] = 0f
+                    v[nm + "::unread"] = 0f
+                    v[nm + "::disable"] = 0f
+                    if (!open(idx)) continue
+                    val id = ids.getOrNull(idx) ?: 0
+                    if (id <= 0) continue
+                    v[nm + "::type"] = (id / 1000).toFloat()          // selectType
+                    v[nm + "::comment"] = (id % 1000).toFloat()       // selectComment
+                    // 未读位 `diary`：`!getArraySystemFlag("diary", _val, 1)`（L5410）。
+                    // 数据在 unlocks.json 的 `diary_00`（1 位/条）；运行时进过正文页的再置位（L5950）。
+                    v[nm + "::unread"] =
+                        if (diarySeen.contains(idx) || arrayFlag("diary", idx) != 0) 0f else 1f
+                }
+                // ── 滚动预填：bt_21..bt_27（`_col + m_rows*m_columns`）· L5430-5475 ──
+                val move = when (state) { "up" -> -1; "down" -> +1; "up_scroll" -> -1; "down_scroll" -> +1; else -> 0 }
+                if (move != 0) {
+                    val row = if (move < 0) 2 else -1                 // `_row = m_rows-1` / `-1`
+                    val pos = if (move < 0) param + 1 else param - 1  // `_pos = m_pos+1` / `m_pos-1`
+                    for (c in 0 until 7) {
+                        val nm = "bt_%02d".format(c + 21)
+                        v[nm + "::disable"] = 1f
+                        val idx = c + row * 7 + pos * 7
+                        if (idx < 0 || idx >= entries.size) continue
+                        v[nm + "::type"] = 0f
+                        v[nm + "::disable"] = 0f
+                        if (!open(idx)) continue
+                        val id = ids.getOrNull(idx) ?: 0
+                        if (id <= 0) continue
+                        v[nm + "::type"] = (id / 1000).toFloat()
+                        v[nm + "::comment"] = (id % 1000).toFloat()
+                    }
                 }
             }
         }
         return v
     }
 
-    /** `setDisable(层名, 1)` 的那部分：超出条目数的格子整层不出部件 */
-    private fun extraPanelDisabled(obj: String, param: Int): Set<String> {
-        val d = HashSet<String>()
+    /**
+     * 面板级参数（不是格子的）：脚本里写成 `_panel.setVariable("slider", v)` / `"title"`。
+     *   · MUSIC  `slider = m_pos / m_pos_max`（L4366-4367）→ `base_slider/slider` 的连续参数
+     *   · MEMORY `slider = m_pos / m_pos_max`（L5427-5428）、`title = isCgOpen(n) ? n+1 : 0`（L5491-5508）
+     * 数据里 `slider` 是 `discretization:0` 的连续参数（division 1），所以直接把 0..1 传进去，
+     * 由 `MotionDoc.ParamSpec` 换算成帧位置（见 notes §3）。
+     */
+    private fun extraPanelPrms(obj: String, param: Int): Map<String, Float> {
+        val m = HashMap<String, Float>()
         when (obj) {
-            "album" -> {
-                val n = configGroups("cgmode").size
-                val per = 9
-                for (i in 0 until per) if (param * per + i >= n) d.add("bt_%02d".format(i))
+            "music" -> {
+                val n = configList("musicmode").size
+                val maxPos = maxOf(1, n - 5)
+                m["slider"] = (param.toFloat() / maxPos).coerceIn(0f, 1f)
             }
-            "movie" -> {
-                val n = configList("moviemode").size
-                if (n in 1 until 9) for (i in n + 1..9) d.add("bt_%02d".format(i))
+            "memory" -> {
+                val entries = configGroups("replaymode")
+                val n = entries.size
+                val rows = maxOf(1, (n + 6) / 7)
+                val maxPos = maxOf(1, rows - 3)
+                m["slider"] = (param.toFloat() / maxPos).coerceIn(0f, 1f)
+                // setupTitle(n)：n = m_focus + m_pos*7，我们没有格内焦点 ⇒ 取列表首格
+                val idx = param
+                val scene = entries.getOrNull(idx)?.firstOrNull()?.lowercase() ?: ""
+                val tag = entries.getOrNull(idx)?.getOrNull(1)?.lowercase() ?: ""
+                val seen = allSeen || (scene.isNotEmpty() &&
+                        (Flow.readed.contains(scene) || Flow.readed.contains(scene + tag)))
+                m["title"] = if (seen) (idx + 1).toFloat() else 0f
             }
         }
-        return d
+        return m
     }
 
     /** 点左侧第 i 行 → 切到该页；`mbase` = 左侧标签板自动合成（正式流程默认开） */
@@ -2509,7 +2324,11 @@ class StageRenderer(
                 val maxPos = maxOf(0, (rowsTotal - rowsVisible) * cols)
                 val old = screenParam
                 screenParam = (screenParam + d * cols).coerceIn(0, maxPos)
-                transStart()
+                // 脚本 `pageUp/pageDown`：`setMotion("up"/"down", true)` + `setupPanel(∓1)`
+                // （override.nut L4571-4583 / L5597-5607）。数据里 `music|memory/up|down` 就是
+                // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）。
+                // 走这条状态，面板自己的 `scroll` 容器 + `bt_06`/`bt_21..27` 预填槽才会一起动。
+                transStart(if (d > 0) "down" else "up")
                 // 面板名取包名（DIARY 行的面板是 `pm_extra_memory`，日志里写 MEMORY 更清楚）
                 val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
                 android.util.Log.i("Plamemo", "extra: " + head + " $via " + action + " pos " +
@@ -2696,7 +2515,7 @@ class StageRenderer(
         val doc = motion("pm_extra_panel") ?: return emptyList()
         val k = 960f / doc.w
         val dy = (544f - doc.h * k) / 2f
-        val prm = mapOf("select" to 0, "disable" to 0)
+        val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
         val bg = doc.areaBoxes("BG", "normal", 0f, prm)
             .filter { it.label.startsWith("item_") }.sortedBy { it.label }
         val pn = doc.areaBoxes("PANEL", "normal", 0f, prm)
@@ -2726,7 +2545,7 @@ class StageRenderer(
         val obj = EXTRA_PANEL_OBJ[pkg] ?: return emptyList()
         val k = 960f / doc.w
         val dy = (544f - doc.h * k) / 2f
-        val prm = mapOf("select" to 0, "disable" to 0)
+        val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
         return slotBoxes(doc, obj, "normal", prm).map {
             floatArrayOf((it.cx - it.w / 2f) * k, (it.cy - it.h / 2f) * k + dy, it.w * k, it.h * k)
         }
@@ -2862,6 +2681,8 @@ class StageRenderer(
             return false
         }
         diaryIdx = i.coerceIn(0, total - 1)
+        // 进正文页即把 `diary` 未读位清掉（`setArraySystemFlag("diary", m_page, 1, 1)`，override.nut L5950）
+        diarySeen.add(diaryIdx)
         diaryDbg = 1                             // 让 drawDiaryPage 打一行
         android.util.Log.i("Plamemo", "diary: open idx=" + diaryIdx + "/" + total +
                 " frame=t=" + (diaryIdx + 1) +
@@ -2878,7 +2699,7 @@ class StageRenderer(
         if (total <= 0) return
         val v = (diaryIdx + 1).coerceIn(1, total)
         // `test` 是 `page/text` 的参数 id，`text_base` 是 `page/text_base` 的 —— 两个都喂，谁用到谁取。
-        val prm = mapOf("text_base" to v, "test" to v)
+        val prm = mapOf("text_base" to v.toFloat(), "test" to v.toFloat())
         val names = d.stateNames("diary")
         val stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
         val parts = d.parts("diary", stt, 0f, prm)
@@ -2982,10 +2803,7 @@ class StageRenderer(
             if (cd != null) {
                 val k2 = 960f / cd.w
                 val dy2 = (544f - cd.h * k2) / 2f
-                for (p in cd.parts("cgview", "show", 0f)) {
-                    drawSlotPart("pm_extra_cgview", cd, p,
-                        p.cx * k2, p.cy * k2, k2, dy2, 1f)
-                }
+                drawMotionParts("pm_extra_cgview", cd.parts("cgview", "show", 0f), k2, dy2, 1f)
             }
         }
     }
@@ -3379,7 +3197,7 @@ class StageRenderer(
         //  · select  = 按钮四态（bt_*/select 的 parameter，0..4 → off/on/over/out/press）
         //  · disable = 控件禁用（bt_*/bt 的 parameter，0..1；=1 时切到 opa:0 那一帧）
         // 缺了它们，`bt` 包装层会被时间轴推到 t≥1 的 opa:0 帧 —— アイラ 图章就是这样丢的。
-        val params = mapOf("param" to titleParam, "select" to 0, "disable" to 0)
+        val params = mapOf("param" to titleParam.toFloat(), "select" to 0f, "disable" to 0f)
         // 卡片是两层：`TITLE_BG/stop`（onStartup 建的底） + `TITLE_BG/normal`（TITLE 面板 InitBG 建的前景，
         // 带 Press START 与旋转的摩天轮）。只画一层会明显偏灰 —— 原版是两层白罩叠加出来的近白底。
         //
@@ -3420,9 +3238,9 @@ class StageRenderer(
         doc.opaZeroAsUnset = opa0On
         // `select` 按对象给：光标停在 ISLA 项（param=5）时，徽章走 over 态（数据里 bt_ISLA/over
         // 会多画一层 isla_hi 描边）。其它按钮暂时保持 off。
-        val selectFor = mapOf("bt_ISLA" to (if (titleParam == 5) 2 else 0))
+        val selectFor = mapOf("bt_ISLA" to (if (titleParam == 5) 2f else 0f))
         // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
-        val subParams = params + ("param" to subSel)
+        val subParams = params + ("param" to subSel.toFloat())
         for ((o, s2, t2) in passes) {
             if (!doc.hasObject(o)) continue
             val pr = if (o == "TITLEMENU" && (s2 == "show2" || s2 == "normal2" || s2 == "hide3")) subParams
