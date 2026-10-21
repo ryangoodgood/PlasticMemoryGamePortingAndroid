@@ -188,6 +188,16 @@ adb shell wm size reset
 ⇒ 手机端正确的翻页输入是：**横甩**（ALBUM/DIARY，脚本 `FlickControl(120)`）、**竖滑**（MUSIC/MEMORY，`SwipeControl(60/80)`）；
 键盘语义是 key 512/256（左右）与 64/128（上下）。**不要给 pager 造点击矩形**（早期版本那样做，实测 `extra tap 414,45 → miss`）。
 
+### 7.10 CG 查看器：组内变体（2026-10-21 实测通过）
+
+- 内容：`cgmode` 每行 = `[缩略图号, 变体1, 变体2…]`（行长 2..13）⇒ 点一格要把**整行**记住；
+- 规则（脚本 `MyCGViewFunction.next()`，`override.nut:3873-3886`）：**只有 `len > idx+1` 才前进，不 wrap、没有 prev**；
+  切换动作是 `fade_out(旧) → visible=false → idx++ → initialize() → visible=true → opa 0 → fade_in(新) → setPosition()`；
+- 实测：点第 1 格 → `extra: cg group i=0 variants=PM_EV001A,PM_EV001B` → 加载 A；横甩 → `cgnext` → `cg next → idx=1/1 name=PM_EV001B` → 加载 B；
+  再横甩 → **`cg next at edge idx=1/1`（不动）**，与脚本一致；
+- 右甩无动作（脚本没有 prev，明确回 `cg-prev-none`）；
+- 退出：脚本 `done()` 是"SE cancel → fade_out → `m_hide=true` → `setMotion("hide")`（31 帧）"；我们目前直接关闭（**差 hide 那 31 帧**，见 §八）。
+
 ## 八、未完成 / 不知道
 
 1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；

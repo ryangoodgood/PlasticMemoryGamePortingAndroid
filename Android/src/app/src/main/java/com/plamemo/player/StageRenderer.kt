@@ -2252,7 +2252,18 @@ class StageRenderer(
      */
     fun extraSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): String? {
         if (!extraIsOpen()) return null
-        if (extraCgTex > 0 || extraCgPending != null) return null
+        // 看 CG 时：只有**横向甩动**有意义 —— 组内下一个变体（脚本 `MyCGViewFunction.next()`：
+        // 只前进、不 wrap、没有 prev，见 override.nut:3873-3886）。返回 "cgnext" 让调用方去换图。
+        if (extraCgTex > 0 || extraCgPending != null) {
+            val dx = x1 - x0; val dy = y1 - y0
+            if (Math.abs(dx) >= FLICK_PX && Math.abs(dx) >= Math.abs(dy)) {
+                if (holdFrames > FLICK_MAX_HOLD_FRAMES) return "ignored:hold"
+                // 脚本里 `next()` 是"下一张"，没有方向语义；这里按"往左甩 = 下一个"（与翻页一致）
+                if (dx < 0f) return "cgnext"
+                return "cg-prev-none"      // 向右甩：脚本没有 prev，明确不处理
+            }
+            return null
+        }
         val dx = x1 - x0; val dy = y1 - y0
         val adx = Math.abs(dx); val ady = Math.abs(dy)
         // ① 横向甩动：ALBUM 页 / DIARY 正文页
@@ -2544,6 +2555,43 @@ class StageRenderer(
         extraCgName = name
         extraCgPending = bmp
         if (bmp == null) extraCgClear = true
+    }
+
+    // ---- CG 查看器：组内变体（脚本 `MyCGViewFunction.next()`，override.nut:3873-3886）----
+    // 脚本规则：`if (m_picture.len() > m_current + 1)` 才前进 ⇒ **只往前走、不 wrap、没有 prev**。
+    // 组内变体清单来自 `cgmode` 的行 `[缩略图号, 变体1, 变体2…]`（行长 2..13）。
+    private var extraCgList: List<String> = emptyList()
+    private var extraCgIdx = 0
+
+    /** 打开某个 CG 组（`names` = 该组全部变体，`idx` = 当前显示到第几个） */
+    fun setExtraCgGroup(names: List<String>, idx: Int) {
+        extraCgList = names
+        extraCgIdx = idx.coerceIn(0, maxOf(0, names.size - 1))
+    }
+
+    fun extraCgVariants(): List<String> = extraCgList
+    fun extraCgIndex(): Int = extraCgIdx
+
+    /** 组内下一个变体；到边界返回 null（脚本里就是"到最后一个就不动"） */
+    fun extraCgNext(): String? {
+        if (extraCgList.isEmpty()) return null
+        if (extraCgIdx + 1 >= extraCgList.size) {
+            android.util.Log.i("Plamemo", "extra: cg next at edge idx=" + extraCgIdx +
+                    "/" + (extraCgList.size - 1))
+            return null
+        }
+        extraCgIdx++
+        val n = extraCgList[extraCgIdx]
+        android.util.Log.i("Plamemo", "extra: cg next → idx=" + extraCgIdx + "/" +
+                (extraCgList.size - 1) + " name=" + n)
+        return n
+    }
+
+    /** DIARY 正文页等的条目名（含 ALBUM 整组变体）：给 MainActivity 取用 */
+    fun extraItemNames(i: Int): List<String> {
+        if (extraTab != 0) return emptyList()
+        val k = extraItemIndex(i)
+        return configGroups("cgmode").getOrNull(k).orEmpty()
     }
 
     /** 只在 GL 线程调用（由 [drawScreen] 在页面板之后调） */

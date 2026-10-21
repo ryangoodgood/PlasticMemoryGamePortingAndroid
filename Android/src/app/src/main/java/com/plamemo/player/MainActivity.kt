@@ -175,6 +175,8 @@ class MainActivity : AppCompatActivity() {
                             if (r != null) {
                                 log("extra gesture from " + a[0].toInt() + "," + a[1].toInt() + " to " +
                                         b[0].toInt() + "," + b[1].toInt() + " hold=" + hold + "f → " + r)
+                                // 看 CG 时的横甩 = 组内下一个变体（脚本 MyCGViewFunction.next()：只前进、不 wrap）
+                                if (r == "cgnext") renderer.extraCgNext()?.let { nm -> loadExtraCg(nm) }
                                 view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -849,19 +851,12 @@ class MainActivity : AppCompatActivity() {
                             log("extra: album cell " + i + " 未解锁/无内容 → 不打开（脚本 isCgOpen 分支）")
                             return
                         }
-                        val n = name.lowercase()
+                        // 整组变体（`cgmode` 行 = `[缩略图号, 变体1, 变体2…]`），当前显示第 0 个
+                        val group = renderer.extraItemNames(i).ifEmpty { listOf(name) }
+                        renderer.setExtraCgGroup(group, 0)
+                        log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
                         renderer.extraCellGuardMark()
-                        pool.execute {
-                            val bmp = runCatching {
-                                assets.open("webp/image/$n.psb.m/$n.webp")
-                                    .use { android.graphics.BitmapFactory.decodeStream(it) }
-                            }.getOrNull()
-                            log("extra cg load " + n + " → " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "fail"))
-                            if (bmp != null) {
-                                renderer.setExtraCg(n, bmp)
-                                ui.post { view.requestRender() }
-                            }
-                        }
+                        loadExtraCg(name)
                     }
                     // MUSIC：选中态（`bt_panel/on` 的行底板）+ 记下当前曲目 + 放这首 BGM。
                     // 音频来自 `Android/psv`（`sound_body.bin` + `sound_info.psb.m.json`，构建时并进
@@ -887,6 +882,26 @@ class MainActivity : AppCompatActivity() {
                         log("extra diary open idx=" + idx + " name=" + (name ?: "<none>"))
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * 异步读一张 CG 交给渲染器。文件名一律小写（资产是 `webp/image/pm_ev001a.psb.m/pm_ev001a.webp`），
+     * `cgmode` 里给的是 `PM_EV001A` 这种大写名，所以这里统一转小写。
+     * 调用方：① 点 ALBUM 格子打开第 0 个变体；② 看 CG 时横甩 → `extraCgNext()` 拿到下一个变体名。
+     */
+    private fun loadExtraCg(name: String) {
+        val n = name.lowercase()
+        pool.execute {
+            val bmp = runCatching {
+                assets.open("webp/image/$n.psb.m/$n.webp")
+                    .use { android.graphics.BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            log("extra cg load " + n + " → " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "fail"))
+            if (bmp != null) {
+                renderer.setExtraCg(n, bmp)
+                ui.post { view.requestRender() }
             }
         }
     }
