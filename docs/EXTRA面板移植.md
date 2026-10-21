@@ -213,6 +213,37 @@ adb shell wm size reset
 | 3 | MOVIE 有**第 9 个格子**（占位图） | 只有 **8 格**（3+3+2），第 9 格是空背景 | ✅ 已修：把落在"超出 `moviemode` 条目数"的格子矩形里的面板部件滤掉（矩形来自 `areaBoxes`） |
 | 4 | DIARY 格子只有标题，**类型图标与 NEW 角标缺失** | 每格 = 标题（上）+ 类型图标（中，书/咖啡杯）+ **NEW**（下，未读） | ⛔ **未修**：三子状态（`ontype`/`oncomment`/`onunread`）合成时参数与偏移仍不对（实测出现"标题全一样 + 全部 NEW"），已回退 |
 
+## 七点九、按脚本规格重写：四页面板改为"面板自绘"（2026-10-22，EX7）
+
+依据：`docs/spec/EXTRA_ALBUM_MUSIC_规格.md`、`docs/spec/EXTRA_MOVIE_MEMORY_规格.md`（每条结论都带 `override.nut` 行号）。
+
+### 机制
+- 引擎侧只有一种写法：`setVariable("<层名>::<变量>", v)`；`setDisable(name,v)` **就是** `setVariable("name::disable", v)`
+  （motionpanel.nut:391-395）。渲染器不再手画格子，只负责把变量喂给数据。
+- 变量表：ALBUM `bt_00..08` 的 `disable/no/new` + 翻页预填 `bt_09..17` + 页码 `cur_x0/cur_0x/max_x0/max_0x::count`；
+  MUSIC `bt_01..05` 的 `no/playing/select` + 滚动槽 `bt_06`；MOVIE `bt_01..09` 的 `disable/no/new/select`；
+  MEMORY `bt_00..20` 的 `disable/type/comment/unread`。
+
+### 三个必须从数据定出来的实现细节（都踩过）
+1. **绑参必须对所有深度生效**：格子是 `list_lay → bt_lay → bt_NN` 的孙子层，走 `sampleLayers()` 递归；
+   旧实现只在 `sample()` 里调 `varsFor`，导致 `bt_01::no` 从未进入 `on_parts`（`no` 恒 0 = 空帧）——
+   这就是"MUSIC 曲名不出现 / ALBUM 九格同图"的真根因。现在统一走 `emitLayer()`。
+2. **递归深度上限 6 → 12**：MEMORY 三元素链最深 9 跳（`off → base(:ontype) → comment_lay → comment → oncomment`），
+   旧上限把"小标题 + NEW"整段砍掉。
+3. **没传的参数取数据里的 `rangeBegin`**，不能让它跟实例时钟自由播 —— 否则 ALBUM 翻页时
+   `bt_09..17` 的 `new` 会从 0 播到 1，凭空多出 9 个 NEW 角标。
+4. **type=7 裁剪窗 `zx/zy` 单位 = 32 px**（不是 16）：按 memory/music/album 三个滚动区几何反推，
+   21×32=672 正好等于 7 列×96；×16 只有一半宽。
+
+### 已删除（不是留开关）
+`albumSelfDraw`、`cellStagePos`、`drawAlbumDigits/putDigit`、`drawSlotPart/slotPart/slotCount`、
+`drawThumbNew`、`drawMusicSlider`、整个 `drawExtraContent`、`MotionDoc.layerOffset/layerClip`。
+
+### 状态
+- 默认（全新存档、无已读数据）：四页都只显示格子底板 —— 与"什么都没解锁"一致；
+- `--ei allseen 1`（等价脚本全局 `::allSeen`）下：四页与 PC 录屏一致
+  （`work/_shots_extra/diary_allseen.png` 对照 `work/_ux30b/n026.png`）。
+
 ## 八、未完成 / 不知道
 
 1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；
