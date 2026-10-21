@@ -1483,7 +1483,21 @@ class StageRenderer(
                     !(screenMotion == "pm_extra_album" && p.label == "digit") &&
                             !(screenMotion == "pm_extra_music" && p.label == "knob")
                 }
-                drawMotionParts(screenMotion, shell, k, dyOff, 1f)
+                // MOVIE 只有 8 部片：面板自带 9 个格子（第 9 格会画出占位图），
+                // PC 录屏里第 9 格是**空**的 ⇒ 把落在"超出条目数"的格子矩形里的部件滤掉。
+                // 矩形来自 areaBoxes（数据），不是手写坐标。
+                val shellDraw = if (screenMotion == "pm_extra_movie") {
+                    val bx = slotBoxes(mdoc, "movie", stt, prm, tNow)
+                    val cnt = configList("moviemode").size
+                    if (cnt in 1 until bx.size) {
+                        bx.drop(cnt).fold(shell) { acc, r ->
+                            acc.filterNot { q ->
+                                Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f
+                            }
+                        }
+                    } else shell
+                } else shell
+                drawMotionParts(screenMotion, shellDraw, k, dyOff, 1f)
                 drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
                 // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
@@ -1740,22 +1754,31 @@ class StageRenderer(
                 // 翻页过渡：`left`/`right` 状态下动画在 `scroll_lay` 容器上（t=0 (±11520,0) → t=30 (0,0)），
                 // 而 9 格是本渲染器手绘的 ⇒ 把容器的当前位移加到槽心上，格子才会跟着滑。
                 // 同时取 `clip`（type=7）的矩形，用 glScissor 裁出面板窗口。
-                val transScroll = if (state == "left" || state == "right")
-                    doc.layerOffset("album", state, "scroll_lay", t) else null
-                // 位移取「当前帧 − 末帧」：`layerOffset` 会把祖先 coord 一起累加，
-                // 直接当偏移用会多算一截（实测 t=2.6 得 764.6，而真正的滑动量应 ≤720）。
-                val scrollEnd = if (state == "left" || state == "right")
-                    doc.layerOffset("album", state, "scroll_lay", doc.stateLastTime("album", state)) else null
-                val cellDx = (transScroll?.get(0) ?: 0f) - (scrollEnd?.get(0) ?: 0f)
-                val cellDy = (transScroll?.get(1) ?: 0f) - (scrollEnd?.get(1) ?: 0f)
+                // 过渡（`show`/`hide`/`left`/`right`）里，页面板的窗口会整体滑动（`list_lay`），
+                // `left`/`right` 另有 `scroll_lay` 让胶片在窗口里滑。9 格是本渲染器手绘的，
+                // 必须把容器的位移一起加上去，否则**窗口滑进来了、CG 还留在原地**（用户报的第 1 个 bug）。
+                // 位移一律取「当前帧 − 末帧」：`layerOffset` 会把祖先 coord 一起累加。
+                val isTrans = state == "show" || state == "hide" || state == "left" || state == "right"
+                val lastT = doc.stateLastTime("album", state)
+                fun layerDelta(label: String): FloatArray? {
+                    if (!isTrans) return null
+                    val a = doc.layerOffset("album", state, label, t) ?: return null
+                    val b = doc.layerOffset("album", state, label, lastT) ?: return null
+                    return floatArrayOf(a[0] - b[0], a[1] - b[1])
+                }
+                val winDelta = layerDelta("list_lay")
+                val scrDelta = if (state == "left" || state == "right") layerDelta("scroll_lay") else null
+                val cellDx = (winDelta?.get(0) ?: 0f) + (scrDelta?.get(0) ?: 0f)
+                val cellDy = (winDelta?.get(1) ?: 0f) + (scrDelta?.get(1) ?: 0f)
                 // `clip`（type=7）矩形：`layerClip` 已换算成舞台坐标（画布中心 + 数据坐标）——
                 // 实测 `right` 的窗口是 (404,170) 368×208，正落在面板的 9 格区域上。
                 val clipRect = if (state == "left" || state == "right")
                     doc.layerClip("album", state, "clip", t) else null
                 clipRect?.let { applyClip(it, k, dyOff) }
-                if ((state == "left" || state == "right") && slotDbg % 3 == 0) {
+                if (isTrans && slotDbg % 3 == 0) {
                     android.util.Log.i("Plamemo", "album trans state=" + state + " t=" + f1(t) +
-                            " scroll=" + (transScroll?.joinToString(",") { f1(it) } ?: "null") +
+                            " win=" + (winDelta?.joinToString(",") { f1(it) } ?: "null") +
+                            " scroll=" + (scrDelta?.joinToString(",") { f1(it) } ?: "null") +
                             " clip=" + (clipRect?.joinToString(",") { f1(it) } ?: "null"))
                 }
                 // 内容顺序/页数以配置包 `cgmode` 为准（89 组）；面板自己的 `no` 只给缩略图。
@@ -1788,7 +1811,9 @@ class StageRenderer(
                 if (clipRect != null) applyClip(null, k, dyOff)
                 // 页码始终取 `normal` 状态的部件：过渡态（`left`/`right`）的 `counter_lay` 排布不同，
                 // 直接用会让总页数显示错（实测 02/05 而不是 02/10）。
-                drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff)
+                // 页码属于窗口内容：过渡时跟着窗口一起滑（PC 录屏里 01/10 是随窗口进来的）
+                drawAlbumDigits(pkg, doc, doc.parts("album", "normal", 0f, prm), page + 1, pages, k, dyOff,
+                    cellDx, cellDy)
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
                             " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
@@ -1821,7 +1846,14 @@ class StageRenderer(
                     val slot = off + i + 1
                     if (slot > n) continue
                     val p = slotPart(doc, "bt_panel", "on_parts", "no", slot) ?: continue
-                    drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
+                    // 曲名是**左对齐**的（PC 录屏：文字紧跟在播放键右侧），不是居中。
+                    // 播放键由 `shell` 按数据位置画在行左端；曲名图标的 origin 也在左端，
+                    // 所以把它的左边缘放到「行左 + 65 px」（65 是从 PC 录屏 964 宽帧上量出来的：
+                    // 文字起点 ≈297、行左 ≈232）。这是**量出来的**，不是数据字段。
+                    val ic0 = doc.icon(p.tex, p.icon)
+                    val titleLeft = b.cx - b.w / 2f + 65f
+                    val tcx = if (ic0 != null) titleLeft + ic0.ox * p.sx else titleLeft
+                    drawSlotPart(pkg, doc, p, tcx, b.cy, k, dyOff, 1f)
                     drawn++
                     if (names.size >= slot) shown.add(names[slot - 1])
                 }
@@ -1898,7 +1930,8 @@ class StageRenderer(
      * 每位字形同样问数据：`counter/digit` 传 `count`=0..9 取到的那一帧就是该数字的图。
      */
     private fun drawAlbumDigits(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
-                                cur: Int, max: Int, k: Float, dyOff: Float) {
+                                cur: Int, max: Int, k: Float, dyOff: Float,
+                                dx: Float = 0f, dy: Float = 0f) {
         val digits = parts.filter { it.label == "digit" }.sortedBy { it.cx }
         val slash = parts.firstOrNull { it.label == "slash" } ?: return
         if (digits.isEmpty()) return
@@ -1906,8 +1939,8 @@ class StageRenderer(
         val maxSlots = digits.filter { it.cx >= slash.cx }
         val cs = cur.coerceIn(0, 99).toString().padStart(curSlots.size, '0')
         val ms = max.coerceIn(0, 99).toString().padStart(maxSlots.size, '0')
-        for ((i, d) in curSlots.withIndex()) putDigit(pkg, doc, d, cs.getOrNull(i), k, dyOff)
-        for ((i, d) in maxSlots.withIndex()) putDigit(pkg, doc, d, ms.getOrNull(i), k, dyOff)
+        for ((i, d) in curSlots.withIndex()) putDigit(pkg, doc, d, cs.getOrNull(i), k, dyOff, dx, dy)
+        for ((i, d) in maxSlots.withIndex()) putDigit(pkg, doc, d, ms.getOrNull(i), k, dyOff, dx, dy)
         if (slotDbg % 60 == 0) {
             android.util.Log.i("Plamemo", "albumDigits \"$cs/$ms\" cur@" +
                     curSlots.joinToString(",") { f1(it.cx) } + " max@" +
@@ -1916,10 +1949,10 @@ class StageRenderer(
     }
 
     private fun putDigit(pkg: String, doc: MotionDoc, slot: MotionDoc.Part, ch: Char?,
-                         k: Float, dyOff: Float) {
+                         k: Float, dyOff: Float, dx: Float = 0f, dy: Float = 0f) {
         if (ch == null || !ch.isDigit()) return
         val p = slotPart(doc, "counter", "digit", "count", ch - '0') ?: return
-        drawSlotPart(pkg, doc, p, slot.cx, slot.cy, k, dyOff, slot.opa)
+        drawSlotPart(pkg, doc, p, slot.cx + dx * k, slot.cy + dy * k, k, dyOff, slot.opa)
     }
 
     // ===== 游戏自己的内容配置包（`assets/config/`，FreeMote 解包 config 包得到）=====

@@ -86,6 +86,8 @@ class MotionDoc(src: String) {
         /** 本帧是否写了 `color`（`mask` 位 0x200）—— 判据实验用，见 [Content.hasColor] */
         var hasColor = false
         var label = ""
+        /** 最外层**嵌套层**的 label（例如面板格子是 `bt_03`）——渲染器按它做"第 N 格"的取舍 */
+        var srcLayer = ""
         /**
          * 裁剪窗（type=7 的 `clip` 层）：**960×544 舞台坐标**里的矩形 `[x, y, w, h]`（左上角 + 宽高），
          * null = 不裁剪。数据出处：`pm_extra_album` 的 `album/left|right` 里
