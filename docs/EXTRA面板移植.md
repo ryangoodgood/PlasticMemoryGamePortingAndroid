@@ -110,7 +110,7 @@ adb shell screencap -p /sdcard/a.png; adb pull /sdcard/a.png work/_smoke/a.png
 adb shell wm size reset
 ```
 
-标题/菜单/存档页回归：`python work/verify_start.py` → 应在 **2.384 / 0.77x / 1.89x** 附近。
+标题/菜单/存档页回归：`python tools/verify_start.py` → 应在 **2.384 / 0.77x / 1.89x** 附近。
 
 ## 七、行为规格（脚本层取证，接线时的唯一依据）
 
