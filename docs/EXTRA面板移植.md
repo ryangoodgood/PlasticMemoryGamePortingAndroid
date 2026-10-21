@@ -169,7 +169,11 @@ adb shell wm size reset
 2. **进场/出场动画**：面板 `show`(31 帧) 已在切页时播放；`hide`/`left`/`right`/`up/down_scroll` 未接；
 3. **组内变体翻页**（ALBUM 同组 A/B/C）缺运行时状态源；
 4. **NEW 角标 / 未读角标 / 正在播放高亮 / 逐行置灰**缺运行时状态源；
-5. **BGM 音频资产缺失**（2026-10-21 实测）：`E:\PAD\解包\freemote\sound` 不存在、递归搜 `*.ogg/*.wav/*.mp3/*.at3/*.oma` 在解包树/游戏目录/`Android/assets` 里 **各 0 个** ⇒ MUSIC 只能做选中态，**播放在补上 sound 包之前不可能**；
+5. ~~**BGM 音频资产缺失**~~ **→ 已更正（2026-10-21，子代理实测推翻）**：`sound` 包**不在** `Android/assets`，而在 **`Android/psv/`**（`sound_body.bin` 97.7 MB + `sound_info.psb.m.json`），由 `Android/src/app/build.gradle.kts:34` 的
+   `sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv")` 并进 APK 的 assets。
+   `sound_info.psb.m.json` 的 `file_info` 给出 `pm_bgm001 → [offset, size]` 等 165 条；实机点 MUSIC 第 1 行日志为
+   `decoded pm_bgm001 riff@540 bytes=2454568 pcm=15708160` / `bgm start pcm=15708160 sr=48000 ch=2` ⇒ **BGM 播放链路通**。
+   ⚠️ 教训：只查 `Android/assets` 会得出"没有音频"的错结论，**必须看 `build.gradle.kts` 的 assets 目录合并**。
 5. **MOVIE 缩略图 ↔ 影片名**：缩略图 icon 是 `tex#002/0010..0016`（无语义），配置包只有 8 个名字，对应关系数据里没写 ⇒ 影片格**未做解锁判定**（只能假定顺序 = `moviemode`）；
 6. **MEMORY 格子内容**：数据里只有"条目标题图"，没有 CG 缩略图分支；
 7. 滑块中间位置是**推导**（线性插值），非数据。
