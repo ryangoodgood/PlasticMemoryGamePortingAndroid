@@ -1425,10 +1425,25 @@ class StageRenderer(
             // `album/left` / `album/right` 才是真·翻页动画（18 格胶片 + type=7 `clip` 裁剪窗），
             // 本渲染器还没有 clip 层，所以左右翻页都借用 `show`，不自己造反向曲线（见 notes）。
             val trT = extraTransFrame(mdoc.stateLastTime(extraObj, "show"))
-            val want = if (trT >= 0f && names.contains("show")) "show" else st
+            // 出场：按数据里的 `hide`（31 帧）滑出，播完才切回菜单（见 startExtraHide）
+            val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
+            if (hideDone && names.contains("hide")) {
+                hideDone = false
+                extraEnterMenu()
+                return
+            }
+            val want = when {
+                hfT >= 0f && names.contains("hide") -> "hide"
+                trT >= 0f && names.contains("show") -> "show"
+                else -> st
+            }
             val stt = if (names.contains(want)) want
                       else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
-            val tNow = if (stt == "show") trT.coerceAtLeast(0f) else 0f
+            val tNow = when (stt) {
+                "show" -> trT.coerceAtLeast(0f)
+                "hide" -> hfT.coerceAtLeast(0f)
+                else -> 0f
+            }
             // 四个离散参数：`select` = 按钮四态（0=off 1=on 2=over 3=out 4=press）、
             // `disable` = 禁用态；`param`/`count`/`title` 是**面板自己的**参数 id
             // （album 的 `counter/digit.count`、memory 的 `memory/title.title`）。
@@ -2077,6 +2092,29 @@ class StageRenderer(
         transOn = true
     }
 
+    // ---- 出场过渡：页面板 → EXTRA 菜单时播数据里的 `hide`（31 帧）----
+    // 依据：四个包都有 `hide` 状态、`lastTime=31`；`album/hide` 的 `list_lay` 关键帧是
+    // t=0 (108,-16) → t=15 (880,-16) → t=30，正好是 `show` 的倒放（滑出右侧）。
+    // 所以出场不该瞬移：先按时间轴播完 `hide`，再切回菜单。
+    @Volatile private var hideTransOn = false
+    private var hideT0 = 0L
+    @Volatile private var hideDone = false
+
+    fun startExtraHide() {
+        hideT0 = android.os.SystemClock.uptimeMillis()
+        hideTransOn = true
+        hideDone = false
+    }
+
+    /** 出场过渡进行到第几帧（帧）；返回 -1 = 不在出场过渡中（再由调用方决定是否切换） */
+    private fun extraHideFrame(span: Float): Float {
+        if (!hideTransOn) return -1f
+        val len = if (span > 0f) span else 1f
+        val f = (android.os.SystemClock.uptimeMillis() - hideT0) / 1000f * 60f
+        if (f >= len) { hideTransOn = false; hideDone = true; return -1f }
+        return f
+    }
+
     /**
      * 过渡时钟（帧）。返回 -1 = 不在过渡中。
      * `span` 是**数据里的** `lastTime`（四个包的 `show` 都是 31 帧 @60fps = 0.52 s），
@@ -2339,7 +2377,13 @@ class StageRenderer(
             diaryIdx = -1
             return "diary"
         }
-        if (extraTab >= 0) { extraEnterMenu(); return "menu" }
+        if (extraTab >= 0) {
+            // 出场不瞬移：先播数据里的 `hide`（31 帧），播完由 drawScreen 调 extraEnterMenu()
+            startExtraHide()
+            android.util.Log.i("Plamemo", "extra: page → menu (hide transition, " +
+                    EXTRA_TAB_PKG.getOrNull(extraTab).orEmpty() + ")")
+            return "menu-hide"
+        }
         clearScreen()
         return "exit"
     }

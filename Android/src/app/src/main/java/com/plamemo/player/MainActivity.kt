@@ -760,6 +760,13 @@ class MainActivity : AppCompatActivity() {
             "cg" -> { view.requestRender(); return }
             "diary" -> { view.requestRender(); return }
             "menu" -> { view.requestRender(); return }
+            // 页面板 → 菜单：正在播数据里的 `hide`（31 帧），播完渲染器自己调 extraEnterMenu()
+            "menu-hide" -> {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("extra: back → page (hide 31f)")
+                return
+            }
             "exit" -> {
                 renderer.setTitle("menu")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
