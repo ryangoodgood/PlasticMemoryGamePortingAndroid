@@ -1418,7 +1418,17 @@ class StageRenderer(
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
             val names = mdoc.stateNames(extraObj)
-            val stt = if (names.contains(st)) st else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+            // 过渡：四个包的 `show` 都是 31 帧。`album/show` 的 `list_lay` 关键帧是
+            // t=0 (880,-16) → t=15 (880,-16) → t=30 (108,-16)，即「先静止、再用 15 帧滑进来」；
+            // `hide` 反过来（108→880）。进入某一页 / 翻页时按时间轴播 `show`，播完切 `normal`
+            // （lastTime=1 的静态帧）。**方向**：数据里只有 `show`（从右进）这一条进场曲线；
+            // `album/left` / `album/right` 才是真·翻页动画（18 格胶片 + type=7 `clip` 裁剪窗），
+            // 本渲染器还没有 clip 层，所以左右翻页都借用 `show`，不自己造反向曲线（见 notes）。
+            val trT = extraTransFrame(mdoc.stateLastTime(extraObj, "show"))
+            val want = if (trT >= 0f && names.contains("show")) "show" else st
+            val stt = if (names.contains(want)) want
+                      else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+            val tNow = if (stt == "show") trT.coerceAtLeast(0f) else 0f
             // 四个离散参数：`select` = 按钮四态（0=off 1=on 2=over 3=out 4=press）、
             // `disable` = 禁用态；`param`/`count`/`title` 是**面板自己的**参数 id
             // （album 的 `counter/digit.count`、memory 的 `memory/title.title`）。
@@ -1429,15 +1439,16 @@ class StageRenderer(
                 "select" to 0, "disable" to 0, "repeat" to 1,
                 "param" to screenParam, "count" to screenParam, "title" to screenParam
             )
-            val parts = mdoc.parts(extraObj, stt, 0f, prm)
+            val parts = mdoc.parts(extraObj, stt, tNow, prm)
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) {
                     android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
-                            "/" + stt + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
+                            "/" + stt + " t=" + f1(tNow) + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
                 }
                 if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, prm, k, dyOff)
-                // 合成：EXTRA 左侧标签板先画（`--ei mbase 1`），页面板叠在它上面。
-                if (screenBase) drawExtraBasePanel()
+                // 合成：EXTRA 左侧标签板先画。正式流程（`extraTab` ≥ 0）里**默认开**；
+                // 调试路径仍由 `--ei mbase 1` 控制（见 notes「mbase 默认值」）。
+                if (screenBase || extraTab >= 0) drawExtraBasePanel()
                 // 两个「壳」要由内容层接管，先别画：
                 //  · album 的 4 个 `digit`（`counter/digit` 的 count=0 帧，全是 0）→ 改画真实页码；
                 //  · music 的 `knob`（`base_slider/slider` 的 slider=0 帧）→ 改画按曲目索引插值的位置。
@@ -1446,7 +1457,8 @@ class StageRenderer(
                             !(screenMotion == "pm_extra_music" && p.label == "knob")
                 }
                 drawMotionParts(screenMotion, shell, k, dyOff, 1f)
-                drawExtraContent(screenMotion, mdoc, parts, k, dyOff)
+                drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
+                if (extraCgTex > 0 || extraCgPending != null) drawExtraCg()
                 return
             }
         }
@@ -1564,8 +1576,8 @@ class StageRenderer(
 
     /** 槽位表：`areaBoxes` 里 `bt_NN` 那些面积层，按 NN 数字排序（编号是数据自己的） */
     private fun slotBoxes(doc: MotionDoc, obj: String, state: String,
-                          prm: Map<String, Int>): List<SlotBox> =
-        doc.areaBoxes(obj, state, 0f, prm)
+                          prm: Map<String, Int>, t: Float = 0f): List<SlotBox> =
+        doc.areaBoxes(obj, state, t, prm)
             .filter { it.label.startsWith("bt_") }
             .sortedBy { it.label.removePrefix("bt_").toIntOrNull() ?: 999 }
             .map { SlotBox(it.label, it.x + it.w / 2f, it.y + it.h / 2f, it.w, it.h) }
@@ -1661,13 +1673,13 @@ class StageRenderer(
      * 返回 true = 这一屏的内容槽由这里接管（页码/缩略图/曲名/回想），否则什么都不做。
      */
     private fun drawExtraContent(pkg: String, doc: MotionDoc, parts: List<MotionDoc.Part>,
-                                 k: Float, dyOff: Float) {
+                                 k: Float, dyOff: Float, state: String, t: Float) {
         slotDbg++
         val prm = mapOf("select" to 0, "disable" to 0)
         when (pkg) {
             // ── ALBUM：2 位当前页 / 2 位总页数 + 9 格 CG 缩略图 ──
             "pm_extra_album" -> {
-                val boxes = slotBoxes(doc, "album", "normal", prm)
+                val boxes = slotBoxes(doc, "album", state, prm, t)
                 // 内容顺序/页数以配置包 `cgmode` 为准（89 组）；面板自己的 `no` 只给缩略图。
                 val groups = configGroups("cgmode")
                 val n = if (groups.isNotEmpty()) groups.size else slotCount(doc, "thumbnail", "on_parts", "no")
@@ -1675,12 +1687,14 @@ class StageRenderer(
                 val pages = if (per > 0) (n + per - 1) / per else 1
                 val page = screenParam.coerceIn(0, maxOf(0, pages - 1))
                 var drawn = 0
+                val picked = ArrayList<String>(boxes.size)
                 for ((i, b) in boxes.withIndex()) {
                     val gi = page * per + i                 // 组下标（0 基）；面板里 no = gi+1
                     if (gi >= n) continue
                     val p = slotPart(doc, "thumbnail", "on_parts", "no", gi + 1) ?: continue
                     // 解锁判定：组内**任一**变体已读就算解锁（`readedFiles` 是小写名）
                     val g = if (groups.isNotEmpty()) groups[gi] else listOf(p.icon)
+                    picked.add("no=" + (gi + 1) + ":" + p.tex + "/" + p.icon)
                     if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
                     drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
                     drawn++
@@ -1690,12 +1704,13 @@ class StageRenderer(
                     android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
                             " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
                             " cells=" + per + " drawn=" + drawn +
-                            " boxes=" + boxes.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) })
+                            " boxes=" + boxes.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) } +
+                            " picked=" + picked.joinToString(","))
                 }
             }
             // ── MUSIC：5 行曲名（顺序 = 配置包 musicmode 的 52 首）+ 右侧滑块位置 ──
             "pm_extra_music" -> {
-                val rows = slotBoxes(doc, "music", "normal", prm)
+                val rows = slotBoxes(doc, "music", state, prm, t)
                 val names = configList("musicmode")
                 val n = if (names.isNotEmpty()) names.size
                         else slotCount(doc, "bt_panel", "on_parts", "no")
@@ -1720,7 +1735,7 @@ class StageRenderer(
             }
             // ── MOVIE：8 部影片填 9 格（3×3，顺序 = 配置包 moviemode）+ `waku_b` 聚焦框 ──
             "pm_extra_movie" -> {
-                val boxes = slotBoxes(doc, "movie", "normal", prm)
+                val boxes = slotBoxes(doc, "movie", state, prm, t)
                 val names = configList("moviemode")
                 val n = if (names.isNotEmpty()) names.size
                         else slotCount(doc, "thumbnail", "on_parts", "no")
@@ -1748,7 +1763,7 @@ class StageRenderer(
             }
             // ── MEMORY：21 格（7×3）回想（81 条 = 配置包 replaymode，滚动偏移由 mparam 给）──
             "pm_extra_memory" -> {
-                val boxes = slotBoxes(doc, "memory", "normal", prm)
+                val boxes = slotBoxes(doc, "memory", state, prm, t)
                 val entries = configGroups("replaymode")
                 val n = if (entries.isNotEmpty()) entries.size
                         else slotCount(doc, "bt_memory", "oncomment", "comment")
@@ -1889,17 +1904,348 @@ class StageRenderer(
         }
     }
 
-    /** 面板的点击：按 y 落在哪一行判断（圆点 y=91/138/185/232，行高 47） */
+    /**
+     * 面板的点击：按 y 落在哪一行判断。
+     * 以前这里是手写的 `91 + 47*i`（圆心 y）—— 里程碑 3 起改成**数据矩形**：
+     * 行矩形取 [extraTabRowRects]，与 [extraHit] 用的是同一张表。
+     */
     fun screenRow(x: Float, y: Float): String? {
         // 只有 EXTRA 菜单（pm_extra_panel）才有这 4 行；四个内部面板不是按行点的，
         // 不管住的话存档页/相册页的点击会被误派发到 GalleryActivity。
         if (screenStateName == null || screenMotion != "pm_extra_panel") return null
-        val names = arrayOf("album", "music", "movie", "diary")
-        for (i in names.indices) {
-            val cy = 91 + 47 * i
-            if (y >= cy - 24 && y <= cy + 24) return names[i]
+        val rows = extraTabRowRects()
+        for (i in EXTRA_TAB_NAMES.indices) {
+            val r = rows.getOrNull(i) ?: continue
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return EXTRA_TAB_NAMES[i]
         }
         return null
+    }
+
+    // ============================================================================
+    // EXTRA 交互（里程碑 3）：进菜单 / 点左侧标签 / 翻页 / 点格子 / 看 CG / 返回
+    //
+    // 这一节里**没有任何手写坐标**：所有矩形都从 `pm_extra_panel` / `pm_extra_*` 的
+    // `MotionDoc.areaBoxes()`（type=1 面积层）与 `parts()`（叶子部件 + `source.*.icon`）算出来。
+    // 数据里确实没有的东西（ALBUM 的 L / R 按钮）在 [extraPagerRects] 的注释里写明。
+    // ============================================================================
+
+    /** 左侧四行的名字（只用于派发，不参与几何） */
+    private val EXTRA_TAB_NAMES = arrayOf("album", "music", "movie", "diary")
+
+    /** 左侧四行 ↔ 页面板包名（第 4 行 DIARY 的面板是 `pm_extra_memory`，与 milestone 2 一致） */
+    private val EXTRA_TAB_PKG = arrayOf(
+        "pm_extra_album", "pm_extra_music", "pm_extra_movie", "pm_extra_memory"
+    )
+
+    /** -1 = 只在 EXTRA 菜单（左侧标签板）；0..3 = 已进入某一页（标签板 + 页面板合成） */
+    @Volatile private var extraTab = -1
+
+    // 入场 / 翻页过渡（数据里的 `show` 状态，31 帧）
+    @Volatile private var transOn = false
+    private var transT0 = 0L
+
+    // 全屏看 CG（里程碑 3 只做「打开一张图 + 返回」）
+    @Volatile private var extraCgTex = 0
+    private var extraCgW = 1
+    private var extraCgH = 1
+    private var extraCgPending: android.graphics.Bitmap? = null
+    @Volatile private var extraCgClear = false
+    @Volatile private var extraCgName: String? = null
+
+    fun extraCgName(): String? = extraCgName
+
+    /** 当前页下标（-1 = EXTRA 菜单；0..3 = album/music/movie/diary） */
+    fun extraTabIndex(): Int = extraTab
+
+    /** 是否处在 EXTRA（菜单或某一页）；MainActivity 用它决定点击派发/返回键 */
+    fun extraIsOpen(): Boolean = screenStateName != null &&
+            (extraTab >= 0 || screenMotion == "pm_extra_panel")
+
+    private fun transStart() {
+        transT0 = android.os.SystemClock.uptimeMillis()
+        transOn = true
+    }
+
+    /**
+     * 过渡时钟（帧）。返回 -1 = 不在过渡中。
+     * `span` 是**数据里的** `lastTime`（四个包的 `show` 都是 31 帧 @60fps = 0.52 s），
+     * 这里不写死帧数；渲染器只负责把「已过多少帧」喂给 `parts()`，位移曲线仍由 JSON 的关键帧决定。
+     */
+    private fun extraTransFrame(span: Float): Float {
+        if (!transOn) return -1f
+        val len = if (span > 0f) span else 1f
+        val f = (android.os.SystemClock.uptimeMillis() - transT0) / 1000f * 60f
+        if (f >= len) { transOn = false; return -1f }
+        return f
+    }
+
+    /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
+    fun extraEnterMenu() {
+        extraTab = -1
+        screenParam = 0
+        extraSel = 0
+        extraSelState = 1
+        screenBase = false
+        transOn = false
+        extraCgClear = true
+        setScreen("pm_extra_panel", "normal")
+        // 把算出来的行矩形打进日志：报告里的命中表直接抄这里，不是手写坐标
+        android.util.Log.i("Plamemo", "extra: menu (pm_extra_panel/normal) rows=" +
+                extraTabRowRects().joinToString(" | ") { r -> rectStr(r) })
+    }
+
+    private fun rectStr(r: FloatArray): String =
+            "[" + f1(r[0]) + "," + f1(r[1]) + " " + f1(r[2]) + "x" + f1(r[3]) + "]"
+
+    /** 点左侧第 i 行 → 切到该页；`mbase` = 左侧标签板自动合成（正式流程默认开） */
+    fun extraOpenTab(i: Int) {
+        if (i < 0 || i >= EXTRA_TAB_PKG.size) return
+        extraTab = i
+        screenParam = 0
+        screenBase = true
+        extraCgClear = true
+        setScreen(EXTRA_TAB_PKG[i], "normal")
+        transStart()
+        android.util.Log.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
+                EXTRA_TAB_PKG[i] + " show@31f cells=" +
+                extraCellRects().joinToString(" | ") { r -> rectStr(r) } +
+                (if (i == 0) " pager=" + extraPagerRects()?.let { (a, b) ->
+                    "prev" + rectStr(a) + " next" + rectStr(b)
+                } else ""))
+    }
+
+    /** 翻页 / 列表滚动（d = -1 上一页、+1 下一页）；条目数以 config 包为准 */
+    fun extraPageBy(d: Int) {
+        if (extraTab < 0) return
+        val per = maxOf(1, extraCellRects().size)
+        when (extraTab) {
+            0 -> {
+                val n = configGroups("cgmode").size
+                val pages = maxOf(1, (n + per - 1) / per)
+                screenParam = (screenParam + d).coerceIn(0, pages - 1)
+            }
+            1 -> {
+                val n = configList("musicmode").size
+                screenParam = (screenParam + d).coerceIn(0, maxOf(0, n - per))
+            }
+            3 -> {
+                val n = configGroups("replaymode").size
+                screenParam = (screenParam + d).coerceIn(0, maxOf(0, n - per))
+            }
+            else -> return
+        }
+        transStart()
+        android.util.Log.i("Plamemo", "extra: page " + screenParam + " (tab=" + extraTab + " d=" + d + ")")
+    }
+
+    /**
+     * 返回键的处理，返回：
+     *   "cg"   看完 CG → 回到页面板（真消费掉了）
+     *   "menu" 页面板 → EXTRA 菜单（`pm_extra_panel` 单独）
+     *   "exit" EXTRA 菜单 → 交给 MainActivity 回标题菜单
+     *   null   不在 EXTRA 里
+     */
+    fun extraBack(): String? {
+        if (!extraIsOpen()) return null
+        if (extraCgTex > 0 || extraCgPending != null) { extraCgClear = true; extraCgName = null; return "cg" }
+        if (extraTab >= 0) { extraEnterMenu(); return "menu" }
+        clearScreen()
+        return "exit"
+    }
+
+    // ---------------- 数据矩形（命中用）----------------
+
+    /**
+     * EXTRA 左侧四行的命中矩形（舞台坐标，逐个 = 该行的并集框）。
+     *
+     * 数据里同一颗标签按钮有**两套 authored 面积框**（都来自 `bt_album/bt` 里那个 type=1 的
+     * `area` 层，9×2 单位 = 144×32 px），区别只是实例层落在了哪个状态里：
+     *   · `BG/normal`    实例层名 `item_01..item_04`，框心 (56,97) (56,145) (56,191) (56,237)
+     *   · `PANEL/normal` 实例层名 `bt_01..bt_04`，  框心 (122,91) (116,139) (116,187) (118,235)
+     *
+     * 画面上真正生效的是 **BG/normal 那套**（左侧未选圈 x=29..44、标签墨迹 x=60..187 与原版录屏
+     * `work/_rec_extra_tmp/st_18.00.png` 的逐像素测量一致：ALBUM 墨迹 y=86..107、MUSIC 135..154、
+     * MOVIE 181..200、DIARY 227..246）。但 BG 那套框只到 x=128，而标签墨迹画到 x=187 ——
+     * 单用它右边约三分之一（"BUM"）点不动。两套框指向的是同一颗按钮，所以这里**逐行取并集**
+     * （不新增任何坐标）；notes 里另外给出「只用 BG / 只用 PANEL / 用并集」三种命中率。
+     */
+    private fun extraTabRowRects(): List<FloatArray> {
+        val doc = motion("pm_extra_panel") ?: return emptyList()
+        val k = 960f / doc.w
+        val dy = (544f - doc.h * k) / 2f
+        val prm = mapOf("select" to 0, "disable" to 0)
+        val bg = doc.areaBoxes("BG", "normal", 0f, prm)
+            .filter { it.label.startsWith("item_") }.sortedBy { it.label }
+        val pn = doc.areaBoxes("PANEL", "normal", 0f, prm)
+            .filter { it.label.startsWith("bt_") }.sortedBy { it.label }
+        val out = ArrayList<FloatArray>(EXTRA_TAB_NAMES.size)
+        for (i in 0 until maxOf(bg.size, pn.size)) {
+            var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE
+            var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+            bg.getOrNull(i)?.let {
+                x0 = minOf(x0, it.x); y0 = minOf(y0, it.y)
+                x1 = maxOf(x1, it.x + it.w); y1 = maxOf(y1, it.y + it.h)
+            }
+            pn.getOrNull(i)?.let {
+                x0 = minOf(x0, it.x); y0 = minOf(y0, it.y)
+                x1 = maxOf(x1, it.x + it.w); y1 = maxOf(y1, it.y + it.h)
+            }
+            if (x1 <= x0 || y1 <= y0) continue
+            out.add(floatArrayOf(x0 * k, y0 * k + dy, (x1 - x0) * k, (y1 - y0) * k))
+        }
+        return out
+    }
+
+    /** 当前页面板的格子命中矩形（`areaBoxes` 的 `bt_NN` 面积层，舞台坐标） */
+    private fun extraCellRects(): List<FloatArray> {
+        val pkg = screenMotion
+        val doc = motion(pkg) ?: return emptyList()
+        val obj = EXTRA_PANEL_OBJ[pkg] ?: return emptyList()
+        val k = 960f / doc.w
+        val dy = (544f - doc.h * k) / 2f
+        val prm = mapOf("select" to 0, "disable" to 0)
+        return slotBoxes(doc, obj, "normal", prm).map {
+            floatArrayOf((it.cx - it.w / 2f) * k, (it.cy - it.h / 2f) * k + dy, it.w * k, it.h * k)
+        }
+    }
+
+    /**
+     * ALBUM 的「上一页 / 下一页」两个命中区。**数据里没有 L / R 按钮**：
+     *   · `pm_extra_album` 的全部对象只有 album / counter / thumbnail，全部层 label 里没有 L、R，
+     *     也没有对应的 `area` 面积层（`areaBoxes("album","normal")` 只回 9 个 `bt_00..08` 格子）；
+     *   · 画面上那个「L ◀ 01/10 ▶ R」胶囊是烘焙进 `album#001` 的 `album_win` 位图里的**像素**
+     *     （745×471 的整窗，见 `assets/motion/pm_extra_album/album#001-texture.png`）。
+     * 所以这里退一步，用**页码条自己的数据矩形**当命中区：`counter_lay` 下 4 个 `digit` +
+     * 中间 `slash` 的绘制矩形求并集（实测 x=310..386、y=38..54），再按 `slash` 的中心切成
+     * 左半 = 上一页、右半 = 下一页。这不是"猜一个框"，是把数据里唯一的页码几何拿来用；
+     * 代价是胶囊里的 ◀ / ▶ 字形本身（约 x=300..310 / 390..400）落在框外，notes 里如实记了。
+     */
+    private fun extraPagerRects(): Pair<FloatArray, FloatArray>? {
+        val doc = motion("pm_extra_album") ?: return null
+        val k = 960f / doc.w
+        val dy = (544f - doc.h * k) / 2f
+        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE
+        var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+        var slashX = Float.NaN
+        var n = 0
+        for (p in doc.parts("album", "normal", 0f, mapOf("select" to 0, "disable" to 0))) {
+            if (p.label != "digit" && p.label != "slash") continue
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val px = p.cx - ic.ox * p.sx
+            val py = p.cy - ic.oy * p.sy
+            if (p.label == "slash") slashX = p.cx
+            x0 = minOf(x0, px); y0 = minOf(y0, py)
+            x1 = maxOf(x1, px + ic.w * p.sx); y1 = maxOf(y1, py + ic.h * p.sy)
+            n++
+        }
+        if (n == 0 || slashX.isNaN()) return null
+        return Pair(
+            floatArrayOf(x0 * k, y0 * k + dy, (slashX - x0) * k, (y1 - y0) * k),
+            floatArrayOf(slashX * k, y0 * k + dy, (x1 - slashX) * k, (y1 - y0) * k)
+        )
+    }
+
+    /**
+     * EXTRA 的点击派发（全部走上面的数据矩形）。返回值：
+     *   "cg"       正在看 CG → 点一下返回
+     *   "tab:N"    左侧第 N 行（0=album 1=music 2=movie 3=diary）
+     *   "prev" / "next"  ALBUM 翻页
+     *   "cell:N"   页面内第 N 格（顺序 = `bt_NN` 编号，与内容清单同一套）
+     *   null       没命中
+     */
+    fun extraHit(x: Float, y: Float): String? {
+        if (!extraIsOpen()) return null
+        if (extraCgTex > 0 || extraCgPending != null) return "cg"
+        // ① 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
+        //    （`mbase` 默认开），所以进了页面之后左列仍然在画面上、仍然是切页入口。
+        val rows = extraTabRowRects()
+        for (i in rows.indices) {
+            val r = rows[i]
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
+        }
+        if (extraTab < 0) return null
+        // ② 页面内的翻页（只有 ALBUM 有页码条）
+        if (extraTab == 0) {
+            extraPagerRects()?.let { (a, b) ->
+                if (x >= a[0] && x <= a[0] + a[2] && y >= a[1] && y <= a[1] + a[3]) return "prev"
+                if (x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]) return "next"
+            }
+        }
+        // ③ 格子
+        val cells = extraCellRects()
+        for (i in cells.indices) {
+            val r = cells[i]
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "cell:$i"
+        }
+        return null
+    }
+
+    /**
+     * 当前页第 i 格对应的内容名（**全部来自 config 包**，渲染器不存清单）：
+     *   album  → `cgmode` 第 (页码×格数 + i) 组里第一个**已解锁**变体（小写文件名，未解锁返回 null）
+     *   music  → `musicmode` 第 (列表偏移 + i) 首
+     *   movie  → `moviemode` 第 i 部
+     *   memory → `replaymode` 第 (列表偏移 + i) 条的 txt 名
+     */
+    fun extraItemName(i: Int): String? {
+        val tab = extraTab
+        if (tab < 0) return null
+        val per = maxOf(1, extraCellRects().size)
+        return when (tab) {
+            0 -> {
+                val grp = configGroups("cgmode").getOrNull(screenParam * per + i) ?: return null
+                grp.firstOrNull { Flow.readed.contains(it.lowercase()) }
+            }
+            1 -> configList("musicmode").getOrNull(screenParam + i)
+            2 -> configList("moviemode").getOrNull(i)
+            3 -> configGroups("replaymode").getOrNull(screenParam + i)?.firstOrNull()
+            else -> null
+        }
+    }
+
+    // ---------------- 全屏看一张 CG（只做「打开 + 返回」）----------------
+
+    /** MainActivity 解好位图后交给 GL 线程上传（null = 关闭） */
+    fun setExtraCg(name: String?, bmp: android.graphics.Bitmap?) {
+        extraCgName = name
+        extraCgPending = bmp
+        if (bmp == null) extraCgClear = true
+    }
+
+    /** 只在 GL 线程调用（由 [drawScreen] 在页面板之后调） */
+    private fun drawExtraCg() {
+        if (extraCgClear) {
+            if (extraCgTex > 0) GLES20.glDeleteTextures(1, intArrayOf(extraCgTex), 0)
+            extraCgTex = 0
+            extraCgClear = false
+        }
+        extraCgPending?.let { b ->
+            if (extraCgTex > 0) GLES20.glDeleteTextures(1, intArrayOf(extraCgTex), 0)
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0)
+            extraCgW = b.width; extraCgH = b.height
+            extraCgTex = id[0]
+            b.recycle()
+            extraCgPending = null
+            android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH)
+        }
+        if (extraCgTex <= 0) return
+        // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
+        // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
+        val s = minOf(960f / extraCgW, 544f / extraCgH)
+        val w = extraCgW * s
+        val h = extraCgH * s
+        resetRot(); setBlend(0)
+        drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
+            extraCgW.toFloat(), extraCgH.toFloat(),
+            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, 1f)
+        setBlend(0)
     }
 
     /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */

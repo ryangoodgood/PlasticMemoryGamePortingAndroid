@@ -289,6 +289,16 @@ class MainActivity : AppCompatActivity() {
                         renderer.setDialog("NOTIFY_normal")
                         return@runOnUiThread
                     }
+                    // --ei extra 1 [--ei extratab 1..4]：直接进**可交互**的 EXTRA（里程碑 3 的截图/命中测试入口）
+                    if (intent?.getIntExtra("extra", 0) == 1) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        renderer.setTitle(null)
+                        renderer.extraEnterMenu()
+                        val et = intent.getIntExtra("extratab", 0)
+                        if (et in 1..4) renderer.extraOpenTab(et - 1)
+                        log("extra=1 extratab=" + et + " → extraIsOpen=" + renderer.extraIsOpen())
+                        return@runOnUiThread
+                    }
                     // --es mscreen pm_saveload --es mstate save：直接显示任意 motion 面板（对位/截图用）
                     val mscreen = intent?.getStringExtra("mscreen")
                     if (mscreen != null) {
@@ -307,9 +317,11 @@ class MainActivity : AppCompatActivity() {
                         // 和标题菜单的 `param`（menu 项 0..5）不是一回事，走单独入口。
                         if (intent.hasExtra("mparam")) renderer.setScreenParam(mparam0)
                         if (intent.getIntExtra("mparts", 0) == 1) renderer.setGeomDump(true)
-                        // `--ei mbase 1`：把 EXTRA 左侧标签板（pm_extra_panel）跟页面板合成一帧，
-                        // 用来确认页面板左边缘那组 circle/line 是不是标签行「选中」的圈+下划线
-                        if (intent.getIntExtra("mbase", 0) == 1) renderer.setScreenBase(true)
+                        // `mbase`：把 EXTRA 左侧标签板（pm_extra_panel）跟页面板合成一帧。
+                        // 里程碑 3 起**默认开**（正式流程走的就是这套合成）；要复现"单张页面板"
+                        // 的对位图再显式传 `--ei mbase 0`。`pm_extra_panel` 自己就是标签板，不需要叠。
+                        val mb = intent.getIntExtra("mbase", 1)
+                        renderer.setScreenBase(mb != 0 && mscreen != "pm_extra_panel")
                         if (mscreen == "pm_saveload") {
                             // 面板的 6 格对应存档槽 1..6（slot0.png 是自动存档，不占格子）
                             for (i in 0 until 6) {
@@ -696,6 +708,26 @@ class MainActivity : AppCompatActivity() {
         override fun run() { bar.visibility = View.GONE }
     }
 
+    /**
+     * 返回键（里程碑 3）：EXTRA 的层级是
+     *   看 CG → 页面板 → EXTRA 菜单（`pm_extra_panel` 单独）→ 标题菜单
+     * 每一层都由渲染器按当前状态判断（见 StageRenderer.extraBack），不在这里重复状态机。
+     */
+    override fun onBackPressed() {
+        when (renderer.extraBack()) {
+            "cg" -> { view.requestRender(); return }
+            "menu" -> { view.requestRender(); return }
+            "exit" -> {
+                renderer.setTitle("menu")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("extra: exit → title menu")
+                return
+            }
+        }
+        super.onBackPressed()
+    }
+
     private fun pokeUi() {
         bar.visibility = View.VISIBLE
         ui.removeCallbacks(hideBar)
@@ -703,25 +735,72 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
-        // 1) EXTRA 面板（GL 整屏合成）优先
-        val p = renderer.screenToStage(vx, vy)
-        renderer.screenRow(p[0], p[1])?.let { row ->
-            log("panel row=" + row)
-            renderer.clearScreen()
-            GalleryActivity.pendingTab = when (row) {
-                "album" -> 0
-                "music" -> 1
-                "movie" -> 2
-                "diary" -> 3
-                else -> 0
-            }
-            startActivity(android.content.Intent(this, GalleryActivity::class.java))
-            return
+        // 1) EXTRA（GL 原版面板）：左侧四行 / 九宫格 / 翻页 / 看 CG 时点一下返回
+        if (renderer.extraIsOpen()) {
+            val p = renderer.screenToStage(vx, vy)
+            val hit = renderer.extraHit(p[0], p[1])
+            log("extra tap " + p[0].toInt() + "," + p[1].toInt() + " → " + (hit ?: "miss"))
+            if (hit != null) { dispatchExtra(hit); return }
         }
         // 2) 标题（卡片/菜单）
         if (renderer.isTitle()) { tapTitle(vx, vy); return }
         // 3) 剧本
         tap()
+    }
+
+    /**
+     * EXTRA 的命中派发。`hit` 由渲染器用**数据矩形**算出来（见 StageRenderer.extraHit）：
+     *   "tab:N" → 切到第 N 页；"prev"/"next" → 翻页；"cell:N" → 打开第 N 格内容；"cg" → 关掉 CG。
+     * 格子内容名来自 config 包（cgmode / musicmode / moviemode / replaymode），这里不写清单。
+     */
+    private fun dispatchExtra(hit: String) {
+        when {
+            hit == "cg" -> { renderer.setExtraCg(null, null); view.requestRender() }
+            hit.startsWith("tab:") -> {
+                val i = hit.removePrefix("tab:").toIntOrNull() ?: return
+                renderer.extraOpenTab(i)
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+            }
+            hit == "prev" || hit == "next" -> {
+                renderer.extraPageBy(if (hit == "prev") -1 else 1)
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+            }
+            hit.startsWith("cell:") -> {
+                val i = hit.removePrefix("cell:").toIntOrNull() ?: return
+                val tab = renderer.extraTabIndex()
+                val name = renderer.extraItemName(i)
+                log("extra cell tab=" + tab + " i=" + i + " name=" + (name ?: "<none>"))
+                when (tab) {
+                    // ALBUM：全屏看那张 CG（图在 assets/webp/image/<名字>.psb.m/<名字>.webp）
+                    0 -> {
+                        if (name == null) return
+                        val n = name.lowercase()
+                        pool.execute {
+                            val bmp = runCatching {
+                                assets.open("webp/image/$n.psb.m/$n.webp")
+                                    .use { android.graphics.BitmapFactory.decodeStream(it) }
+                            }.getOrNull()
+                            log("extra cg load " + n + " → " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "fail"))
+                            if (bmp != null) {
+                                renderer.setExtraCg(n, bmp)
+                                ui.post { view.requestRender() }
+                            }
+                        }
+                    }
+                    // MUSIC：用现有播放器放这首 BGM（musicmode 的名字是小写文件基名）
+                    1 -> if (name != null) pool.execute { decodeAndPlayBgm(name.lowercase()) }
+                    // MOVIE：用现有影片播放器，播完回到面板（不推进剧本）
+                    2 -> if (name != null) playBootMovie(name) { view.requestRender() }
+                    // DIARY/MEMORY：交给现有日程阅读器（GalleryActivity 的「日程」页）
+                    3 -> {
+                        GalleryActivity.pendingTab = 4
+                        startActivity(android.content.Intent(this, GalleryActivity::class.java))
+                    }
+                }
+            }
+        }
     }
 
     /** 菜单项 → pm_title 的 `param`（TITLE_MENU_BASE/normal 的离散参数，0..5 = 五项 + ISLA） */
@@ -739,21 +818,8 @@ class MainActivity : AppCompatActivity() {
             enterMenu()
             return
         }
-        // EXTRA 面板：按行命中
-        renderer.screenRow(p[0], p[1])?.let { row ->
-            log("panel row=" + row)
-            renderer.clearScreen()
-            GalleryActivity.pendingTab = when (row) {
-                "album" -> 0
-                "music" -> 1
-                "movie" -> 2
-                "diary" -> 3
-                else -> 0
-            }
-            startActivity(android.content.Intent(this, GalleryActivity::class.java))
-            view.requestRender()
-            return
-        }
+        // EXTRA 面板的行命中已由 tapAt 的 renderer.extraIsOpen() 分支接管（数据矩形，
+        // 见 StageRenderer.extraHit）；这里不再有「点行 → 跳 GalleryActivity」的第二条路径。
         val hit = renderer.titleHit(p[0], p[1]) ?: ""
         // 按原版按钮名派发（title.json 的 buttons / menuItems，来自 pm_title 的 motioninfo）
         val name = renderer.menuButton(hit) ?: ""
@@ -781,10 +847,12 @@ class MainActivity : AppCompatActivity() {
             "continue" -> startGameContinue()
             "extra" -> {
                 renderer.setTitle(null)          // 先退出标题，否则标题分支会一直画着
-                renderer.setScreen("pm_extra_panel", "panel")
+                // 里程碑 3：EXTRA 走原版 GL 面板（左侧标签板 `pm_extra_panel`），
+                // 点四行再切到四个页面板（`pm_extra_album/music/movie/memory`，mbase 默认开）
+                renderer.extraEnterMenu()
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: extra panel")
+                log("title: extra → pm_extra_panel/normal (GL，不再跳 GalleryActivity)")
             }
             "config" -> showSettings()
             "help" -> android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show()
