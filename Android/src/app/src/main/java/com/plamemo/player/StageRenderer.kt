@@ -1436,7 +1436,7 @@ class StageRenderer(
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
             if (hideDone && names.contains("hide")) {
                 hideDone = false
-                extraEnterMenu()
+                extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
                 return
             }
             val want = when {
@@ -2221,13 +2221,13 @@ class StageRenderer(
     }
 
     /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
-    fun extraEnterMenu() {
+    fun extraEnterMenu(keepSel: Boolean = false) {
         extraTab = -1
         screenParam = 0
         // 刚进 EXTRA 时**不选中任何一行**（用户报的第 1 条）：-1 = 没有选中项，
         // 所有 `bt_*` 都拿 select=0（off = 灰字 + 空心圈）。只有真的移到某行才点亮。
-        extraSel = -1
-        extraSelState = 0
+        // `keepSel = true` 用于「收起页面」：PC 里按取消键收起右侧容器后，**红色选中不变**。
+        if (!keepSel) { extraSel = -1; extraSelState = 0 }
         screenBase = false
         transOn = false
         extraCgClear = true
@@ -2240,6 +2240,36 @@ class StageRenderer(
 
     private fun rectStr(r: FloatArray): String =
             "[" + f1(r[0]) + "," + f1(r[1]) + " " + f1(r[2]) + "x" + f1(r[3]) + "]"
+
+    /**
+     * 点左侧第 i 行（PC 的两步式，用户实机反馈第 3 条）：
+     *   · 页面**开着**时：任何左列点击都只是**收起**（红色选中不变），不切页；
+     *   · 菜单里：点**已选中**那行 → 展开该页；点**别的行** → 只把选中挪过去，不展开。
+     * 返回 "select" / "open" / "close"，供 MainActivity 打日志。
+     */
+    fun extraTapRow(i: Int): String {
+        if (extraTab >= 0) {
+            startExtraHide()
+            android.util.Log.i("Plamemo", "extra: tap row=" + i + " (页面开着) → 收起，选中保持 " + extraSel)
+            return "close"
+        }
+        if (i == extraSel) {
+            extraOpenTab(i)
+            return "open"
+        }
+        extraSel = i
+        extraSelState = 1
+        android.util.Log.i("Plamemo", "extra: select row=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → 只选中，未展开")
+        return "select"
+    }
+
+    /** 收起当前页面（等同取消键）：播 `hide` 31 帧后回菜单，选中不变 */
+    fun extraClosePage(): Boolean {
+        if (extraTab < 0) return false
+        startExtraHide()
+        android.util.Log.i("Plamemo", "extra: 左列空白/取消 → 收起页面，选中保持 " + extraSel)
+        return true
+    }
 
     /** 点左侧第 i 行 → 切到该页；`mbase` = 左侧标签板自动合成（正式流程默认开） */
     fun extraOpenTab(i: Int) {
@@ -2576,6 +2606,12 @@ class StageRenderer(
         for (i in rows.indices) {
             val r = rows[i]
             if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
+        }
+        // 页面开着时，**整条左列**（四行之外、行下方的空白也算）都是"收起"区：
+        // 阈值取四行矩形的右边缘（数据），不是手写坐标。
+        if (extraTab >= 0 && rows.isNotEmpty()) {
+            val stripRight = rows.maxOf { it[0] + it[2] }
+            if (x <= stripRight) return "leftclose"
         }
         if (extraTab < 0) return null
         // ③ 格子

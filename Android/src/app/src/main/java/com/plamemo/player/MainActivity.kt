@@ -840,9 +840,18 @@ class MainActivity : AppCompatActivity() {
             hit == "cg" -> { renderer.setExtraCg(null, null); view.requestRender() }
             hit.startsWith("tab:") -> {
                 val i = hit.removePrefix("tab:").toIntOrNull() ?: return
-                renderer.extraOpenTab(i)
+                // 两步式（PC）：先选中，再点一次才展开；页面开着时点左列 = 收起（选中不变）
+                val r = renderer.extraTapRow(i)
+                log("extra tap tab=" + i + " → " + r)
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
+            }
+            hit == "leftclose" -> {
+                if (renderer.extraClosePage()) {
+                    log("extra tap left strip → 收起页面")
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                }
             }
             hit.startsWith("cell:") -> {
                 val i = hit.removePrefix("cell:").toIntOrNull() ?: return
