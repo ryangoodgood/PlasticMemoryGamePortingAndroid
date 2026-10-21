@@ -244,6 +244,18 @@ adb shell wm size reset
 - `--ei allseen 1`（等价脚本全局 `::allSeen`）下：四页与 PC 录屏一致
   （`work/_shots_extra/diary_allseen.png` 对照 `work/_ux30b/n026.png`）。
 
+### 七点九·补充（2026-10-22 实机复核）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| ALBUM 翻页（`left`/`right`） | ✅ **两组 9 格同时在场**滑动，页码同步 | `work/_ux/t9/t017.png`（过渡帧：左=旧页 9 格、右=新页 9 格带 NEW，计数已变 03/10） |
+| DIARY 正文页 | ✅ 打开正常（需先修工具条，见下） | `work/_shots_extra/diary_page4.png`（记事本底 + `text:tex#002/0003` 预渲染正文 + 页脚 + 翻页键） |
+| 新存档四页全空 | ⏳ 待确认是否为原版行为 | 规格 §2 记了 `isCgOpen/isMusicOpen/isMovieOpen` 的判据；`--ei allseen 1` 下与 PC 一致 |
+
+**顺手修掉一个移植缺陷**：顶部工具条（AUTO/跳过/回想/图鉴/存档）只在 ADV 正文显示。
+原版标题卡/主菜单/EXTRA 界面上没有这条 bar（EXTRA 是整屏 psb 面板），而我们的工具条会在点格子时弹出并**吃掉点击**
+（实测：点 DIARY 第 1 格弹出工具条、正文页打不开）。
+
 ## 八、未完成 / 不知道
 
 1. **点击交互**：格子点击已接（ALBUM→CG、MOVIE→播片、MUSIC→选中态、DIARY→正文页）；**翻页/滚动改为甩动** 正在做；滚动条拖动未接；
