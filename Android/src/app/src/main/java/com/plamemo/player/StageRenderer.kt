@@ -1627,6 +1627,30 @@ class StageRenderer(
         setBlend(0)
     }
 
+    /**
+     * NEW 角标：数据在 `thumbnail/new`（2 帧：t=0 coord(0,0)、t=1 coord(32,32)），
+     * 部件是 41×17 的 `album_movie_new`。这里取 t=0 那一帧，按格子中心画。
+     * 判据由调用方给（组已解锁且还有没读过的变体），本函数只负责画。
+     */
+    private fun drawThumbNew(doc: MotionDoc, thumb: MotionDoc.Part, cx: Float, cy: Float,
+                             k: Float, dyOff: Float) {
+        // 取 t=1 那一帧：数据里 t=0 是 `{"opa":0,"mask":1024}`（透明度从 0 淡入），
+        // t=1 是 `{"coord":[2,2],"mask":2}`（没写 opa ⇒ 复位成默认 = 全不透明）。
+        val p = doc.parts("thumbnail", "new", 1f).firstOrNull() ?: return
+        // 位置 = 格子中心 + **角标部件与缩略图部件的坐标差**（两者同在 `thumbnail` 的局部坐标系里，
+        // 角标外层 `lay` 还有 (-85,-51) 的容器位移；用差值就不用在这里重写那串偏移）。
+        val dx = p.cx - thumb.cx
+        val dy = p.cy - thumb.cy
+        val ic = doc.icon(p.tex, p.icon)
+        if (ic != null && newDbg++ < 6) {
+            android.util.Log.i("Plamemo", "newBadge " + p.tex + "/" + p.icon +
+                    " cell=" + f1(cx) + "," + f1(cy) + " rel=" + f1(dx) + "," + f1(dy) +
+                    " icon=" + ic.w + "x" + ic.h + " opa=" + f1(p.opa))
+        }
+        drawSlotPart("pm_extra_album", doc, p, cx + dx * k, cy + dy * k, k, dyOff, 1f)
+    }
+    private var newDbg = 0
+
     /** 调试：把 EXTRA 左侧四行标签板（`pm_extra_panel`）一起画在页面板**下面**（`--ei mbase 1`） */
     @Volatile private var screenBase = false
     fun setScreenBase(b: Boolean) { screenBase = b }
@@ -1691,6 +1715,7 @@ class StageRenderer(
                 val pages = if (per > 0) (n + per - 1) / per else 1
                 val page = screenParam.coerceIn(0, maxOf(0, pages - 1))
                 var drawn = 0
+                var newBadges = 0
                 val picked = ArrayList<String>(boxes.size)
                 for ((i, b) in boxes.withIndex()) {
                     val gi = page * per + i                 // 组下标（0 基）；面板里 no = gi+1
@@ -1702,12 +1727,18 @@ class StageRenderer(
                     if (g.none { Flow.readed.contains(it.lowercase()) }) continue   // 未解锁 ⇒ 保留占位
                     drawSlotPart(pkg, doc, p, b.cx, b.cy, k, dyOff, 1f)
                     drawn++
+                    // NEW 角标：数据里是 `thumbnail/new/lay/new`（41×17 的 `album_movie_new`，
+                    // t=0 coord(0,0)、t=1 coord(32,32) 两帧）。判据：组**已解锁**但**还有没读过的变体**。
+                    if (g.any { !Flow.readed.contains(it.lowercase()) }) {
+                        drawThumbNew(doc, p, b.cx, b.cy, k, dyOff)
+                        newBadges++
+                    }
                 }
                 drawAlbumDigits(pkg, doc, parts, page + 1, pages, k, dyOff)
                 if (slotDbg % 60 == 0) {
                     android.util.Log.i("Plamemo", "album page=" + (page + 1) + "/" + pages +
                             " cgmodeGroups=" + groups.size + " panelSlots=" + slotCount(doc, "thumbnail", "on_parts", "no") +
-                            " cells=" + per + " drawn=" + drawn +
+                            " cells=" + per + " drawn=" + drawn + " new=" + newBadges +
                             " boxes=" + boxes.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) } +
                             " picked=" + picked.joinToString(","))
                 }
