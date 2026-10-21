@@ -31,7 +31,11 @@ android {
     }
 
     // 单 APK：assets 与 psv 两棵树的根合并进 assets/
-    sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv")
+    // `-Plite=1`：打"只带界面资源"的瘦包（motion/config/webp，不含 604 MB movie 与 431 MB psv 音频），
+    // 方便真机快速跑一遍 UI；默认仍是全量包。
+    val lite = (project.findProperty("lite") as String?) == "1"
+    if (lite) sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets_lite")
+    else sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv")
 
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
