@@ -1275,10 +1275,40 @@ class StageRenderer(
             }.getOrNull()
         }
         screenStateName = state
+        geomDone = false
         android.util.Log.i("Plamemo", "setScreen " + motion + "/" + state + " doc=" + (screenDoc != null))
     }
 
     fun clearScreen() { screenStateName = null }
+
+    // ===== EXTRA 内部的四个独立面板（pm_extra_album / music / movie / memory）=====
+    /**
+     * 四个面板包各只有一个「底板对象」，但名字不统一（album / music / movie / memory）。
+     * 这张表里**只有对象名，没有任何坐标**：底板矩形、格子矩形、装饰件全部由
+     * [MotionDoc] 从 JSON 的 layer 树 + `source.<page>.icon` 求值（见 [drawScreen]）。
+     *
+     * 出处（`object` 键）：四个包都只有 2~8 个对象，其中
+     *   · `pm_extra_album`  → `album`（states: hide/left/normal/right/show/show2）
+     *   · `pm_extra_music`  → `music`（hide/normal/show/up/up_scroll/down/down_scroll）
+     *   · `pm_extra_movie`  → `movie`（hide/hide2/normal/show/show2）
+     *   · `pm_extra_memory` → `memory`（hide/normal/show/title/up/up_scroll/down/down_scroll）
+     * 稳态都是 `normal`（`lastTime = 1`，静态），所以画的时候 t 传 0。
+     */
+    private val EXTRA_PANEL_OBJ = mapOf(
+        "pm_extra_album" to "album",
+        "pm_extra_music" to "music",
+        "pm_extra_movie" to "movie",
+        "pm_extra_memory" to "memory"
+    )
+
+    /** 面板自己的离散参数（`--ei mparam N`）：album 的页码数字、memory 的注释打字机进度 */
+    @Volatile private var screenParam = 0
+    fun setScreenParam(i: Int) { screenParam = i }
+
+    /** 调试：把面板里每个部件的**舞台矩形**打一行日志（`--ei mparts 1`），用于几何表对位 */
+    @Volatile private var geomDump = false
+    private var geomDone = false
+    fun setGeomDump(b: Boolean) { geomDump = b; geomDone = false }
 
     // ===== 存档槽位（pm_saveload）=====
     // 6 个槽在数据里：`SAVE/LOAD/QUICKLOAD` 的 `thumbnail` 容器（自身没有 content）
@@ -1372,10 +1402,37 @@ class StageRenderer(
 
     private fun drawScreen() {
         val st = screenStateName ?: return
-        // 统一走 motion 渲染。画面对象名按面板而定：
-        //  · pm_extra_panel → `BG/normal`（PANEL/normal 只是 4 个按钮的包围区）
-        //  · pm_saveload    → `SAVE` / `LOAD` 等（按 setScreen 的 state 名挑，取不到就用 SAVE）
+        // ① EXTRA 内部的四个面板：一个包 = 一个面板 = 一个底板对象（见 EXTRA_PANEL_OBJ）。
+        //    这里不写任何坐标：底板/格子/装饰都来自 JSON，`source.<page>.icon` 给 w/h/origin。
         val mdoc = motion(screenMotion)
+        val extraObj = EXTRA_PANEL_OBJ[screenMotion]
+        if (mdoc != null && extraObj != null) {
+            // screenSize 全部是 960×544（四个包都写了），所以 k=1、dyOff=0；
+            // 仍按 doc 自己的 screenSize 算，换包时不会写死。
+            val k = 960f / mdoc.w
+            val dyOff = (544f - mdoc.h * k) / 2f
+            val names = mdoc.stateNames(extraObj)
+            val stt = if (names.contains(st)) st else if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+            // 四个离散参数：`select` = 按钮四态（0=off 1=on 2=over 3=out 4=press）、
+            // `disable` = 禁用态；`param`/`count`/`title` 是**面板自己的**参数 id
+            // （album 的 `counter/digit.count`、memory 的 `memory/title.title`）。
+            // MotionDoc 只按**各对象自己的** `parameter` 表取键，多传的键不会被误用。
+            val prm = mapOf(
+                "select" to 0, "disable" to 0,
+                "param" to screenParam, "count" to screenParam, "title" to screenParam
+            )
+            val parts = mdoc.parts(extraObj, stt, 0f, prm)
+            if (parts.isNotEmpty()) {
+                if (screenDbg++ < 3) {
+                    android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
+                            "/" + stt + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
+                }
+                if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, prm, k, dyOff)
+                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                return
+            }
+        }
+        // ② EXTRA 菜单 / 存档页：整屏合成（BG + PANEL 之类）
         if (mdoc != null) {
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
@@ -1429,9 +1486,49 @@ class StageRenderer(
         }
     }
 
+    /**
+     * 几何表数据源：把面板里每个部件的**舞台矩形**打一行，算式与 [drawMotionParts] 完全一致
+     *   x = (cx − ox·sx)·k、y = (cy − oy·sy)·k + dyOff、w = icon.w·sx·k、h = icon.h·sy·k
+     * 其中 cx/cy 是 MotionDoc 从 JSON layer 树累加出来的中心（canvas 中心 = w/2,h/2），
+     * ox/oy/w/h 来自 `source.<page>.icon.<icon>`。日志格式固定，脚本可直接抠成表：
+     *   `GEOM <序号> <label> <page>/<icon> x=.. y=.. w=.. h=.. c=.. zx=.. zy=.. opa=.. bm=..`
+     * 另外把 type=1 面积层（碰撞框 / 文字框）也打一遍：`GEOMAREA <实例名> <area> x/y/w/h`。
+     */
+    private fun dumpExtraGeom(mdoc: MotionDoc, obj: String, state: String, prm: Map<String, Int>,
+                              k: Float, dyOff: Float) {
+        geomDone = true
+        val parts = mdoc.parts(obj, state, 0f, prm)
+        android.util.Log.i("Plamemo", "GEOMHEAD " + screenMotion + "/" + obj + "/" + state +
+                " n=" + parts.size + " k=" + k + " dyOff=" + dyOff +
+                " canvas=" + mdoc.w + "x" + mdoc.h)
+        for ((i, p) in parts.withIndex()) {
+            val ic = mdoc.icon(p.tex, p.icon)
+            if (ic == null) {
+                android.util.Log.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} <no icon>")
+                continue
+            }
+            val x = (p.cx - ic.ox * p.sx) * k
+            val y = (p.cy - ic.oy * p.sy) * k + dyOff
+            val w = ic.w * p.sx * k
+            val h = ic.h * p.sy * k
+            android.util.Log.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} " +
+                    "x=${f1(x)} y=${f1(y)} w=${f1(w)} h=${f1(h)} " +
+                    "c=${f1(p.cx)} ${f1(p.cy)} zx=${p.sx} zy=${p.sy} opa=${f1(p.opa)} bm=${p.bm}")
+        }
+        for (b in mdoc.areaBoxes(obj, state, 0f, prm)) {
+            android.util.Log.i("Plamemo", "GEOMAREA ${b.label} ${b.area} x=${f1(b.x * k)} " +
+                    "y=${f1(b.y * k + dyOff)} w=${f1(b.w * k)} h=${f1(b.h * k)} opa=${f1(b.opa)}")
+        }
+    }
+
+    /** 日志里统一 1 位小数（Locale.US，避免某些机型打出逗号小数点） */
+    private fun f1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
+
     /** 面板的点击：按 y 落在哪一行判断（圆点 y=91/138/185/232，行高 47） */
     fun screenRow(x: Float, y: Float): String? {
-        if (screenStateName == null) return null
+        // 只有 EXTRA 菜单（pm_extra_panel）才有这 4 行；四个内部面板不是按行点的，
+        // 不管住的话存档页/相册页的点击会被误派发到 GalleryActivity。
+        if (screenStateName == null || screenMotion != "pm_extra_panel") return null
         val names = arrayOf("album", "music", "movie", "diary")
         for (i in names.indices) {
             val cy = 91 + 47 * i

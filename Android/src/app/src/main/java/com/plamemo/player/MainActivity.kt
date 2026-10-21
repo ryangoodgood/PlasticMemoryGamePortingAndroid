@@ -292,9 +292,21 @@ class MainActivity : AppCompatActivity() {
                     // --es mscreen pm_saveload --es mstate save：直接显示任意 motion 面板（对位/截图用）
                     val mscreen = intent?.getStringExtra("mscreen")
                     if (mscreen != null) {
+                        // `am start` 丢 extras 是常态 —— 先把真正收到的打进日志，截图前先看这一行
+                        val mstate0 = intent.getStringExtra("mstate")
+                        val mparam0 = intent.getIntExtra("mparam", 0)
+                        log("mscreen=" + mscreen + " mstate=" + mstate0 + " mparam=" + (if (intent.hasExtra("mparam")) mparam0.toString() else "<none>") +
+                                " mparts=" + intent.getIntExtra("mparts", 0))
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         renderer.setTitle(null)
-                        renderer.setScreen(mscreen, intent.getStringExtra("mstate") ?: "save")
+                        // 四个 EXTRA 面板的稳态都是 `normal`（`lastTime=1`，静态）；
+                        // 存档页的 state 名是 save/load 而不是对象名，保持原来的 "save" 兜底。
+                        val dflt = if (mscreen.startsWith("pm_extra_") && mscreen != "pm_extra_panel") "normal" else "save"
+                        renderer.setScreen(mscreen, mstate0 ?: dflt)
+                        // `--ei mparam N`：面板自己的离散参数（album 页码数字 / memory 注释进度），
+                        // 和标题菜单的 `param`（menu 项 0..5）不是一回事，走单独入口。
+                        if (intent.hasExtra("mparam")) renderer.setScreenParam(mparam0)
+                        if (intent.getIntExtra("mparts", 0) == 1) renderer.setGeomDump(true)
                         if (mscreen == "pm_saveload") {
                             // 面板的 6 格对应存档槽 1..6（slot0.png 是自动存档，不占格子）
                             for (i in 0 until 6) {
