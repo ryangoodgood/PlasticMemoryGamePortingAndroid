@@ -21,10 +21,10 @@
 | # | 条目 | 脚本依据 | 状态 | 证据 |
 |---|---|---|---|---|
 | M1 | 5 行曲名来自 `bt_01..05::no`（帧号） | L4349-4362 | ✅ | `work/_shots_extra/music.png` |
-| M2 | 正在播放行 `::playing`=1（‖ 图标） | L4638-4672 | ⏳ | 待 ex8 复核 |
-| M3 | 选中行 `select`=1（高亮底板） | motionpanel L849-910 | ⏳ | 待 ex8 复核 |
-| M4 | `♪NOW PLAYING`（`bt_panel/nowplaying` 121 帧） | 数据 | ⏳ | 待 ex8 复核 |
-| M5 | 竖滑滚动（`up/down` 80px/20帧，`*_scroll` 80px/30帧） | L4370-4421 | ⏳ | 待 ex8 复核 |
+| M2 | 正在播放行 `::playing`=1（‖ 图标 + `♪NOW PLAYING`，同一个参数连带） | L4638-4672 | ✅ | `work/_ex8_shots/music1/m2_row3.png` |
+| M3 | 选中行 = **格内焦点** `select`（≠在播行）；打开面板即焦点在第 1 行 | motionpanel L849-910 / L4365 | ✅ | `work/_ex8_shots/music2/m0_before.png`、`music1/m2_row3.png` |
+| M4 | `♪NOW PLAYING`（`bt_panel/nowplaying`，**`lastTime=81`**，121 是 MEMORY 的 NEW） | 数据 | ✅ | 同 M2 截图 |
+| M5 | 拖动只走 `*_scroll`、键盘只走 `up/down`；`dy=-240 → rows=4` | L4370-4421 | ✅ | `work/_ex8_shots/music3/m3_swiped.png` |
 | M6 | 滑块位置由连续参数 `slider`(=pos/max) | L4366-4367 | ✅ | 截图中滑块随滚动移动 |
 | M7 | 点行 → 播 BGM | L4602 / L4638 | ⚠️ | 瘦包无音频，全量包待验 |
 
@@ -48,7 +48,7 @@
 | D3 | 小标题 `comment`（`oncomment` 帧 1..81） | L5517-5522 | ✅ | 同上 |
 | D4 | 未读 NEW（`unread` ⇒ `onunread`） | L5410 | ✅ | 同上 |
 | D5 | 三元素相对偏移来自嵌套 coord（-27 / +25），未归一化 | 数据 `bt_memory/off` | ✅ | 同上 |
-| D6 | 滚动：键 64/128 边界、拖动 Δy/80 夹 [0,9]、`*_scroll` 仅拖动 | L5533-5565 / L6207-6230 | ⏳ | 待 ex8 复核 |
+| D6 | 滚动：键 64/128 顶/底行门槛、`Δy/80` 向零取整 + `m_scale/4` 补 ±1、夹 `[0,9]`、`*_scroll` 仅拖动 | L5533-5565 / L6207-6230 | ✅ | `work/_ex8_notes.md` §2 + 日志 |
 | D7 | 点格 → 正文页（13 帧防误触） | L5619-5622 | ✅ | `work/_shots_extra/diary_page4.png` |
 | D8 | 正文 = 81 张预渲染图，按 `page/text_base` 选帧 | L5775 | ✅ | 同上（`text:tex#002/0003`） |
 | D9 | 正文翻页 512/256 + flick，`prev`/`next` 16 帧 | L5750-5816 | ✅ | 页脚 L/R 键 + 日志 |
@@ -63,7 +63,7 @@
 | G3 | 收起后选中保持（由 `m_extra_status.mode` 决定） | L3058 / L6645 | ⚠️ | 与规格 §6 记录有出入，见 §七 |
 | G4 | 面板 `show`/`hide` 过渡（31 帧，无跳帧） | motionpanel L4991 | ✅ | 逐帧录屏 `work/_ux/ent6` |
 | G5 | 顶部工具条只属于 ADV，不在 EXTRA/标题出现 | 原版无此 UI | ✅ | `work/_shots_extra/diary_page4.png`（无 bar） |
-| G6 | 新存档四页全空 = 原版行为? | 待取证 | ⏳ | 待 ex8 结论 |
+| G6 | 新存档四页全空 = 原版行为（初值出自 `config/backup.psb` 的 `titledata0`，全零） | system.nut L217/224、1055-1066 | ✅ | `work/_ex8_shots/fresh5/sheet.png` |
 
 ## 六、可复跑命令
 
@@ -77,6 +77,10 @@ python tools/shot_extra.py       # 四页截图 + 2x2 对照图
 
 1. **收起后"红色选中是否保持"**：规格 §6 说脚本把 `page=-1`、每次进菜单 `focus` 清零；但用户实机观察"取消后红色选中不变"。
    两者可以同时成立（**菜单行高亮**由 `m_extra_status.mode` 保持，**面板内焦点/页码**被清零）。我们按用户观察实现菜单行保持，面板状态重置 —— 与脚本不冲突，待逐帧再核。
-2. **全新存档的解锁态**（G6）：`isCgOpen/isMusicOpen/isMovieOpen/isCgView` 的初值来源未完全对齐（`unlocks.json` 只导出了部分位图）。
-3. **BGM 循环长度**：`config/musicdata.psb` 不在提取目录。
-4. **键位数值 ↔ 物理键**：脚本只有位值，无名字（`cancel` 例外：`bind:"B"`）。
+2. **MEMORY 逐行限速**（`m_swipe_val += 1/14`，≈14 帧/行，L6190-6206）未做：终态一致、过程瞬时。
+3. **标题界面"白送"的两条已读**：`playTitleBgm()` 标 `pm_bgm048`（musicmode 第 44）、`titleMovie()` 标 `pm_bgm046`（第 48，
+   application.nut:592-599 / override.nut:7285-7292）。我们**没写**这两句 ⇒ 全新存档比原版少这两条。
+4. **BGM 循环长度**：`config/musicdata.psb` 不在提取目录。
+5. **键位数值 ↔ 物理键**：脚本只有位值，无名字（`cancel` 例外：`bind:"B"`）。
+6. **反编译坑（MEMORY 拖动）**：`L6112 _pos_adjust = _pos;` 把 L6116-6123 变成死代码；
+   现按 `m_scale/4` 因子的结构用原始位移判 —— 本轮唯一"按意图而非字面"的地方，已在 `work/_ex8_notes.md` §2.1 单列。
