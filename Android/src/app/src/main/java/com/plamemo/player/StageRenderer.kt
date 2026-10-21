@@ -1486,17 +1486,29 @@ class StageRenderer(
                 // MOVIE 只有 8 部片：面板自带 9 个格子（第 9 格会画出占位图），
                 // PC 录屏里第 9 格是**空**的 ⇒ 把落在"超出条目数"的格子矩形里的部件滤掉。
                 // 矩形来自 areaBoxes（数据），不是手写坐标。
+                // 过渡期间把面板自带的格子部件藏起来：它们用的是**面板级参数**（每格都是默认内容），
+                // 滑入时会露出"九张一样的图/同一行曲名"（用户报的第 2 条闪烁）。
+                // 我们自己的格子（下面 drawExtraContent 画的）带着正确的每格内容，会跟着窗口滑，
+                // 所以过渡时只保留背景/窗口/装饰，格子由我们画。
+                val cellRectsForShell = if (screenMotion.startsWith("pm_extra_") && screenMotion != "pm_extra_panel")
+                    runCatching { slotBoxes(mdoc, EXTRA_PANEL_OBJ[screenMotion] ?: "", stt, prm, tNow) }.getOrDefault(emptyList())
+                else emptyList()
+                val shellNoCells = if (cellRectsForShell.isNotEmpty() && (stt == "show" || stt == "hide" ||
+                        stt == "left" || stt == "right"))
+                    shell.filterNot { q -> cellRectsForShell.any { r ->
+                        Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f } }
+                else shell
                 val shellDraw = if (screenMotion == "pm_extra_movie") {
                     val bx = slotBoxes(mdoc, "movie", stt, prm, tNow)
                     val cnt = configList("moviemode").size
                     if (cnt in 1 until bx.size) {
-                        bx.drop(cnt).fold(shell) { acc, r ->
+                        bx.drop(cnt).fold(shellNoCells) { acc, r ->
                             acc.filterNot { q ->
                                 Math.abs(q.cx - r.cx) < r.w / 2f && Math.abs(q.cy - r.cy) < r.h / 2f
                             }
                         }
-                    } else shell
-                } else shell
+                    } else shellNoCells
+                } else shellNoCells
                 drawMotionParts(screenMotion, shellDraw, k, dyOff, 1f)
                 drawExtraContent(screenMotion, mdoc, parts, k, dyOff, stt, tNow)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
@@ -2212,8 +2224,10 @@ class StageRenderer(
     fun extraEnterMenu() {
         extraTab = -1
         screenParam = 0
-        extraSel = 0
-        extraSelState = 1
+        // 刚进 EXTRA 时**不选中任何一行**（用户报的第 1 条）：-1 = 没有选中项，
+        // 所有 `bt_*` 都拿 select=0（off = 灰字 + 空心圈）。只有真的移到某行才点亮。
+        extraSel = -1
+        extraSelState = 0
         screenBase = false
         transOn = false
         extraCgClear = true
@@ -2230,15 +2244,18 @@ class StageRenderer(
     /** 点左侧第 i 行 → 切到该页；`mbase` = 左侧标签板自动合成（正式流程默认开） */
     fun extraOpenTab(i: Int) {
         if (i < 0 || i >= EXTRA_TAB_PKG.size) return
+        // 从「另一页」切过来时**窗口不动、只换内容**（用户报的第 3 条：PC 里切右侧界面容器不重弹）。
+        // 只有从 EXTRA 菜单（`extraTab == -1`）第一次进页面时，才播一遍 `show` 让窗口滑进来。
+        val fromPage = extraTab >= 0
         extraTab = i
         screenParam = 0
         screenBase = true
         extraCgClear = true
         diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
         setScreen(EXTRA_TAB_PKG[i], "normal")
-        transStart()
+        if (!fromPage) transStart()
         android.util.Log.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
-                EXTRA_TAB_PKG[i] + " show@31f cells=" +
+                EXTRA_TAB_PKG[i] + (if (fromPage) " normal@0f（窗口不动）" else " show@31f") + " cells=" +
                 extraCellRects().joinToString(" | ") { r -> rectStr(r) })
     }
 
