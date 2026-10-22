@@ -1143,7 +1143,13 @@ class MainActivity : AppCompatActivity() {
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
             val r = renderer.titlePanelTap(p[0], p[1])
             log("config tap " + p[0].toInt() + "," + p[1].toInt() + " → " + r)
-            if (r.startsWith("tab:")) {
+            if (r == "dialog:yes") {
+                renderer.configConfirmYes(); log("dialog tap → 是（恢复默认）")
+            } else if (r == "dialog:no") {
+                renderer.configConfirmNo(); log("dialog tap → 否（取消）")
+            } else if (r == "dialog") {
+                log("dialog tap → 对话框外/非按钮，吞掉")
+            } else if (r.startsWith("tab:")) {
                 val n = r.removePrefix("tab:").toIntOrNull() ?: 0
                 renderer.configTabTo(n)          // 绝对跳转，走 trans_XtoY；点已选中的页签不重播
             } else if (r.startsWith("slider:")) {

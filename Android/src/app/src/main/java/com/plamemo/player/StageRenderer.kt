@@ -1223,6 +1223,8 @@ class StageRenderer(
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
             val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+            lastDialogParts = parts
+            // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
             // 兜底：老的烘焙表路径
@@ -1651,6 +1653,9 @@ class StageRenderer(
      * 返回 "row:N" / "slider:N:+1|-1" / "miss"。
      */
     fun titlePanelTap(sx: Float, sy: Float): String {
+        // 对话框开着时**只判对话框**（EX21，先于面板）：命中「是」/「否」→ 确认/取消；
+        // 其它位置一律吞掉（返回 "dialog"），不穿透到面板。
+        if (dlgState != null) return dialogTap(sx, sy)
         if (titlePanel != "config") return "miss"
         val pkg = "config"
         var hit = "miss"
@@ -1721,6 +1726,75 @@ class StageRenderer(
         if (hit == "miss") android.util.Log.i("Plamemo",
             "config tap " + sx.toInt() + "," + sy.toInt() + " → miss（parts=" + lastTitleParts.size + " rowPs=" + rowPs.size + " rows=" + rows.size + " ys=" + rowPs.sortedBy { it.cy }.map { f1(it.cy) }.distinct().joinToString(",") + "）")
         return hit
+    }
+
+    /**
+     * 对话框内的点按（EX21）：用**实际画出来的 dialog 部件**做矩形命中。
+     * 按钮层名在 `pm_dialog` 里是 `bt_no_*` / `bt_yes_*` 这一类（`states` 里能看到
+     * `bt_no_bt`/`bt_no_off`），按 label 里含 yes/no 判"是/否"；点其它地方返回 "dialog"（吞掉）。
+     */
+    @Volatile private var lastDialogParts: List<MotionDoc.Part> = emptyList()
+    private val dlgSizeCache = HashMap<String, Pair<Float, Float>>()
+
+    private fun dialogTap(sx: Float, sy: Float): String {
+        // 按钮矩形取自**数据**：`pm_dialog.json` 的 `states[<dlgState>]` 里那组
+        // `["tex", u,v,w,h, x, y, w2, h2, 1, "confirm_btn_off", "0001"]` + `"on"` ——
+        // 两组的 (x,y,w2,h2) 就是「是」「否」两个按钮的舞台矩形（第 1 组=是、第 2 组=否，与绘制顺序一致）。
+        val stName = dlgState
+        val doc = dlgDoc
+        if (stName != null && doc != null) {
+            val arr = doc.optJSONObject("states")?.optJSONArray(stName)
+            if (arr != null) {
+                var idx = 0
+                for (i in 0 until arr.length()) {
+                    val q = arr.optJSONArray(i) ?: continue
+                    val label = q.optString(10, "")
+                    if (!label.startsWith("confirm_btn")) continue
+                    val x = q.optDouble(5, 0.0).toFloat(); val y = q.optDouble(6, 0.0).toFloat()
+                    val w = q.optDouble(7, 0.0).toFloat(); val h = q.optDouble(8, 0.0).toFloat()
+                    if (sx in x..(x + w) && sy in y..(y + h)) {
+                        val r = if (idx == 0) "dialog:yes" else "dialog:no"
+                        android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → " + r +
+                                "（按钮 #" + idx + " @ " + x.toInt() + "," + y.toInt() + " " + w.toInt() + "x" + h.toInt() + "）")
+                        return r
+                    }
+                    idx++
+                }
+            }
+        }
+        android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 对话框外，吞掉")
+        return "dialog"
+    }
+
+    private fun dialogTapOld(sx: Float, sy: Float): String {
+        var bestYes = Float.MAX_VALUE
+        var bestNo = Float.MAX_VALUE
+        var labels = ""
+        for (p in lastDialogParts) {
+            val sz = motion("pm_dialog")?.iconSize(p.tex, p.icon) ?: continue
+            val x0 = p.cx - sz.first / 2f; val x1 = p.cx + sz.first / 2f
+            val y0 = p.cy - sz.second / 2f; val y1 = p.cy + sz.second / 2f
+            if (sx !in x0..x1 || sy !in y0..y1) continue
+            val l = p.label.lowercase()
+            val area = sz.first * sz.second
+            if (l.contains("yes") || l.contains("はい")) { if (area < bestYes) bestYes = area }
+            else if (l.contains("no") || l.contains("いいえ")) { if (area < bestNo) bestNo = area }
+            labels += p.label + "(" + sz.first.toInt() + "x" + sz.second.toInt() + ") "
+        }
+        if (labels.isEmpty()) {
+            android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → miss（无部件命中）")
+            return "dialog"
+        }
+        // 「是/否」两个按钮都在左侧那一带；用 label 判不够稳时退化为"左半=是、右半=否"是不允许的（手写坐标），
+        // 所以这里只认 label 命中，其余一律吞掉。
+        return when {
+            bestYes < Float.MAX_VALUE -> "dialog:yes"
+            bestNo < Float.MAX_VALUE -> "dialog:no"
+            else -> {
+                android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 命中非按钮: " + labels)
+                "dialog"
+            }
+        }
     }
 
     private fun titlePanelTapOld(sx: Float, sy: Float): String {
