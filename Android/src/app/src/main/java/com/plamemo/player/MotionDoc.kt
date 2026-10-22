@@ -586,8 +586,24 @@ class MotionDoc(src: String) {
      * 清空实例时钟 —— 面板/页面**重新打开**时调用，等价于引擎把那批子播放器重新创建
      * （证据：`ExtraMenuFunction.shutDown` 把 `m_extraBg` 析构后重新 `loadImage`，见
      * override.nut:3099-3118；`title_extra` 每次进菜单也重开面板，L6656-6661）。
+     *
+     * 清空之后**同一帧**创建的所有实例都以那一帧为起点 ⇒ 相位一致。这就是"没被动过的格子一起跳"
+     * 的来路（EX10 用户澄清：原版是**全局面板共用一个时钟基准**，只有"动过"的格子才单独从 0 开始）。
      */
     fun resetInstances() { instStart.clear() }
+
+    /**
+     * 只重置**某一个槽位**（`bt_NN`）下面的实例 —— "被动过的格子"用它，其它格相位不动。
+     *
+     * 触发时机（EX10 模型）：焦点进入/离开该格（`select` 变）或滚动/翻页后该格内容变
+     * （`no`/`comment`/`type`/`unread`）—— 这些都会体现在"该槽位的变量"上，
+     * 由 StageRenderer.syncSlotResets 逐帧比对后调用本函数。
+     */
+    fun resetInstancesUnder(label: String) {
+        if (label.isEmpty()) return
+        val needle = "/" + label + "/"
+        instStart.keys.removeAll { k -> k.contains(needle) || k.endsWith("/" + label) }
+    }
 
     /** 该实例此刻的 t（帧）：内容没变就接着走，变了就归零。 */
     private fun instanceClock(key: String, c: Content): Float {

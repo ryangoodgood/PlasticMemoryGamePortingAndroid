@@ -1451,6 +1451,12 @@ class StageRenderer(
             if (hideDone && names.contains("hide")) {
                 hideDone = false
                 extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
+                // 以前这里是 `return` —— 那一帧**什么都不画**（GL 清屏后没有部件）⇒ 黑一帧。
+                // 现在直接在同一帧把新画面（EXTRA 菜单）画出来：`drawScreen` 会走 ② 分支，
+                // 因为 `extraEnterMenu` 已经把 screenMotion 换成 `pm_extra_panel`。
+                android.util.Log.i("Plamemo", "extra: hide done → 同一帧画菜单（f=" + frameCount +
+                        "，不再 return 空帧）")
+                drawScreen()
                 return
             }
             val want = when {
@@ -1486,6 +1492,10 @@ class StageRenderer(
             // 这里只做同一件事：把变量表交给 MotionDoc，**格子 / 曲名 / 页码 / NEW / 聚焦框全部由面板画**。
             // 渲染器不再手绘任何格子，也不再对容器位移做补偿 —— 格子是面板的部件，天然跟着动画走。
             val extraVars = extraPanelVars(extraObj, screenParam, stt)
+            // 「动过的格子」：这一帧该槽位的变量一旦变了（焦点进出 ⇒ `select`；
+            // 滚动/翻页 ⇒ `no/comment/type/unread`）就只把**这个槽位**的实例时钟清零，
+            // 其它格子的相位不动。没被动过的格子因此在同一帧一起跳（同一次面板打开时创建）。
+            syncSlotResets(mdoc, extraObj, extraVars)
             val extraPrm = prm + extraPanelPrms(extraObj, screenParam, stt)
             // `t = tNow` 是**面板**的时间轴（show/hide/left/right 的过渡帧）；
             // `clock` 是**格子实例**自己的时钟（每格是独立 MotionPlayer，切到 over/press 后从自己的
@@ -1504,14 +1514,15 @@ class StageRenderer(
             // 而渲染器自己的帧率是 ~25 帧/秒，所以逐帧数字以这条日志为准（见 work/_ex9_notes.md §2）。
             if (instDbgWanted) {
                 val plates = parts.filter { it.label == "playing" }.map { f1(it.cy) }
+                // 所有 `icon1`（= `bt_memory/NEW` 的图层）的 (cx, 缩放)；NEW 的跳动直接看 sx
                 val news = parts.filter { it.label == "icon1" }
-                    .map { "(" + f1(it.cx) + "," + f1(it.cy) + " " + f1(it.sx) + "x" + f1(it.sy) + ")" }
+                    .map { f1(it.cx) + ":" + f1(it.sx) }
                 val tabs = parts.filter { it.label == "backlog_on" || it.label == "backlog" }
                     .map { it.label + "@" + f1(it.cy) + "/z" + f1(it.sx) + "/o" + f1(it.opa * 255f) }
                 android.util.Log.i("Plamemo", "animFrame f=" + frameCount + " stt=" + stt +
                         " t=" + f1(tNow) + " param=" + screenParam + " parts=" + parts.size +
                         " plates=[" + plates.joinToString(",") + "]" +
-                        " new=[" + news.take(4).joinToString(",") + "]" +
+                        " new=[" + news.take(24).joinToString(",") + "]" +
                         " tab=[" + tabs.take(6).joinToString(",") + "]")
             }
             if (logKey != lastExtraLog || slotDbg++ % 60 == 0) {
@@ -1955,7 +1966,45 @@ class StageRenderer(
         val doc = motion(screenMotion)
         doc?.resetInstances()
         motion("pm_extra_panel")?.resetInstances()
+        slotSig.clear()                     // 新面板 ⇒ 槽位签名重新建立（首帧不当作"变化"）
     }
+
+    /**
+     * 逐帧比对**每个槽位**的变量签名，变了就只重置该槽位的实例时钟（[MotionDoc.resetInstancesUnder]）。
+     *
+     * 为什么用"变量签名"当判据：脚本对格子只做 `setVariable(...)`（`no/type/comment/unread/disable`
+     * 见 override.nut L5382-5476，`select` 见 motionpanel.nut:849-910）—— **变量变了 = 这一格被动过**。
+     * 于是三种情况自动都覆盖：点/移焦点（`select` 变）、滚动换行（`no/type/comment` 变）、
+     * 进过日记导致未读位变（`unread` 变）。没变的格子签名不变 ⇒ 实例时钟继续走 ⇒ 相位保持。
+     */
+    private fun syncSlotResets(doc: MotionDoc, extraObj: String, vars: Map<String, Float>) {
+        if (vars.isEmpty()) return
+        val bySlot = HashMap<String, StringBuilder>()
+        for ((k, v) in vars) {
+            val i = k.indexOf("::")
+            if (i <= 0) continue
+            val label = k.substring(0, i)
+            if (!label.startsWith("bt_")) continue
+            val sb = bySlot.getOrPut(label) { StringBuilder() }
+            sb.append(k, i + 2, k.length).append('=').append(v).append(';')
+        }
+        for ((label, sb) in bySlot) {
+            val key = extraObj + "/" + label
+            val sig = sb.toString()
+            if (slotSig[key] != sig) {
+                val first = slotSig.put(key, sig) == null
+                // 首帧只是建立基线（面板刚开，实例本来就要从 0 起），不算"动过"
+                if (!first) {
+                    doc.resetInstancesUnder(label)
+                    if (instDbgWanted) android.util.Log.i("Plamemo",
+                        "slotChange " + key + " " + sig)
+                }
+            }
+        }
+    }
+
+    /** 槽位变量签名缓存（key = 对象名/层名） */
+    private val slotSig = HashMap<String, String>()
 
     /** 已经进过正文页的回想下标（`setArraySystemFlag("diary", n, 1, 1)`，override.nut L5950） */
     private val diarySeen = HashSet<Int>()
@@ -2118,6 +2167,7 @@ class StageRenderer(
             applyMenuCursor(extraSel)
         }
         motion("pm_extra_panel")?.resetInstances()
+        slotSig.clear()
         screenBase = false
         transOn = false
         extraCgClear = true
