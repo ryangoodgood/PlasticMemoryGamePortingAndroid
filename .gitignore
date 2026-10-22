@@ -73,3 +73,7 @@ Android/assets/motion/pm_extra_music/*
 !Android/assets/motion/pm_extra_memory/
 Android/assets/motion/pm_extra_memory/*
 !Android/assets/motion/pm_extra_memory/pm_extra_memory.json
+# movie 包里 circle_s/circle_l 用的两张贴图，原本是"空点 + 异形圈"（PC 也因此看不到红点）；
+# 已按用户要求从 pm_extra_panel 复制 tex#009(粉点 9x9) / tex#010(圈 21x21) 覆盖，需入库。
+!Android/assets/motion/pm_extra_movie/tex#004-texture.png
+!Android/assets/motion/pm_extra_movie/tex#005-texture.png
