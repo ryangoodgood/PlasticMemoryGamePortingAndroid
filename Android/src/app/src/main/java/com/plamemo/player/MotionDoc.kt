@@ -381,6 +381,16 @@ class MotionDoc(src: String) {
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
+    /**
+     * 这一帧的**绘制顺序**：数组首元素 = **最前面（最后画）**，末元素 = 最里面。
+     *
+     * 方向已核对（EX12-B）：这份数据里 `priority` 数组就是"扁平层的倒序"，
+     * 例如 `pm_extra_album/album/normal` 扁平序是 `0 panel_lay … 22 bt_08`、数组是
+     * `[22,21,…,0]`，而 `panel_lay`（面板底板）必须在**最下**、`bt_0N`（格子）在上面 ⇒
+     * 数组**末元素**才是最里面。`bt_album/over` 同理（`[8..0]`，`backlog`(0) 在最下）。
+     * 把方向反过来会立刻崩：实测 `album/normal` 变成"整块面板底板盖住所有缩略图"
+     * （见 work/_ex12_shots/after_flip/album.png）。
+     */
     private fun orderAt(s: State, t: Float): IntArray {
         var arr: IntArray? = null
         val pr = s.priority
@@ -435,7 +445,7 @@ class MotionDoc(src: String) {
         tt = loopTimeOf(s, tt)
         if (s.loopTime < 0f && s.lastTime > 0f && tt >= s.lastTime) tt = s.lastTime - 0.001f
         val order = orderAt(s, tt)
-        // 数组首元素 = 最前面 → 反过来从最后画起
+        // 数组首元素 = 最前面（见 [orderAt] 的方向核对）⇒ 反过来从最后画起
         for (oi in order.size - 1 downTo 0) {
             val li = order[oi]
             val L = s.layers.getOrNull(li) ?: continue

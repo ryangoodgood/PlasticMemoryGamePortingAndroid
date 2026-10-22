@@ -1540,6 +1540,10 @@ class StageRenderer(
                 }
                 if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, extraPrm, k, dyOff)
                 // 合成：EXTRA 左侧标签板先画（`pm_extra_panel` 的 BG + PANEL，位置全来自它自己的数据）。
+                // ⚠️ 试过反过来（标签板压在页面板之上）想让"页面板的 line_r 别盖住标签文字"，
+                // 结果 BG 的 `extra_bg` 是**整屏白底**，反过来就把整个页面糊成半透明
+                // （见 work/_ex12_shots/after_bgontop/music.png）⇒ 顺序维持原样。
+                // B 那一半的原因与选项见 work/_ex12_notes.md §2。
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
                 drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
@@ -2283,12 +2287,37 @@ class StageRenderer(
             "[" + f1(r[0]) + "," + f1(r[1]) + " " + f1(r[2]) + "x" + f1(r[3]) + "]"
 
     /**
+     * **过渡期间不接受输入**（EX12-A）。返回 true 时所有 EXTRA 输入入口直接忽略。
+     *
+     * 依据（脚本）：
+     *   · 脚本对"过渡期间不响应"确实有明确写法，DIARY 正文翻页就是这一套：
+     *     `m_playing` 在翻页开始时置真（**override.nut:5918 / 5933**），翻页途中所有输入走
+     *     `if (this.m_playing) break;` / `else` 分支（**L5791-5794、L5817-5820**），
+     *     甩动判定也带 `&& !this.m_playing`（**L5857 / L5877**），`setupPanel()` 直接早退（**L5763-5766**）；
+     *     过渡播完由 `Init2()` 把 `m_playing` 清掉（**L5752-5758**）—— 即"动画播完才恢复输入"。
+     *   · EXTRA 菜单这边脚本**没有**写同等的门闩（`goExtra` L3048-3090 里只有 `changeCursor` +
+     *     `_panel.onProcess(_result)`，`shutDown` L3092+ 也没有 gate）：原版是**同步**的 ——
+     *     `onProcess` 当场把面板内容换掉，不存在"动画还在播、输入已经进来"的窗口。
+     *   我们这边是**异步**的（`hide`/`show` 播完才切屏幕、播完才切标题），这个窗口是拆分出来的，
+     *   所以按 DIARY 那套门闩的语义补一个：**过渡（页面 hide / 页面 show / 标签板 show|hide）期间
+     *   忽略输入**。这不是"假装有出处"——脚本原版没有这段窗口，也就不需要门闩。
+     */
+    private fun extraBusy(): Boolean = hideTransOn || transOn || bgState != "normal" || bgExitAfterHide
+
+    fun extraIsBusy(): Boolean = extraBusy()
+
+    /**
      * 点左侧第 i 行（PC 的两步式，用户实机反馈第 3 条）：
      *   · 页面**开着**时：任何左列点击都只是**收起**（红色选中不变），不切页；
      *   · 菜单里：点**已选中**那行 → 展开该页；点**别的行** → 只把选中挪过去，不展开。
      * 返回 "select" / "open" / "close"，供 MainActivity 打日志。
      */
     fun extraTapRow(i: Int): String {
+        if (extraBusy()) {
+            // 用户实机反馈：`hide` 还在播时连点左列会不停触发"收起"。过渡期间一律吞掉。
+            android.util.Log.i("Plamemo", "extra: tap row=" + i + " 过渡中 → 忽略（busy）")
+            return "busy"
+        }
         if (extraTab >= 0) {
             startExtraHide()
             android.util.Log.i("Plamemo", "extra: tap row=" + i + " (页面开着) → 收起，选中保持 " + extraSel)
@@ -2722,6 +2751,10 @@ class StageRenderer(
      */
     fun extraNav(action: String, via: String, drag: Boolean = false): String? {
         if (!extraIsOpen()) return null
+        if (extraBusy()) {                                            // EX12-A：过渡中不吃输入
+            android.util.Log.i("Plamemo", "extra: $via $action 过渡中 → 忽略（busy）")
+            return null
+        }
         if (extraCgTex > 0 || extraCgPending != null) return null     // 看 CG 时不吃方向输入
         // ① DIARY 正文页：只认 prev / next（一篇一页）
         if (diaryIdx >= 0) {
@@ -2959,6 +2992,10 @@ class StageRenderer(
      */
     fun extraSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): String? {
         if (!extraIsOpen()) return null
+        if (extraBusy()) {                                            // EX12-A：过渡中不吃手势
+            android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
+            return "ignored:busy"
+        }
         // 看 CG 时：只有**横向甩动**有意义 —— 组内下一个变体（脚本 `MyCGViewFunction.next()`：
         // 只前进、不 wrap、没有 prev，见 override.nut:3873-3886）。返回 "cgnext" 让调用方去换图。
         if (extraCgTex > 0 || extraCgPending != null) {
@@ -3057,6 +3094,10 @@ class StageRenderer(
      */
     fun extraBack(): String? {
         if (!extraIsOpen()) return null
+        if (extraBusy()) {                                            // EX12-A：过渡中不吃返回键
+            android.util.Log.i("Plamemo", "extra: back 过渡中 → 忽略（busy）")
+            return "busy"
+        }
         if (extraCgTex > 0 || extraCgPending != null) {
             extraCgClear = true; extraCgName = null
             android.util.Log.i("Plamemo", "extra: cg close → back to page")

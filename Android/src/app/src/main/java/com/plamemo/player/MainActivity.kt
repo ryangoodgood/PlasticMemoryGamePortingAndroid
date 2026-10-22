@@ -791,6 +791,8 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onBackPressed() {
         when (renderer.extraBack()) {
+            // 过渡（页面 hide / 标签板 show|hide）期间：吞掉这次返回键（EX12-A，见 StageRenderer.extraBusy）
+            "busy" -> { log("extra: back 过渡中 → 忽略"); view.requestRender(); return }
             "cg" -> { view.requestRender(); return }
             "diary" -> { view.requestRender(); return }
             "menu" -> { view.requestRender(); return }
