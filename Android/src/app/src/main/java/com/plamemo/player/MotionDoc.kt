@@ -1,4 +1,4 @@
-﻿package com.plamemo.player
+package com.plamemo.player
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -526,12 +526,18 @@ class MotionDoc(src: String) {
         }
         // children 叠在自身之上
         if (L.children.isNotEmpty()) {
-            // type=7 = 裁剪窗（`clip`）：子树整体进 scissor（矩形来自该层自己的 coord/zx/zy）
+            // type=7 = 裁剪窗（`clip`）：它只是**遮罩** —— `coord`/`zx`/`zy` 是遮罩自己的位置与尺寸，
+            // **不参与子层平移**。依据：`album/right` 的 `clip` 是 `coord(120,10) zx23 zy13`；
+            // 若把 (120,10) 也加到子层，整条胶片在翻页时会被**下移 10px、右移 120px** ——
+            // 实机用户看到的"格子下降了一点点"就是这个（逐帧对比 work/_ux/at/a004 vs a006）。
+            val isClip = L.type == 7
             val oldClip = curClip
-            if (L.type == 7) curClip = clipRectOf(c, ox, oy)
+            if (isClip) curClip = clipRectOf(c, ox, oy)
+            val cox = if (isClip) ox else ox + c.cx
+            val coy = if (isClip) oy else oy + c.cy
             for (ch in L.children)
                 emitLayer(obj, state, ch, tt, elapsed, vars,
-                    ox + c.cx, oy + c.cy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+                    cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
             curClip = oldClip
         }

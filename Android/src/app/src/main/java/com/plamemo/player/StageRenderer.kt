@@ -1474,7 +1474,11 @@ class StageRenderer(
             // `setDisable(name,v)` 在引擎里就是 `setVariable("name::disable", v)`（motionpanel.nut:391-395）。
             // 这里只做同一件事：把变量表交给 MotionDoc，**格子 / 曲名 / 页码 / NEW / 聚焦框全部由面板画**。
             // 渲染器不再手绘任何格子，也不再对容器位移做补偿 —— 格子是面板的部件，天然跟着动画走。
-            val extraVars = extraPanelVars(extraObj, screenParam, stt)
+            if (uiPump) {
+            uiPump = false
+            pumpPendingScroll()
+        }
+        val extraVars = extraPanelVars(extraObj, screenParam, stt)
             val extraPrm = prm + extraPanelPrms(extraObj, screenParam)
             // `t = tNow` 是**面板**的时间轴（show/hide/left/right 的过渡帧）；
             // `clock` 是**格子实例**自己的时钟（每格是独立 MotionPlayer，切到 over/press 后从自己的
@@ -1990,7 +1994,12 @@ class StageRenderer(
         if (!transOn) return -1f
         val len = if (span > 0f) span else 1f
         val f = (android.os.SystemClock.uptimeMillis() - transT0) / 1000f * 60f
-        if (f >= len) { transOn = false; return -1f }
+        if (f >= len) {
+            transOn = false
+            // 一段滚动动画播完：把排程里的下一行放出去（一行一个动画，见 [pumpPendingScroll]）
+            if (pendingScroll != 0) uiPump = true
+            return -1f
+        }
         return f
     }
 
@@ -2101,6 +2110,20 @@ class StageRenderer(
      * 实测（`work/_ex8_probe2.py`）：81 条 `replaymode` 里 60 条的键命中 `unlocks.json.scenes`
      * 且 `t` 全 > 0，另外 21 条在导出里根本没有（= 未读）。
      */
+    /**
+     * MEMORY（DIARY）第 idx 条是否解锁 —— 脚本 `isCgOpen(n)`（override.nut L5653-5661）：
+     * `cgmodelist[n] != null && (::allSeen || isCgView(cgmodelist[n]))`。
+     *
+     * **显示与点击必须用同一个判据**：画格子时用它决定 type/comment/unread（`extraPanelVars`），
+     * 点格子时（`showDiary`，L5626-5628）也用它决定要不要打开 ——
+     * 否则"看着空着的格子点进去却有正文"（用户实机就是这么发现的）。
+     */
+    private fun isMemoryEntryOpen(idx: Int): Boolean {
+        val e = configGroups("replaymode").getOrNull(idx) ?: return false
+        if (e.isEmpty()) return false
+        return allSeen || sceneReadedAt(idx)
+    }
+
     private fun sceneReadedAt(idx: Int): Boolean {
         val e = configGroups("replaymode").getOrNull(idx) ?: return false
         val scene = e.firstOrNull()?.lowercase() ?: return false
@@ -2293,7 +2316,7 @@ class StageRenderer(
                 fun open(i: Int): Boolean {
                     // `isCgOpen` = 列表项非空 && (::allSeen || isCgView)（override.nut L5657）
                     // `isCgView` 在本类是**重写版**：查 rdscene（场景已读），见 [sceneReadedAt]
-                    return allSeen || sceneReadedAt(i)
+                    return isMemoryEntryOpen(i)
                 }
                 for (r in 0 until 3) for (c in 0 until 7) {
                     val k = c + r * 7
@@ -2506,18 +2529,6 @@ class StageRenderer(
                 // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）
                 // —— 拖动**只**走 `*_scroll`（唯一触发点 SwipeControl L6211/L6223）。
                 // 走这条状态，面板自己的 `scroll` 容器 + `bt_06`/`bt_21..27` 预填槽才会一起动。
-                // 拖动节流：脚本 `m_swipe_val += 1/14`（每帧加），攒满 1 才走一行（L6190-6206）
-                // ⇒ 一行 ≈ **14 帧** @60fps ≈ 233 ms。我们的事件是"按次"而不是"按帧"，
-                // 所以用同一常量折成时间门槛；键盘（非 drag）不走这个门槛（脚本也只给 SwipeControl 限速）。
-                if (drag) {
-                    val now = android.os.SystemClock.uptimeMillis()
-                    if (now - lastDragScrollMs < 233L) {
-                        android.util.Log.i("Plamemo", "extra: $head 拖动节流 " +
-                                (now - lastDragScrollMs) + "ms < 233ms(14 帧，脚本 m_swipe_val += 1/14)")
-                        return "scroll-throttle"
-                    }
-                    lastDragScrollMs = now
-                }
                 val stt = when {
                     drag && d > 0 -> "down_scroll"
                     drag && d < 0 -> "up_scroll"
@@ -2534,6 +2545,29 @@ class StageRenderer(
         android.util.Log.i("Plamemo", "extra: " + EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase() +
                 " $via " + action + " → 无翻页（MOVIE）")
         return null
+    }
+
+    /** 还差几行要滚（正 = 往下/往后，负 = 往上/往前）；每次只发一行，等动画播完再发下一行 */
+    private var pendingScroll = 0
+    /** 待补发一次排程滚动（由过渡结束时置位，下一次 drawScreen 消费） */
+    @Volatile private var uiPump = false
+
+    /**
+     * 发下一行滚动（如果有）。返回 `extraNav` 的结果，没有待滚返回 null。
+     * 由 [extraSwipe] 首次触发，之后由 `drawScreen` 在过渡结束时再调 —— 这样每一行都有自己的动画，
+     * 而不是"内容瞬间跳到终态、只看到最后一行在动"。
+     */
+    fun pumpPendingScroll(): String? {
+        if (pendingScroll == 0) return null
+        val act = if (pendingScroll < 0) "up" else "down"
+        val r = extraNav(act, "swipe", drag = true)
+        if (r == null || r == "edge" || r.startsWith("scroll-edge")) {
+            pendingScroll = 0
+            return r
+        }
+        pendingScroll -= if (pendingScroll < 0) -1 else 1
+        if (pendingScroll == 0) android.util.Log.i("Plamemo", "extra: 排程滚动结束")
+        return r
     }
 
     /** 一屏的列数 = 格子中心 x 的去重个数（MUSIC=1、MEMORY=7、ALBUM/MOVIE=3）。纯几何，无魔数 */
@@ -2690,20 +2724,15 @@ class StageRenderer(
                     " steps=$steps hold=${holdFrames}f pos=$posNow target=$target max=$posMaxRows")
             // 两端撞墙 / 一步都不动：脚本直接 return（L6138-6161），既不滚也不当点击
             if (target == posNow) return "ignored:edge"
-            // 逐行走：方向按 `m_target - m_pos` 的符号（L6207/L6219），只有拖动才用 `*_scroll`
-            val act = if (target < posNow) "up" else "down"
-            var last: String? = null
-            var moved = 0
-            while (true) {
-                val r = extraNav(act, "swipe", drag = true)
-                if (r == null || r == "edge" || r.startsWith("scroll-edge")) break
-                if (r.startsWith("scroll:")) moved++
-                last = r
-                if (moved >= Math.abs(target - posNow)) break
-            }
-            android.util.Log.i("Plamemo", "extra: $head swipe done rows=" + Math.abs(target - posNow) +
-                    " moved=$moved last=$last")
-            return last ?: "ignored:edge"
+            // 逐行"排程"：脚本是每帧 `m_swipe_val += 1/14`、攒满一行就发一次 `pageUp/pageDown`
+            // （L6190-6206）—— 也就是**一行一个动画**。我们是事件式输入，一次手势拿到的行数
+            // 直接连发会让内容瞬间跳到终态、只剩最后一行的动画（用户实机反馈"滑动效果没出来"）。
+            // 所以这里只记录"还差几行"，由 [pumpPendingScroll] 在每段动画播完后发下一行。
+            pendingScroll = target - posNow
+            android.util.Log.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " → 排程 " +
+                    pendingScroll + " 行（一行一个动画，pos=$posNow max=$posMaxRows）")
+            val first = pumpPendingScroll()
+            return first ?: "ignored:edge"
         }
         // 位移都在 `dragdiff` 之内 ⇒ 真点击（motionpanel.nut:1111 / 1181-1204：
         // 按键/触摸移动 >5px 就进 drag，`onMouseUp` 走 `onMotionDrag`，**不**执行按钮 `exp`）
@@ -2925,6 +2954,12 @@ class StageRenderer(
      */
     fun extraDiaryOpen(i: Int): Boolean {
         if (extraTab != 3) return false          // 正文只挂在 MEMORY（左侧第 4 行 DIARY）上
+        // 脚本 `showDiary(n)`：13 帧 sync 之后 **先判 `isCgOpen(n)`，没解锁直接 return**（override.nut L5626-5628）。
+        // 不判的话，画面上"空着的格子"（未解锁 ⇒ type/comment/unread 都是 0）点进去照样能看到正文 —— 用户实机就是这么发现的。
+        if (!isMemoryEntryOpen(i)) {
+            android.util.Log.i("Plamemo", "diary: idx=" + i + " 未解锁 → 不打开（脚本 showDiary 的 isCgOpen 分支）")
+            return false
+        }
         val total = diaryTotal()
         if (total <= 0) {
             android.util.Log.i("Plamemo", "diary: pm_extra_diary/page 取不到帧数 → 不打开")
