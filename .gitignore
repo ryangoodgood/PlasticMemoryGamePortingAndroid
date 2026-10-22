@@ -1,7 +1,5 @@
 # ---- 素材/游戏本体：8.7 GB，不进仓库 ----
-# 用 `Android/assets/*
-# 瘦包用的资源镜像（126 MB，由 assets 去掉 movie 得到；-Plite=1 时使用）
-Android/assets_lite/`（而不是 `Android/assets/`）：后者会把目录本身忽略掉，
+# 用 `Android/assets/*`（而不是 `Android/assets/`）：后者会把目录本身忽略掉，
 # git 不再往里走，下面的 `!` 例外就永远生效不了。
 Android/assets/*
 # 瘦包用的资源镜像（126 MB，由 assets 去掉 movie 得到；-Plite=1 时使用）
@@ -11,6 +9,16 @@ Android/assets_lite/
 # 不放进仓库的话别人 clone 下来跑不起来；体积可忽略，且不含大图/音频。
 !Android/assets/config/
 !Android/assets/config/*.json
+# 例外：**本地修正过**的素材（原版素材本身有问题，用户要求改掉并保存）。
+# pm_extra_movie：页面板 `panel_lay` 自带一组**静态**选中装饰
+#   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
+#   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
+#   五个状态里删掉这 4 层，只保留标签板的动画红点。
+!Android/assets/motion/
+Android/assets/motion/*
+!Android/assets/motion/pm_extra_movie/
+Android/assets/motion/pm_extra_movie/*
+!Android/assets/motion/pm_extra_movie/pm_extra_movie.json
 game/
 GUI/
 out/
@@ -50,3 +58,9 @@ ramnit_payload_dump.txt
 work/
 _smoke/
 _soak/
+# ── 本地修正过的素材（原版素材本身有问题，用户要求改掉并保存）──
+# pm_extra_movie：页面板 `panel_lay` 自带一组**静态**选中装饰
+#   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
+#   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
+#   五个状态里删掉这 4 层，只保留标签板的动画红点。
+!Android/assets/motion/pm_extra_movie/pm_extra_movie.json
