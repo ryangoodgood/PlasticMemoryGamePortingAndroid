@@ -376,6 +376,9 @@ class StageRenderer(
         // 标题模式：只画标题，不画剧本舞台
         if (titleState != null) {
             drawTitle()
+            // CONFIG / HELP：原版是叠在标题之上的 `MotionPanelLayer`（override.nut:6847 / 6892-6907），
+            // 所以先画标题、再把面板盖上去（EX15）
+            if (titlePanel != null) drawTitlePanel()
             recordFrame(t0)
             return
         }
@@ -1287,6 +1290,111 @@ class StageRenderer(
     }
 
     fun clearScreen() { screenStateName = null }
+
+    // ===== 标题菜单的 CONFIG / HELP 两个 motion 面板（EX15）=====
+    //
+    // 脚本入口（`work/script_src/override.nut`）：
+    //   · CONFIG：`title_config` L6635-6639 → `openConfig()` L6845-6848 →
+    //     `openMenuPanel("motion/config.psb", "CONFIG", ::MyConfigModeFunction(), true)`
+    //     ⇒ 包 `motion/config`、对象 **`CONFIG`**、state `show`(46)/`normal`(4)/`hide`(26) +
+    //     12 条 `trans_XtoY`(30)（四个页签 basic/text/sound/voice 之间切换）。
+    //     `CONFIG/normal` 自带参数 `state2`（0..3，就是当前页签），页签按钮与右侧面板都由它驱动。
+    //   · HELP：`title_help` L6776-6781 → `openHelp(true)` L6892-6907 → 包 `motion/pm_help`、
+    //     **从标题进来用对象 `help_title`**（`chara = fromTitle ? "help_title" : "help"`，L6895-6900），
+    //     states `show`(31)/`normal`(1)/`hide`(21)。内容全在 `tex-texture.png` 里（没有文字对象）。
+    //
+    // 进出场沿用 EXTRA 那套：记起始时刻，按数据里的 `lastTime` 播 `show`/`hide`，播完落到 `normal`/关闭。
+    @Volatile private var titlePanel: String? = null      // "config" | "pm_help"；null = 没开
+    private var tpOpenT0 = 0L
+    private var tpCloseT0 = 0L
+    @Volatile private var tpClosing = false
+    /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
+    @Volatile private var cfgTab = 0
+    private var cfgTransName: String? = null
+    private var cfgTransT0 = 0L
+
+    fun titlePanelOpen(): Boolean = titlePanel != null
+    fun titlePanelName(): String? = titlePanel
+
+    fun openTitlePanel(pkg: String) {
+        titlePanel = pkg
+        tpOpenT0 = android.os.SystemClock.uptimeMillis()
+        tpClosing = false
+        tpCloseT0 = 0L
+        if (pkg == "config") { cfgTab = 0; cfgTransName = null }
+        android.util.Log.i("Plamemo", "title panel open: " + pkg)
+    }
+
+    /** 返回键：开始播 `hide`；已经在下落中则返回 false（让调用方自己处理） */
+    fun titlePanelBack(): Boolean {
+        if (titlePanel == null) return false
+        if (tpClosing) return true
+        tpClosing = true
+        tpCloseT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("Plamemo", "title panel close: " + titlePanel)
+        return true
+    }
+
+    /** CONFIG 页签 +1/-1：播数据里的 `trans_<a>to<b>`（30 帧），播完落 `normal` + `state2` = 新页签 */
+    fun configTabStep(d: Int): Boolean {
+        if (titlePanel != "config") return false
+        val to = (cfgTab + d + 4) % 4
+        if (to == cfgTab) return false
+        cfgTransName = "trans_" + (cfgTab + 1) + "to" + (to + 1)
+        cfgTransT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + to + " (" + cfgTransName + ")")
+        cfgTab = to
+        return true
+    }
+
+    fun configTab(): Int = cfgTab
+
+    /**
+     * 画 CONFIG / HELP 面板（盖在标题之上）。state 与帧全部来自数据：
+     *   · 刚打开 → `show`，播 `lastTime` 帧后落 `normal`
+     *   · 页签切换 → `trans_XtoY`（30 帧），播完落 `normal`
+     *   · 返回 → `hide`，播完 `titlePanel = null`（回标题菜单）
+     */
+    private fun drawTitlePanel() {
+        val pkg = titlePanel ?: return
+        val doc = motion(pkg) ?: return
+        val obj = if (pkg == "config") "CONFIG" else "help_title"
+        if (!doc.hasObject(obj)) return
+        val now = android.os.SystemClock.uptimeMillis()
+        fun frames(t0: Long): Float = (now - t0) / 1000f * 60f
+        var st = "normal"
+        var t = 0f
+        if (tpClosing) {
+            val len = doc.stateLastTime(obj, "hide")
+            t = frames(tpCloseT0)
+            if (len > 0f && t >= len) {
+                android.util.Log.i("Plamemo", "title panel closed: " + pkg)
+                titlePanel = null
+                tpClosing = false
+                return
+            }
+            st = "hide"
+        } else {
+            val sl = doc.stateLastTime(obj, "show")
+            val openT = frames(tpOpenT0)
+            val tr = cfgTransName
+            if (tr != null && doc.stateNames(obj).contains(tr)) {
+                val tl = doc.stateLastTime(obj, tr)
+                val tt = frames(cfgTransT0)
+                if (tl > 0f && tt < tl) { st = tr; t = tt } else cfgTransName = null
+            }
+            if (st == "normal" && sl > 0f && openT < sl) { st = "show"; t = openT }
+        }
+        val k = 960f / doc.w
+        val dyOff = (544f - doc.h * k) / 2f
+        val prm = if (pkg == "config") mapOf("state2" to cfgTab.toFloat()) else emptyMap()
+        // `parts(obj, state, t)` 内部把 t 当时间轴、elapsed 由 curNow 决定（这里 t 与 elapsed 同值即可：
+        // 这两个面板没有依赖"实例时钟"的子层，只有纯时间轴动画）
+        val parts = doc.parts(obj, st, t, prm)
+        if (instDbgWanted) android.util.Log.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
+                " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
+        drawMotionParts(pkg, parts, k, dyOff, 1f)
+    }
 
     // ===== EXTRA 内部的四个独立面板（pm_extra_album / music / movie / memory）=====
     /**
@@ -3915,6 +4023,9 @@ class StageRenderer(
         }
         setBlend(0)
     }
+    /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
+    private var titleRowDbg = 0
+
     private fun drawTitleMotion(): Boolean {
         val st = titleState ?: return false
         val doc = motion() ?: return false
@@ -3990,6 +4101,11 @@ class StageRenderer(
         }
         if (titleDbg++ < 2) {
             android.util.Log.i("Plamemo", "motion " + st + " parts=" + parts.size + " t=" + elapsed.toInt())
+        }
+        // `--ei animdbg 1`：把标题菜单五项的实际矩形打出来（EX15 用它对准点按坐标）
+        if (instDbgWanted && st == "menu" && titleRowDbg++ < 2) {
+            val rows = parts.map { it.label + "@" + f1(it.cx) + "," + f1(it.cy) }
+            android.util.Log.i("Plamemo", "titleRows " + rows.joinToString(" | "))
         }
         // 出场/动画期每 20 帧打一行，确认 elapsed 在走、切换点（t=61）有没有崩
         if (st == "menu" && menuDbg++ % 20 == 0) {

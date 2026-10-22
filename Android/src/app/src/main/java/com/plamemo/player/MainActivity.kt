@@ -343,6 +343,12 @@ class MainActivity : AppCompatActivity() {
             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
             log("bench mode=" + view.renderMode)
         }
+        // 调试：`--ei animdbg 1` 打开逐帧日志（实例时钟 / EXTRA animFrame / 标题菜单行坐标）。
+        // 以前只在 `--ei extra 1` 分支里生效，标题页就没法用它取证（EX15 需要看标题菜单的行矩形）。
+        if (intent?.getIntExtra("animdbg", 0) == 1) {
+            renderer.setInstDbg(true)
+            log("animdbg=1 → 逐帧日志（实例时钟 / animFrame / titleRows）")
+        }
         // 首次启动（没有本地存档）时，如果 assets 里有 resume.json，就从 PC 存档的位置开始
         if (pendingScene == null) applyResume()
         // 调试：--ei skip 1 直接开「跳过」，方便验证「碰到未读就停」
@@ -846,6 +852,15 @@ class MainActivity : AppCompatActivity() {
      * 每一层都由渲染器按当前状态判断（见 StageRenderer.extraBack），不在这里重复状态机。
      */
     override fun onBackPressed() {
+        // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）
+        if (renderer.titlePanelOpen()) {
+            if (renderer.titlePanelBack()) {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: back → " + renderer.titlePanelName() + " 播 hide")
+                return
+            }
+        }
         when (renderer.extraBack()) {
             // 过渡（页面 hide / 标签板 show|hide）期间：吞掉这次返回键（EX12-A，见 StageRenderer.extraBusy）
             "busy" -> { log("extra: back 过渡中 → 忽略"); view.requestRender(); return }
@@ -890,6 +905,22 @@ class MainActivity : AppCompatActivity() {
      * 实测入口：`adb shell input keyevent 21|22|19|20`。
      */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        // CONFIG 面板：上下切页签（播数据里的 `trans_XtoY` 30 帧）。
+        // 页签在脚本里是 `nextPage()/prevPage()`（override.nut:2295-2304，`m_tab` 0..`m_tabmax-1`），
+        // 移动端映射到上下键（原版是 L/R 手柄键 + 页签上的光标，见 `MyConfigModeFunction.pushB`）。
+        if (renderer.titlePanelOpen()) {
+            val d = when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> -1
+                else -> 0
+            }
+            if (d != 0 && renderer.configTabStep(d)) {
+                log("config key tab → " + renderer.configTab())
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                return true
+            }
+        }
         if (renderer.extraIsOpen()) {
             val act = when (keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "prev"
@@ -1094,8 +1125,22 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender()
                 log("title: extra → pm_extra_panel/normal (GL，不再跳 GalleryActivity)")
             }
-            "config" -> showSettings()
-            "help" -> android.widget.Toast.makeText(this, "HELP 还没做", android.widget.Toast.LENGTH_SHORT).show()
+            // CONFIG / HELP：原版是 `MotionPanelLayer` 叠在标题上的两个独立 motion 界面
+            // （`motion/config.psb` + 对象 `CONFIG`、`motion/pm_help.psb` + 对象 `help_title`，
+            //  见 override.nut:6845-6848 / 6892-6907）。这里改成走 GL 面板，
+            // **不再用自制设置弹窗**（原来那条 `showSettings()` 只剩调试菜单里那个入口）。
+            "config" -> {
+                renderer.openTitlePanel("config")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: config → motion/config CONFIG/show（GL）")
+            }
+            "help" -> {
+                renderer.openTitlePanel("pm_help")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: help → motion/pm_help help_title/show（GL）")
+            }
             "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
