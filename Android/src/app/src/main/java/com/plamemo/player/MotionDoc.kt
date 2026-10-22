@@ -405,9 +405,40 @@ class MotionDoc(src: String) {
                 }
             } else break
         }
-        if (arr != null) return arr
+        if (arr != null) {
+            // ⚠️ `priority` 里的下标是**扁平树**（先父后子）的下标，不是 `layer[]` 的下标。
+            // 例：`pm_extra_panel/bt_album/over` 只有 6 个顶层层，数组却是 `[8,7,6,5,4,3,2,1,0]`，
+            // 6/7/8 是 `レイヤ1`(6) 和它的 `線選択クリップ`(7) → `線選択2`(8) ——
+            // 以前用 `layers.getOrNull(li)` 直接取，6..8 全部取不到被**静默丢掉**，
+            // 于是"从圆点往右伸出的长下划线"（`tex#000/0019` 795×22，只在 `レイヤ1` 里）
+            // 从来没被画出来过（EX13 用户实机：只剩 55×1 那一小截）。
+            // 现在把扁平下标映射回它的**顶层祖先**，按数组里第一次出现的次序排顶层顺序。
+            val top = flatTopOf(s)
+            val seen = BooleanArray(s.layers.size)
+            val seq = ArrayList<Int>(s.layers.size)
+            for (v in arr) {
+                val ti = if (v in top.indices) top[v] else -1
+                if (ti in s.layers.indices && !seen[ti]) { seen[ti] = true; seq.add(ti) }
+            }
+            for (i in s.layers.indices) if (!seen[i]) seq.add(i)   // 数组没提到的补齐
+            return seq.toIntArray()
+        }
         val n = s.layers.size
         return IntArray(n) { n - 1 - it }
+    }
+
+    /** 扁平树里每个下标 → 它的顶层祖先下标（深度优先、先父后子）。与 `priority` 的下标口径一致。 */
+    private fun flatTopOf(s: State): IntArray {
+        val out = ArrayList<Int>(s.layers.size * 2)
+        fun walk(ls: List<Layer>, top: Int) {
+            for ((k, L) in ls.withIndex()) {
+                val t = if (top < 0) k else top
+                out.add(t)
+                walk(L.children, t)
+            }
+        }
+        walk(s.layers, -1)
+        return out.toIntArray()
     }
 
     /**
@@ -556,43 +587,28 @@ class MotionDoc(src: String) {
         }
         // children 叠在自身之上
         if (L.children.isNotEmpty()) {
-            // type=7 = 裁剪层（`clip`），数据里**有两种用法**，按"coord 会不会动"区分：
-            //  ① **纯遮罩**：整条时间线只有一个 coord。例：`pm_extra_album/{left,right}/clip` 是
-            //     `coord(120,10) zx23 zy13`、`pm_extra_music/{up,down}/clip` 是 `(0,20)`。
-            //     此时 coord 只是遮罩自己的位置，**不参与子层平移**；否则整条胶片翻页时会被
-            //     下移 10px、右移 120px（实机用户看到的"格子下降了一点点"，见
-            //     work/_ux/at/a004 vs a006）。
-            //  ② **会平移的容器**：coord 有多个不同关键帧。例：`pm_extra_panel/BG/show` 的
-            //     `レイヤ2`（type 7，zx=1 zy=18）从 y=−560 滑到 1、`BG/hide` 从 1 滑到 562 ——
-            //     EXTRA 左侧标签列的"进场/退场"就是它。②必须像普通容器一样把 coord 累加到子层，
-            //     否则标签列只会淡入淡出、不会从上方滑下来（EX11-B 实测：四根横线 y 恒为终值）。
+            // type=7 = 裁剪窗（`clip`）：它只是**遮罩** —— `coord`/`zx`/`zy` 是遮罩自己的位置与尺寸，
+            // **不参与子层平移**。依据：`album/right` 的 `clip` 是 `coord(120,10) zx23 zy13`；
+            // 若把 (120,10) 也加到子层，整条胶片在翻页时会被**下移 10px、右移 120px** ——
+            // 实机用户看到的"格子下降了一点点"就是这个（逐帧对比 work/_ux/at/a004 vs a006）。
+            //
+            // EX13 补充：这条对**会动的**裁剪窗同样成立，而且正是"下划线长出来"的实现方式：
+            //   · `pm_extra_panel/BG/show` 的 `レイヤ2`（zx=1 zy=18 → 32×576 的竖条窗）从上往下扫，
+            //     窗里的竖轴/四个标记是**静止**的，看起来就是"标签列被扫出来"；
+            //   · `bt_*/over` 里 `レイヤ1/線選択クリップ`（zx=25 zy=1 → 800×32 的横条窗）从 x=−265 扫到 535，
+            //     窗里的 `線選択2`（`tex#000/0019` 795×22 长线）静止不动 ⇒ 长下划线**从左往右长出来**。
+            //     若让子层跟着窗平移，长线会被推到窗外、整条被裁掉（EX13 实测：只剩 55×1 那一小截）。
             val isClip = L.type == 7
             val oldClip = curClip
             if (isClip) curClip = clipRectOf(c, ox, oy)
-            val clipMoves = isClip && clipCoordMoves(L)
-            val cox = if (isClip && !clipMoves) ox else ox + c.cx
-            val coy = if (isClip && !clipMoves) oy else oy + c.cy
+            val cox = if (isClip) ox else ox + c.cx
+            val coy = if (isClip) oy else oy + c.cy
             for (ch in L.children)
                 emitLayer(obj, state, ch, tt, elapsed, vars,
                     cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
             curClip = oldClip
         }
-    }
-
-    /**
-     * type=7 层的 coord 是否有多个不同关键帧（= 它是"会平移的容器"而不是纯遮罩）。
-     * 只看带 content 的帧；一个值或没有值 ⇒ false（纯遮罩）。
-     */
-    private fun clipCoordMoves(L: Layer): Boolean {
-        var first: String? = null
-        for (k in 0 until L.frames.length()) {
-            val c = L.frames.getJSONObject(k).optJSONObject("content") ?: continue
-            val co = c.optJSONArray("coord") ?: continue
-            val s = co.optDouble(0, 0.0).toString() + "," + co.optDouble(1, 0.0).toString()
-            if (first == null) first = s else if (s != first) return true
-        }
-        return false
     }
 
     // ---------------- 嵌套实例自己的时钟（EX9）----------------
