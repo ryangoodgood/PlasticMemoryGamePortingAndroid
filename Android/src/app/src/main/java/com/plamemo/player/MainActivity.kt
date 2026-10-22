@@ -104,6 +104,15 @@ class MainActivity : AppCompatActivity() {
     private var downX = 0f
     private var downY = 0f
     private var downFrame = 0
+    /**
+     * 影片播放层的手指按下点 + "拖动/点击"判据的阈值。
+     * `dragdiff = 5`：`motionpanel.nut:1111` 里 `abs(dragx-x) > dragdiff || abs(dragy-y) > dragdiff`
+     * 就 `dragstart = true`，抬手时走 `onMotionDrag` 而**不再走按钮的 `exp`**（L1181-1204）。
+     * 所以"位移 ≤5px 才算点击"这条是有出处的，不是随手取的经验值（单位按舞台像素，与 `DRAG_DIFF` 一致）。
+     */
+    private var pvDownX = 0f
+    private var pvDownY = 0f
+    private val PV_DRAG_DIFF = 5f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -184,11 +193,26 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         // ② 不是手势（位移小）→ 当点击
-                        // 看 CG 时，点击 = 切换 `pm_extra_cgview` 的 disp（脚本 changeDisp：disp=1-disp + 播 show/hide）
+                        // 先按引擎的"拖动 vs 点击"判据过一遍：`dragdiff = 5`（motionpanel.nut:1111，
+                        // 位移 > 5 ⇒ dragstart，抬手不再执行按钮的 `exp`，L1181-1204）。
+                        // 这样 CG 上的"拖动"既不会当成单击关掉、也不会误触下一个变体（EX14）。
+                        val pa = renderer.screenToStage(downX, downY)
+                        val pb = renderer.screenToStage(e.x, e.y)
+                        if (Math.abs(pb[0] - pa[0]) > PV_DRAG_DIFF || Math.abs(pb[1] - pa[1]) > PV_DRAG_DIFF) {
+                            log("extra: drag " + Math.abs(pb[0] - pa[0]).toInt() + "/" +
+                                    Math.abs(pb[1] - pa[1]).toInt() + "px > 5 → 忽略（不算点击）")
+                            return@setOnTouchListener true
+                        }
+                        // 看 CG 时，点击 = **关闭全屏 CG**（EX14 用户要求）。
+                        // 脚本侧只有取消键能关（`pm_extra_cgview` 的 motioninfo: `exit` bind B → `done()`；
+                        // `MyCGViewFunction.MainLoop` L3820-3833 里触摸是 `next()`），
+                        // 所以"点一下关闭"是移动端新增交互，但复用 `done()` 的关闭动画
+                        // （fade_out + `cgview/hide`，见 StageRenderer.extraCgTapClose）。
                         if (renderer.extraCgOpen()) {
-                            renderer.toggleExtraCgUi()
+                            renderer.extraCgTapClose()
+                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             view.requestRender()
-                            log("extra: cg click → cgview disp=" + renderer.extraCgUiVisible())
+                            log("extra: cg click → 关闭（done(): fade_out + hide 31f）")
                             return@setOnTouchListener true
                         }
                         tapAt(e.x, e.y)
@@ -229,7 +253,39 @@ class MainActivity : AppCompatActivity() {
         playerView = PlayerView(this).apply {
             useController = false
             visibility = View.GONE
-            setOnClickListener { skipMovie() }
+            isClickable = true
+            // 点一下 = 停止播放（EX14 用户要求）。两条来源：
+            //   · 剧本影片（`playMovie`）：原来就是"点击跳过"，行为不变（[skipMovie]）。
+            //   · EXTRA MOVIE 的鉴赏播放（`playBootMovie`）：脚本里 `MyMovieModeFunction.MainLoop`
+            //     （override.nut:5196-5199）在播放期间**只同步焦点、不处理输入**；`shutDown()`
+            //     （L5242-5251）在播放中直接 return（这就是"播放中取消无效"的出处）。
+            //     播放结束那条正规路径是 `thread_movie()`（L5253-5270）。所以移动端"点一下停"= 新增交互，
+            //     落地等价于"播放结束"：停片 + 回到 MOVIE 面板（视频层收起即见面板）。
+            //
+            // ⚠️ 不能用 `setOnClickListener`：普通 View 的 click 判定**不看位移**（只有可滚动容器才用
+            // touch slop），所以"拖动"也会被当成单击 —— 实测 `input swipe` 200px 也触发了停播。
+            // 这里按引擎的"拖动 vs 点击"判据自己判：`dragdiff = 5`（motionpanel.nut:1111，
+            // `abs(dragx-x) > dragdiff` 即 dragstart，抬手不再走按钮的 exp，L1181-1204）。
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        pvDownX = e.x; pvDownY = e.y
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        val dx = Math.abs(e.x - pvDownX)
+                        val dy = Math.abs(e.y - pvDownY)
+                        if (dx <= PV_DRAG_DIFF && dy <= PV_DRAG_DIFF) {
+                            if (bootOnEnd != null) log("extra: movie tap → 停播（等价 thread_movie 回面板）")
+                            skipMovie()
+                        } else {
+                            log("extra: movie drag → 忽略（dx=" + dx.toInt() + " dy=" + dy.toInt() + " > 5）")
+                        }
+                        true
+                    }
+                    else -> true
+                }
+            }
         }
         status = TextView(this).apply { textSize = 10f; setPadding(24, 6, 24, 6) }
         choices = LinearLayout(this).apply {

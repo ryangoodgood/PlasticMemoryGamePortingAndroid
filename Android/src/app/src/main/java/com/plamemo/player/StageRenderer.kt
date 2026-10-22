@@ -2302,7 +2302,8 @@ class StageRenderer(
      *   所以按 DIARY 那套门闩的语义补一个：**过渡（页面 hide / 页面 show / 标签板 show|hide）期间
      *   忽略输入**。这不是"假装有出处"——脚本原版没有这段窗口，也就不需要门闩。
      */
-    private fun extraBusy(): Boolean = hideTransOn || transOn || bgState != "normal" || bgExitAfterHide
+    private fun extraBusy(): Boolean = hideTransOn || transOn || bgState != "normal" || bgExitAfterHide ||
+        cgCloseT0 > 0L
 
     fun extraIsBusy(): Boolean = extraBusy()
 
@@ -3094,14 +3095,23 @@ class StageRenderer(
      */
     fun extraBack(): String? {
         if (!extraIsOpen()) return null
+        // 全屏 CG：第一次返回 = 开始 `done()` 的关闭动画（31 帧）；
+        // 动画期间再按 = **立刻收尾并继续往下走**（这一下当作"收起页面"），
+        // 这样连按两次返回键仍然是"关 CG → 回页面板"，与验收脚本的节奏一致
+        // （tools/accept_start.py:139-141 那两步不允许改动）。
+        if (extraCgTex > 0 || extraCgPending != null) {
+            if (cgCloseT0 > 0L) {
+                cgCloseT0 = 0L; extraCgClear = true; extraCgName = null; extraCgUiShow = true
+                android.util.Log.i("Plamemo", "extra: cg close（立即收尾）→ 继续收起页面")
+            } else {
+                cgCloseT0 = android.os.SystemClock.uptimeMillis()
+                android.util.Log.i("Plamemo", "extra: cg close → back to page（done(): hide 31 帧）")
+                return "cg"
+            }
+        }
         if (extraBusy()) {                                            // EX12-A：过渡中不吃返回键
             android.util.Log.i("Plamemo", "extra: back 过渡中 → 忽略（busy）")
             return "busy"
-        }
-        if (extraCgTex > 0 || extraCgPending != null) {
-            extraCgClear = true; extraCgName = null
-            android.util.Log.i("Plamemo", "extra: cg close → back to page")
-            return "cg"
         }
         if (diaryIdx >= 0) {
             android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx + " → memory")
@@ -3427,6 +3437,24 @@ class StageRenderer(
             android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH)
         }
         if (extraCgTex <= 0) return
+        // 关闭动画（`done()`）：图片按 31 帧淡出（脚本 fade_out 每帧 −256/30，L3855-3871），
+        // 同时 `cgview/hide`（lastTime=31）一起播；播完才真正清屏（`extraCgClear`）。
+        var cgAlpha = 1f
+        var cgHideT = -1f
+        if (cgCloseT0 > 0L) {
+            val cdspan = motion("pm_extra_cgview")?.stateLastTime("cgview", "hide") ?: 0f
+            val span = if (cdspan > 0f) cdspan else 31f
+            cgHideT = (android.os.SystemClock.uptimeMillis() - cgCloseT0) / 1000f * 60f
+            if (cgHideT >= span) {
+                cgCloseT0 = 0L
+                extraCgClear = true
+                extraCgName = null
+                extraCgUiShow = true
+                android.util.Log.i("Plamemo", "extra: cg close done（hide 播完 " + f1(span) + "f）")
+                return
+            }
+            cgAlpha = (1f - cgHideT / span).coerceIn(0f, 1f)
+        }
         // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
         // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
         val s = minOf(960f / extraCgW, 544f / extraCgH)
@@ -3435,12 +3463,20 @@ class StageRenderer(
         resetRot(); setBlend(0)
         drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
             extraCgW.toFloat(), extraCgH.toFloat(),
-            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, 1f)
+            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
         setBlend(0)
         // CG 查看器的 UI 层：`pm_extra_cgview` 的 `cgview/show` 里只有一个 32×32 的 `base`
         // （数据 coord (0,0)），`motioninfo` 用 `disp`/`changeDisp` 切 show/hide。
         // 它的 canvas 是 **1280×720** ⇒ 缩放 k=960/1280=0.75、dy=(544−720·0.75)/2。
-        if (extraCgUiShow) {
+        if (cgHideT >= 0f) {
+            // 关闭中：播 `cgview/hide`（数据 lastTime=31），与图片淡出同时进行
+            val cd = motion("pm_extra_cgview")
+            if (cd != null) {
+                val k2 = 960f / cd.w
+                val dy2 = (544f - cd.h * k2) / 2f
+                drawMotionParts("pm_extra_cgview", cd.parts("cgview", "hide", cgHideT), k2, dy2, 1f)
+            }
+        } else if (extraCgUiShow) {
             val cd = motion("pm_extra_cgview")
             if (cd != null) {
                 val k2 = 960f / cd.w
@@ -3459,8 +3495,32 @@ class StageRenderer(
     }
     fun extraCgUiVisible(): Boolean = extraCgUiShow
 
-    /** 当前是否正在看 CG（MainActivity 用它决定"点击 = 切 cgview UI"） */
+    /** 当前是否正在看 CG（MainActivity 用它决定"点击 = 关闭 CG"） */
     fun extraCgOpen(): Boolean = extraCgTex > 0 || extraCgPending != null
+
+    // ---- 关闭全屏 CG：走脚本 `done()` 那条（EX14）----
+    //
+    // 脚本取证（`work/script_src/override.nut`）：
+    //   · `MyCGViewFunction.done()` **L3888-3897**：`play("cancel")` → `fade_out(_picture)`（每帧 −256/30，
+    //     即 **31 帧**淡出，L3855-3871）→ `visible = false` → 回写 focus → **`setMotion("hide")`**；
+    //   · `pm_extra_cgview` 的 `motioninfo` 按钮只有 `next`(bind A → `next()`) 和 `exit`(bind B → `done()`)
+    //     —— **没有"整屏点击"绑定**；`MainLoop()`（L3820-3833）里 `if (_touched) { this.next(); }`
+    //     即原版**触摸 = 下一个变体**，关闭只能走取消键。
+    // ⇒ 移动端"点一下关闭"是**按用户要求新增的交互**（原版没有），但复用的是 `done()` 那条关闭动画：
+    //   图片按 31 帧淡出 + `cgview/hide`（lastTime=31）同帧数播完再清屏。
+    @Volatile private var cgCloseT0 = 0L
+
+    /** 单击全屏 CG → 关闭（`done()` 的动画）。返回 false = 当前没在看 CG */
+    fun extraCgTapClose(): Boolean {
+        if (extraCgTex <= 0 && extraCgPending == null) return false
+        if (cgCloseT0 > 0L) return true
+        cgCloseT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("Plamemo", "extra: cg tap → done()（fade_out + cgview/hide 31 帧）")
+        return true
+    }
+
+    /** 正在播关闭动画（这段时间里不再接受其它输入，见 [extraBusy]） */
+    fun extraCgClosing(): Boolean = cgCloseT0 > 0L
 
     /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */
     @Volatile private var hoverLabel: String? = null
