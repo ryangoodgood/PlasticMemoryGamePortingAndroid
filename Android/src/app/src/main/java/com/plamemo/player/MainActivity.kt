@@ -854,6 +854,12 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）
         if (renderer.titlePanelOpen()) {
+            // CONFIG 的 B 语义（EX18）：光标在条目上时只回页签、不关闭
+            // （脚本 pushB，override.nut:2244-2281；关闭返回空串 ""，见 motionpanel.nut:4403）
+            if (renderer.configBackToTab()) {
+                log("config B → 回页签（不关闭）")
+                view.requestRender(); return
+            }
             if (renderer.titlePanelBack()) {
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
@@ -909,6 +915,19 @@ class MainActivity : AppCompatActivity() {
         // 左/右 = 改值 ±1 档、Y = 恢复默认（`setDefaultValue()` 2737-2760）、PageUp/PageDown = 切页签
         // （脚本里页签是 L/R → `nextPage/prevPage`，2295-2304；这里左右被"改值"占了，所以用 Page 键
         //  走同一条 `nextPage/prevPage` 语义）。HELP 没有条目，只有 B 关闭。
+        // `YESNO_INIT` 确认框开着时（EX19）：Y/A = 确认复原，N/B = 取消（什么都不改）
+        if (renderer.configConfirming()) {
+            when (keyCode) {
+                android.view.KeyEvent.KEYCODE_Y, android.view.KeyEvent.KEYCODE_A -> {
+                    renderer.configConfirmYes(); log("config YESNO_INIT → 确认")
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_N, android.view.KeyEvent.KEYCODE_B -> {
+                    renderer.configConfirmNo(); log("config YESNO_INIT → 取消")
+                    view.requestRender(); return true
+                }
+            }
+        }
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
             when (keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -930,9 +949,11 @@ class MainActivity : AppCompatActivity() {
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender(); return true
                 }
+                // Y = 恢复默认（`setDefaultValue()` 2737-2760）：**先弹 `YESNO_INIT` 确认框**（EX19），
+                // 确认（Y/A）才执行、取消（B/N）什么都不改
                 android.view.KeyEvent.KEYCODE_Y -> {
-                    renderer.configRestoreDefaults()
-                    log("config Y → 恢复默认")
+                    renderer.configAskRestore()
+                    log("config Y → YESNO_INIT 确认框")
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender(); return true
                 }
@@ -1118,6 +1139,24 @@ class MainActivity : AppCompatActivity() {
         }
         // EXTRA 面板的行命中已由 tapAt 的 renderer.extraIsOpen() 分支接管（数据矩形，
         // 见 StageRenderer.extraHit）；这里不再有「点行 → 跳 GalleryActivity」的第二条路径。
+        // CONFIG 面板开着：先走面板内命中（EX19，顺序：行/滑条 → 未命中再落回标题）
+        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
+            val r = renderer.titlePanelTap(p[0], p[1])
+            log("config tap " + p[0].toInt() + "," + p[1].toInt() + " → " + r)
+            if (r.startsWith("slider:")) {
+                val a = r.split(":")
+                val i = a[1].toIntOrNull() ?: 0
+                val d = if (a[2] == "+1") 1 else -1
+                renderer.configFocusStep(i - renderer.configFocus())
+                renderer.configChange(i, d)
+            } else if (r.startsWith("row:")) {
+                val i = r.removePrefix("row:").toIntOrNull() ?: 0
+                renderer.configFocusStep(i - renderer.configFocus())
+            }
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
+            return
+        }
         val hit = renderer.titleHit(p[0], p[1]) ?: ""
         // 按原版按钮名派发（title.json 的 buttons / menuItems，来自 pm_title 的 motioninfo）
         val name = renderer.menuButton(hit) ?: ""
@@ -1514,6 +1553,7 @@ class MainActivity : AppCompatActivity() {
             }
             "autoSpeed" -> {
                 autoWaitMs = Math.round((1f - v) * 2000f).toLong().coerceIn(200L, 4000L)
+                getSharedPreferences("settings", 0).edit().putLong("autoWaitMs", autoWaitMs).apply()
                 log("config→ autoSpeed " + v + " ⇒ autoWait=" + autoWaitMs)
             }
             "bgmVolume" -> { setVolBgm = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }

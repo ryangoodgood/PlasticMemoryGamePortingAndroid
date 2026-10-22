@@ -379,6 +379,8 @@ class StageRenderer(
             // CONFIG / HELP：原版是叠在标题之上的 `MotionPanelLayer`（override.nut:6847 / 6892-6907），
             // 所以先画标题、再把面板盖上去（EX15）
             if (titlePanel != null) drawTitlePanel()
+            // CONFIG 的 `YESNO_INIT` 确认框盖在面板之上（EX19；此前对话框只在 ADV 分支画）
+            if (dlgState != null) drawDialog()
             recordFrame(t0)
             return
         }
@@ -1344,6 +1346,7 @@ class StageRenderer(
         cfgTransT0 = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + to + " (" + cfgTransName + ")")
         cfgTab = to
+        cfgOnTab = true                      // 切页签 ⇒ 光标回到页签栏（下一次 B 才是"关闭"）
         return true
     }
 
@@ -1497,6 +1500,56 @@ class StageRenderer(
         return st to pm
     }
 
+    /**
+     * B 键语义（EX18，脚本 `pushB()` override.nut:2244-2281）：光标在**条目**上时只回页签，
+     * 在**页签栏**上才真的关闭（关闭的返回值是空串 `""`，走 `onMotionButton` 的
+     * `if (ret==null||ret)` 门，motionpanel.nut:4403）。返回 true = 这次 B 被吞掉（只回页签）。
+     */
+    @Volatile private var cfgOnTab = true
+    fun configOnTab(): Boolean = cfgOnTab
+
+    /**
+     * Y 键"恢复默认"的第一步：**只弹确认框**，不执行（EX19）。
+     * 脚本 `setDefaultValue()`（override.nut:2737-2760）→ `askInitConfig()` → `YESNO_INIT`；
+     * 我们复用渲染器既有的 dialog（`setDialogKey` 从 `systemtext.json` 取文案，
+     * `YESNO_INIT` = `%C設定を初期化しますか？`）。确认后才调 [configRestoreDefaults]。
+     */
+    @Volatile private var cfgConfirmRestore = false
+    fun configAskRestore() {
+        cfgConfirmRestore = true
+        setDialogKey("YESNO_normal", "YESNO_INIT")
+        android.util.Log.i("Plamemo", "config Y → YESNO_INIT 确认框")
+    }
+
+    fun configConfirming(): Boolean = cfgConfirmRestore && dlgState != null
+
+    /** 确认框里的"是"：执行复原并关框 */
+    fun configConfirmYes() {
+        if (!cfgConfirmRestore) return
+        cfgConfirmRestore = false
+        configRestoreDefaults()
+        clearDialog()
+        android.util.Log.i("Plamemo", "config YESNO_INIT → 确认，已复原")
+    }
+
+    /** 确认框里的"否"：什么都不改 */
+    fun configConfirmNo() {
+        if (!cfgConfirmRestore) return
+        cfgConfirmRestore = false
+        clearDialog()
+        android.util.Log.i("Plamemo", "config YESNO_INIT → 取消，未改动")
+    }
+
+    fun configBackToTab(): Boolean {
+        if (titlePanel != "config") return false
+        if (!cfgOnTab) {
+            cfgOnTab = true
+            android.util.Log.i("Plamemo", "config B → 回页签（不关闭，ret=\"\"）")
+            return true
+        }
+        return false
+    }
+
     @Volatile private var cfgFocus = 0
     fun configFocus(): Int = cfgFocus
 
@@ -1505,6 +1558,7 @@ class StageRenderer(
         if (n <= 0) return false
         val old = cfgFocus
         cfgFocus = (cfgFocus + d).coerceIn(0, n - 1)
+        if (cfgFocus != old) cfgOnTab = false      // 焦点落到条目上 ⇒ 之后 B 先回页签
         if (cfgFocus == old) return false
         android.util.Log.i("Plamemo", "config focus " + old + " → " + cfgFocus)
         return true
@@ -1556,6 +1610,7 @@ class StageRenderer(
             doc.partsWithVars(obj, st, t, prm, cfgLayerVars(), emptyMap(),
                 clock = frameCount.toFloat(), instRoot = pkg, layerState = stFor, layerParam = prmFor)
         } else doc.parts(obj, st, t, prm)
+        lastTitleParts = parts
         if (instDbgWanted) {
             // §4.1 诊断：条目到底有没有进 parts、opa 是多少（cursor_/toggle_/slider_ 单独列）
             val hit = parts.filter {
@@ -1568,6 +1623,112 @@ class StageRenderer(
         if (instDbgWanted) android.util.Log.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
                 " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
         drawMotionParts(pkg, parts, k, dyOff, 1f)
+    }
+
+    /** 上一次画出来的面板部件（点按命中用；绘制与命中同序，见 EX17 的 rank 排序） */
+    @Volatile private var lastTitleParts: List<MotionDoc.Part> = emptyList()
+    private val partSizeCache = HashMap<String, Pair<Float, Float>>()
+
+    /**
+     * CONFIG 面板内的点按命中（EX19）。坐标 = 舞台（960×544），与 `screenToStage` 一致。
+     * 命中顺序：条目行（`cursor_*`/`toggle_*`/`slider*`）→ 滑条左右半区 = ±1 档。
+     * 矩形来自**实际绘制的部件**（含图标的像素尺寸），与绘制同一个 rank 顺序。
+     * 返回 "row:N" / "slider:N:+1|-1" / "miss"。
+     */
+    fun titlePanelTap(sx: Float, sy: Float): String {
+        if (titlePanel != "config") return "miss"
+        val pkg = "config"
+        var hit = "miss"
+        // 条目实例本身不产生 Part（只有内部的 toggle_waku / cursor_highlight 等子层才产生），
+        // 所以按"这些子层按 cy 聚成组、第 i 组 = 第 i 行"来定位行带（同页的行是竖排的）。
+        val rowPs = lastTitleParts.filter {
+            it.label.startsWith("toggle_") || it.label.startsWith("cursor_") ||
+                it.label.startsWith("slider") || it.label.startsWith("off") || it.label.startsWith("on")
+        }
+        val rows = configRowCfg()
+        if (rowPs.isNotEmpty() && rows.isNotEmpty()) {
+            // 按 cy 聚类（同行的差 < 12px）
+            val groups = ArrayList<MutableList<MotionDoc.Part>>()
+            for (p in rowPs.sortedBy { it.cy }) {
+                val g = groups.lastOrNull()
+                if (g != null && Math.abs(g[0].cy - p.cy) < 12f) g.add(p) else groups.add(mutableListOf(p))
+            }
+            for ((i, g) in groups.withIndex()) {
+                if (i >= rows.size) break
+                val r = rows[i]
+                var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+                var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                for (p in g) {
+                    val sz = motionPartSize(pkg, p) ?: continue
+                    minX = minOf(minX, p.cx - sz.first / 2f); maxX = maxOf(maxX, p.cx + sz.first / 2f)
+                    minY = minOf(minY, p.cy - sz.second / 2f); maxY = maxOf(maxY, p.cy + sz.second / 2f)
+                }
+                if (sy !in (minY - 14f)..(maxY + 14f)) continue
+                // 只把**滑条子层**（label 以 slider 开头）当"改值区"，其余位置 = 聚焦该行
+                var px0 = Float.MAX_VALUE; var px1 = -Float.MAX_VALUE
+                for (p in g.filter { it.label.startsWith("slider") }) {
+                    val sz = motionPartSize(pkg, p) ?: continue
+                    px0 = minOf(px0, p.cx - sz.first / 2f); px1 = maxOf(px1, p.cx + sz.first / 2f)
+                }
+                val mid = (px0 + px1) / 2f
+                hit = when {
+                    px0 <= px1 && sx in px0..px1 && sx > mid -> "slider:" + i + ":+1"
+                    px0 <= px1 && sx in px0..px1 -> "slider:" + i + ":-1"
+                    r.kind == 0 && sx > 700f -> "slider:" + i + ":" + (if (sx > 820f) "+1" else "-1")
+                    else -> "row:" + i
+                }
+                break
+            }
+        }
+        if (hit == "miss") android.util.Log.i("Plamemo",
+            "config tap " + sx.toInt() + "," + sy.toInt() + " → miss（parts=" + lastTitleParts.size + " rowPs=" + rowPs.size + " rows=" + rows.size + " ys=" + rowPs.sortedBy { it.cy }.map { f1(it.cy) }.distinct().joinToString(",") + "）")
+        return hit
+    }
+
+    private fun titlePanelTapOld(sx: Float, sy: Float): String {
+        val pkg = "config"
+        var hit = "miss"
+        for ((i, r) in configRowCfg().withIndex()) {
+            val labels = setOf(r.label, r.part)
+            val ps = lastTitleParts.filter { it.label in labels }
+            if (ps.isEmpty()) continue
+            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+            for (p in ps) {
+                val sz = motionPartSize(pkg, p) ?: continue
+                minX = minOf(minX, p.cx - sz.first / 2f); maxX = maxOf(maxX, p.cx + sz.first / 2f)
+                minY = minOf(minY, p.cy - sz.second / 2f); maxY = maxOf(maxY, p.cy + sz.second / 2f)
+            }
+            if (minX > maxX) continue
+            val y0 = minY - 12f; val y1 = maxY + 12f          // 行带（图标约 24px 高，上下各放宽 12）
+            if (sy in y0..y1) {
+                // 只有落在**滑条/开关自身那块矩形**里才改值；行内其它位置（任意 x）= 聚焦这一行
+                var px0 = Float.MAX_VALUE; var px1 = -Float.MAX_VALUE
+                for (p in lastTitleParts.filter { it.label == r.part }) {
+                    val sz = motionPartSize(pkg, p) ?: continue
+                    px0 = minOf(px0, p.cx - sz.first / 2f); px1 = maxOf(px1, p.cx + sz.first / 2f)
+                }
+                val mid = (px0 + px1) / 2f
+                hit = when {
+                    px0 <= px1 && sx in px0..px1 && sx > mid -> "slider:" + i + ":+1"
+                    px0 <= px1 && sx in px0..px1 -> "slider:" + i + ":-1"
+                    else -> "row:" + i
+                }
+                break
+            }
+        }
+        if (hit == "miss") android.util.Log.i("Plamemo",
+            "config tap " + sx.toInt() + "," + sy.toInt() + " → miss")
+        return hit
+    }
+
+    /** 部件的像素尺寸（tex/icon → 贴图页里的图标宽高） */
+    private fun motionPartSize(pkg: String, p: MotionDoc.Part): Pair<Float, Float>? {
+        val key = pkg + "/" + p.tex + "/" + p.icon
+        partSizeCache[key]?.let { return it }
+        val sz = motion(pkg)?.iconSize(p.tex, p.icon) ?: return null
+        partSizeCache[key] = sz
+        return sz
     }
 
     // ===== EXTRA 内部的四个独立面板（pm_extra_album / music / movie / memory）=====

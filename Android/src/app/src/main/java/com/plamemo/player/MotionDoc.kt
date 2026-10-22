@@ -246,6 +246,13 @@ class MotionDoc(src: String) {
 
     fun hasObject(name: String) = objects.containsKey(name)
 
+    /** 某个 `tex#00N/icon` 的像素宽高（取自 `source.<page>.icon.<name>.width/height`） */
+    fun iconSize(tex: String, icon: String): Pair<Float, Float>? {
+        val pg = pages[tex] ?: return null
+        val ic = pg.optJSONObject("icon")?.optJSONObject(icon) ?: return null
+        return ic.optDouble("width", 0.0).toFloat() to ic.optDouble("height", 0.0).toFloat()
+    }
+
     /** 原始 `motioninfo` 数组（`config` 的 `genBtnDef` 三张表就在里面，见 StageRenderer.cfgTable） */
     fun motionInfo(): org.json.JSONArray? = motionInfoJson
 
