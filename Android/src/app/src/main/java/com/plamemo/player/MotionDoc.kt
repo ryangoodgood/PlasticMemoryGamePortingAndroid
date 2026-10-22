@@ -546,21 +546,43 @@ class MotionDoc(src: String) {
         }
         // children 叠在自身之上
         if (L.children.isNotEmpty()) {
-            // type=7 = 裁剪窗（`clip`）：它只是**遮罩** —— `coord`/`zx`/`zy` 是遮罩自己的位置与尺寸，
-            // **不参与子层平移**。依据：`album/right` 的 `clip` 是 `coord(120,10) zx23 zy13`；
-            // 若把 (120,10) 也加到子层，整条胶片在翻页时会被**下移 10px、右移 120px** ——
-            // 实机用户看到的"格子下降了一点点"就是这个（逐帧对比 work/_ux/at/a004 vs a006）。
+            // type=7 = 裁剪层（`clip`），数据里**有两种用法**，按"coord 会不会动"区分：
+            //  ① **纯遮罩**：整条时间线只有一个 coord。例：`pm_extra_album/{left,right}/clip` 是
+            //     `coord(120,10) zx23 zy13`、`pm_extra_music/{up,down}/clip` 是 `(0,20)`。
+            //     此时 coord 只是遮罩自己的位置，**不参与子层平移**；否则整条胶片翻页时会被
+            //     下移 10px、右移 120px（实机用户看到的"格子下降了一点点"，见
+            //     work/_ux/at/a004 vs a006）。
+            //  ② **会平移的容器**：coord 有多个不同关键帧。例：`pm_extra_panel/BG/show` 的
+            //     `レイヤ2`（type 7，zx=1 zy=18）从 y=−560 滑到 1、`BG/hide` 从 1 滑到 562 ——
+            //     EXTRA 左侧标签列的"进场/退场"就是它。②必须像普通容器一样把 coord 累加到子层，
+            //     否则标签列只会淡入淡出、不会从上方滑下来（EX11-B 实测：四根横线 y 恒为终值）。
             val isClip = L.type == 7
             val oldClip = curClip
             if (isClip) curClip = clipRectOf(c, ox, oy)
-            val cox = if (isClip) ox else ox + c.cx
-            val coy = if (isClip) oy else oy + c.cy
+            val clipMoves = isClip && clipCoordMoves(L)
+            val cox = if (isClip && !clipMoves) ox else ox + c.cx
+            val coy = if (isClip && !clipMoves) oy else oy + c.cy
             for (ch in L.children)
                 emitLayer(obj, state, ch, tt, elapsed, vars,
                     cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
             curClip = oldClip
         }
+    }
+
+    /**
+     * type=7 层的 coord 是否有多个不同关键帧（= 它是"会平移的容器"而不是纯遮罩）。
+     * 只看带 content 的帧；一个值或没有值 ⇒ false（纯遮罩）。
+     */
+    private fun clipCoordMoves(L: Layer): Boolean {
+        var first: String? = null
+        for (k in 0 until L.frames.length()) {
+            val c = L.frames.getJSONObject(k).optJSONObject("content") ?: continue
+            val co = c.optJSONArray("coord") ?: continue
+            val s = co.optDouble(0, 0.0).toString() + "," + co.optDouble(1, 0.0).toString()
+            if (first == null) first = s else if (s != first) return true
+        }
+        return false
     }
 
     // ---------------- 嵌套实例自己的时钟（EX9）----------------

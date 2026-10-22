@@ -808,6 +808,14 @@ class MainActivity : AppCompatActivity() {
                 log("extra: exit → title menu")
                 return
             }
+            // 菜单 → 标题：先播 `BG/hide`（31 帧，脚本 shutDown 重建 m_extraBg 用的就是这个状态），
+            // 播完渲染器自己 setTitle("menu")，这里只保持渲染
+            "exit-hide" -> {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("extra: back → 播 BG/hide（31f）后回标题")
+                return
+            }
         }
         super.onBackPressed()
     }

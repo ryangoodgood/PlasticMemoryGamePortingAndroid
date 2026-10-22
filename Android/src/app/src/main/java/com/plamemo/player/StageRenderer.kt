@@ -360,6 +360,7 @@ class StageRenderer(
     override fun onDrawFrame(gl: GL10?) {
         if (frameDbg++ < 2) android.util.Log.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
+        basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
         uploadReady()
         // 标题屏用 clear 铺满整屏，避免 16:9 舞台信箱化后左右出现黑边（用户反馈的「阴影」之一）
         if (titleState != null) {
@@ -1581,21 +1582,46 @@ class StageRenderer(
             for (cand in listOf(st.uppercase(), "SAVE", "PANEL")) {
                 if (mdoc.hasObject(cand)) { picks.add(cand); break }
             }
+            // 左侧标签板（BG）的进出场：进 EXTRA 播 `BG/show`、退出播 `BG/hide`（见 [bgTick]）
+            val (bst, bt) = if (screenMotion == "pm_extra_panel") bgTick() else ("normal" to 0f)
             for (o in picks) {
-                val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
+                val stt = if (screenMotion == "pm_extra_panel" && o == "BG") bst
+                          else if (mdoc.stateNames(o).contains("normal")) "normal"
+                          else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
                 // 同上：`clock` 给真实帧号，否则 EXTRA 菜单里的 `over`/`out` 实例动画会冻在第 0 帧
                 val clk = if (screenMotion == "pm_extra_panel") frameCount.toFloat() else 0f
-                parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
-                             else mdoc.partsWithVars(o, stt, 0f, prm, itemVars, selFor, clock = clk))
+                val t0 = if (screenMotion == "pm_extra_panel" && o == "BG") bt else 0f
+                parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, t0, prm, selFor)
+                             else mdoc.partsWithVars(o, stt, t0, prm, itemVars, selFor,
+                                 clock = clk, instRoot = "pm_extra_panel/BG"))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
+                // 逐帧取证：菜单态（② 分支）的 BG/show|hide 进度 —— 四行标签 opa 与四根横线 y
+                if (instDbgWanted && screenMotion == "pm_extra_panel") {
+                    val ink = parts.filter { it.label == "base" && it.tex == "tex#001" }
+                        .map { f1(it.opa * 255f) }
+                    val lines = parts.filter { it.tex == "tex#011" }.map { f1(it.cy) }
+                    val vert = parts.filter { it.icon == "0020" }.map { f1(it.cy) }
+                    android.util.Log.i("Plamemo", "animMenu f=" + frameCount + " bg=" + bst +
+                            "@" + f1(bt) + " sel=" + extraSel + " parts=" + parts.size +
+                            " ink=[" + ink.joinToString(",") + "]" +
+                            " bars=" + lines.size + "[" + lines.joinToString(",") + "]" +
+                            " vert=[" + vert.joinToString(",") + "]")
+                }
                 drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // 6 个槽的缩略图叠在底板之后；矩形由数据算出（见 drawSaveSlots）
                 if (screenMotion == "pm_saveload") {
                     val so = picks.lastOrNull { it == "SAVE" || it == "LOAD" || it == "QUICKLOAD" }
                     if (so != null) drawSaveSlots(mdoc, so, pickState[so] ?: "normal", selFor, k, dyOff)
+                }
+                // 进 EXTRA 的 `BG/show`：等**真正画出部件**（纹理到位）的那一帧才开始计时，
+                // 否则首次进入时前面几帧 parts 为空（纹理还在传），动画就白白播完了。
+                if (bgPendingShow && screenMotion == "pm_extra_panel") {
+                    bgPendingShow = false
+                    startBgAnim("show")
+                    android.util.Log.i("Plamemo", "extra: BG/show 从这一帧开始（f=" + frameCount + "）")
                 }
                 return
             }
@@ -1705,6 +1731,61 @@ class StageRenderer(
      * 圈 + 下划线，原版是**标签板 + 页面板合成**的，所以只看单张页面板会像"碎片"。
      * 位置仍全部来自数据（`pm_extra_panel` 的 `BG/normal` 自己写的 coord），这里不挪一格。
      */
+    /** `--ei animdbg 1` 时统计"本帧第几次画左侧标签板"（用来抓一帧画两次） */
+    private var basePanelDraws = 0
+
+    // ---------------- 左侧标签板（m_extraBg）自己的进出场（EX11-B） ----------------
+    //
+    // 脚本侧（override.nut）：
+    //   · 进 EXTRA：`ExtraMenuFunction.Init()` 里 `loadImage({chara="BG", motion=_motion})`，
+    //     `_motion = "show"`（spec=="xxx" 时是 `show_win`）—— L2976-2997；
+    //   · 退出 EXTRA（取消）：`shutDown()` 先 `setMotion("hide")`（页面板），再把 m_extraBg
+    //     **析构后重新 loadImage({chara="BG", motion="hide"})** —— L3093-3118；
+    //     调用方 `title_extra` 收到 "cancel" 后销毁 m_extraBg 回标题 —— L6663-6674。
+    // 数据（pm_extra_panel.json 的 `BG` 对象）：
+    //   · `show` lastTime=**24**：`レイヤ2`（竖线+四行圈）coord y 从 **−560 → 1**（t=1..16 滑下来），
+    //     四行 `item_0N` 的 opa 0→255、coord x −44→−64（t=9/11/13/15 逐行淡入），`comment` t=23 才出现；
+    //   · `hide` lastTime=**31**：`レイヤ2` coord y 1 → **562**（t=10..30 滑下去），`extra_bg` opa→0（t=30）；
+    //   · `normal` lastTime=1（静止帧）。
+    @Volatile private var bgState = "normal"
+    private var bgT0 = 0L
+    /** 退出 EXTRA 时先播 `BG/hide`，播完才真正回标题 */
+    @Volatile private var bgExitAfterHide = false
+    /** 待播 `BG/show`：**在下一帧第一次画标签板时**才开始计时（不是 setScreen 那一刻） */
+    @Volatile private var bgPendingShow = false
+
+    private fun startBgAnim(state: String) {
+        bgState = state
+        bgT0 = android.os.SystemClock.uptimeMillis()
+    }
+
+    /**
+     * 当前标签板该用哪个状态、播到第几帧。返回 (状态名, 帧)。
+     * `show`/`hide` 播完自动落到 `normal`（并把 [bgExitAfterHide] 的退出落地）。
+     */
+    private fun bgTick(): Pair<String, Float> {
+        val st = bgState
+        if (st == "normal") return "normal" to 0f
+        val doc = motion("pm_extra_panel")
+        val len = doc?.stateLastTime("BG", st) ?: 0f
+        val t = (android.os.SystemClock.uptimeMillis() - bgT0) / 1000f * 60f
+        if (len > 0f && t >= len) {
+            bgState = "normal"
+            if (st == "hide" && bgExitAfterHide) {
+                // 标签板滑出去了：这一帧之后回标题菜单（脚本 shutDown 的 hide 播完才返回 cancel）
+                bgExitAfterHide = false
+                // 日志里保留 "exit → title menu" 这个词（验收脚本 tools/accept_start.py:142 用它判定）
+                android.util.Log.i("Plamemo", "extra: BG/hide 播完 → exit → title menu")
+                clearScreen()
+                setTitle("menu")
+            }
+            // **本帧仍按 `hide` 的末帧画**：若这里立刻返回 `normal`，标签列会"瞬移回来"闪一下
+            // （实测 f=171 bg=normal@0.0 vert=272，正是刚才滑出去的位置）。下一帧走标题/稳态。
+            return st to len
+        }
+        return st to t
+    }
+
     private fun drawExtraBasePanel() {
         val base = motion("pm_extra_panel") ?: return
         val bk = 960f / base.w
@@ -1722,14 +1803,18 @@ class StageRenderer(
             "select" to 0f, "disable" to 0f,
             "comment" to (if (extraSel >= 0) extraSel else 0).toFloat())
         val parts = ArrayList<MotionDoc.Part>()
+        val (bst, bt) = bgTick()
         for (o in listOf("BG", "PANEL")) {
             if (!base.hasObject(o)) continue
-            val stt = if (base.stateNames(o).contains("normal")) "normal"
+            // BG 走自己的 show/hide/normal（见 bgState），PANEL 只有一个 normal
+            val stt = if (o == "BG") bst
+                      else if (base.stateNames(o).contains("normal")) "normal"
                       else base.stateNames(o).firstOrNull() ?: "normal"
             // `clock` 必须给**真实帧号**：`over`(61 帧)/`out`(16 帧) 是实例自己的动画，
             // 传 0 会让它在第 0 帧冻住（灰色 `backlog` 永远盖着粉色 `backlog_on`）。
-            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, selFor,
-                clock = frameCount.toFloat()))
+            // `instRoot` 固定成对象名：BG 的 show→normal 切换不该让四行的 `over`/`out` 重播。
+            parts.addAll(base.partsWithVars(o, stt, bt, prm, itemVars, selFor,
+                clock = frameCount.toFloat(), instRoot = "pm_extra_panel/BG"))
         }
         if (parts.isNotEmpty()) {
             // 逐帧取证：左侧四行选中态动画（`bt_album/over|out` 的 `backlog`/`backlog_on`/
@@ -1739,8 +1824,18 @@ class StageRenderer(
                     it.label == "backlog" || it.label == "backlog_on" ||
                             it.label == "外まる選択" || it.label == "中丸選択"
                 }.map { it.label + "@z" + f1(it.opa * 255f) + "/s" + f1(it.sx) + ",y" + f1(it.cy) }
-                android.util.Log.i("Plamemo", "animTab f=" + frameCount +
-                        " sel=" + menuSelVals.joinToString(",") + " " + tb.joinToString(" | "))
+                // `n` = 本帧第几次画左侧标签板（EX10 修的"关闭那一帧画两次"就是它暴露的）
+                basePanelDraws++
+                // `BG/show|hide` 的逐帧证据：四行标签的 opa（`tex#001/base`，t=9/11/13/15 逐行淡入）
+                // 与四根横线 `tex#011/0011` 的 y（容器 `レイヤ2` 从 -560 滑到 1）
+                val ink = parts.filter { it.label == "base" && it.tex == "tex#001" }
+                    .map { f1(it.opa * 255f) }
+                val lines = parts.filter { it.tex == "tex#011" }.map { f1(it.cy) }
+                android.util.Log.i("Plamemo", "animTab f=" + frameCount + " n=" + basePanelDraws +
+                        " bg=" + bst + "@" + f1(bt) + " motion=" + screenMotion + " sel=" + extraSel +
+                        " vals=" + menuSelVals.joinToString(",") +
+                        " ink=[" + ink.joinToString(",") + "] linesY=[" + lines.joinToString(",") + "] " +
+                        tb.joinToString(" | "))
             }
             // 不单独打日志：EXTRA 唯一的常驻摘要就是 `extraDraw`（含 tab/parts），这里再打一条是重复。
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
@@ -2166,13 +2261,19 @@ class StageRenderer(
         } else {
             applyMenuCursor(extraSel)
         }
-        motion("pm_extra_panel")?.resetInstances()
+        // ⚠️ 收起右侧容器（keepSel）时**不能**清零面板实例时钟：`over`(61 帧) 已经播到末帧，
+        // 清零会让它从第 0 帧重播一遍 —— 用户看到的"红字选中又重画一次"就是这个
+        // （实测 `inst NEW BG/normal/bt_02_lay/item_02/bt/bt content=bt_music|over start=182`）。
+        if (!keepSel) motion("pm_extra_panel")?.resetInstances()
         slotSig.clear()
         screenBase = false
         transOn = false
         extraCgClear = true
         diaryIdx = -1
         setScreen("pm_extra_panel", "normal")
+        // 进 EXTRA 播 `BG/show`（24 帧，标签列从上方滑下 + 四行逐行淡入，见 [bgState]）；
+        // 从页面收起回来（keepSel）就直接是稳态。
+        if (!keepSel) bgPendingShow = true else bgState = "normal"
         // 把算出来的行矩形打进日志：报告里的命中表直接抄这里，不是手写坐标
         android.util.Log.i("Plamemo", "extra: menu (pm_extra_panel/normal) rows=" +
                 extraTabRowRects().joinToString(" | ") { r -> rectStr(r) })
@@ -2972,6 +3073,15 @@ class StageRenderer(
             android.util.Log.i("Plamemo", "extra: page → menu (hide transition, " +
                     EXTRA_TAB_PKG.getOrNull(extraTab).orEmpty() + ")")
             return "menu-hide"
+        }
+        // 从 EXTRA 菜单退到标题：脚本 `shutDown()` 会把 m_extraBg 重建成 `chara="BG", motion="hide"`
+        // （override.nut:3099-3118），`title_extra` 收到 cancel 后才销毁它回标题（L6663-6674）
+        // ⇒ 先播 `BG/hide`（31 帧：竖线+四行圈下滑、底板淡出），播完才真正切标题（见 [bgTick]）。
+        if (bgState != "hide") {
+            startBgAnim("hide")
+            bgExitAfterHide = true
+            android.util.Log.i("Plamemo", "extra: menu → title（BG/hide 31 帧）")
+            return "exit-hide"
         }
         clearScreen()
         return "exit"
