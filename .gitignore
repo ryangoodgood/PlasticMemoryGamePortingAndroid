@@ -64,3 +64,12 @@ _soak/
 #   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
 #   五个状态里删掉这 4 层，只保留标签板的动画红点。
 !Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+!Android/assets/motion/pm_extra_album/
+Android/assets/motion/pm_extra_album/*
+!Android/assets/motion/pm_extra_album/pm_extra_album.json
+!Android/assets/motion/pm_extra_music/
+Android/assets/motion/pm_extra_music/*
+!Android/assets/motion/pm_extra_music/pm_extra_music.json
+!Android/assets/motion/pm_extra_memory/
+Android/assets/motion/pm_extra_memory/*
+!Android/assets/motion/pm_extra_memory/pm_extra_memory.json
