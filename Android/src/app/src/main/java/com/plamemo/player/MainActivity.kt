@@ -353,6 +353,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         // --ei xguard 1：复现脚本 SwipeControl:6104 的 x>432 守卫（默认关，见 notes）
                         renderer.setSwipeXGuard(intent.getIntExtra("xguard", 0) == 1)
+                        // --ei animdbg 1：逐帧打印嵌套实例的时钟（`inst t=<路径> content=… t=N`），
+                        // 用来验证 over/out/NEW/nowplaying 这些"过渡动作"真的在推进（work/_ex9_notes.md §2）
+                        if (intent.getIntExtra("animdbg", 0) == 1) {
+                            renderer.setInstDbg(true)
+                            log("animdbg=1 → 逐帧打印实例时钟")
+                        }
                         log("extra=1 extratab=" + et + " → extraIsOpen=" + renderer.extraIsOpen())
                         return@runOnUiThread
                     }

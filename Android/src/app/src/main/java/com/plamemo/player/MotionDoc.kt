@@ -299,16 +299,28 @@ class MotionDoc(src: String) {
 
     // ---- 时间线求值 -------------------------------------------------------
 
-    /** 取 t（帧）时刻生效的内容段：只在**带 content 的帧**里找，返回 [i, t0, t1] */
+    /**
+     * 取 t（帧）时刻生效的内容段，返回 [i, t0, t1]；返回 null = **这一刻这一层什么都不画**。
+     *
+     * 关键规则（EX9 修正）：`frameList` 里**没有 `content` 的帧是"终止帧"** ——
+     * 从那一帧起这一层就没了，直到后面再出现带 content 的帧。
+     * 旧实现只在"带 content 的帧"里找最后一个 ≤t 的，于是终止帧被完全忽略，
+     * `bt_album/over` 的 `backlog`（灰色 ALBUM 字，t=0 有内容、t=15 终止）会**一直画着**，
+     * 把后画上来的粉色 `backlog_on` 盖住 —— 实机表现就是"选中行只有圆圈变粉、字还是灰的"。
+     * 取证：`work/_ex9_notes.md` §1；参考帧 `work/_rec_extra_tmp/st_20.00.png`（原版是粉字）。
+     *
+     * 同时保留原来的插值规则：t0 = 当前段起点，t1 = **下一个带 content 的帧**；
+     * 若下一个是终止帧就不插值（t1 = t0，保持当前值）。
+     */
     private fun segAt(frames: JSONArray, t: Float): FloatArray? {
         var i = -1
         for (k in 0 until frames.length()) {
             val f = frames.getJSONObject(k)
-            if (f.optDouble("time", 0.0).toFloat() <= t + 0.0001f) {
-                if (f.optJSONObject("content") != null) i = k
-            } else break
+            if (f.optDouble("time", 0.0).toFloat() <= t + 0.0001f) i = k else break
         }
         if (i < 0) return null
+        // 落在终止帧上（或其后）⇒ 这一层此刻不存在
+        if (frames.getJSONObject(i).optJSONObject("content") == null) return null
         val t0 = frames.getJSONObject(i).optDouble("time", 0.0).toFloat()
         var t1 = t0
         for (j in i + 1 until frames.length()) {
@@ -396,7 +408,7 @@ class MotionDoc(src: String) {
     fun sample(obj: String, state: String, t: Float, elapsed: Float,
                params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
                out: MutableList<Part>, depth: Int = 0,
-               selectFor: Map<String, Float> = emptyMap()) {
+               selectFor: Map<String, Float> = emptyMap(), path: String = "") {
         if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
         // `select` 按「对象」给值：按钮的悬停/按下是每个 bt_* 各自的状态，
@@ -421,13 +433,15 @@ class MotionDoc(src: String) {
         //   · `loopEnd` 只存在于 `.mmo` 的命令行解析（timeline 命令），motion 运行时里**没有**
         // 摩天轮（615 帧）与光标脉动（61 帧）都靠它一直转/一直闪；不做取模就会在 lastTime 处「停住」。
         tt = loopTimeOf(s, tt)
+        if (s.loopTime < 0f && s.lastTime > 0f && tt >= s.lastTime) tt = s.lastTime - 0.001f
         val order = orderAt(s, tt)
         // 数组首元素 = 最前面 → 反过来从最后画起
         for (oi in order.size - 1 downTo 0) {
             val li = order[oi]
             val L = s.layers.getOrNull(li) ?: continue
             if (L.type == 1) continue                     // area / 文字框：只用于命中与落点
-            emitLayer(obj, state, L, tt, elapsed, params, ox, oy, opaMul, out, depth, selectFor)
+            emitLayer(obj, state, L, tt, elapsed, params, ox, oy, opaMul, out, depth, selectFor,
+                if (path.isEmpty()) curRoot else path)
         }
     }
 
@@ -455,10 +469,15 @@ class MotionDoc(src: String) {
      */
     private fun emitLayer(obj: String, state: String, L: Layer, tt: Float, elapsed: Float,
                           params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
-                          out: MutableList<Part>, depth: Int, selectFor: Map<String, Float>) {
+                          out: MutableList<Part>, depth: Int, selectFor: Map<String, Float>,
+                          path: String) {
         if (depth > MAX_DEPTH) return
         // `setVariable("层名::变量", v)`：该层自己的变量并进它**整棵子树**的参数
         val vars = varsFor(L.label, params)
+        // 本层在整棵树里的稳定路径：`对象名 / 父label/…/本层label`。
+        // 只由 label 链构成（不含状态名），所以面板从 `normal` 切到 `down` 时同一个格子
+        // 仍然算"同一个实例"，它的 `select` 过渡不会因为滚动而重播。
+        val p2 = if (path.isEmpty()) L.label else path + "/" + L.label
         val sg = segAt(L.frames, tt)
         val i = if (sg != null) sg[0].toInt() else -1
         val t0 = if (sg != null) sg[1] else 0f
@@ -470,7 +489,7 @@ class MotionDoc(src: String) {
             // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
             // 只把同一套 ox/oy/opaMul 继续往下传给 children。
             for (ch in L.children)
-                emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor)
+                emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor, p2)
             return
         }
         var c = cur
@@ -501,13 +520,14 @@ class MotionDoc(src: String) {
         }
         val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
         if (nested) {
-            // 嵌套状态用自己的时钟：全局 elapsed + 该帧的 timeOffset。
+            // 嵌套状态用**自己的时钟**：该实例被创建 / 换内容的那一刻归零，之后按
+            // `(现在 − 起始帧) + timeOffset` 推进（见 [instanceClock]）。
             // 实例状态**永远**是数据里写的 `icon`（`bt_00` 的 `thumbnail/disable`、`bt_01` 的
             // `bt_panel/bt`）—— 解锁/选中都在那个状态机自己的 `disable`/`select` 参数里，
             // 不需要、也不允许在这里"换状态"（旧 `curEnabled` 就是那样猜错的，见 notes §1.6）。
-            val nt = elapsed + c.timeOffset
-            sample(c.src, c.icon, nt, nt, vars, ox + c.cx, oy + c.cy,
-                opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+            val instT = instanceClock(p2, c)
+            sample(c.src, c.icon, instT, instT, vars, ox + c.cx, oy + c.cy,
+                opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
         } else {
             val ic = icon(c.src, c.icon)
             if (ic != null) {
@@ -537,11 +557,55 @@ class MotionDoc(src: String) {
             val coy = if (isClip) oy else oy + c.cy
             for (ch in L.children)
                 emitLayer(obj, state, ch, tt, elapsed, vars,
-                    cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor)
+                    cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
             curClip = oldClip
         }
     }
+
+    // ---------------- 嵌套实例自己的时钟（EX9）----------------
+    //
+    // 为什么不能拿全局时钟当实例时钟：
+    //   · `pm_extra_panel/bt_album/over` 是 **61 帧**、`out` 是 **16 帧**（psb 的 `lastTime`），
+    //     `pm_extra_memory/bt_memory/over` 60 / `out` 20、`NEW` **121 帧**（loopTime=0，会一直跳）。
+    //     这些动作只在"实例刚被创建"的那一小段里有内容变化，之后是长静止段；
+    //     用 `frameCount` 当 t ⇒ 一进面板就已经落在静止段 ⇒ 看起来是"瞬间切换/静态"。
+    //   · 引擎侧每个 type=3 层是一个独立 MotionPlayer（`MotionPanel` 的子播放器），
+    //     内容帧上的 `motion.timeOffset` 就是它的起始偏移 —— 说明它的 t 是**从实例创建算起**的。
+    // 归属规则（最小且可验证）：同一个路径 + 同一个 `src/icon` ⇒ 同一个实例，时钟连续；
+    // 内容变了（`off`→`over`、无→`NEW`）⇒ 视为新实例，t 归零。
+    private class InstKey(val content: String, val start: Float)
+
+    /** 路径 → (内容签名, 起始帧) */
+    private val instStart = HashMap<String, InstKey>()
+
+    /** 当前这次采样的"现在"（帧）。递归中不变，只由 [parts]/[partsWithVars] 设定。 */
+    private var curNow = 0f
+
+    /**
+     * 清空实例时钟 —— 面板/页面**重新打开**时调用，等价于引擎把那批子播放器重新创建
+     * （证据：`ExtraMenuFunction.shutDown` 把 `m_extraBg` 析构后重新 `loadImage`，见
+     * override.nut:3099-3118；`title_extra` 每次进菜单也重开面板，L6656-6661）。
+     */
+    fun resetInstances() { instStart.clear() }
+
+    /** 该实例此刻的 t（帧）：内容没变就接着走，变了就归零。 */
+    private fun instanceClock(key: String, c: Content): Float {
+        val ck = c.src + "|" + c.icon
+        val prev = instStart[key]
+        val start = if (prev != null && prev.content == ck) prev.start else curNow
+        if (prev == null || prev.content != ck) {
+            instStart[key] = InstKey(ck, start)
+            if (instDbg) android.util.Log.i("Plamemo",
+                "inst NEW $key content=$ck start=$start now=$curNow")
+        } else if (instDbg) {
+            android.util.Log.i("Plamemo", "inst t=$key content=$ck t=${curNow - start}")
+        }
+        return (curNow - start) + c.timeOffset
+    }
+
+    /** 调试（`--ei animdbg 1`）：逐帧打印实例时钟，用来对"动画有没有在跑" */
+    @Volatile var instDbg = false
 
     /**
      * 把 type=4 层做成一个「发射器部件」。抽成公共函数是因为它可能出现在**两层位置**：
@@ -576,8 +640,10 @@ class MotionDoc(src: String) {
 
     /** 便捷入口：状态在 elapsed 帧时的部件（从后到前） */
     fun parts(obj: String, state: String, elapsed: Float, params: Map<String, Float> = emptyMap(),
-              selectFor: Map<String, Float> = emptyMap()): List<Part> {
+              selectFor: Map<String, Float> = emptyMap(), instRoot: String = ""): List<Part> {
         val out = ArrayList<Part>(24)
+        curNow = elapsed
+        curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
         sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         return out
     }
@@ -605,9 +671,11 @@ class MotionDoc(src: String) {
                       params: Map<String, Float> = emptyMap(),
                       layerVars: Map<String, Float> = emptyMap(),
                       selectFor: Map<String, Float> = emptyMap(),
-                      clock: Float = t): List<Part> {
+                      clock: Float = t, instRoot: String = ""): List<Part> {
         val out = ArrayList<Part>(24)
         curVars = layerVars
+        curNow = clock                     // 嵌套实例的"现在"（与面板自己的 t 分开，见 instanceClock）
+        curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
         try {
             sample(obj, state, t, clock, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         } finally {
@@ -615,6 +683,15 @@ class MotionDoc(src: String) {
         }
         return out
     }
+
+    /**
+     * 实例路径的根。默认 `对象/状态` —— **必须带状态名**：同一帧里可能同时画同一对象的两个状态
+     * （标题卡就是 `TITLE_BG/stop` + `TITLE_BG/normal` 两层叠加），只按 label 链当键会让两层的
+     * 同名实例互相覆盖内容签名，于是"内容每帧都在变"⇒ 时钟每帧归零 ⇒ 摩天轮不转。
+     * EXTRA 面板反过来要**跨状态稳定**（滚动 normal→down 时同一个格子不该重播选中动画），
+     * 所以那条路径显式传 `instRoot = 对象名`。
+     */
+    private var curRoot: String = ""
 
     /** 当前生效的"按层绑定的变量"（`partsWithVars` 期间有效） */
     private var curVars: Map<String, Float> = emptyMap()

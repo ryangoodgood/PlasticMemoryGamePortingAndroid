@@ -1428,12 +1428,23 @@ class StageRenderer(
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
             val names = mdoc.stateNames(extraObj)
+            mdoc.instDbg = instDbgWanted
             // 过渡：四个包的 `show` 都是 31 帧。`album/show` 的 `list_lay` 关键帧是
             // t=0 (880,-16) → t=15 (880,-16) → t=30 (108,-16)，即「先静止、再用 15 帧滑进来」；
             // `hide` 反过来（108→880）。进入某一页 / 翻页时按时间轴播 `show`，播完切 `normal`
             // （lastTime=1 的静态帧）。**方向**：数据里只有 `show`（从右进）这一条进场曲线；
             // `album/left` / `album/right` 才是真·翻页动画（18 格胶片 + type=7 `clip` 裁剪窗），
             // 本渲染器还没有 clip 层，所以左右翻页都借用 `show`，不自己造反向曲线（见 notes）。
+            // 滚动的**行节拍**：拖动一次可能排 N 行，脚本是"每 14 帧放一行"——
+            // `SwipeControl:6192` `m_swipe_val += 1.0/14.0`，满 1.0 才允许下一行（L6195-6205）。
+            // 关键：**不等上一段动画播完**就允许下一行（`setMotion("down_scroll", true)` 每次重播），
+            // 所以连续 N 行看起来是一段连贯的滑动，而不是"一段一段停住"。
+            // 上一版等 `extraTransFrame` 结束才补发下一行，中间还会漏一帧 `normal` —— 用户看到的就是
+            // "一格一格跳"。这里改成按帧节拍发，并且**在算 stt/tNow 之前**发，消除那一帧空洞。
+            if (pendingScroll != 0 && frameCount >= scrollNextAt) {
+                scrollNextAt = frameCount + SWIPE_STEP_FRAMES
+                pumpPendingScroll()
+            }
             val trT = extraTransFrame(mdoc.stateLastTime(extraObj, transState))
             // 出场：按数据里的 `hide`（31 帧）滑出，播完才切回菜单（见 startExtraHide）
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
@@ -1474,21 +1485,35 @@ class StageRenderer(
             // `setDisable(name,v)` 在引擎里就是 `setVariable("name::disable", v)`（motionpanel.nut:391-395）。
             // 这里只做同一件事：把变量表交给 MotionDoc，**格子 / 曲名 / 页码 / NEW / 聚焦框全部由面板画**。
             // 渲染器不再手绘任何格子，也不再对容器位移做补偿 —— 格子是面板的部件，天然跟着动画走。
-            if (uiPump) {
-            uiPump = false
-            pumpPendingScroll()
-        }
-        val extraVars = extraPanelVars(extraObj, screenParam, stt)
-            val extraPrm = prm + extraPanelPrms(extraObj, screenParam)
+            val extraVars = extraPanelVars(extraObj, screenParam, stt)
+            val extraPrm = prm + extraPanelPrms(extraObj, screenParam, stt)
             // `t = tNow` 是**面板**的时间轴（show/hide/left/right 的过渡帧）；
             // `clock` 是**格子实例**自己的时钟（每格是独立 MotionPlayer，切到 over/press 后从自己的
             // t=0 往前播）。两者混用会让 `thumbnail/over` 的 `waku_b` 永远停在 `opa:0`。
             val parts = mdoc.partsWithVars(extraObj, stt, tNow, extraPrm, extraVars,
-                clock = frameCount.toFloat())
+                clock = frameCount.toFloat(),
+                // `instRoot` 只取对象名 = **跨面板状态稳定**：滚动时 normal→down_scroll 换的是
+                // 面板自己的状态，同一个 bt_NN 不该重播 `over`/`out`（见 MotionDoc.curRoot）。
+                instRoot = extraObj)
             // 保留**一条低频摘要**：状态/页码变化时必打一行（翻页只持续 31 帧，抽样会漏掉），
             // 其余时间每 60 帧一行心跳。这一行是 EXTRA 面板唯一的常驻日志，
             // 够用来核对"每格变量有没有进去、面板画出多少部件"（见 work/_ex7_notes.md §4）。
             val logKey = screenMotion + "/" + stt + "/" + screenParam
+            // 逐帧动画取证（`--ei animdbg 1`）：把"这一帧画出来的东西"记成一行，
+            // 用来量"有没有动"——模拟器上 screenrecord 与渲染抢 CPU，录出来只有 ~8 帧/秒，
+            // 而渲染器自己的帧率是 ~25 帧/秒，所以逐帧数字以这条日志为准（见 work/_ex9_notes.md §2）。
+            if (instDbgWanted) {
+                val plates = parts.filter { it.label == "playing" }.map { f1(it.cy) }
+                val news = parts.filter { it.label == "icon1" }
+                    .map { "(" + f1(it.cx) + "," + f1(it.cy) + " " + f1(it.sx) + "x" + f1(it.sy) + ")" }
+                val tabs = parts.filter { it.label == "backlog_on" || it.label == "backlog" }
+                    .map { it.label + "@" + f1(it.cy) + "/z" + f1(it.sx) + "/o" + f1(it.opa * 255f) }
+                android.util.Log.i("Plamemo", "animFrame f=" + frameCount + " stt=" + stt +
+                        " t=" + f1(tNow) + " param=" + screenParam + " parts=" + parts.size +
+                        " plates=[" + plates.joinToString(",") + "]" +
+                        " new=[" + news.take(4).joinToString(",") + "]" +
+                        " tab=[" + tabs.take(6).joinToString(",") + "]")
+            }
             if (logKey != lastExtraLog || slotDbg++ % 60 == 0) {
                 lastExtraLog = logKey
                 android.util.Log.i("Plamemo", "extraDraw pkg=" + screenMotion +
@@ -1517,21 +1542,23 @@ class StageRenderer(
         if (mdoc != null) {
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
-            val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
+            // `comment` 同 [drawExtraBasePanel]：底部说明条跟着选中行（override.nut:3043）
+            val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f,
+                "comment" to (if (extraSel >= 0) extraSel else 0).toFloat())
             // EXTRA 面板的四个标签是**独立对象**（bt_album / bt_music / bt_movie / bt_diary），
-            // 而 `BG/normal` 本身没有 parameterize，所以选中态只能按对象传 select：
-            //   0=off（灰）、1=on（粉）、2=over。录屏里选中项是粉字 + 实心圆点 + 粉色横线。
-            // 规格 §2：选中态写的是 **`item_0N::select`**（m_extraBg = pm_extra_panel 的 BG 层），
-            // 值 0/1/2/3 = off/on/over/out；不是按对象传 select。
+            // 而 `BG/normal` 本身没有 parameterize，所以选中态只能按对象传 select。
+            // 规格 §2 + 脚本 override.nut:3013-3046：选中态写 **`item_0N::select`**
+            // （m_extraBg = pm_extra_panel 的 BG 层），值按 `changeCursor` 的 2/3 渐进，
+            // 见 [menuSelVals]；不是"按对象传 select"。
             val itemVars = HashMap<String, Float>()
             if (screenMotion == "pm_extra_panel") {
                 for (i in 1..4)
                     itemVars["item_%02d::select".format(i)] =
-                        (if (i - 1 == extraSel) extraSelState else 0).toFloat()
+                        menuSelVals.getOrElse(i - 1) { 0 }.toFloat()
             }
             val selFor: Map<String, Float> = if (screenMotion == "pm_extra_panel") {
                 listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
-                    .mapIndexed { i, n -> n to (if (i == extraSel) extraSelState else 0).toFloat() }.toMap()
+                    .mapIndexed { i, n -> n to menuSelVals.getOrElse(i) { 0 }.toFloat() }.toMap()
             } else emptyMap()
             val parts = ArrayList<MotionDoc.Part>()
             val picks = ArrayList<String>()
@@ -1546,8 +1573,10 @@ class StageRenderer(
             for (o in picks) {
                 val stt = if (mdoc.stateNames(o).contains("normal")) "normal" else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
+                // 同上：`clock` 给真实帧号，否则 EXTRA 菜单里的 `over`/`out` 实例动画会冻在第 0 帧
+                val clk = if (screenMotion == "pm_extra_panel") frameCount.toFloat() else 0f
                 parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, 0f, prm, selFor)
-                             else mdoc.partsWithVars(o, stt, 0f, prm, itemVars, selFor))
+                             else mdoc.partsWithVars(o, stt, 0f, prm, itemVars, selFor, clock = clk))
             }
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
@@ -1669,22 +1698,39 @@ class StageRenderer(
         val base = motion("pm_extra_panel") ?: return
         val bk = 960f / base.w
         val bd = (544f - base.h * bk) / 2f
-        val tab = extraTabOf(screenMotion)
-        // 选中的那行点亮（select=1=on），其余=off；每个 bt_* 是独立对象，按对象名传 select。
-        // 规格 §2：选中态写 **`item_01..item_04::select`**（在 m_extraBg = pm_extra_panel 的 BG 上），
-        // 0=off 1=on 2=over 3=out；不是"按对象传 select"。
+        // 选中态 = [menuSelVals]（脚本 `changeCursor` 的 2/3 渐进值），不是"当前页"这个静态量：
+        // 页面开着时左侧标签板仍然画同一批 item，值也仍然是那份（原版 m_extraBg 是独立一层，
+        // 不会因为进了页面就改成 on）。见 [menuSelVals] 的注释。
         val itemVars = HashMap<String, Float>()
-        for (i in 1..4) itemVars["item_%02d::select".format(i)] = if (i - 1 == tab) 1f else 0f
+        for (i in 1..4) itemVars["item_%02d::select".format(i)] = menuSelVals.getOrElse(i - 1) { 0 }.toFloat()
         val selFor = emptyMap<String, Float>()
-        val prm = mapOf<String, Float>("select" to 0f, "disable" to 0f)
+        // `comment` = 底部的说明条（`BG/normal` 的 `comment` 层 → `BG/comment`，参数 `comment` 0..3 =
+        // album/music/movie/diary 四句提示）。脚本在 `changeCursor` 里写 `m_extraBg.setVariable("comment", m_focus)`
+        // （override.nut:3043）—— 是**面板级**变量（不带层名前缀），所以走 prm 而不是 itemVars。
+        val prm = mapOf<String, Float>(
+            "select" to 0f, "disable" to 0f,
+            "comment" to (if (extraSel >= 0) extraSel else 0).toFloat())
         val parts = ArrayList<MotionDoc.Part>()
         for (o in listOf("BG", "PANEL")) {
             if (!base.hasObject(o)) continue
             val stt = if (base.stateNames(o).contains("normal")) "normal"
                       else base.stateNames(o).firstOrNull() ?: "normal"
-            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, selFor))
+            // `clock` 必须给**真实帧号**：`over`(61 帧)/`out`(16 帧) 是实例自己的动画，
+            // 传 0 会让它在第 0 帧冻住（灰色 `backlog` 永远盖着粉色 `backlog_on`）。
+            parts.addAll(base.partsWithVars(o, stt, 0f, prm, itemVars, selFor,
+                clock = frameCount.toFloat()))
         }
         if (parts.isNotEmpty()) {
+            // 逐帧取证：左侧四行选中态动画（`bt_album/over|out` 的 `backlog`/`backlog_on`/
+            // `外まる選択`/`中丸選択`）。见 work/_ex9_notes.md §1。
+            if (instDbgWanted) {
+                val tb = parts.filter {
+                    it.label == "backlog" || it.label == "backlog_on" ||
+                            it.label == "外まる選択" || it.label == "中丸選択"
+                }.map { it.label + "@z" + f1(it.opa * 255f) + "/s" + f1(it.sx) + ",y" + f1(it.cy) }
+                android.util.Log.i("Plamemo", "animTab f=" + frameCount +
+                        " sel=" + menuSelVals.joinToString(",") + " " + tb.joinToString(" | "))
+            }
             // 不单独打日志：EXTRA 唯一的常驻摘要就是 `extraDraw`（含 tab/parts），这里再打一条是重复。
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
         }
@@ -1862,10 +1908,53 @@ class StageRenderer(
     @Volatile private var pageFocus = 0
     fun extraPageFocus(): Int = pageFocus
 
+    /**
+     * 页面内每个**槽位**（`bt_NN` 层）的 `select` 值 —— 下标 = 槽位号：
+     *   · MUSIC  `bt_01..bt_05` → 下标 0..4（层名 = `bt_%02d`(下标+1)）
+     *   · MEMORY `bt_00..bt_20` → 下标 0..20（层名 = `bt_%02d`(下标)）
+     * 值沿用同一套编码（0=off 1=on 2=over 3=out 4=press，见 [menuSelVals] 的出处）。
+     *
+     * 为什么按**槽位**存、而不是按条目下标存：`bt_NN` 是按钮本身，它的 `select` 跟着按钮走；
+     * 滚动只改 `no`/`disable`（脚本 `setupPanel` 从头到尾没写过 `select`，
+     * override.nut:4338-4422 / 5382-5476），所以滚一页之后"同一格还是选中态"。
+     *
+     * 引擎写值的地方（motionpanel.nut）：`onEnter → setSelect(2)`（L892-900）、
+     * `onLeave → setSelect(3)`（L902-910）、`onPress → setSelect(4,1)`（L1206-1217）、
+     * `onInit → setSelect(enterFlag?1:0)`（L860-862）。
+     * 我们用 2/3 这两个**有动画**的值（各包 lastTime 见 work/_ex9_notes.md §1 的表）。
+     */
+    private val slotSel = IntArray(28)
+
+    /**
+     * 格内焦点换到 [focus]（页局部槽位号），并把 `select` 按引擎的顺序挪过去：
+     * 旧焦点（值为 1/2）→ 3（`out`，褪色），新焦点 → 2（`over`，淡入 + 圆圈弹出）。
+     * `focus = -1` 只清旧值（离焦）。
+     */
+    private fun applyCellFocus(focus: Int) {
+        for (i in slotSel.indices) {
+            val v = slotSel[i]
+            if (v == 1 || v == 2) slotSel[i] = 3
+        }
+        if (focus in slotSel.indices) slotSel[focus] = 2
+    }
+
     /** 点格时把格内焦点挪过去（返回的 i 是页局部下标，与 `bt_NN` 编号同一套） */
     fun extraSetPageFocus(i: Int) {
-        if (i < 0) return
+        if (i < 0 || i == pageFocus) return
         pageFocus = i
+        applyCellFocus(i)
+        android.util.Log.i("Plamemo", "extra: cell focus=" + i + " slotSel=" +
+                slotSel.take(if (extraTab == 1) 6 else 21).joinToString(","))
+    }
+
+    /** 换页/进面板时清空格内选中态（等价于引擎重建那批按钮） */
+    private fun resetCellFocus(focus: Int = 0) {
+        java.util.Arrays.fill(slotSel, 0)
+        pageFocus = focus.coerceAtLeast(0)
+        if (pageFocus in slotSel.indices) slotSel[pageFocus] = 2
+        val doc = motion(screenMotion)
+        doc?.resetInstances()
+        motion("pm_extra_panel")?.resetInstances()
     }
 
     /** 已经进过正文页的回想下标（`setArraySystemFlag("diary", n, 1, 1)`，override.nut L5950） */
@@ -1996,12 +2085,21 @@ class StageRenderer(
         val f = (android.os.SystemClock.uptimeMillis() - transT0) / 1000f * 60f
         if (f >= len) {
             transOn = false
-            // 一段滚动动画播完：把排程里的下一行放出去（一行一个动画，见 [pumpPendingScroll]）
-            if (pendingScroll != 0) uiPump = true
             return -1f
         }
         return f
     }
+
+    /** 调试：`--ei animdbg 1` 打开逐帧实例时钟日志（见 MotionDoc.instanceClock） */
+    fun setInstDbg(b: Boolean) {
+        motion("pm_extra_panel")?.instDbg = b
+        motion("pm_extra_album")?.instDbg = b
+        motion("pm_extra_music")?.instDbg = b
+        motion("pm_extra_movie")?.instDbg = b
+        motion("pm_extra_memory")?.instDbg = b
+        instDbgWanted = b
+    }
+    @Volatile private var instDbgWanted = false
 
     /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
     fun extraEnterMenu(keepSel: Boolean = false) {
@@ -2011,7 +2109,15 @@ class StageRenderer(
         // 刚进 EXTRA 时**不选中任何一行**（用户报的第 1 条）：-1 = 没有选中项，
         // 所有 `bt_*` 都拿 select=0（off = 灰字 + 空心圈）。只有真的移到某行才点亮。
         // `keepSel = true` 用于「收起页面」：PC 里按取消键收起右侧容器后，**红色选中不变**。
-        if (!keepSel) { extraSel = -1; extraSelState = 0 }
+        // 注意收起时脚本会**重建** m_extraBg 再 `changeCursor()`（override.nut:3099-3118），
+        // 所以这里的选中值要重走一遍 changeCursor（2/3），实例时钟也要清零 —— 动画会重播。
+        if (!keepSel) {
+            extraSel = -1
+            java.util.Arrays.fill(menuSelVals, 0)
+        } else {
+            applyMenuCursor(extraSel)
+        }
+        motion("pm_extra_panel")?.resetInstances()
         screenBase = false
         transOn = false
         extraCgClear = true
@@ -2038,8 +2144,9 @@ class StageRenderer(
             return "close"
         }
         // 用户要求：**点一下就打开**（两步式太累）；选中态同时更新为这一行。
+        // 顺序照 `changeCursor`：先把旧的 1/2 变成 3(out)，再把新的设成 2(over)。
         extraSel = i
-        extraSelState = 1
+        applyMenuCursor(i)
         extraOpenTab(i)
         return "open"
     }
@@ -2250,9 +2357,10 @@ class StageRenderer(
                     //   见 `bt_panel/playing.nowplaying` 的 t=1 帧）
                     v[nm + "::playing"] = if (musicSel == idx) 1f else 0f
                     // `select` = **格内焦点**（引擎 `setSelect`，motionpanel.nut:849-910）：
-                    //   1(on) = 高亮底板 `tex#000/0011`（674×58），0(off) = `tex#000/0010`。
-                    // 焦点在 [pageFocus]，点行/方向键挪焦点时更新（见 extraNav 的门槛）。
-                    v[nm + "::select"] = if (pageFocus == i) 1f else 0f
+                    //   2(over) = 60 帧淡入动画（帧末就是高亮底板 `tex#000/0011`，674×58），
+                    //   3(out)  = 16 帧淡出，0(off) = `tex#000/0010`，1(on) = 静态高亮。
+                    // 值由 [applyCellFocus] 按引擎顺序推进；动画由实例时钟播（见 MotionDoc.instanceClock）。
+                    v[nm + "::select"] = slotSel.getOrElse(i) { 0 }.toFloat()
                 }
                 // ── 滚动预填：bt_06（唯一的窗口外槽）· L4370-4421 ──
                 val move = when (state) { "up" -> -1; "down" -> +1; "up_scroll" -> -1; "down_scroll" -> +1; else -> 0 }
@@ -2323,10 +2431,11 @@ class StageRenderer(
                     val nm = "bt_%02d".format(k)
                     v[nm + "::disable"] = 1f
                     // `select` = 格内焦点（引擎 `setSelect`，motionpanel.nut:849-910）：
-                    //   1(on) 比 off 多一层 `cursor`（`bt_memory/on` 里的 tex#000/0002）；
-                    //   原版打开面板就 `setMotionFocus(m_focus=0)`（L5423），所以第 1 格带 cursor ——
-                    //   参考帧 `work/_rec_extra_tmp/st_45.30.png` 左上角那圈青色描边。
-                    v[nm + "::select"] = if (pageFocus == k) 1f else 0f
+                    //   2(over) 比 off 多一层 `cursor`（`bt_memory/on` 里的 tex#000/0002），
+                    //   而且是 **60 帧**动画（帧末带 cursor）；3(out) = **20 帧**褪色。
+                    // 原版打开面板就 `setMotionFocus(m_focus=0)`（L5423），所以第 1 格带 cursor ——
+                    // 参考帧 `work/_rec_extra_tmp/st_45.30.png` 左上角那圈青色描边。
+                    v[nm + "::select"] = slotSel.getOrElse(k) { 0 }.toFloat()
                     val idx = param + k
                     if (idx >= entries.size) continue
                     // 清零三个参数再解锁（脚本 L5401-L5404 的顺序）
@@ -2375,7 +2484,7 @@ class StageRenderer(
      * 数据里 `slider` 是 `discretization:0` 的连续参数（division 1），所以直接把 0..1 传进去，
      * 由 `MotionDoc.ParamSpec` 换算成帧位置（见 notes §3）。
      */
-    private fun extraPanelPrms(obj: String, param: Int): Map<String, Float> {
+    private fun extraPanelPrms(obj: String, param: Int, state: String = ""): Map<String, Float> {
         val m = HashMap<String, Float>()
         when (obj) {
             "music" -> {
@@ -2403,6 +2512,18 @@ class StageRenderer(
                 m["title"] = if (allSeen || sceneReadedAt(idx)) (idx + 1).toFloat() else 0f
             }
         }
+        // `scroll` —— **拖动滚动真正的驱动量**（之前漏了这个变量，所以拖动的行从来不移动）。
+        // 数据侧：`music|memory` 的 `up_scroll`/`down_scroll` 都带参数
+        // `{"id":"scroll","discretization":0,"division":30,"rangeBegin":0,"rangeEnd":1}`
+        // （pm_extra_music.json / pm_extra_memory.json 的 `motion.up_scroll.parameter`），
+        // 也就是**面板时间轴由这个变量拖**（`scroll=1` → 第 30 帧 = 位移 ∓80px 到位）。
+        // 脚本侧：`SwipeControl.poll` 每帧 `m_swipe_val += 1.0/14.0` 并
+        // `_panel.setVariable("scroll", m_swipe_val)`（override.nut:6192-6197 / 6212-6213 / 6224-6225），
+        // 攒满 1.0 才允许下一行 ⇒ 一行 14 帧走完 30 帧的时间轴。
+        // 键盘的 `up`/`down` 没有这个参数（`parameter=[]`），走的是面板自己的 t（tNow）。
+        if (state.endsWith("_scroll")) {
+            m["scroll"] = scrollPhase()
+        }
         return m
     }
 
@@ -2419,6 +2540,15 @@ class StageRenderer(
         extraCgClear = true
         diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
         setScreen(EXTRA_TAB_PKG[i], "normal")
+        // 打开一页 = 把左侧光标的 mode 也设成这一行：脚本 `goExtra("extra_music")` 先写
+        // `m_extra_status.mode = 1`，再 `changeCursor(mode)`（override.nut:3061-3083）。
+        // 少了这一步，用 `--ei extratab N` 直接开页时 `menuSelVals` 全是 0、底部说明条也会停在 ALBUM 那句。
+        extraSel = i
+        applyMenuCursor(i)
+        // 进页面 = 引擎重建这批按钮（`MyMusicModeFunction.Init → setupPanel`、
+        // `MyMemoryModeFunction.Init → setupPanel`，override.nut:4321-4324 / 5373-5376）：
+        // 选中值归零后焦点格给 2(over)，实例时钟清零 ⇒ `over` 从第 0 帧播起。
+        resetCellFocus(0)
         if (!fromPage) transStart()
         android.util.Log.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
                 EXTRA_TAB_PKG[i] + (if (fromPage) " normal@0f（窗口不动）" else " show@31f") + " cells=" +
@@ -2501,13 +2631,15 @@ class StageRenderer(
                 if (!drag) {
                     val fr = (pageFocus / cols).coerceIn(0, rowsVisible - 1)
                     if (d < 0 && fr > 0) {
-                        pageFocus = (pageFocus - cols).coerceAtLeast(0)
+                        val nf = (pageFocus - cols).coerceAtLeast(0)
+                        pageFocus = nf; applyCellFocus(nf)
                         android.util.Log.i("Plamemo", "extra: $head key up → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到顶行，不滚；脚本 L" + (if (extraTab == 1) "4434" else "5534") + "）")
                         return "focus:" + pageFocus
                     }
                     if (d > 0 && fr < rowsVisible - 1) {
-                        pageFocus = (pageFocus + cols).coerceAtMost(boxes.size - 1)
+                        val nf = (pageFocus + cols).coerceAtMost(boxes.size - 1)
+                        pageFocus = nf; applyCellFocus(nf)
                         android.util.Log.i("Plamemo", "extra: $head key down → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到底行，不滚；脚本 L" + (if (extraTab == 1) "4451" else "5551") + "）")
                         return "focus:" + pageFocus
@@ -2547,19 +2679,38 @@ class StageRenderer(
         return null
     }
 
-    /** 还差几行要滚（正 = 往下/往后，负 = 往上/往前）；每次只发一行，等动画播完再发下一行 */
+    /** 还差几行要滚（正 = 往下/往后，负 = 往上/往前）；每次只发一行 */
     private var pendingScroll = 0
-    /** 待补发一次排程滚动（由过渡结束时置位，下一次 drawScreen 消费） */
-    @Volatile private var uiPump = false
+    /** 下一次允许发排程滚动行的帧号（`frameCount` 口径） */
+    private var scrollNextAt = 0
+    /** 当前这一行滚动的起始帧（`scroll` 参数从这一刻开始 0→1，见 [scrollPhase]） */
+    @Volatile private var scrollStepAt = 0
+
+    /**
+     * `scroll` 参数当前的相位（0..1）：从本行开始那一刻算起，走满 [SWIPE_STEP_FRAMES] 帧到 1。
+     * 契约见脚本 `SwipeControl:6192` 的 `m_swipe_val += 1.0/14.0`。
+     */
+    private fun scrollPhase(): Float =
+        ((frameCount - scrollStepAt).toFloat() / SWIPE_STEP_FRAMES).coerceIn(0f, 1f)
+
+    /**
+     * 拖动每行之间的帧数 —— 脚本 `SwipeControl:6192` 的 `m_swipe_val += 1.0 / 14.0`，
+     * 到 `1.0` 才放下一行（L6195-6205）⇒ **14 帧/行**。这不是新造的节流：它就是
+     * "一次拖动可以滚好几行"的唯一节拍来源（速度/加速度那三个变量脚本里没人读，见
+     * `work/_ex7_notes.md` 的记录）。
+     */
+    private val SWIPE_STEP_FRAMES = 14
 
     /**
      * 发下一行滚动（如果有）。返回 `extraNav` 的结果，没有待滚返回 null。
-     * 由 [extraSwipe] 首次触发，之后由 `drawScreen` 在过渡结束时再调 —— 这样每一行都有自己的动画，
-     * 而不是"内容瞬间跳到终态、只看到最后一行在动"。
+     * 由 [extraSwipe] 首次触发；后续行由 `drawScreen` **按 14 帧节拍**放（见 SWIPE_STEP_FRAMES），
+     * 不等上一段动画播完 —— 脚本每次 `setMotion("down_scroll", true)` 都是重播，
+     * 连续几行因此是一段连贯滑动，而不是"一格一格停住"。
      */
     fun pumpPendingScroll(): String? {
         if (pendingScroll == 0) return null
         val act = if (pendingScroll < 0) "up" else "down"
+        scrollStepAt = frameCount
         val r = extraNav(act, "swipe", drag = true)
         if (r == null || r == "edge" || r.startsWith("scroll-edge")) {
             pendingScroll = 0
@@ -2724,14 +2875,16 @@ class StageRenderer(
                     " steps=$steps hold=${holdFrames}f pos=$posNow target=$target max=$posMaxRows")
             // 两端撞墙 / 一步都不动：脚本直接 return（L6138-6161），既不滚也不当点击
             if (target == posNow) return "ignored:edge"
-            // 逐行"排程"：脚本是每帧 `m_swipe_val += 1/14`、攒满一行就发一次 `pageUp/pageDown`
-            // （L6190-6206）—— 也就是**一行一个动画**。我们是事件式输入，一次手势拿到的行数
-            // 直接连发会让内容瞬间跳到终态、只剩最后一行的动画（用户实机反馈"滑动效果没出来"）。
-            // 所以这里只记录"还差几行"，由 [pumpPendingScroll] 在每段动画播完后发下一行。
+            // 逐行"排程"：脚本是每帧 `m_swipe_val += 1/14`、攒满一行就发一次
+            // `setMotion("up_scroll"/"down_scroll", true)`（L6190-6230）。我们是事件式输入，
+            // 一次手势拿到的行数**不能一次全发**（内容会瞬间跳到终态），也不能等上一段动画播完
+            // 才发（中间会停住）—— 按 14 帧节拍发，见 [SWIPE_STEP_FRAMES]。
             pendingScroll = target - posNow
             android.util.Log.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " → 排程 " +
-                    pendingScroll + " 行（一行一个动画，pos=$posNow max=$posMaxRows）")
+                    pendingScroll + " 行（每 " + SWIPE_STEP_FRAMES + " 帧一行，pos=$posNow max=$posMaxRows）")
+            scrollNextAt = frameCount                  // 第一行立刻发
             val first = pumpPendingScroll()
+            scrollNextAt = frameCount + SWIPE_STEP_FRAMES
             return first ?: "ignored:edge"
         }
         // 位移都在 `dragdiff` 之内 ⇒ 真点击（motionpanel.nut:1111 / 1181-1204：
@@ -2966,6 +3119,9 @@ class StageRenderer(
             return false
         }
         diaryIdx = i.coerceIn(0, total - 1)
+        // 进正文页 = 重建正文面板（脚本 `openMenuPanel("pm_extra_diary", motion="show")`，
+        // override.nut:6761-6765）⇒ 实例时钟清零，正文页里的过渡动作从头播。
+        motion("pm_extra_diary")?.resetInstances()
         // 进正文页即把 `diary` 未读位清掉（`setArraySystemFlag("diary", m_page, 1, 1)`，override.nut L5950）
         diarySeen.add(diaryIdx)
         diaryDbg = 1                             // 让 drawDiaryPage 打一行
@@ -3235,9 +3391,47 @@ class StageRenderer(
     @Volatile private var titleFreeze = -1f
     fun setTitleFreeze(f: Float) { titleFreeze = f }
     @Volatile private var opa0On = false
-    /** EXTRA 面板当前选中项（0..3 = album/music/movie/diary）与它的 select 值（1=on / 2=over） */
-    @Volatile private var extraSel = 1
-    @Volatile private var extraSelState = 1
+    /** EXTRA 面板当前选中项（0..3 = album/music/movie/diary；-1 = 没有选中） */
+    @Volatile private var extraSel = -1
+
+    /**
+     * 左侧四行各自的 `select` 值（**下标 = 行号 0..3**，值 = 引擎的 select 编码）。
+     *
+     * 编码来自脚本自己：`override.nut:2957-2961`
+     * ```
+     * m_select_off = 0; m_select_on = 1; m_select_over = 2; m_select_out = 3;
+     * ```
+     * 而 `changeCursor`（override.nut:3013-3046）**只写 2 和 3**：
+     * ```
+     * L3034-3037  值等于 m_select_on(1) 或 m_select_over(2) 的行 → m_select_out(3)
+     * L3042       焦点那一行 → m_select_over(2)
+     * ```
+     * 1（on）与 0（off）是**静态帧**，2/3 才是**动画**：
+     * `pm_extra_panel.json` 的 `bt_album/over` = **61 帧**、`bt_album/out` = **16 帧**
+     * （`bt_music/bt_movie/bt_diary` 完全同构），其余 off/on/press 都是 1 帧。
+     * `over` 里在动的是：`backlog_on` 的 opa 0→255（t=0..15）、`線選択クリップ` 的
+     * coord x −87→−30（t=0..14，下划线擦出）、`外まる選択` 的 zx/zy 0→1（t=10..19）、
+     * `中丸選択` 的 zx/zy 0→1（t=16..24）；`out` 是 `backlog_on` 的 opa 255→0（t=0..15）。
+     * 过渡本身靠 [MotionDoc.resetInstances] 那套**实例时钟**播出来。
+     */
+    private val menuSelVals = IntArray(4)
+
+    /**
+     * 逐字照抄 `changeCursor`：先把 1/2 改成 3，再把焦点行改成 2。
+     * `focus = -1` 时只做前半段（= 面板收起 / 全部离焦）。
+     */
+    private fun applyMenuCursor(focus: Int) {
+        for (i in menuSelVals.indices) {
+            val v = menuSelVals[i]
+            if (v == 1 || v == 2) menuSelVals[i] = 3
+        }
+        if (focus in menuSelVals.indices) menuSelVals[focus] = 2
+        android.util.Log.i("Plamemo", "extra: changeCursor focus=" + focus +
+                " → item_01..04 select=" + menuSelVals.joinToString(","))
+    }
+
+    /** 兼容旧字段：`extraSelState` 已由 [menuSelVals] 取代（保留给日志/外部读取） */
+    fun extraSelValue(i: Int): Int = menuSelVals.getOrElse(i) { 0 }
     fun setOpa0(b: Boolean) { opa0On = b }
     @Volatile private var motionOnly: String? = null
     fun setMotionOnly(s: String?) { motionOnly = s }
