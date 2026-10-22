@@ -1338,6 +1338,21 @@ class StageRenderer(
     }
 
     /** CONFIG 页签 +1/-1：播数据里的 `trans_<a>to<b>`（30 帧），播完落 `normal` + `state2` = 新页签 */
+    /** 点某个页签：绝对跳转（播 `trans_<当前>to<目标>`，30 帧）；点已选中的页签不重播 */
+    fun configTabTo(n: Int): Boolean {
+        if (titlePanel != "config") return false
+        if (n !in 0..3 || n == cfgTab) {
+            android.util.Log.i("Plamemo", "config tab 已是 " + n + "（不重播动画）")
+            return false
+        }
+        cfgTransName = "trans_" + (cfgTab + 1) + "to" + (n + 1)
+        cfgTransT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + n + " (" + cfgTransName + ")")
+        cfgTab = n
+        cfgOnTab = true
+        return true
+    }
+
     fun configTabStep(d: Int): Boolean {
         if (titlePanel != "config") return false
         val to = (cfgTab + d + 4) % 4
@@ -1641,6 +1656,29 @@ class StageRenderer(
         var hit = "miss"
         // 条目实例本身不产生 Part（只有内部的 toggle_waku / cursor_highlight 等子层才产生），
         // 所以按"这些子层按 cy 聚成组、第 i 组 = 第 i 行"来定位行带（同页的行是竖排的）。
+        // ① 左侧页签列（先于行命中）：页签的圈/点/文字在数据里是
+        // `外まる非選択B/T/S/V`（未选中四个圈）+ `外まる選択`/`中丸選択`（选中那行），
+        // 按 cy 聚成 ≤4 组、组序 = BASIC/TEXT/SOUND/VOICE。x 限制在左侧列，避免和行内同名字层打架。
+        run {
+            val tabPs = lastTitleParts.filter {
+                it.cx < 300f && (it.label.startsWith("外まる非選択") || it.label.startsWith("外まる選択") ||
+                    it.label.equals("中丸選択"))
+            }
+            if (tabPs.isNotEmpty()) {
+                val groups = ArrayList<MutableList<MotionDoc.Part>>()
+                for (p in tabPs.sortedBy { it.cy }) {
+                    val g = groups.lastOrNull()
+                    if (g != null && Math.abs(g[0].cy - p.cy) < 16f) g.add(p) else groups.add(mutableListOf(p))
+                }
+                for ((i, g) in groups.withIndex()) {
+                    val cy = g.map { it.cy }.average().toFloat()
+                    if (Math.abs(sy - cy) <= 16f) {
+                        android.util.Log.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i)
+                        return "tab:" + i
+                    }
+                }
+            }
+        }
         val rowPs = lastTitleParts.filter {
             it.label.startsWith("toggle_") || it.label.startsWith("cursor_") ||
                 it.label.startsWith("slider") || it.label.startsWith("off") || it.label.startsWith("on")

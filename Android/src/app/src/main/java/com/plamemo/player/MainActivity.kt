@@ -1143,7 +1143,10 @@ class MainActivity : AppCompatActivity() {
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
             val r = renderer.titlePanelTap(p[0], p[1])
             log("config tap " + p[0].toInt() + "," + p[1].toInt() + " → " + r)
-            if (r.startsWith("slider:")) {
+            if (r.startsWith("tab:")) {
+                val n = r.removePrefix("tab:").toIntOrNull() ?: 0
+                renderer.configTabTo(n)          // 绝对跳转，走 trans_XtoY；点已选中的页签不重播
+            } else if (r.startsWith("slider:")) {
                 val a = r.split(":")
                 val i = a[1].toIntOrNull() ?: 0
                 val d = if (a[2] == "+1") 1 else -1
