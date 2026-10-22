@@ -92,7 +92,26 @@ class MotionDoc(src: String) {
     class State(
         val lastTime: Float, val loopTime: Float,
         val layers: List<Layer>, val priority: JSONArray, val paramRange: Map<String, ParamSpec>
-    )
+    ) {
+        /**
+         * 扁平下标 → 该层在 `priority` 数组里的**位置**（rank，0 = 最前）。
+         * `-1` = 这条数组里没提到它（按原序补后）。
+         *
+         * 为什么要它（EX17）：`priority` 的扁平下标是**整棵树**的下标（先父后子），
+         * 以前只用它排**顶层**，容器内部的子层仍按层树原序画 —— 于是
+         * `config` 的 `right_pane_basic/normal`（10 个扁平层全挂在唯一顶层 `layer` 下）里，
+         * `basic_win`(7) 永远最后画、盖住所有行。按 rank 排子层就对了。
+         */
+        var flatRank: IntArray = IntArray(0)
+        /** 每一层对象 → 它的扁平下标（构造平表时填一次） */
+        val flatOf = HashMap<Layer, Int>()
+
+        /** 该层在绘制顺序里的 rank（越大越靠里/越先画）；拿不到返回 -1 */
+        fun rankOf(l: Layer): Int {
+            val i = flatOf[l] ?: return -1
+            return if (i in flatRank.indices) flatRank[i] else -1
+        }
+    }
 
     /** 一个待绘制的部件（已换算成绝对屏幕坐标，中心为原点） */
     class Part {
@@ -176,6 +195,9 @@ class MotionDoc(src: String) {
     /** type=7 裁剪窗 `zx/zy` 的像素单位（见 [clipRectOf] 的三面板算式） */
     private val CLIP_UNIT = 32f
 
+    /** 原始 `motioninfo`（`config` 的三张 genBtnDef 表在这里面，见 StageRenderer.cfgTable） */
+    private val motionInfoJson: org.json.JSONArray? = JSONObject(src).optJSONArray("motioninfo")
+
     init {
         val j = JSONObject(src)
         val ss = j.optJSONObject("screenSize")
@@ -223,6 +245,9 @@ class MotionDoc(src: String) {
     }
 
     fun hasObject(name: String) = objects.containsKey(name)
+
+    /** 原始 `motioninfo` 数组（`config` 的 `genBtnDef` 三张表就在里面，见 StageRenderer.cfgTable） */
+    fun motionInfo(): org.json.JSONArray? = motionInfoJson
 
     fun stateNames(obj: String): List<String> {
         val m = objects[obj] ?: return emptyList()
@@ -421,10 +446,62 @@ class MotionDoc(src: String) {
                 if (ti in s.layers.indices && !seen[ti]) { seen[ti] = true; seq.add(ti) }
             }
             for (i in s.layers.indices) if (!seen[i]) seq.add(i)   // 数组没提到的补齐
+            // 方向：既有约定（首元素=最前，`sample()` 里反着画）。
+            // 容器内子层另有 rank 表（见 [State.flatRank] / [sortedChildren]），两者配套。
             return seq.toIntArray()
         }
         val n = s.layers.size
         return IntArray(n) { n - 1 - it }
+    }
+
+    /**
+     * 某一帧的 `priority` → 每条层的 rank 表（扁平下标 → 数组位置，0 = 最前）。
+     * 顺便把 `Layer → 扁平下标` 填进 `s.flatOf`（只填一次）。
+     */
+    private fun ensureFlatRank(s: State, t: Float) {
+        if (s.flatRank.isNotEmpty()) return
+        // 先建平表（深度优先、先父后子）——与 `priority` 的下标口径一致
+        val flat = ArrayList<Layer>(s.layers.size * 2)
+        fun walk(ls: List<Layer>) {
+            for (L in ls) { flat.add(L); walk(L.children) }
+        }
+        walk(s.layers)
+        for ((i, L) in flat.withIndex()) s.flatOf[L] = i
+        val n = flat.size
+        val rank = IntArray(n) { -1 }
+        var arr: IntArray? = null
+        val pr = s.priority
+        for (k in 0 until pr.length()) {
+            val p = pr.getJSONObject(k)
+            if (p.optDouble("time", 0.0).toFloat() <= t + 0.0001f) {
+                val c = p.optJSONArray("content")
+                if (c != null && c.length() > 0) {
+                    arr = IntArray(c.length()) { c.optInt(it) }
+                }
+            } else break
+        }
+        val a = arr
+        if (a != null) for ((pos, v) in a.withIndex()) if (v in 0 until n) rank[v] = pos
+        s.flatRank = rank
+    }
+
+    /**
+     * 递归 children 前给子层排序：按 rank **从大到小**（最里先画）。
+     * 没有 rank 的层（或整条 priority 缺失）保持原序号，排在最后。
+     *
+     * 这就是 EX17 的缺口：`config` 的 `right_pane_basic/normal` 10 个扁平层都挂在
+     * 唯一顶层 `layer` 下，只排顶层等于没排，于是 `basic_win`(rank 9 = 最里却在树里最后)
+     * 被最后画、盖住所有行。按 rank 排后 `basic_win` 先画、行压在上面。
+     */
+    /** 当前正在采样的状态（递归里给 [sortedChildren] 用，和 `curVars` 同一套"全局上下文"写法） */
+    private var curState: State? = null
+
+    private fun sortedChildren(s: State?, children: List<Layer>): List<Layer> {
+        if (s == null || s.flatRank.isEmpty() || children.size < 2) return children
+        return children.withIndex().sortedWith(compareByDescending<IndexedValue<Layer>> {
+            val r = s.rankOf(it.value)
+            if (r < 0) -2L else r.toLong()
+        }.thenByDescending { it.index }).map { it.value }
     }
 
     /** 扁平树里每个下标 → 它的顶层祖先下标（深度优先、先父后子）。与 `priority` 的下标口径一致。 */
@@ -452,6 +529,7 @@ class MotionDoc(src: String) {
                selectFor: Map<String, Float> = emptyMap(), path: String = "") {
         if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
+        curState = s
         // `select` 按「对象」给值：按钮的悬停/按下是每个 bt_* 各自的状态，
         // 用一个全局 select 会把所有按钮一起点亮。所以外层可以按对象名覆盖。
         val prm: Map<String, Float> = selectFor[obj]?.let { params + ("select" to it) } ?: params
@@ -475,6 +553,7 @@ class MotionDoc(src: String) {
         // 摩天轮（615 帧）与光标脉动（61 帧）都靠它一直转/一直闪；不做取模就会在 lastTime 处「停住」。
         tt = loopTimeOf(s, tt)
         if (s.loopTime < 0f && s.lastTime > 0f && tt >= s.lastTime) tt = s.lastTime - 0.001f
+        ensureFlatRank(s, tt)
         val order = orderAt(s, tt)
         // 数组首元素 = 最前面（见 [orderAt] 的方向核对）⇒ 反过来从最后画起
         for (oi in order.size - 1 downTo 0) {
@@ -529,7 +608,7 @@ class MotionDoc(src: String) {
             // `thumbnail` 容器就是这样包着 6 个槽的）。以前这里 `?: continue` 会把
             // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
             // 只把同一套 ox/oy/opaMul 继续往下传给 children。
-            for (ch in L.children)
+            for (ch in sortedChildren(curState, L.children))
                 emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor, p2)
             return
         }
@@ -567,7 +646,12 @@ class MotionDoc(src: String) {
             // `bt_panel/bt`）—— 解锁/选中都在那个状态机自己的 `disable`/`select` 参数里，
             // 不需要、也不允许在这里"换状态"（旧 `curEnabled` 就是那样猜错的，见 notes §1.6）。
             val instT = instanceClock(p2, c)
-            sample(c.src, c.icon, instT, instT, vars, ox + c.cx, oy + c.cy,
+            // 按层名覆盖实例的状态名 / 追加参数（EX16：CONFIG 每行的 cursor/toggle/slider 初始是
+            // `disable`，要靠脚本按值切到 on/off/state/slider 才看得见；见 [curLayerState]）
+            val stName = curLayerState[L.label] ?: c.icon
+            val extra = curLayerParam[L.label]
+            val subVars = if (extra == null) vars else vars + extra
+            sample(c.src, stName, instT, instT, subVars, ox + c.cx, oy + c.cy,
                 opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
         } else {
             val ic = icon(c.src, c.icon)
@@ -603,7 +687,7 @@ class MotionDoc(src: String) {
             if (isClip) curClip = clipRectOf(c, ox, oy)
             val cox = if (isClip) ox else ox + c.cx
             val coy = if (isClip) oy else oy + c.cy
-            for (ch in L.children)
+            for (ch in sortedChildren(curState, L.children))
                 emitLayer(obj, state, ch, tt, elapsed, vars,
                     cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
@@ -735,18 +819,36 @@ class MotionDoc(src: String) {
                       params: Map<String, Float> = emptyMap(),
                       layerVars: Map<String, Float> = emptyMap(),
                       selectFor: Map<String, Float> = emptyMap(),
-                      clock: Float = t, instRoot: String = ""): List<Part> {
+                      clock: Float = t, instRoot: String = "",
+                      layerState: Map<String, String> = emptyMap(),
+                      layerParam: Map<String, Map<String, Float>> = emptyMap()): List<Part> {
         val out = ArrayList<Part>(24)
         curVars = layerVars
+        curLayerState = layerState       // 按层名强制嵌套实例的**状态名**（CONFIG 的 cursor/toggle/slider，EX16）
+        curLayerParam = layerParam       // 按层名给嵌套实例的额外参数（如 slider 的 `value`）
         curNow = clock                     // 嵌套实例的"现在"（与面板自己的 t 分开，见 instanceClock）
         curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
         try {
             sample(obj, state, t, clock, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
         } finally {
             curVars = emptyMap()
+            curLayerState = emptyMap()
+            curLayerParam = emptyMap()
         }
         return out
     }
+
+    /**
+     * 按**层名**覆盖嵌套实例的状态名（EX16）。
+     *
+     * 为什么需要：CONFIG 的每一行是数据里就摆好的实例，初始 `icon` 是 `disable`
+     * （`right_pane_basic/normal` 里 `toggle_QSEnable`/`cursor_QSEnable` 都是 `icon=disable`），
+     * 画成 disable 就是"看不见" —— 原版是脚本按当前值逐项 `setSelect()`/`setVariable()` 把它们
+     * 切到 `on`/`off`/`state`/`slider`。这里就用这张表把状态名换掉，值仍由数据自己的动画播。
+     */
+    private var curLayerState: Map<String, String> = emptyMap()
+    /** 按层名追加参数（滑条的 `value`、开关的 `state`） */
+    private var curLayerParam: Map<String, Map<String, Float>> = emptyMap()
 
     /**
      * 实例路径的根。默认 `对象/状态` —— **必须带状态名**：同一帧里可能同时画同一对象的两个状态
@@ -843,10 +945,12 @@ class MotionDoc(src: String) {
                            selectFor: Map<String, Float>) {
         if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
+        curState = s
         val prm: Map<String, Float> = selectFor[obj]?.let { params + ("select" to it) } ?: params
         var tt = t
         for ((k, ps) in s.paramRange) tt = ps.frameOf(prm[k] ?: ps.lo)
         tt = loopTimeOf(s, tt)
+        ensureFlatRank(s, tt)
         val order = orderAt(s, tt)
         val layers = ArrayList<Layer>(order.size)
         for (oi in order.size - 1 downTo 0) s.layers.getOrNull(order[oi])?.let { layers.add(it) }
@@ -864,7 +968,7 @@ class MotionDoc(src: String) {
             val i = if (sg != null) sg[0].toInt() else -1
             val cur = if (i >= 0) contentOf(L.frames, i) else null
             if (cur == null) {
-                for (ch in L.children)
+                for (ch in sortedChildren(curState, L.children))
                     areaLayers(listOf(ch), t, elapsed, vars, ox, oy, opaMul, inst, out, depth + 1, selectFor)
                 continue
             }
@@ -877,7 +981,7 @@ class MotionDoc(src: String) {
                     cur.zx * unit, cur.zy * unit, nopa))
             }
             if (L.children.isNotEmpty())
-                for (ch in L.children)
+                for (ch in sortedChildren(curState, L.children))
                     areaLayers(listOf(ch), t, elapsed, vars, nx, ny, nopa, inst, out, depth + 1, selectFor)
             val nested = cur.src.isNotEmpty() && !cur.src.startsWith("tex#") && objects.containsKey(cur.src)
             if (nested) {

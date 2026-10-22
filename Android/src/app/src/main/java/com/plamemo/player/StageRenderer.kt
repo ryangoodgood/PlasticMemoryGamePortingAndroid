@@ -1349,6 +1349,167 @@ class StageRenderer(
 
     fun configTab(): Int = cfgTab
 
+    // ---- CONFIG 四个页签 = 数据里 `motioninfo` 的四张表（EX16）----
+    //
+    // `config.json` 的 `motioninfo` 是**扁平键值对**数组；关键三段：下标 1 = `MenuButtonList`、
+    // 3 = `MenuPartsList`、5 = `VariableNameList`，各含 4 个子数组（4 个页签）。列数来自 4 条
+    // `genBtnDef(..., cols, tab)`：tab0/1/2 `cols=1`、tab3 `cols=2`。实测表（52 行）：
+    //   tab0 basic: cursor_QSEnable/TouchEnable → toggle_QSEnable/TouchEnable → autoSaveMode/useTouchScreen
+    //   tab1 text : cursor_MessageSpeed/AutoWaitTime/SkipMode → sliderText_*/toggle_SkipMode → textSpeed/autoSpeed/skipMode
+    //   tab2 sound: 6 行 voiceVolume/bgmVolume/seVolume/movieVolume/voiceSync/voiceCut
+    //   tab3 voice: 12 行（voiceMainChar1..9、null、voiceSubMChar、voiceSubFChar）
+    // 行**坐标不用编**：`MenuPartsList` 里的名字就是 `right_pane_*` 层树里的层名，位置全由 psb 决定
+    // （`right_pane_basic/normal` 的 `layer_QSEnable`(0,-160) 下挂着 `toggle_QSEnable`(247,18) 与
+    // `cursor_QSEnable`(-233,17)）。数据里这些实例初始都是 `disable`（画出来看不见），
+    // 本渲染器按当前值把状态换掉：cursor_* → `over`/`off`；toggle_* → `state`+param `state`；
+    // slider* → `slider`+param `value`。
+    private var cfgRows: List<List<CfgRow>>? = null
+
+    class CfgRow(val label: String, val part: String, val varName: String?, val kind: Int)
+
+    private fun cfgTable(): List<List<CfgRow>> {
+        cfgRows?.let { return it }
+        val out = ArrayList<List<CfgRow>>()
+        val mi = motion("config")?.motionInfo() ?: return out
+        fun seg(key: String): org.json.JSONArray? {
+            for (i in 0 until mi.length() - 1) if (mi.optString(i) == key) return mi.optJSONArray(i + 1)
+            return null
+        }
+        val btn = seg("MenuButtonList") ?: return out
+        val parts = seg("MenuPartsList") ?: return out
+        val vars = seg("VariableNameList") ?: return out
+        for (tab in 0 until minOf(4, btn.length())) {
+            val b = btn.optJSONArray(tab) ?: continue
+            val p = parts.optJSONArray(tab) ?: continue
+            val v = vars.optJSONArray(tab) ?: continue
+            val rows = ArrayList<CfgRow>()
+            for (i in 0 until b.length()) {
+                val label = b.optString(i, "")
+                if (label.isEmpty() || label == "null") continue
+                val part = p.optString(i, "")
+                val vn = if (v.isNull(i)) null else v.optString(i, "")
+                rows.add(CfgRow(label, part, vn, if (part.contains("toggle")) 1 else 0))
+            }
+            out.add(rows)
+        }
+        android.util.Log.i("Plamemo", "config table: " + out.mapIndexed { i, r ->
+            i.toString() + ":" + r.size + "行"
+        }.joinToString(" "))
+        cfgRows = out
+        return out
+    }
+
+    fun configRowCount(): Int = cfgTable().getOrNull(cfgTab)?.size ?: 0
+    fun configRowCfg(): List<CfgRow> = cfgTable().getOrNull(cfgTab) ?: emptyList()
+    // 值落盘出口（由 MainActivity 注入 SharedPreferences；null = 只存内存）
+    companion object {
+        /** 值落盘出口（MainActivity 注入 SharedPreferences）；null = 只存内存 */
+        @JvmStatic var cfgSink: ((String, Float) -> Unit)? = null
+    }
+
+    /** 当前值（0..1 归一化）与 backup 初值，键名就是 `backup.psb.m.json` 的 51 个键 */
+    private val cfgVal = HashMap<String, Float>()
+    private val cfgBackup = HashMap<String, Float>()
+
+    private fun cfgSteps(name: String): Int = when {
+        name.contains("Volume", true) -> 11
+        name.startsWith("voice", true) -> 7
+        else -> 6
+    }
+    /** 量化（规格 §4）：`tointeger(v*(n-1)+0.5)/(n-1)` */
+    fun configInit() {
+        if (cfgVal.isNotEmpty()) return
+        runCatching {
+            val t = assets.open("config/backup.psb.m.json").bufferedReader().use { it.readText() }
+            val j = org.json.JSONObject(t)
+            val c = j.optJSONObject("config") ?: j
+            for (k in c.keys()) {
+                // 值是**数组**：`{"autoSpeed":[5], "bgmVolume":[5], …}`（每键 1 个元素），
+                // 数组里存的是**档位下标**（0..n-1），按该键档位数归一化成 0..1（规格 §4）
+                val raw = c.optJSONArray(k)?.optDouble(0, Double.NaN) ?: c.optDouble(k, Double.NaN)
+                if (raw.isNaN()) continue
+                val steps = cfgSteps(k).coerceAtLeast(2)
+                val nv = (raw / (steps - 1)).coerceIn(0.0, 1.0).toFloat()
+                cfgVal[k] = nv; cfgBackup[k] = nv
+            }
+            android.util.Log.i("Plamemo", "config backup: " + cfgVal.size + " 键")
+        }.onFailure { android.util.Log.i("Plamemo", "config backup 读取失败: " + it) }
+    }
+
+    /** 显示值：`skipMode` 取反（规格 §5 的 `"!cf.skipMode"`） */
+    private fun configDisplayValue(row: CfgRow): Float {
+        val n = row.varName ?: return 0f
+        return if (n == "skipMode") 1f - (cfgVal[n] ?: 0f) else (cfgVal[n] ?: 0f)
+    }
+
+    /** 改一行 ±1 档；写回内存 + 落盘。四处反直觉读写照规格 §5。 */
+    fun configChange(row: Int, d: Int): Boolean {
+        val r = configRowCfg().getOrNull(row) ?: return false
+        val n = r.varName ?: return false
+        // 开关类只有 2 档（`toggle_*` 的参数 `state` 就是 0/1）；滑条/音量按规格的 6/7/11 档
+        val nSteps = if (r.kind == 1) 2 else cfgSteps(n)
+        val k = (Math.round(configDisplayValue(r) * (nSteps - 1)) + d).coerceIn(0, nSteps - 1)
+        val v = k.toFloat() / (nSteps - 1)
+        val stored = if (n == "skipMode") 1f - v else v              // 规格 §5：取反存
+        cfgVal[n] = stored; Companion.cfgSink?.invoke(n, stored)
+        if (n == "seVolume") { cfgVal["sysseVolume"] = stored; Companion.cfgSink?.invoke("sysseVolume", stored) }
+        android.util.Log.i("Plamemo", "config " + n + " → " + f1(stored) + " (" + (k + 1) + "/" + nSteps + ")")
+        return true
+    }
+
+    /** Y 键恢复默认（`setDefaultValue()` override.nut:2737-2760） */
+    fun configRestoreDefaults() {
+        cfgVal.putAll(cfgBackup)
+        for ((k, v) in cfgBackup) Companion.cfgSink?.invoke(k, v)
+        android.util.Log.i("Plamemo", "config 恢复默认 " + cfgBackup.size + " 键")
+    }
+
+    /**
+     * 每行实例的**变量**（按层名绑定，走 `partsWithVars` 的 `layerVars`）。
+     *
+     * 根因（EX17，父任务定位）：条目实例在数据里的作者态是 `icon=disable`，而 `disable` 是
+     * 一个**参数**（`motionpanel.nut:391-395` 的 `setDisable(v)` = `setVariable("disable", v?1:0)`）：
+     * `cursor_*` 的 `disable` 态在 t=1 帧把子层 `opa` 设成 0 ⇒ **`disable=1` 才是"隐藏"，0=显示**。
+     * 脚本 L472/L510：`setDisable("disable" in elm ? eval(elm.disable) : false)` ——
+     * elm 没写 `disable` 时默认 false（启用）。所以这里给每行喂 `disable=0`。
+     * `select` 给当前行（2=over、3=out），与 EXTRA 的 `changeCursor` 同一套编码。
+     */
+    private fun cfgLayerVars(): Map<String, Float> {
+        val v = HashMap<String, Float>()
+        for ((i, r) in configRowCfg().withIndex()) {
+            v[r.label + "::disable"] = 0f
+            v[r.part + "::disable"] = 0f
+            v[r.label + "::select"] = if (i == cfgFocus) 2f else 3f
+        }
+        return v
+    }
+
+    private fun cfgOverrides(): Pair<Map<String, String>, Map<String, Map<String, Float>>> {
+        val st = HashMap<String, String>()
+        val pm = HashMap<String, Map<String, Float>>()
+        for (r in configRowCfg()) {
+            if (r.kind == 1) {
+                pm[r.part] = mapOf("state" to (if (configDisplayValue(r) >= 0.5f) 1f else 0f))
+            } else {
+                pm[r.part] = mapOf("value" to configDisplayValue(r))
+            }
+        }
+        return st to pm
+    }
+
+    @Volatile private var cfgFocus = 0
+    fun configFocus(): Int = cfgFocus
+
+    fun configFocusStep(d: Int): Boolean {
+        val n = configRowCount()
+        if (n <= 0) return false
+        val old = cfgFocus
+        cfgFocus = (cfgFocus + d).coerceIn(0, n - 1)
+        if (cfgFocus == old) return false
+        android.util.Log.i("Plamemo", "config focus " + old + " → " + cfgFocus)
+        return true
+    }
+
     /**
      * 画 CONFIG / HELP 面板（盖在标题之上）。state 与帧全部来自数据：
      *   · 刚打开 → `show`，播 `lastTime` 帧后落 `normal`
@@ -1388,9 +1549,22 @@ class StageRenderer(
         val k = 960f / doc.w
         val dyOff = (544f - doc.h * k) / 2f
         val prm = if (pkg == "config") mapOf("state2" to cfgTab.toFloat()) else emptyMap()
-        // `parts(obj, state, t)` 内部把 t 当时间轴、elapsed 由 curNow 决定（这里 t 与 elapsed 同值即可：
-        // 这两个面板没有依赖"实例时钟"的子层，只有纯时间轴动画）
-        val parts = doc.parts(obj, st, t, prm)
+        // CONFIG：条目实例的作者态是 `disable`，`disable` 是**参数**（1=隐藏、0=显示，见 cfgLayerVars），
+        // 所以每行喂 `disable=0` + 焦点行的 `select`；toggle/slider 再补 `state`/`value` 参数。
+        val parts = if (pkg == "config") {
+            val (stFor, prmFor) = cfgOverrides()
+            doc.partsWithVars(obj, st, t, prm, cfgLayerVars(), emptyMap(),
+                clock = frameCount.toFloat(), instRoot = pkg, layerState = stFor, layerParam = prmFor)
+        } else doc.parts(obj, st, t, prm)
+        if (instDbgWanted) {
+            // §4.1 诊断：条目到底有没有进 parts、opa 是多少（cursor_/toggle_/slider_ 单独列）
+            val hit = parts.filter {
+                it.label.startsWith("cursor_") || it.label.startsWith("toggle_") || it.label.startsWith("slider")
+            }.map { it.label + "@" + f1(it.cx) + "," + f1(it.cy) + " o" + f1(it.opa * 255f) + " s" + f1(it.sx) }
+            android.util.Log.i("Plamemo", "cfgParts pkg=" + pkg + " st=" + st + " parts=" + parts.size +
+                    " 命中条目=" + hit.size + " → " + hit.take(12).joinToString(" | "))
+            android.util.Log.i("Plamemo", "cfgPartsAll " + parts.take(20).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon + "@o" + f1(it.opa * 255f) })
+        }
         if (instDbgWanted) android.util.Log.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
                 " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
         drawMotionParts(pkg, parts, k, dyOff, 1f)

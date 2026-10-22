@@ -905,20 +905,47 @@ class MainActivity : AppCompatActivity() {
      * 实测入口：`adb shell input keyevent 21|22|19|20`。
      */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        // CONFIG 面板：上下切页签（播数据里的 `trans_XtoY` 30 帧）。
-        // 页签在脚本里是 `nextPage()/prevPage()`（override.nut:2295-2304，`m_tab` 0..`m_tabmax-1`），
-        // 移动端映射到上下键（原版是 L/R 手柄键 + 页签上的光标，见 `MyConfigModeFunction.pushB`）。
-        if (renderer.titlePanelOpen()) {
-            val d = when (keyCode) {
-                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1
-                android.view.KeyEvent.KEYCODE_DPAD_UP -> -1
-                else -> 0
-            }
-            if (d != 0 && renderer.configTabStep(d)) {
-                log("config key tab → " + renderer.configTab())
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                view.requestRender()
-                return true
+        // CONFIG 面板：上/下 = 行内光标（到边界再切页签，播数据里的 `trans_XtoY` 30 帧）、
+        // 左/右 = 改值 ±1 档、Y = 恢复默认（`setDefaultValue()` 2737-2760）、PageUp/PageDown = 切页签
+        // （脚本里页签是 L/R → `nextPage/prevPage`，2295-2304；这里左右被"改值"占了，所以用 Page 键
+        //  走同一条 `nextPage/prevPage` 语义）。HELP 没有条目，只有 B 关闭。
+        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
+            when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!renderer.configFocusStep(1)) renderer.configTabStep(1)
+                    log("config ↓ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (!renderer.configFocusStep(-1)) renderer.configTabStep(-1)
+                    log("config ↑ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT, android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    val d = if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                    renderer.configChange(renderer.configFocus(), d)
+                    log("config ±(" + d + ") row=" + renderer.configFocus())
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_Y -> {
+                    renderer.configRestoreDefaults()
+                    log("config Y → 恢复默认")
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    renderer.configTabStep(1)
+                    log("config page → tab=" + renderer.configTab())
+                    view.requestRender(); return true
+                }
+                android.view.KeyEvent.KEYCODE_PAGE_UP -> {
+                    renderer.configTabStep(-1)
+                    log("config page → tab=" + renderer.configTab())
+                    view.requestRender(); return true
+                }
             }
         }
         if (renderer.extraIsOpen()) {
@@ -1130,6 +1157,14 @@ class MainActivity : AppCompatActivity() {
             //  见 override.nut:6845-6848 / 6892-6907）。这里改成走 GL 面板，
             // **不再用自制设置弹窗**（原来那条 `showSettings()` 只剩调试菜单里那个入口）。
             "config" -> {
+                // 值落盘：SharedPreferences（键前缀 cfg.）。脚本自己不落盘（规格 §7），
+                // 我们落自己的设置存储并实时生效（音量→分组音量、文字速度→setMsPerChar 等效实现）。
+                renderer.configInit()
+                val sp = getSharedPreferences("plamemo_config", MODE_PRIVATE)
+                StageRenderer.cfgSink = { k, v ->
+                    sp.edit().putFloat("cfg." + k, v).apply()
+                    applyConfigValue(k, v)
+                }
                 renderer.openTitlePanel("config")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
@@ -1458,6 +1493,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
         ui.post(run)
+    }
+
+    /**
+     * CONFIG 改值后的**实时生效**（EX16）。对应规格 §7：
+     *   · 文字速度：脚本 `envplayer.nut:3227` 是 `chStep = (1 - textSpeed) * 50`（每字毫秒）；
+     *     我们既有实现是 `renderer.setMsPerChar(ms)`，等价换算，**不是**脚本里的函数名。
+     *   · 自动模式等待：`autoWait = (1 - autoSpeed) * 2000`（envplayer.nut:3228）。
+     *   · 音量：分 bgm / se / voice 三组喂 `AudioPlayer.setVolumes`（脚本里 seVolume 同时写
+     *     `sysseVolume`，见 `configChange`）。
+     * 其余键只落盘，等用到它的地方读 SharedPreferences。
+     */
+    private fun applyConfigValue(k: String, v: Float) {
+        when (k) {
+            "textSpeed" -> {
+                setMsPerChar = Math.round((1f - v) * 50f).toLong().coerceIn(4L, 120L)
+                renderer.setMsPerChar(setMsPerChar)
+                getSharedPreferences("settings", 0).edit().putLong("msPerChar", setMsPerChar).apply()
+                log("config→ textSpeed " + v + " ⇒ msPerChar=" + setMsPerChar)
+            }
+            "autoSpeed" -> {
+                autoWaitMs = Math.round((1f - v) * 2000f).toLong().coerceIn(200L, 4000L)
+                log("config→ autoSpeed " + v + " ⇒ autoWait=" + autoWaitMs)
+            }
+            "bgmVolume" -> { setVolBgm = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
+            "seVolume", "sysseVolume" -> { setVolSe = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
+            "voiceVolume" -> { setVolVoice = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
+        }
     }
 
     private fun playMovie(name: String) {
