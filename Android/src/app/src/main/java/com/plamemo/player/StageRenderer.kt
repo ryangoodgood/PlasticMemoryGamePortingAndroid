@@ -3950,13 +3950,19 @@ class StageRenderer(
      */
     fun extraSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): String? {
         if (!extraIsOpen()) return null
-        if (extraBusy()) {                                            // EX12-A：过渡中不吃手势
-            android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
-            return "ignored:busy"
-        }
         // 看 CG 时：只有**横向甩动**有意义 —— 组内下一个变体（脚本 `MyCGViewFunction.next()`：
         // 只前进、不 wrap、没有 prev，见 override.nut:3873-3886）。返回 "cgnext" 让调用方去换图。
+        //
+        // ⚠️ 这一段**必须排在 [extraBusy] 之前**：关闭两拍进行中 `extraBusy()` 为真，
+        // 那样这一下会被下面的 busy 分支吞掉（日志只剩 "swipe 过渡中"），`extraCgTapClose`
+        // 的幂等分支永远收不到 —— 关闭中再点一下就没有"已在进行"那条日志了。
+        // 关闭中的手势/点击一律**不换图、不启动动画**，只把事件放回"点击"分支（见 MainActivity 的
+        // ACTION_UP：位移 ≤ dragdiff ⇒ `extraCgTapClose()`）。
         if (extraCgTex > 0 || extraCgPending != null) {
+            if (cgCloseT0 > 0L) {
+                android.util.Log.i("Plamemo", "extra: cg swipe/点击 关闭中 → 不换图、不重启（交给点击分支）")
+                return null
+            }
             val dx = x1 - x0; val dy = y1 - y0
             if (Math.abs(dx) >= FLICK_PX && Math.abs(dx) >= Math.abs(dy)) {
                 if (holdFrames > FLICK_MAX_HOLD_FRAMES) return "ignored:hold"
@@ -3965,6 +3971,10 @@ class StageRenderer(
                 return "cg-prev-none"      // 向右甩：脚本没有 prev，明确不处理
             }
             return null
+        }
+        if (extraBusy()) {                                            // EX12-A：过渡中不吃手势
+            android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
+            return "ignored:busy"
         }
         val dx = x1 - x0; val dy = y1 - y0
         val adx = Math.abs(dx); val ady = Math.abs(dy)
@@ -4052,17 +4062,18 @@ class StageRenderer(
      */
     fun extraBack(): String? {
         if (!extraIsOpen()) return null
-        // 全屏 CG：第一次返回 = 开始 `done()` 的关闭动画（31 帧）；
+        // 全屏 CG：第一次返回 = 开始 `done()` 的**两拍**关闭动画（拍A 图 32 帧淡到黑 + 拍B 黑 31 帧淡出，合计 63）；
         // 动画期间再按 = **立刻收尾并继续往下走**（这一下当作"收起页面"），
         // 这样连按两次返回键仍然是"关 CG → 回页面板"，与验收脚本的节奏一致
         // （tools/accept_start.py:139-141 那两步不允许改动）。
         if (extraCgTex > 0 || extraCgPending != null) {
             if (cgCloseT0 > 0L) {
-                cgCloseT0 = 0L; extraCgClear = true; extraCgName = null; extraCgUiShow = true
+                // 关闭已在进行：这一下**不重启**两拍（重启会把"全黑那一拍"抹掉），只当"催一下" ——
+                // 立刻收尾并继续往下走，所以连按两次返回键仍然是"关 CG → 回页面板"
+                forceEndCgClose("back 再按一次")
                 android.util.Log.i("Plamemo", "extra: cg close（立即收尾）→ 继续收起页面")
             } else {
-                cgCloseT0 = android.os.SystemClock.uptimeMillis()
-                android.util.Log.i("Plamemo", "extra: cg close → back to page（done(): hide 31 帧）")
+                startCgClose("back")
                 return "cg"
             }
         }
@@ -4414,62 +4425,101 @@ class StageRenderer(
             // 黑罩此刻仍是全黑，图必须**一开始就画满**，由黑罩按同一条 8/255 曲线淡出（[FADE_UP_CG]）。
             // 否则两个 32 帧淡入叠成 64 帧，而且贴图 alpha=0 的那几帧黑罩一撤就露面板（用户报的闪烁）。
             cgFadeT0 = if (cgRevealByFade) 0L else android.os.SystemClock.uptimeMillis()
+            cgDarkLogged = false                              // 新图：黑底取证日志再打一次
             android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
                     (if (cgRevealByFade) "（淡入交给黑罩放行，EX24）" else ""))
         }
         if (extraCgTex <= 0) return
-        // 关闭动画（`done()`）：图片按 31 帧淡出（脚本 fade_out 每帧 −256/30，L3855-3871），
-        // 同时 `cgview/hide`（lastTime=31）一起播；播完才真正清屏（`extraCgClear`）。
+        val cd = motion("pm_extra_cgview")
+        val hideLast = cd?.stateLastTime("cgview", "hide")?.takeIf { it > 0f } ?: 31f
+        val showLast = cd?.stateLastTime("cgview", "show")?.takeIf { it > 0f } ?: 31f
+        // ---- 关闭 = `done()` 的**两拍顺序**（override.nut:3888-3897），不是"渐入的逆" ----
+        //
+        //   拍 A `fade_out(_picture)`（override.nut:3854-3871，每帧 −8 ⇒ **32 帧**）：只有**贴图**
+        //        淡到 0；黑底此刻是 `cgview/show` 的终态 255（打开时就已经拉满，观看期间没人动它）
+        //        ⇒ 观感是"图淡到黑"，**任何一帧都不许露出下面的 ALBUM 面板**。
+        //   拍 B `_picture.visible = false`（:3893）+ `setMotion("hide")`（:3896）：`cgview/hide`
+        //        （lastTime=31）把黑 255→0 —— 露出来的正是底下那张**一直画着、被冻结在"点格子那一帧"**
+        //        的 ALBUM 面板（`execCgView` :6692-6710 从不关/不隐藏它，也不重播它的 show）。
+        //   合计 63 帧 ≈ 1.05 s @60fps。两拍**绝不可并行**：并成一拍就永远没有"全黑"那一拍，
+        //   面板会在贴图还没淡完时就透出来（用户报的"退出 CG 只是贴图淡出、没有黑→面板"）。
+        //
+        //   帧号数的是**这一帧画出来的第几帧**（= 脚本 `::sync()` 的次数，与 EX25 的 press 同一口径），
+        //   不是墙钟毫秒：脚本的 32/31 是帧数，掉帧时墙钟会把两拍的帧数一起缩短。
+        var closeT = -1f
+        if (cgCloseT0 > 0L) {
+            cgCloseF++                                   // 关闭的第几帧（0 基）
+            closeT = cgCloseF.toFloat()
+            val total = CG_FADE_OUT + hideLast
+            val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
+            if (closeT >= total) {
+                android.util.Log.i("Plamemo", "extra: cg close done（拍A " + CG_FADE_OUT.toInt() +
+                        "f + 拍B " + f1(hideLast) + "f = " + total.toInt() + "f，墙钟 " + wall +
+                        "ms）→ 回 ALBUM 面板（不重播 show）")
+            } else if (wall > CG_CLOSE_MAX_MS) {
+                // 兜底：墙钟 2.0 s（= 63 帧 ×2）到点就强制收尾并告警 —— **绝不允许永久黑屏**
+                // （实测：关闭途中按 HOME 让 GL 停摆，回到前台第一帧就走到这里，见 notes §4）
+                android.util.Log.i("Plamemo", "WARN extra: cg close 墙钟兜底 " + wall + "ms > " +
+                        CG_CLOSE_MAX_MS + "ms（只画到第 " + cgCloseF + "/" + total.toInt() +
+                        " 帧）→ 强制收尾，绝不留在黑屏")
+            }
+            if (closeT >= total || wall > CG_CLOSE_MAX_MS) {
+                cgCloseT0 = 0L; cgCloseF = -1
+                extraCgClear = true
+                extraCgName = null
+                extraCgUiShow = true
+                return
+            }
+            if (cgCloseF == CG_FADE_OUT.toInt())
+                android.util.Log.i("Plamemo", "extra: cg close 拍B 起（第 " + cgCloseF +
+                        " 帧）→ cgview/hide 黑 255→0，贴图已 visible=false")
+        }
+        // 贴图：拍 A 由 1 线性降到 0（`fade_out` 每帧 −8）；拍 B **一帧都不画**
         var cgAlpha = 1f
-        // EX23：新图就绪后按 8/255 每帧升 alpha（≈32 帧）= 脚本 Init2() 的 fade_in
-        if (cgCloseT0 <= 0L && cgFadeT0 > 0L) {
+        if (closeT >= 0f) {
+            cgAlpha = (1f - closeT / CG_FADE_OUT).coerceIn(0f, 1f)
+        } else if (cgFadeT0 > 0L) {
+            // EX23：新图就绪后按 8/255 每帧升 alpha（≈32 帧）= 脚本 Init2() 的 fade_in
             val ft = (android.os.SystemClock.uptimeMillis() - cgFadeT0) / 1000f * 60f
             cgAlpha = (ft * 8f / 255f).coerceIn(0f, 1f)
             if (cgAlpha >= 1f) cgFadeT0 = 0L
         }
-        var cgHideT = -1f
-        if (cgCloseT0 > 0L) {
-            val cdspan = motion("pm_extra_cgview")?.stateLastTime("cgview", "hide") ?: 0f
-            val span = if (cdspan > 0f) cdspan else 31f
-            cgHideT = (android.os.SystemClock.uptimeMillis() - cgCloseT0) / 1000f * 60f
-            if (cgHideT >= span) {
-                cgCloseT0 = 0L
-                extraCgClear = true
-                extraCgName = null
-                extraCgUiShow = true
-                android.util.Log.i("Plamemo", "extra: cg close done（hide 播完 " + f1(span) + "f）")
-                return
-            }
-            cgAlpha = (1f - cgHideT / span).coerceIn(0f, 1f)
+        // 黑底 = `pm_extra_cgview` 的 `base` 层（数据里唯一的实心层）：
+        //   · 打开/观看：画 `show` 的**终态**（t = lastTime−ε；数据 t=30 帧没写 opa ⇒ 255）—— 黑一直在，
+        //     贴图盖在上面所以观感不变，但关闭的拍 A 才有真黑可露（旧实现画的是 t=0 的 opa=0 = 根本没有黑）；
+        //   · 关闭：拍 A 保持终态，拍 B 播 `hide` 的 t' = t−32。
+        val dark = when {
+            closeT >= 0f ->
+                if (closeT < CG_FADE_OUT) cgViewDark(cd, "show", showLast - 1e-3f)
+                else cgViewDark(cd, "hide", closeT - CG_FADE_OUT)
+            extraCgUiShow -> cgViewDark(cd, "show", showLast - 1e-3f)   // `disp` 的 show 态
+            else -> 0f                                                   // `disp` 的 hide 态（黑撤掉）
         }
-        // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
-        // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
-        val s = minOf(960f / extraCgW, 544f / extraCgH)
-        val w = extraCgW * s
-        val h = extraCgH * s
-        resetRot(); setBlend(0)
-        drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
-            extraCgW.toFloat(), extraCgH.toFloat(),
-            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
+        // 一次性取证（每个 CG 实例一行）：打开期间采样到的黑底值必须是 255（= `show` 的终态）
+        if (!cgDarkLogged && closeT < 0f) {
+            cgDarkLogged = true
+            android.util.Log.i("Plamemo", "extra: cgview base 采样 show t=" + f1(showLast - 1e-3f) +
+                    " → dark=" + f1(dark * 255f) + "/255（打开期间贴图盖在上面，所以观感不变）")
+        }
+        // 顺序：**先黑底、后贴图**。原版贴图是 `createPicture(..., 1)`（priority 1，override.nut:3804），
+        // 在 `cgview` 的 `base` 之上；顺序反了，满黑底（现在打开期间就是 255）会把贴图整个盖掉 = 全黑屏。
+        //
+        // 黑底铺**整屏 960×544**：数据里 base 与 CG 图在 1280×720 画布上都是 960×544、完全重合，
+        // 而本移植把 CG 图按 960×544 全屏铺（见下），所以黑底必须跟着铺满 —— 若按 k=960/1280 换算，
+        // "全黑那一拍"只是中间一块 720×408 的黑，四周（±120px / ±68px）仍露 ALBUM 面板。
         setBlend(0)
-        // CG 查看器的 UI 层：`pm_extra_cgview` 的 `cgview/show` 里只有一个 32×32 的 `base`
-        // （数据 coord (0,0)），`motioninfo` 用 `disp`/`changeDisp` 切 show/hide。
-        // 它的 canvas 是 **1280×720** ⇒ 缩放 k=960/1280=0.75、dy=(544−720·0.75)/2。
-        if (cgHideT >= 0f) {
-            // 关闭中：播 `cgview/hide`（数据 lastTime=31），与图片淡出同时进行
-            val cd = motion("pm_extra_cgview")
-            if (cd != null) {
-                val k2 = 960f / cd.w
-                val dy2 = (544f - cd.h * k2) / 2f
-                drawMotionParts("pm_extra_cgview", cd.parts("cgview", "hide", cgHideT), k2, dy2, 1f)
-            }
-        } else if (extraCgUiShow) {
-            val cd = motion("pm_extra_cgview")
-            if (cd != null) {
-                val k2 = 960f / cd.w
-                val dy2 = (544f - cd.h * k2) / 2f
-                drawMotionParts("pm_extra_cgview", cd.parts("cgview", "show", 0f), k2, dy2, 1f)
-            }
+        if (dark > 0.004f) drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, dark)
+        if (closeT < CG_FADE_OUT) {          // 包含 closeT = -1（不在关闭中）
+            // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
+            // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
+            val s = minOf(960f / extraCgW, 544f / extraCgH)
+            val w = extraCgW * s
+            val h = extraCgH * s
+            resetRot(); setBlend(0)
+            drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
+                extraCgW.toFloat(), extraCgH.toFloat(),
+                (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
+            setBlend(0)
         }
     }
 
@@ -4488,27 +4538,81 @@ class StageRenderer(
     // ---- 关闭全屏 CG：走脚本 `done()` 那条（EX14）----
     //
     // 脚本取证（`work/script_src/override.nut`）：
-    //   · `MyCGViewFunction.done()` **L3888-3897**：`play("cancel")` → `fade_out(_picture)`（每帧 −256/30，
-    //     即 **31 帧**淡出，L3855-3871）→ `visible = false` → 回写 focus → **`setMotion("hide")`**；
+    //   · `MyCGViewFunction.done()` **L3888-3897**：`play("cancel")` → `fade_out(_picture)`（**32 帧**，
+    //     每帧 −8，L3854-3871；`−256/30` 取整成 −8 ⇒ 32 次循环）→ `_picture.visible = false` →
+    //     回写 focus → **`setMotion("hide")`**；`cgview/hide` 的 `lastTime = 31`；
     //   · `pm_extra_cgview` 的 `motioninfo` 按钮只有 `next`(bind A → `next()`) 和 `exit`(bind B → `done()`)
     //     —— **没有"整屏点击"绑定**；`MainLoop()`（L3820-3833）里 `if (_touched) { this.next(); }`
     //     即原版**触摸 = 下一个变体**，关闭只能走取消键。
-    // ⇒ 移动端"点一下关闭"是**按用户要求新增的交互**（原版没有），但复用的是 `done()` 那条关闭动画：
-    //   图片按 31 帧淡出 + `cgview/hide`（lastTime=31）同帧数播完再清屏。
-    @Volatile private var cgCloseT0 = 0L
+    // ⇒ 移动端"点一下关闭"是**按用户要求新增的交互**（原版没有），但必须复用 `done()` 的两拍：
+    //   **拍 A 贴图 32 帧淡到黑 → 拍 B 黑 255→0 露出面板（31 帧）**，合计 63 帧。
+    //   规格/取证全文：`work/_r26_spec_cgclose.md` §3；施工笔记：`work/_r26_cgclose.md`。
+    @Volatile private var cgCloseT0 = 0L        // 关闭起点（墙钟：只用于兜底超时和"正在关闭"标志）
+    @Volatile private var cgCloseF = -1         // 关闭已经**画到第几帧**（0 基；由 GL 线程的 drawExtraCg 推进）
+    private var cgDarkLogged = false            // 取证：每个 CG 实例只打一行"黑底采样值"
     @Volatile private var cgFadeT0 = 0L          // EX23：CG 贴图就绪后按 8/255 每帧淡入（Init2 的 fade_in）
 
-    /** 单击全屏 CG → 关闭（`done()` 的动画）。返回 false = 当前没在看 CG */
+    /** 拍 A：`fade_out(_picture)` 32 帧（`override.nut:3854-3871`，每帧 −8 ⇒ 255/8 → 32 次 `::sync()`） */
+    private val CG_FADE_OUT = 32f
+    /** 兜底：63 帧的墙钟预算取 2 倍（帧率掉到 30 也不至于提前砍掉收尾），到点强制收尾并 WARN */
+    private val CG_CLOSE_MAX_MS = 2000L
+
+    /** 起一次关闭（拍 A + 拍 B 的帧号起点）。已经在关闭中**不重启**（重启会把"全黑那一拍"抹掉） */
+    private fun startCgClose(why: String) {
+        cgCloseT0 = android.os.SystemClock.uptimeMillis()
+        cgCloseF = -1
+        android.util.Log.i("Plamemo", "extra: cg close 开始（" + why +
+                "）→ 拍A fade_out " + CG_FADE_OUT.toInt() + "f（图 1→0，黑保持 show 终态 255）+ 拍B " +
+                "cgview/hide 黑 255→0（31f），合计 63f；期间吞输入（= lockMotion）")
+    }
+
+    /** 兜底收尾：清 CG 回到下面的面板。只清 CG 自己的状态，**不碰**面板的页码/焦点/选中 */
+    private fun forceEndCgClose(why: String) {
+        val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
+        android.util.Log.i("Plamemo", "WARN extra: cg close 强制收尾（" + why + "，墙钟 " + wall +
+                "ms，画到第 " + cgCloseF + " 帧）→ 直接回面板")
+        cgCloseT0 = 0L; cgCloseF = -1
+        extraCgClear = true
+        extraCgName = null
+        extraCgUiShow = true
+    }
+
+    /**
+     * 单击全屏 CG → 关闭（`done()` 的两拍动画）。返回 false = 当前没在看 CG。
+     *
+     * **幂等**：关闭已经在这条时间轴上跑时，再点只记一行日志、**不重启动画** ——
+     * 重启会让拍 A 从头再来一次，黑底刚降到一半就被拉回满黑，观感是"闪一下又黑"。
+     * （连点两次仍然 63 帧内收尾：帧号不从 0 重来。）
+     */
     fun extraCgTapClose(): Boolean {
         if (extraCgTex <= 0 && extraCgPending == null) return false
-        if (cgCloseT0 > 0L) return true
-        cgCloseT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("Plamemo", "extra: cg tap → done()（fade_out + cgview/hide 31 帧）")
+        if (cgCloseT0 > 0L) {
+            val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
+            if (wall > CG_CLOSE_MAX_MS) { forceEndCgClose("再点一下且已超时"); return true }
+            android.util.Log.i("Plamemo", "extra: cg tap → 关闭已在进行（第 " + cgCloseF +
+                    " 帧，" + wall + "ms）→ 忽略，不重启动画（幂等）")
+            return true
+        }
+        startCgClose("tap")
         return true
     }
 
     /** 正在播关闭动画（这段时间里不再接受其它输入，见 [extraBusy]） */
     fun extraCgClosing(): Boolean = cgCloseT0 > 0L
+
+    /**
+     * `pm_extra_cgview` 某状态下 `base` 层的不透明度（0..1）—— 就是那条全屏黑底。
+     *
+     * `base` = `icon "0000"`（32×32 纯黑）× `zx/zy` 30×17 ⇒ 960×544；数据里
+     * `show`: t=0 `opa:0` → t=30 没写 `opa`（=255）；`hide`: t=0 没写 `opa`（=255）→ t=30 `opa:0`。
+     * 曲线不在这里算：直接读 `parts()` 采样出来的部件（缓动/关键帧都走数据）。
+     * 拿不到 doc 时退回线性近似（仍然保证"拍 A 是满黑、拍 B 单调到 0"，绝不卡在黑屏）。
+     */
+    private fun cgViewDark(doc: MotionDoc?, state: String, t: Float): Float {
+        if (doc == null) return if (state == "show") 1f else (1f - t / 31f).coerceIn(0f, 1f)
+        val parts = doc.parts("cgview", state, t.coerceAtLeast(0f))
+        return parts.firstOrNull { it.label == "base" }?.opa?.coerceIn(0f, 1f) ?: 0f
+    }
 
     /** 菜单上鼠标/手指停在哪一项（label），null = 没有 */
     @Volatile private var hoverLabel: String? = null

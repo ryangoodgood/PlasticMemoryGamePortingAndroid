@@ -897,7 +897,11 @@ class MainActivity : AppCompatActivity() {
         when (renderer.extraBack()) {
             // 过渡（页面 hide / 标签板 show|hide）期间：吞掉这次返回键（EX12-A，见 StageRenderer.extraBusy）
             "busy" -> { log("extra: back 过渡中 → 忽略"); view.requestRender(); return }
-            "cg" -> { view.requestRender(); return }
+            // 关 CG = `done()` 的两拍（拍A 图淡到黑 32f + 拍B 黑淡出 31f），期间必须逐帧出图
+            "cg" -> {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender(); return
+            }
             "diary" -> { view.requestRender(); return }
             "menu" -> { view.requestRender(); return }
             // 页面板 → 菜单：正在播数据里的 `hide`（31 帧），播完渲染器自己调 extraEnterMenu()

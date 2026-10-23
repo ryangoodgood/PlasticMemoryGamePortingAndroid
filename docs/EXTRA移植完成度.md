@@ -67,6 +67,8 @@
 
 | G7 | 标题界面"白送"两条已读：`playTitleBgm()`→`setFileReaded(pm_bgm048)`、`titleMovie()`→`pm_bgm046` | application.nut:592-599、override.nut:7285-7292 | ✅ | 代码两处补 `Flow.readed.add` |
 | G8 | 拖动滚动节流：`m_swipe_val += 1/14` 每帧 ⇒ 一行 ≈14 帧 ≈233 ms | L6190-6206 | ✅ | `lastDragScrollMs` 门槛 + 日志 `拖动节流 Nms < 233ms` |
+| G9 | 按下闪烁：格子/行的 `press` 保持数据里的 **13 帧**，其中「白色副本」（`{color:-1, mask:512}`、不写 `bm`）按**加法**画 | motionpanel L1206-1217 + 数据 `thumbnail/press`·`bt_panel/press`·`bt_memory/press` | ✅ | 四类逐帧均值 4亮/4暗/4亮/1暗、相位串 `1111000011110`、加法相位 +3.0~+8.0（`work/_r26_press_bgm.md`） |
+| G10 | 退出 CG = 进入的反向**两拍**：贴图 `fade_out` 32 帧到全黑（黑 = `cgview/show` 终态 255）→ `cgview/hide` 31 帧把黑撤掉露出面板；面板不重播 show、页码/焦点/选中不变 | override.nut:3888-3897 / 3854-3871 + `pm_extra_cgview` 的 `show`·`hide` | ✅ | 录屏：132.2 → 单调降 32 帧 → 全黑（0.013/255）→ 单调升 31 帧 → 186.5；63 帧/1124 ms（`work/_r26_cgclose.md`） |
 
 ## 六、可复跑命令
 
