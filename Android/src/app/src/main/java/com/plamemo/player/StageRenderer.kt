@@ -4228,6 +4228,51 @@ class StageRenderer(
         }
     }
 
+    // ---------------- 「标记已看」：写 setArraySystemFlag 的位图（EX27）----------------
+    //
+    // 角标（`bt_NN::new` / `bt_NN::unread`）是**每帧现算**的（[extraPanelVars] L3425/3537/3578），
+    // 判据 = `getArraySystemFlag(name, 绝对下标, 1)`。脚本在三个时刻写这些位：
+    //   · ALBUM 打开 CG     —— `setArraySystemFlag("album", n, 1, 1)`（override.nut:3576，n = 绝对下标）
+    //   · MOVIE 开始播影片  —— `setArraySystemFlag("movie", _no, 1, 1)`（override.nut:5263）
+    //   · DIARY 打开正文    —— `setArraySystemFlag("diary", m_page, 1, 1)`（override.nut:5950）
+    // 关 CG 之后**不用**再补：位是这个函数写进 `Flow.sys` 的，下一帧 `arrayFlag()` 就返回 1，
+    // 角标自己就 0 了（脚本 3588 那段批量补标，是因为它一次能翻看多张 —— 我们是单张打开）。
+
+    /**
+     * 宿主调用入口：把 `name` 的第 [index] 条（**绝对下标**）标记为已看 —— 内部调
+     * [Flow.setSysArrayFlag]（公式 = override.nut:7255-7263，读侧 [arrayFlag]）。
+     * 返回写入的下标（-1 = 没写）。打一行 `mark seen …` 日志，带字段名、前后值、位值，
+     * 方便验收时直接从 logcat 取数。
+     */
+    fun markSeenAt(name: String, index: Int): Int {
+        if (index < 0) return -1
+        val field = "%s_%02d".format(name, index / 32)
+        val key = "sys_" + field
+        val old = (Flow.sys[key] ?: 0.0).toInt()
+        val nv = Flow.setSysArrayFlag(name, index, 1, 1)
+        if (nv < 0) return -1
+        val bit = index % 32
+        android.util.Log.i("Plamemo", "mark seen " + name + " idx=" + index +
+                " " + key + " " + old + "→" + nv +
+                " bit" + bit + "=" + ((nv shr bit) and 1) +
+                "（setArraySystemFlag(name,index,1,1)）")
+        return index
+    }
+
+    /**
+     * 当前页第 [cell] 格 → 对应位图条目：内部用 [extraItemIndex] 换算绝对下标（不另算），
+     * 再按当前页选位图名（0=album / 2=movie / 3=diary；1=MUSIC 没有 NEW 语义，返回 -1）。
+     */
+    fun markExtraSeen(cell: Int): Int {
+        val name = when (extraTab) {
+            0 -> "album"
+            2 -> "movie"
+            3 -> "diary"
+            else -> return -1
+        }
+        return markSeenAt(name, extraItemIndex(cell))
+    }
+
     /**
      * 当前页第 i 格对应的内容名（**全部来自 config 包**，渲染器不存清单）：
      *   album  → `cgmode` 第 (页码×格数 + i) 组里第一个**已解锁**变体（小写文件名，未解锁返回 null）
@@ -4304,6 +4349,9 @@ class StageRenderer(
         motion("pm_extra_diary")?.resetInstances()
         // 进正文页即把 `diary` 未读位清掉（`setArraySystemFlag("diary", m_page, 1, 1)`，override.nut L5950）
         diarySeen.add(diaryIdx)
+        // EX27：真的写位图（`sys_diary_NN` 的第 diaryIdx 位）—— 脚本 L5950 是 `checkAllRead()`
+        // 的第一句，打开正文就置位；MEMORY 的 `bt_NN::unread` 下一帧现算 ⇒ 返回时未读标记就没了。
+        markSeenAt("diary", diaryIdx)
         diaryDbg = 1                             // 让 drawDiaryPage 打一行
         android.util.Log.i("Plamemo", "diary: open idx=" + diaryIdx + "/" + total +
                 " frame=t=" + (diaryIdx + 1) +

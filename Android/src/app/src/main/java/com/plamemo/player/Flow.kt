@@ -58,6 +58,34 @@ object Flow {
 
     fun fileName(key: String): String = key.replace(Regex("""[\\/:*?"<>|]"""), "_") + ".json"
 
+    /**
+     * `setArraySystemFlag(name, index, value, bits = 1)` —— **逐字照抄** override.nut:7255-7263：
+     * ```
+     * count = 32 / bits;            mask  = (1 << bits) - 1
+     * base  = index / count;        shift = index % count * bits
+     * field = format("%s_%02d", name, base)
+     * setSystemFlag(field, (旧值 & ~(mask << shift)) | ((value & mask) << shift))
+     * ```
+     * 读侧是 `StageRenderer.arrayFlag()`（StageRenderer.kt:3294-3302），两边**必须**同字段名、同一位序：
+     * `bits = 1` ⇒ 每 32 条压进一个字段 `sys_<name>_00` /`_01`…，位序从低到高。
+     * 存进 [sys] 的是 **32 位有符号 Int** 的值（引擎里就是 32 位 int）再转 Double：读侧
+     * `(sys[...] ?: 0.0).toInt()` 能原样还原，含第 31 位（`shr` 是算术右移，`and mask` 之后
+     * 仍然只剩那一位）。
+     *
+     * 返回写入后的**整字段值**（宿主打日志/验收用；-1 = 参数非法、没写）。
+     */
+    fun setSysArrayFlag(name: String, index: Int, value: Int, bits: Int = 1): Int {
+        if (index < 0 || bits < 1 || bits > 16) return -1
+        val count = 32 / bits
+        val mask = (1 shl bits) - 1
+        val field = "%s_%02d".format(name, index / count)
+        val shift = index % count * bits
+        val old = (sys["sys_" + field] ?: 0.0).toInt()
+        val nv = (old and (mask shl shift).inv()) or ((value and mask) shl shift)
+        sys["sys_" + field] = nv.toDouble()
+        return nv
+    }
+
     /** 清空（新游戏 / 清档用） */
     fun resetAll() {
         game.clear(); sys.clear(); readed.clear(); medals.clear(); routeEnd = -1

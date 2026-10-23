@@ -1102,6 +1102,10 @@ class MainActivity : AppCompatActivity() {
                         val group = renderer.extraItemNames(i).ifEmpty { listOf(name) }
                         renderer.setExtraCgGroup(group, 0)
                         log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
+                        // NEW 角标（EX27）：脚本打开 CG 就置位 —— `setArraySystemFlag("album", n, 1, 1)`
+                        // （override.nut:3576，n = i + m_page*m_page_size = extraItemIndex(i)）。
+                        // 位一写进 Flow.sys，下一帧 `bt_NN::new` 现算就是 0（关 CG 不用补）。
+                        renderer.markExtraSeen(i)
                         renderer.extraCellGuardMark()
                         // EX24：三拍走完用户描述的那条链 ——
                         //   ① 按下闪一下：该格 select=4（press）13 帧，motionpanel.nut:1206-1217；
@@ -1138,6 +1142,10 @@ class MainActivity : AppCompatActivity() {
                         renderer.extraCellGuardMark()
                         renderer.extraPressCell(i) {
                             renderer.startFade(hold = { false }, why = "movie") {
+                                // NEW 角标（EX27）：脚本起播就置位 —— `setArraySystemFlag("movie", _no, 1, 1)`
+                                // （override.nut:5263 `thread_movie`）。**先于**播放，所以瘦包没片子
+                                // （assets/movie 为空 → onPlayerError）照样把角标消掉，也能用日志证明。
+                                renderer.markExtraSeen(i)
                                 // ExoPlayer 必须在主线程建（GL 线程没有 Looper 保证）
                                 ui.post { playBootMovie(name) { view.requestRender() } }
                             }
