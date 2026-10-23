@@ -1192,7 +1192,10 @@ class MainActivity : AppCompatActivity() {
             "newgame" -> startGameNew()
             "continue" -> startGameContinue()
             "extra" -> {
-                renderer.setTitle(null)          // 先退出标题，否则标题分支会一直画着
+                // EX22-①：**不再先 setTitle(null)** —— 那会让第一帧没内容可画
+                // （实测面板区平均亮度 132 → 0，然后面板的 `BG/show` 再从黑淡上来，
+                //  用户看到的就是"点一下变黑、再逐渐显示"）。改成让标题继续垫在下面，
+                // 由渲染器在"面板首帧有内容"那一帧撤掉（extraEnterMenu 的 pendingTitleClear）。
                 // 里程碑 3：EXTRA 走原版 GL 面板（左侧标签板 `pm_extra_panel`），
                 // 点四行再切到四个页面板（`pm_extra_album/music/movie/memory`，mbase 默认开）
                 renderer.extraEnterMenu()

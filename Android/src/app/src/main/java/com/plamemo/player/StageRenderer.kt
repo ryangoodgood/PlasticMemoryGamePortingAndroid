@@ -373,6 +373,22 @@ class StageRenderer(
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uStage, 960f, 544f)
         resetRot()
+        // 整屏合成模式（EXTRA 面板等）—— **必须排在标题分支之前**（EX22-①）：
+        // 进 EXTRA 时标题先留着当"上一帧画面"（避免点一下就变黑），只有这一支会去画面板；
+        // 若先走标题分支就永远不会画面板（实测：亮度一直停在标题的 132，面板打不开）。
+        if (screenStateName != null) {
+            if (titleState != null) drawTitle()      // 面板首帧有内容之前，标题垫在下面
+            screenParts = 0
+            drawScreen()
+            // EX22-① 诊断：这一帧面板什么都没画、标题也已经撤掉 ⇒ 就是一帧黑屏
+            if (screenParts == 0 && titleState == null) {
+                blankFrames++
+                if (blankFrames <= 8) android.util.Log.i("Plamemo",
+                    "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion + " st=" + screenStateName)
+            }
+            recordFrame(t0)
+            return
+        }
         // 标题模式：只画标题，不画剧本舞台
         if (titleState != null) {
             drawTitle()
@@ -381,12 +397,6 @@ class StageRenderer(
             if (titlePanel != null) drawTitlePanel()
             // CONFIG 的 `YESNO_INIT` 确认框盖在面板之上（EX19；此前对话框只在 ADV 分支画）
             if (dlgState != null) drawDialog()
-            recordFrame(t0)
-            return
-        }
-        // 整屏合成模式（EXTRA 面板等）
-        if (screenStateName != null) {
-            drawScreen()
             recordFrame(t0)
             return
         }
@@ -2089,6 +2099,13 @@ class StageRenderer(
                     " lab=" + parts.take(16).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon })
             }
             if (parts.isNotEmpty()) {
+                // EX22-①：面板第一次真的画出内容 ⇒ 这时才撤掉"垫在下面的标题"（此前它当上一帧画面，
+                // 避免"点一下就变黑"）。撤得太早会留空帧，撤得晚会一直看到标题透出来。
+                if (pendingTitleClear) {
+                    pendingTitleClear = false
+                    titleState = null
+                    android.util.Log.i("Plamemo", "extra: 面板首帧有内容 → 撤掉标题底（f=" + frameCount + "）")
+                }
                 if (screenDbg++ < 3) {
                     android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
                             "/" + stt + " t=" + f1(tNow) + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
@@ -2805,6 +2822,12 @@ class StageRenderer(
     @Volatile private var instDbgWanted = false
 
     /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
+    /** 面板这一帧画出了几个部件（0 = 空帧，见 onDrawFrame 的 blankFrame 诊断） */
+    @Volatile private var screenParts = 0
+    /** 进入面板后累计的"空帧"数（EX22-① 的验收指标：应为 0） */
+    @Volatile var blankFrames = 0
+    private var pendingTitleClear = false
+
     fun extraEnterMenu(keepSel: Boolean = false) {
         extraTab = -1
         screenParam = 0
