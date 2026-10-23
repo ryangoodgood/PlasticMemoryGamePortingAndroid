@@ -139,19 +139,6 @@ class MainActivity : AppCompatActivity() {
 
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
-        // EX25-③：右侧容器**关闭转场播完** → 暂停 BGM（用户要求"关闭动画结束之后"）。
-        // 脚本依据：`MyMusicModeFunction.shutDown()`（override.nut:4865-4878）
-        //   `this.stopMusic();` → `_panel.onProcess("cancel")` → `this.setMotion("hide")`；
-        //   `stopMusic()` = `musicObj.stop(500)`（**500 ms 淡出**）+ `currentMusic = null`
-        //   （system.nut:1620-1625），而 hide 是 31 帧 ≈ 517 ms ⇒ 原版"动画结束时刚好静音"。
-        // 我们按用户口径把静音挂在收尾回调上，淡出时长照脚本的 500 ms。
-        renderer.onExtraPageClosed = { pkg ->
-            ui.post {
-                AudioPlayer.stopBgm(500)
-                log("music: 容器关闭完成 → 暂停 BGM（page=" + pkg +
-                        "，musicObj.stop(500) 淡出，override.nut:4867 / system.nut:1622）")
-            }
-        }
         view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(renderer)
@@ -225,7 +212,7 @@ class MainActivity : AppCompatActivity() {
                             renderer.extraCgTapClose()
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             view.requestRender()
-                            log("extra: cg click → 关闭（EX25：进入的反向——黑罩 32 帧盖黑 → 面板 32 帧渐显）")
+                            log("extra: cg click → 关闭（done(): fade_out + hide 31f）")
                             return@setOnTouchListener true
                         }
                         tapAt(e.x, e.y)
@@ -441,12 +428,6 @@ class MainActivity : AppCompatActivity() {
                         if (intent.getIntExtra("animdbg", 0) == 1) {
                             renderer.setInstDbg(true)
                             log("animdbg=1 → 逐帧打印实例时钟")
-                        }
-                        // EX25：`--ei celldbg 1` 按格取证 —— 每帧把"探针格"（正在按的那格 / 焦点格）
-                        // 矩形内的部件 + `glReadPixels` 真实像素打进日志（见 StageRenderer.probeCell）
-                        if (intent.getIntExtra("celldbg", 0) == 1) {
-                            renderer.setCellDbg(true)
-                            log("celldbg=1 → 逐帧打印格子部件 + 像素（press 闪帧验收用）")
                         }
                         log("extra=1 extratab=" + et + " → extraIsOpen=" + renderer.extraIsOpen())
                         return@runOnUiThread
@@ -1054,7 +1035,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun dispatchExtra(hit: String) {
         when {
-            hit == "cg" -> { renderer.extraCgTapClose(); view.requestRender() }
+            hit == "cg" -> { renderer.setExtraCg(null, null); view.requestRender() }
             hit.startsWith("tab:") -> {
                 val i = hit.removePrefix("tab:").toIntOrNull() ?: return
                 // 两步式（PC）：先选中，再点一次才展开；页面开着时点左列 = 收起（选中不变）
