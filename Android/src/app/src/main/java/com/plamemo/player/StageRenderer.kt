@@ -373,7 +373,8 @@ class StageRenderer(
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uStage, 960f, 544f)
         resetRot()
-        fadeLv = fadeLevel()                 // EX23：这一帧的黑罩（淡出结束时在这里执行挂起的切换）
+        fadeLv = fadeLevel()                 // EX23/EX24：这一帧的黑罩（含"到黑→切换→等就绪→撤罩"）
+        tickPress()                          // EX24：按下闪一下的帧计数（闪完才叫起转场）
         // 整屏合成模式（EXTRA 面板等）—— **必须排在标题分支之前**（EX22-①）：
         // 进 EXTRA 时标题先留着当"上一帧画面"（避免点一下就变黑），只有这一支会去画面板；
         // 若先走标题分支就永远不会画面板（实测：亮度一直停在标题的 132，面板打不开）。
@@ -1308,39 +1309,129 @@ class StageRenderer(
 
     fun clearScreen() { screenStateName = null }
 
-    // ===== 通用转场：淡出到黑 ≈32 帧（EX23）=====
+    // ===== 通用转场：淡出到黑 →（切换）→ 等新内容就绪 → 撤黑（EX23/EX24）=====
     //
     // 出处：`MyCGViewFunction.fade_in/fade_out`（override.nut:3835-3871）每帧 **8/255**
     // （`(256.0/30.0).tointeger()`）⇒ 255/8 ≈ **32 帧**；调用点 `Init2()` L3808-3818（首次进入：
     // setOpacity(0) → fade_in）、`next()` L3873-3886（换变体：fade_out → fade_in）、
     // `done()` L3888-3897（关闭：fade_out → hide）。所以"变黑 → 内容渐显"是**原版转场**，不是 bug。
-    @Volatile private var fadeT0 = 0L
+    //
+    // EX24：到纯黑**不再立刻撤罩**。新内容是异步就绪的（CG 要解码 webp、影片要等首帧、面板要等贴图），
+    // 撤早了就会在"黑"与"新内容"之间露出上一屏 —— 用户实机看到的就是"CG 出现前闪一下 EXTRA 面板"。
+    // 所以黑罩在 1.0 **停住**，直到 [startFade] 的 `hold` 判据成立（各入口的判据见 [_ex24_notes.md]），
+    // 或安全超时 [FADE_HOLD_MAX]（4 秒，打 WARN 强行放行，绝不永久黑），再撤。
+    private val FADE_IDLE = 0
+    private val FADE_DOWN = 1               // 0 → 1：淡出到黑（32 帧，8/255 每帧）
+    private val FADE_HOLD = 2               // 停在 1.0，等新内容就绪
+    private val FADE_UP = 3                 // 1 → 0：CG 按 8/255 "逐渐显示"，其余一帧撤掉
+    private val FADE_HOLD_MAX = 240f        // 安全超时 = 4 秒 @60fps
+
+    @Volatile private var fadePhase = FADE_IDLE
+    private var fadeT0 = 0L
     @Volatile private var fadeFrames = 32f          // 255/8 ≈ 32
-    @Volatile private var fadePending: (() -> Unit)? = null
+    private var fadePending: (() -> Unit)? = null
+    private var fadeHold: (() -> Boolean)? = null
+    private var fadeWhy = ""
+    private var fadeUpFrames = 0f
+    private var fadeHeld = 0f
+    private var fadeHoldLogged = false
+    @Volatile private var fadeReleaseFlag = false   // 外部线程显式放行（影片首帧 / 加载失败）
     private var fadeLv = 0f
 
-    /** 开始一段"淡出到黑 → 执行 [then] → 由新内容自己渐显"的转场（重复调用会被忽略） */
-    fun startFade(then: (() -> Unit)? = null) {
-        if (fadeT0 > 0L) return
+    /** 经过毫秒 → 帧号（引擎 60fps，与 [frameNo] 同一套） */
+    private fun framesSince(t0: Long): Float =
+        (android.os.SystemClock.uptimeMillis() - t0) / 1000f * 60f
+
+    /**
+     * 开始一段"淡出到黑 → 执行 [then] → 等新内容就绪 → 撤黑"的转场（转场进行中重复调用会被忽略）。
+     *
+     * @param hold     撤黑判据（**GL 线程**每帧求值；null = 到黑立刻执行 then 并撤罩，不退化的行为）
+     * @param upFrames 放行后黑罩淡回 0 的帧数：0 = 一帧撤掉（面板/影片）；`FADE_UP_CG` = CG 的 8/255 渐显
+     * @param why      日志用的入口名（`extra`/`config`/`help`/`cg`/`movie`/`diary`）
+     * @param then     到纯黑那一帧执行一次的切换（只这一次）
+     */
+    fun startFade(hold: (() -> Boolean)? = null, upFrames: Float = 0f,
+                  why: String = "", then: (() -> Unit)? = null) {
+        if (fadePhase != FADE_IDLE) return
         fadeT0 = android.os.SystemClock.uptimeMillis()
         fadePending = then
-        android.util.Log.i("Plamemo", "fade → black 开始（" + fadeFrames.toInt() + " 帧）")
+        fadeHold = hold
+        fadeWhy = why
+        fadeUpFrames = upFrames
+        fadeReleaseFlag = false
+        // EX24：CG 的"逐渐显示"改由黑罩放行曲线执行 ⇒ 贴图自己的 8/255 淡入要关掉（见 drawExtraCg）
+        cgRevealByFade = upFrames > 0f
+        fadePhase = FADE_DOWN
+        android.util.Log.i("Plamemo", "fade → black 开始（" + fadeFrames.toInt() + " 帧，why=" + why +
+                (if (hold != null) "，停黑等新内容" else "，到黑即撤") + "）")
     }
 
-    fun fadеActive(): Boolean = fadeT0 > 0L
+    /**
+     * 显式放行黑罩（EX24）：给"就绪信号来自别的线程"的入口用 ——
+     * media3 `onRenderedFirstFrame`（影片首帧）、CG 解码失败等。GL 线程在下一帧消费。
+     */
+    fun releaseFade(why: String) {
+        fadeReleaseFlag = true
+        android.util.Log.i("Plamemo", "fade release 请求（" + why + "）")
+    }
 
-    /** 当前这一帧的黑罩不透明度 0..1（并负责在淡出结束时执行挂起的切换） */
+    fun fadeActive(): Boolean = fadePhase != FADE_IDLE
+
+    /** 当前这一帧的黑罩不透明度 0..1（并负责推进转场的四个阶段） */
     private fun fadeLevel(): Float {
-        val t0 = fadeT0
-        if (t0 <= 0L) return 0f
-        val t = (android.os.SystemClock.uptimeMillis() - t0) / 1000f * 60f
-        if (t < fadeFrames) return (t / fadeFrames).coerceIn(0f, 1f)
-        // 淡出结束：执行挂起的切换，然后撤掉黑罩（新内容自己 show/fade_in 从黑里出来）
-        val p = fadePending
-        fadePending = null
-        fadeT0 = 0L
-        android.util.Log.i("Plamemo", "fade → black 结束，执行切换")
-        p?.invoke()
+        when (fadePhase) {
+            FADE_DOWN -> {
+                val t = framesSince(fadeT0)
+                if (t < fadeFrames) return (t / fadeFrames).coerceIn(0f, 1f)
+                // 到纯黑那一帧：执行挂起的切换（只这一次），然后停住等新内容（EX24）
+                fadePhase = FADE_HOLD
+                fadeT0 = android.os.SystemClock.uptimeMillis()
+                fadeHeld = 0f
+                fadeHoldLogged = false
+                val p = fadePending
+                fadePending = null
+                // 撤黑判据只认**新画面**：先把上一屏的覆盖度清掉（见 [contentCover]）
+                contentCover = 0f; titlePanelSettled = false
+                android.util.Log.i("Plamemo", "fade → black 到全黑（" + fadeFrames.toInt() +
+                        " 帧，why=" + fadeWhy + "）→ 执行切换，停黑等新内容")
+                p?.invoke()
+                return 1f
+            }
+            FADE_HOLD -> {
+                fadeHeld = framesSince(fadeT0)
+                val ready = fadeReleaseFlag || (fadeHold?.invoke() ?: false)
+                // 取证：停黑第一帧必打一行（即使已就绪），之后没就绪时每 6 帧一行
+                val hf = fadeHeld.toInt()
+                if (!fadeHoldLogged || (!ready && hf % 6 == 0)) {
+                    fadeHoldLogged = true
+                    android.util.Log.i("Plamemo", "fade hold (why=" + fadeWhy + ", held=" + hf +
+                            "f, ready=" + ready + ") drawn=" + f1(contentCover) +
+                            " cg=" + (extraCgTex > 0) + " panelSettled=" + titlePanelSettled)
+                }
+                if (!ready && fadeHeld < FADE_HOLD_MAX) return 1f
+                android.util.Log.i("Plamemo", "fade release (why=" + fadeWhy + ", held=" +
+                        fadeHeld.toInt() + "f) " + (if (ready) "新内容就绪"
+                        else "WARN 超时 " + FADE_HOLD_MAX.toInt() + " 帧 → 强行放行"))
+                fadeReleaseFlag = false
+                fadeHold = null
+                cgRevealByFade = false
+                if (fadeUpFrames <= 0f) {          // 面板 / 影片：原版就是"黑之后直接出现/播放"
+                    fadePhase = FADE_IDLE
+                    return 0f
+                }
+                fadePhase = FADE_UP               // CG：按 8/255 逐渐显示
+                fadeT0 = android.os.SystemClock.uptimeMillis()
+                return 1f
+            }
+            FADE_UP -> {
+                val t = framesSince(fadeT0)
+                if (t >= fadeUpFrames) {
+                    fadePhase = FADE_IDLE
+                    return 0f
+                }
+                return (1f - t / fadeUpFrames).coerceIn(0f, 1f)
+            }
+        }
         return 0f
     }
 
@@ -1349,6 +1440,95 @@ class StageRenderer(
         val lv = fadeLv
         if (lv <= 0f) return
         drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
+    }
+
+    // ---- EX24：撤黑判据（每个入口一条，见 work/_ex24_notes.md 的表）----
+    //
+    // 为什么不数"这一帧有没有部件"：部件的贴图是**第一次绘制时才上传**的（`motionPage`），
+    // 上传之前 drawMotionParts 会 `continue` 掉它 —— 也就是"有部件 ≠ 屏上有像素"。
+    // 所以判据取 [drawMotionParts] 的返回值：本帧**真的发出 drawQuad** 的那些部件
+    // 的 (面积 × 不透明度) 之和 / 整屏面积（960×544）。0.25 表示"已有一块 1/4 屏大小的
+    // 底板真的画上去了"（数据里 `pm_extra_panel.json` 的 `BG/show` 就是把整屏 `extra_bg`
+    // 的 opa 从 0 升到满：layer[0] t=0 opa:0 → t=15 无 opa（=255））。
+    private val COVER_READY = 0.25f
+    @Volatile private var contentCover = 0f   // EXTRA 菜单 / 四个页面板（drawScreen ①②）
+    @Volatile private var cgRevealByFade = false
+    /** CONFIG / HELP 的 `show` 是否播完（[panelReady] 的判据，由 [drawTitlePanel] 每帧置位） */
+    @Volatile private var titlePanelSettled = false
+
+    /**
+     * 面板类入口的撤黑判据（EXTRA 菜单）：新画面已经真的画出 ≥1/4 屏的实心部件。
+     * EXTRA 进来时标题已经撤掉（`pendingTitleClear`），所以只要面板自己画出来了，撤黑就不会露上一屏。
+     * （DIARY 正文页不用这个 —— 它没有黑罩：数据里 `diary/show` 自己就是跨在 MEMORY 面板上的
+     *  15 帧淡入（opa 0→255），见 MainActivity 的 DIARY 分支说明。）
+     */
+    fun contentReady(): Boolean = contentCover >= COVER_READY
+
+    /**
+     * CONFIG / HELP 的撤黑判据（EX24）：数据里的 `show` **播完**。
+     *
+     * 为什么不能用"画出部件"：这两个面板是**叠在标题之上**的（原版 `MotionPanelLayer`，
+     * override.nut:6847 / 6892-6907），`CONFIG/show`（46 帧）/`help_title/show`（31 帧）
+     * 是"从右侧滑进来并盖住标题"的过程 —— 播到一半就撤黑，屏上会**重新看见标题**
+     * （实测首帧可见帧与标题的 NCC 0.84/0.89 > 与面板的 0.78），正是用户说的"黑屏撤太早"。
+     * 播完之后面板完全就位，此刻撤黑屏上只有面板。
+     */
+    fun panelReady(): Boolean = titlePanelSettled
+
+    /** CG 的撤黑判据：贴图**已上传**（`extraCg upload` 那条日志之后），出处 `Init2()` override.nut:3808-3818 */
+    fun extraCgReady(): Boolean = extraCgTex > 0
+
+    // ===== EX24：按下闪一下（`press`）=====
+    //
+    // 出处：`MotionButton.onPress`（motionpanel.nut:1206-1217）
+    //   `this.setSelect(4, 1);  this.owner.onMotionButton(this);`
+    // ⇒ 按下瞬间该按钮 `select` 变 4（press），**然后**才执行按钮动作。`setSelect` 只是
+    // `setVariable("select", n, flag)` 透传（motionpanel.nut:849-851），4 由数据里的
+    // `bt`/`select` 分派到 `press` 状态（`pm_extra_album.json` 的
+    // `object.thumbnail.motion.bt`：t=0..4 → off/on/over/out/press，select 是 0..4 的离散参数）。
+    //
+    // 帧数：数据里 `press` 的"闪一下"只有**前 13 帧**（四页完全一致，t=0..12 是那圈白框闪，
+    // t=13 那一帧把闪的层收掉，之后是 `over` 的收尾）——
+    //   · ALBUM  `thumbnail/press` layer3 `album#000/album_movie_active` opa=200 @t=0、t=13 层结束；
+    //            layer4 同图 mask=512 闪 t=0/4/8/12（t=12 之后 mask 1024 opa=0）
+    //   · MOVIE  `thumbnail/press` layer3 `tex#000/0000` opa=200 @t=0、t=13 层结束；
+    //            layer4 mask=512 闪 t=0/4/8/12
+    //   · MUSIC  `bt_panel/press` layer1 `tex#000/0011` mask=512 闪 t=0/4/8/12、t=13 层结束
+    //   · MEMORY `bt_memory/press` layer1 `tex#000/0002` opa=200 @t=0、t=13 层结束；
+    //            layer2 mask=1536 闪 t=0/4/8/12
+    // （13 帧 @60fps = 0.217 s，正好等于脚本里那串 `::sync()`×13 的长度。）
+    private val PRESS_FLASH_FRAMES = 13f
+    private var pressSlot = -1                 // 页局部槽号（与 `bt_NN` 同一套）
+    private var pressT0 = 0L
+    private var pressThen: (() -> Unit)? = null
+
+    /**
+     * 点格子的第一拍：该格 `select=4`（press）保持数据里的 13 帧，然后执行 [then]（开始淡出转场）。
+     * `cell` 是**页局部槽号**（与 `extraHit` 的 `cell:N` 同一个 N）。
+     * 只有 GL 线程的 [tickPress] 会推进它 —— 不用定时器，帧计数才是引擎的口径。
+     */
+    fun extraPressCell(cell: Int, then: () -> Unit) {
+        pressSlot = cell
+        pressT0 = android.os.SystemClock.uptimeMillis()
+        pressThen = then
+        android.util.Log.i("Plamemo", "extra: press cell=" + cell + " → select=4，闪 " +
+                PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12）")
+    }
+
+    /** 正在按下的格子（-1 = 没有）；[extraPanelVars] 用它把该格 select 覆盖成 4 */
+    private fun pressCellActive(): Int = if (pressT0 > 0L) pressSlot else -1
+
+    /** 每帧一次（GL 线程）：闪够 13 帧就叫起挂着的转场 */
+    private fun tickPress() {
+        val t0 = pressT0
+        if (t0 <= 0L) return
+        if (framesSince(t0) < PRESS_FLASH_FRAMES) return
+        pressT0 = 0L
+        pressSlot = -1
+        val p = pressThen
+        pressThen = null
+        android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() + " 帧）→ 开始转场")
+        p?.invoke()
     }
 
     // ===== 标题菜单的 CONFIG / HELP 两个 motion 面板（EX15）=====
@@ -1381,6 +1561,7 @@ class StageRenderer(
         tpOpenT0 = android.os.SystemClock.uptimeMillis()
         tpClosing = false
         tpCloseT0 = 0L
+        titlePanelSettled = false        // EX24：`show` 还没播完，撤黑判据从 false 起算
         if (pkg == "config") { cfgTab = 0; cfgTransName = null }
         android.util.Log.i("Plamemo", "title panel open: " + pkg)
     }
@@ -1481,6 +1662,12 @@ class StageRenderer(
     companion object {
         /** 值落盘出口（MainActivity 注入 SharedPreferences）；null = 只存内存 */
         @JvmStatic var cfgSink: ((String, Float) -> Unit)? = null
+
+        /**
+         * CG 撤黑后的"逐渐显示"帧数 = 32（8/255 每帧，`Init2()` 的 `fade_in`，override.nut:3808-3818）。
+         * 给 [startFade] 的 `upFrames` 用（只有 CG 走这条路，其它入口一帧撤掉）。
+         */
+        const val FADE_UP_CG = 32f
     }
 
     /** 当前值（0..1 归一化）与 backup 初值，键名就是 `backup.psb.m.json` 的 51 个键 */
@@ -1695,6 +1882,9 @@ class StageRenderer(
         }
         if (instDbgWanted) android.util.Log.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
                 " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
+        // EX24：CONFIG/HELP 的撤黑判据 —— `show` 播完（st 落回 normal/别的状态）才算面板就位，
+        // 播到一半撤黑会重新露出下面的标题（见 [panelReady]）。
+        titlePanelSettled = st != "show"
         drawMotionParts(pkg, parts, k, dyOff, 1f)
     }
 
@@ -2163,7 +2353,8 @@ class StageRenderer(
                 // （见 work/_ex12_shots/after_bgontop/music.png）⇒ 顺序维持原样。
                 // B 那一半的原因与选项见 work/_ex12_notes.md §2。
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
-                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // EX24：EXTRA 四个页面板的撤黑判据 —— 板子真的画出 ≥1/4 屏才放行（见 [COVER_READY]）
+                contentCover = drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
                 // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
                 // 所以两张都画也不会透出格子（见 drawDiaryPage 的注释）。
@@ -2189,6 +2380,7 @@ class StageRenderer(
                 for (i in 1..4)
                     itemVars["item_%02d::select".format(i)] =
                         menuSelVals.getOrElse(i - 1) { 0 }.toFloat()
+                syncMenuRowResets(itemVars)   // EX24：只有 select 变了的那一行重播 over/out
             }
             val selFor: Map<String, Float> = if (screenMotion == "pm_extra_panel") {
                 listOf("bt_album", "bt_music", "bt_movie", "bt_diary")
@@ -2232,7 +2424,8 @@ class StageRenderer(
                             " bars=" + lines.size + "[" + lines.joinToString(",") + "]" +
                             " vert=[" + vert.joinToString(",") + "]")
                 }
-                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // EX24：EXTRA 菜单（左侧标签板是单独画的，这里只算 menu 自己的面板对象）
+                contentCover = drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // 6 个槽的缩略图叠在底板之后；矩形由数据算出（见 drawSaveSlots）
                 if (screenMotion == "pm_saveload") {
                     val so = picks.lastOrNull { it == "SAVE" || it == "LOAD" || it == "QUICKLOAD" }
@@ -2417,6 +2610,7 @@ class StageRenderer(
         // 不会因为进了页面就改成 on）。见 [menuSelVals] 的注释。
         val itemVars = HashMap<String, Float>()
         for (i in 1..4) itemVars["item_%02d::select".format(i)] = menuSelVals.getOrElse(i - 1) { 0 }.toFloat()
+        syncMenuRowResets(itemVars)          // EX24：只有 select 变了的那一行重播 over/out
         val selFor = emptyMap<String, Float>()
         // `comment` = 底部的说明条（`BG/normal` 的 `comment` 层 → `BG/comment`，参数 `comment` 0..3 =
         // album/music/movie/diary 四句提示）。脚本在 `changeCursor` 里写 `m_extraBg.setVariable("comment", m_focus)`
@@ -2677,13 +2871,41 @@ class StageRenderer(
 
     /** 换页/进面板时清空格内选中态（等价于引擎重建那批按钮） */
     private fun resetCellFocus(focus: Int = 0) {
+        // EX24：换页/重开面板时把没闪完的 press 丢掉（否则 select=4 会落到新页同号格子上）
+        pressT0 = 0L; pressSlot = -1; pressThen = null
         java.util.Arrays.fill(slotSel, 0)
         pageFocus = focus.coerceAtLeast(0)
         if (pageFocus in slotSel.indices) slotSel[pageFocus] = 2
         val doc = motion(screenMotion)
         doc?.resetInstances()
-        motion("pm_extra_panel")?.resetInstances()
+        // ⚠️ EX24：**不要**再 `motion("pm_extra_panel")?.resetInstances()`。
+        // 左侧标签板（脚本里的 `m_extraBg`）是**常驻一层**，`goExtra` 只改它的 `item_0N::select`，
+        // 不动其它行；整棵树一起重置会把早就 `out` 完的旧行拉回 t=0（`backlog_on` opa 又是 255）
+        // = 满红一帧再淡出 ⇒ 用户报的"打开页面时其他选项也变红一闪"。
+        // 逐行的时钟改由 [syncMenuRowResets] 按 select 变化重置。
         slotSig.clear()                     // 新面板 ⇒ 槽位签名重新建立（首帧不当作"变化"）
+    }
+
+    /**
+     * 左侧四行的**逐行**实例时钟（EX24）。
+     *
+     * 引擎里"换选中行"= 对那两个按钮 `setVariable("item_0N::select", v)`（`changeCursor`，
+     * override.nut:3042）⇒ 该按钮自己的 MotionPlayer 从新状态的 t=0 开始播：
+     * `pm_extra_panel.json` 的 `bt_album/over` 61 帧（`backlog_on`=tex#002/0002 红字 opa 0→255，
+     * t=0..15 淡入）、`bt_album/out` 16 帧（同一张红字 opa 255→0，t=0..15 淡出）。
+     * ⇒ **只有 select 变了的那一行**需要把实例时钟归零，其它行相位不动。
+     */
+    private val menuRowSel = IntArray(4) { -1 }
+
+    private fun syncMenuRowResets(itemVars: Map<String, Float>) {
+        val doc = motion("pm_extra_panel") ?: return
+        for (i in 0 until 4) {
+            val nm = "item_%02d".format(i + 1)
+            val v = itemVars[nm + "::select"]?.toInt() ?: 0
+            val old = menuRowSel[i]
+            menuRowSel[i] = v
+            if (old >= 0 && old != v) doc.resetInstancesUnder(nm)
+        }
     }
 
     /**
@@ -2893,6 +3115,8 @@ class StageRenderer(
         // 清零会让它从第 0 帧重播一遍 —— 用户看到的"红字选中又重画一次"就是这个
         // （实测 `inst NEW BG/normal/bt_02_lay/item_02/bt/bt content=bt_music|over start=182`）。
         if (!keepSel) motion("pm_extra_panel")?.resetInstances()
+        // EX24：面板重建/收起时把四行的 select 基线也清掉（下次画第一帧只建立基线，不当作"变了"）
+        java.util.Arrays.fill(menuRowSel, -1)
         slotSig.clear()
         screenBase = false
         transOn = false
@@ -3093,6 +3317,11 @@ class StageRenderer(
                 for (i in 0 until per) {
                     val idx = pg * per + i
                     val nm = "bt_%02d".format(i)
+                    // `select` = 格内焦点（引擎 `setSelect`，motionpanel.nut:892-910 的 onEnter/onLeave）：
+                    // 原版 `setupPanel` 末尾就 `setMotionFocus(this.m_focus)`（ALBUM override.nut:3292），
+                    // 引擎给焦点格 `setSelect(2)`（over，71 帧带框）⇒ **第 1 格默认带蓝色焦点框**。
+                    // EX24 之前这里没喂 `select`，等于 ALBUM 格子永远 off（用户报"没有焦点框"）。
+                    v[nm + "::select"] = slotSel.getOrElse(i) { 0 }.toFloat()
                     v[nm + "::disable"] = 1f
                     if (idx >= gs.size) continue          // 超出条目数 ⇒ 保持 disable=1
                     v[nm + "::disable"] = 0f
@@ -3278,6 +3507,18 @@ class StageRenderer(
                     }
                 }
             }
+        }
+        // EX24：**按下闪一下** —— 被按的那一格在闪的这 13 帧里 `select=4`（press），
+        // 覆盖该页原本算出的值（0/off 或 2/over）。出处 motionpanel.nut:1206-1217
+        // `onPress` → `setSelect(4, 1)`；层级名与各页的槽号规则同 [extraPanelVars] 的三个分支：
+        //   album bt_00..bt_08（0 基）、music/movie bt_01..（1 基）、memory bt_00..bt_20（0 基）。
+        val pc = pressCellActive()
+        if (pc >= 0) {
+            val nm = when (obj) {
+                "music", "movie" -> "bt_%02d".format(pc + 1)
+                else -> "bt_%02d".format(pc)
+            }
+            v[nm + "::select"] = 4f
         }
         return v
     }
@@ -4003,6 +4244,9 @@ class StageRenderer(
             android.util.Log.i("Plamemo", "diary: draw " + stt + " idx=" + diaryIdx + " t=" + v +
                     " parts=" + parts.size + " " + parts.joinToString(",") { p -> p.label + ":" + p.tex + "/" + p.icon })
         }
+        // EX24：正文页**不走黑罩**（数据里没有 fade_out，`diary/show` 自己就是跨在 MEMORY 面板上的
+        // 15 帧淡入：pm_extra_diary.json `diary/show` layer[0] t=0 opa:0 → t=15 无 opa ⇒ 255）。
+        // 这里不发布撤黑判据，见 MainActivity 的 DIARY 分支说明。
         drawMotionParts("pm_extra_diary", parts, k, dyOff, 1f)
     }
 
@@ -4073,8 +4317,13 @@ class StageRenderer(
             extraCgTex = id[0]
             b.recycle()
             extraCgPending = null
-            cgFadeT0 = android.os.SystemClock.uptimeMillis()   // EX23：新图从这一帧开始 8/255 淡入
-            android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH)
+            // EX23：新图从这一帧开始 8/255 淡入（脚本 Init2() 的 fade_in）。
+            // EX24：如果这张图是在"黑罩保持"里打开的（[cgRevealByFade]），贴图自己的淡入要关掉 ——
+            // 黑罩此刻仍是全黑，图必须**一开始就画满**，由黑罩按同一条 8/255 曲线淡出（[FADE_UP_CG]）。
+            // 否则两个 32 帧淡入叠成 64 帧，而且贴图 alpha=0 的那几帧黑罩一撤就露面板（用户报的闪烁）。
+            cgFadeT0 = if (cgRevealByFade) 0L else android.os.SystemClock.uptimeMillis()
+            android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
+                    (if (cgRevealByFade) "（淡入交给黑罩放行，EX24）" else ""))
         }
         if (extraCgTex <= 0) return
         // 关闭动画（`done()`）：图片按 31 帧淡出（脚本 fade_out 每帧 −256/30，L3855-3871），
@@ -4409,11 +4658,16 @@ class StageRenderer(
      * 把一个 doc 的部件按 k 缩放、垂直居中放进 960×544 舞台后绘制。
      * 原版各面板的 canvas 不一样（pm_title 960×544、pm_dialog/pm_extra_* 1280×720），
      * 以前是每个面板各写一套 0.75 硬编码；现在统一由 doc 的 screenSize 换算。
+     *
+     * @return 本帧"真的画上去的面积"占整屏的比例（Σ 部件面积×不透明度 / 960×544，上限 1）。
+     *         EX24 的撤黑判据就用它（见 [COVER_READY]）：贴图没上传（`motionPage` 返回 0）或
+     *         被跳过的部件不计入 —— 这是"屏上已经有像素"的唯一可靠证据。
      */
     private fun drawMotionParts(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float,
-                                alpha: Float, dy: Float = 0f) {
-        if (alpha <= 0.004f) return
-        val doc = motion(pkg) ?: return
+                                alpha: Float, dy: Float = 0f): Float {
+        if (alpha <= 0.004f) return 0f
+        val doc = motion(pkg) ?: return 0f
+        var cover = 0f
         if (mpDbg++ < 24) {
             android.util.Log.i("Plamemo", "drawMotionParts " + pkg + " n=" + parts.size + " k=" + k + " dy=" + dyOff + " a=" + alpha)
             for (i in 0 until minOf(3, parts.size)) {
@@ -4434,6 +4688,7 @@ class StageRenderer(
             val h = ic.h * p.sy * k
             val x = (p.cx - ic.ox * p.sx) * k
             val y = (p.cy - ic.oy * p.sy) * k + dyOff + dy
+            cover += w * h * opa / (960f * 544f)          // EX24：撤黑判据的分子（真的画了才算）
             if (p.angle != 0f) {
                 val rad = Math.toRadians(p.angle.toDouble())
                 rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
@@ -4445,6 +4700,7 @@ class StageRenderer(
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
+        return minOf(cover, 1f)
     }
 
     /**

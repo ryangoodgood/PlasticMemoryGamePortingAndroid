@@ -404,12 +404,15 @@ class MainActivity : AppCompatActivity() {
                         // 让 isCgOpen / isMusicOpen / isMovieOpen 一律通过（图鉴/回想全解锁）。
                         renderer.setAllSeen(intent.getIntExtra("allseen", 0) == 1)
                         // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再切面板；
-                // 面板自己的 `BG/show`(24 帧) 从黑上渐显 —— 这就是原版"变黑再出现"的转场。
-                renderer.startFade {
-                    renderer.setTitle(null)
-                    renderer.extraEnterMenu()
-                }
+                        // 面板自己的 `BG/show`(24 帧) 从黑上渐显 —— 这就是原版"变黑再出现"的转场。
+                        // EX24：黑罩保持到面板**真的画出部件**（[contentReady]），否则撤早了会露上一屏。
                         val et = intent.getIntExtra("extratab", 0)
+                        val dbgDiary = intent.hasExtra("diary")
+                        renderer.startFade(hold = { renderer.contentReady() }, why = "extra") {
+                            renderer.setTitle(null)
+                            // extratab / diary 已经指定了页面时不要再用"回菜单"把它盖掉
+                            if (et !in 1..4 && !dbgDiary) renderer.extraEnterMenu()
+                        }
                         if (et in 1..4) renderer.extraOpenTab(et - 1)
                         // --ei diary N：直接打开第 N 篇正文（0 基，用于截图/命中测试；正式流程是点 MEMORY 格子）
                         if (intent.hasExtra("diary")) {
@@ -1077,34 +1080,64 @@ class MainActivity : AppCompatActivity() {
                         renderer.setExtraCgGroup(group, 0)
                         log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
                         renderer.extraCellGuardMark()
-                        // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再加载 CG；
-                        // CG 贴图就绪后自己按 8/255 每帧淡入（drawExtraCg 的 cgFadeT0）——
-                        // 这就是用户描述的"蓝框闪一下 → 变黑 → CG 逐渐显示"。
-                        renderer.startFade { loadExtraCg(name) }
+                        // EX24：三拍走完用户描述的那条链 ——
+                        //   ① 按下闪一下：该格 select=4（press）13 帧，motionpanel.nut:1206-1217；
+                        //   ② 淡出到黑：32 帧，8/255（override.nut:3854-3871 的 fade_out）；
+                        //   ③ 黑罩保持到贴图上传（[StageRenderer.extraCgReady]）→ 按 8/255 淡回
+                        //      = "CG 逐渐显示"（`Init2()` 的 fade_in，override.nut:3808-3818）。
+                        renderer.extraPressCell(i) {
+                            renderer.startFade(hold = { renderer.extraCgReady() },
+                                upFrames = StageRenderer.FADE_UP_CG, why = "cg") { loadExtraCg(name) }
+                        }
                     }
                     // MUSIC：选中态（`bt_panel/on` 的行底板）+ 记下当前曲目 + 放这首 BGM。
                     // 音频来自 `Android/psv`（`sound_body.bin` + `sound_info.psb.m.json`，构建时并进
                     // assets，见 app/build.gradle.kts:34）—— 实测能解码能出声，见 notes 的日志。
+                    // EX24：也先闪一下 press（同一套 13 帧），闪完再放音；不改其它逻辑。
                     1 -> {
                         if (name == null) return
-                        renderer.extraMusicSelect(idx)
                         renderer.extraCellGuardMark()
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                        view.requestRender()
-                        pool.execute { decodeAndPlayBgm(name.lowercase()) }
+                        renderer.extraPressCell(i) {
+                            // 闪的这 13 帧在 GL 线程计时 ⇒ 放音/重绘挪回主线程（原来就在主线程）
+                            ui.post {
+                                renderer.extraMusicSelect(idx)
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                pool.execute { decodeAndPlayBgm(name.lowercase()) }
+                            }
+                        }
                     }
                     // MOVIE：用现有影片播放器，播完回到面板（不推进剧本）
-                    // EX23：先淡出到黑再开播；影片**不做淡入**（原版 MOVIE 是"变黑后直接播放"）
-                    2 -> { if (name != null) { renderer.extraCellGuardMark(); renderer.startFade { playBootMovie(name) { view.requestRender() } } } }
+                    // EX24：闪一下 → 淡出到黑 → 保持到影片**首帧渲染**（media3 `onRenderedFirstFrame`，
+                    // 见 [playBootMovie]）→ 一帧撤黑（原版"MOVIE 变黑后直接播放"，不做淡入）。
+                    2 -> {
+                        if (name == null) return
+                        renderer.extraCellGuardMark()
+                        renderer.extraPressCell(i) {
+                            renderer.startFade(hold = { false }, why = "movie") {
+                                // ExoPlayer 必须在主线程建（GL 线程没有 Looper 保证）
+                                ui.post { playBootMovie(name) { view.requestRender() } }
+                            }
+                        }
+                    }
                     // DIARY/MEMORY：在 GL 里打开 `pm_extra_diary` 正文页（不再跳 GalleryActivity）。
                     // 第 k 条回想 ↔ 正文第 k 篇（`replaymode` 81 条 ↔ `page` 帧 t=1..81）。
+                    // EX24：**这里不加黑罩** —— 数据里正文页没有 `fade_out`，它的"出现"就是
+                    // `pm_extra_diary/diary/show`（31 帧）把整屏 base 的 opa 从 0 升到 255（t=0..15），
+                    // 盖在 MEMORY 面板上淡入（脚本 `openMenuPanel("pm_extra_diary", motion="show")`，
+                    // override.nut:6761-6765）⇒ 用户说的"DIARY 出现是动态的"。套一层黑罩会把这段
+                    // 数据动画吃掉、还得多判一次"何时撤黑"，反而错。只保留按下闪一下（EX24）。
                     3 -> {
                         if (idx < 0) return
-                        if (!renderer.extraDiaryOpen(idx)) { log("extra diary: open fail idx=" + idx); return }
                         renderer.extraCellGuardMark()
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         view.requestRender()
-                        log("extra diary open idx=" + idx + " name=" + (name ?: "<none>"))
+                        renderer.extraPressCell(i) {
+                            ui.post {
+                                if (!renderer.extraDiaryOpen(idx)) log("extra diary: open fail idx=$idx")
+                                else log("extra diary open idx=$idx name=" + (name ?: "<none>"))
+                            }
+                        }
                     }
                 }
             }
@@ -1127,6 +1160,9 @@ class MainActivity : AppCompatActivity() {
             if (bmp != null) {
                 renderer.setExtraCg(n, bmp)
                 ui.post { view.requestRender() }
+            } else {
+                // EX24：图打不开就别让黑罩一直等（否则要等 4 秒超时才放行）
+                renderer.releaseFade("cg load fail " + n)
             }
         }
     }
@@ -1209,7 +1245,9 @@ class MainActivity : AppCompatActivity() {
                 // 点四行再切到四个页面板（`pm_extra_album/music/movie/memory`，mbase 默认开）
                 // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再切面板；
                 // 面板自己的 `BG/show`(24 帧) 从黑上渐显 —— 这就是原版"变黑再出现"的转场。
-                renderer.startFade {
+                // EX24：黑罩保持到面板**真的画出 ≥1/4 屏**（[StageRenderer.contentReady]）才撤，
+                // 否则撤早了会露出标题（"黑屏撤的太早"）。
+                renderer.startFade(hold = { renderer.contentReady() }, why = "extra") {
                     renderer.setTitle(null)
                     renderer.extraEnterMenu()
                 }
@@ -1230,14 +1268,21 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                renderer.startFade { renderer.openTitlePanel("config") }   // EX23：淡出到黑再开 CONFIG
+                // EX23：淡出到黑再开 CONFIG；EX24：黑罩保持到 **`CONFIG/show` 播完**（46 帧）再说 ——
+                // 播到一半撤黑会重新露出标题（判据见 StageRenderer.panelReady 的注释）。
+                renderer.startFade(hold = { renderer.panelReady() }, why = "config") {
+                    renderer.openTitlePanel("config")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
                 // EX23：和 CONFIG 同一条转场（先淡出到黑，再由 `help_title/show` 渐显）
-                renderer.startFade { renderer.openTitlePanel("pm_help") }
+                // EX24：黑罩保持到 `help_title/show` 播完（31 帧，判据同 CONFIG）
+                renderer.startFade(hold = { renderer.panelReady() }, why = "help") {
+                    renderer.openTitlePanel("pm_help")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: help → motion/pm_help help_title/show（GL）")
@@ -1621,6 +1666,19 @@ class MainActivity : AppCompatActivity() {
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) ui.post { finishBootMovie() }
+            }
+            // EX24：影片**首帧真的渲染出来**才撤黑罩（黑罩在 GL 层、影片在 PlayerView 层，
+            // 撤早了会先看到 EXTRA 面板）。出处：`thread_movie()`（override.nut:5253-5270）
+            // 里播放线程接管画面，播完回面板 —— 即"变黑后直接播放"，中间没有别的画面。
+            override fun onRenderedFirstFrame() {
+                renderer.releaseFade("movie first frame " + name)
+            }
+            // 瘦包没有 assets/movie/ ⇒ 这里会立刻报错。不能让黑罩等 4 秒超时：
+            // 直接当作"播放结束"，回面板（`thread_movie` 的收尾）。
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                log("boot movie fail: " + name + " → " + (error.errorCodeName ?: error.message))
+                renderer.releaseFade("movie error " + name)
+                ui.post { finishBootMovie() }
             }
         })
         p.prepare()
