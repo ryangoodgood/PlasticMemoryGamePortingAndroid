@@ -1499,36 +1499,98 @@ class StageRenderer(
     // （13 帧 @60fps = 0.217 s，正好等于脚本里那串 `::sync()`×13 的长度。）
     private val PRESS_FLASH_FRAMES = 13f
     private var pressSlot = -1                 // 页局部槽号（与 `bt_NN` 同一套）
-    private var pressT0 = 0L
+    /**
+     * 按下那一帧的**已渲染帧号**（[frameCount]）。-1 = 还没被采样过。
+     *
+     * ⚠️ EX25 修正：这里以前用 `SystemClock.uptimeMillis()` 配 `framesSince()`（= 毫秒/16.7），
+     * 也就是"13 帧"其实是 **217 ms 的墙钟**。而 `press` 的动画由**实例时钟（帧数）**推进：
+     * 渲染只要掉到 45 fps，217 ms 里只画得出 ~9 帧 ⇒ 数据里第 3 段（t=8..11 的第二次闪）
+     * 被截掉（实测日志 `add` 序列 = 1111 0000 1，只有 9 帧）。引擎口径是帧（脚本
+     * `for(local i=0;i<13;i++) ::sync()`，ALBUM 3562 / MUSIC 4602 / MOVIE 5219 / MEMORY 5619），
+     * 所以改成数**渲染帧**：任何帧率下都正好 13 帧。
+     */
+    private var pressFrame0 = -1
     private var pressThen: (() -> Unit)? = null
 
     /**
      * 点格子的第一拍：该格 `select=4`（press）保持数据里的 13 帧，然后执行 [then]（开始淡出转场）。
      * `cell` 是**页局部槽号**（与 `extraHit` 的 `cell:N` 同一个 N）。
-     * 只有 GL 线程的 [tickPress] 会推进它 —— 不用定时器，帧计数才是引擎的口径。
+     * 只有 GL 线程的 [tickPress] 会推进它 —— 数的是**渲染帧**，不是毫秒（见 [pressFrame0]）。
      */
     fun extraPressCell(cell: Int, then: () -> Unit) {
         pressSlot = cell
-        pressT0 = android.os.SystemClock.uptimeMillis()
+        // -1 = **还没被采样过**：由 GL 线程在第一帧真的把 `select=4` 喂进面板时锁存帧号。
+        // 直接在 UI 线程取 `frameCount` 会差一帧：那一帧的 `extraPanelVars` 已经算完了，
+        // 于是屏上先画一帧 `over` 再进 `press`（13 帧里第一帧 add=0，见 notes §1.5）。
+        pressFrame0 = -1
         pressThen = then
         android.util.Log.i("Plamemo", "extra: press cell=" + cell + " → select=4，闪 " +
-                PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12）")
+                PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12，帧计数）")
     }
 
-    /** 正在按下的格子（-1 = 没有）；[extraPanelVars] 用它把该格 select 覆盖成 4 */
-    private fun pressCellActive(): Int = if (pressT0 > 0L) pressSlot else -1
+    /** 正在按下的格子（-1 = 没有）；**只读**，给日志/探针用（锁存只发生在 [pressCellActiveOrLatch]） */
+    private fun pressCellActive(): Int = pressSlot
+
+    /**
+     * 只由 [extraPanelVars] 调用：第一次真的把 `select=4` 喂进面板时**锁存帧号**。
+     *
+     * 为什么不能在这里之外锁存：[extraPressCell] 跑在 UI 线程，可能落在 GL 帧的
+     * "算完 vars、还没采样"之间 —— 那一帧屏上画的还是 `over`（日志里 press=1 但 add=0）。
+     * 锁存放在"写 select=4 的同一个函数里"，数的就一定是**画了 press 的帧**。
+     */
+    private fun pressCellActiveOrLatch(): Int {
+        if (pressSlot < 0) return -1
+        if (pressFrame0 < 0) pressFrame0 = frameCount
+        return pressSlot
+    }
+
+    /** 已经闪了几帧（press 期间给日志用） */
+    private fun pressFrame(): Int =
+            if (pressSlot < 0 || pressFrame0 < 0) 0 else frameCount - pressFrame0
 
     /** 每帧一次（GL 线程）：闪够 13 帧就叫起挂着的转场 */
     private fun tickPress() {
-        val t0 = pressT0
-        if (t0 <= 0L) return
-        if (framesSince(t0) < PRESS_FLASH_FRAMES) return
-        pressT0 = 0L
+        if (pressSlot < 0 || pressFrame0 < 0) return
+        if (pressFrame() < PRESS_FLASH_FRAMES.toInt()) return
         pressSlot = -1
         val p = pressThen
         pressThen = null
-        android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() + " 帧）→ 开始转场")
+        android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() +
+                " 帧，帧计数）→ 开始转场")
         p?.invoke()
+    }
+
+    // ===== EX25：按格取证的探针（`--ei celldbg 1`）=====
+    //
+    // 为什么需要它：press 这一路"变量进去了 / 状态也切了"都只能证明**采样器**对，证明不了
+    // **屏上真有像素变化**。所以这里每帧把"本次按下的那一格"矩形内的**部件**列出来
+    // （label / 贴图·图标 / 不透明度 / `blendFor()` 之后的实际混合模式）。一次点击十几行
+    // 连起来就是"按下→闪→转场"的部件级证据（`work/_r26_accept.py` 会解析这些行）。
+    // 只在带 `--ei celldbg 1` 时跑，正常流程零开销。
+    // 注：**不**读像素 —— 模拟器上 `glReadPixels` 读默认帧缓冲拿到的是不随帧更新的旧内容
+    // （整屏淡到全黑时读数仍恒为 134.7），像素证据一律走宿主侧录屏（notes §5.1）。
+    @Volatile private var cellDbg = false
+    fun setCellDbg(b: Boolean) { cellDbg = b }
+
+    private fun probeCell(parts: List<MotionDoc.Part>) {
+        val pr = pressCellActive()
+        val idx = if (pr >= 0) pr else pageFocus
+        val r = extraCellRects().getOrNull(idx) ?: return
+        val x0 = r[0]; val y0 = r[1]; val w = r[2]; val h = r[3]
+        val inside = parts.filter {
+            it.cx >= x0 - 1f && it.cx <= x0 + w + 1f && it.cy >= y0 - 1f && it.cy <= y0 + h + 1f
+        }
+        val desc = inside.joinToString(",") {
+            it.label + ":" + it.tex + "/" + it.icon + "@" + f1(it.opa * 255f) + "/bm" + blendFor(it)
+        }
+        val add = inside.count { blendFor(it) == 17 }
+        // `press=1` 只报**屏上真的画了 press** 的帧（`pressFrame0` 已锁存）：UI 线程可能在
+        // 本帧算完 vars 之后才 set，那一帧屏上还是 `over`，报 1 会多算一帧。
+        val drawn = pressSlot >= 0 && pressFrame0 >= 0
+        android.util.Log.i("Plamemo", "cellparts f=" + frameCount + " tab=" + extraTab +
+                " i=" + idx + " press=" + (if (drawn) 1 else 0) +
+                " cell=[" + f1(x0) + "," + f1(y0) + " " + f1(w) + "x" + f1(h) + "]" +
+                " parts=" + inside.size + " add=" + add + " [" + desc + "]")
     }
 
     // ===== 标题菜单的 CONFIG / HELP 两个 motion 面板（EX15）=====
@@ -2252,6 +2314,24 @@ class StageRenderer(
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
             if (hideDone && names.contains("hide")) {
                 hideDone = false
+                // EX25-③：**只有 MUSIC 页**在关闭时动音乐 —— 脚本里四个页面的 `shutDown()` 不一样：
+                //   · MUSIC  `override.nut:4865-4878`：`stopMusic()`（= `musicObj.stop(500)`，system.nut:1620-1625）
+                //            + `while (isMusicPlaying()) ::sync();` 等淡出结束，然后才 `setMotion("hide")`；
+                //   · ALBUM  `:3092` / MOVIE `:5242` / DIARY `:5937`：**都不碰音乐**（ALBUM 只销毁
+                //            `m_owner.m_extraBg`）。所以必须按页判 —— 无条件停会把标题/EXTRA 自己的 BGM
+                //            一起掐掉，那是脚本里没有的行为（主代理复核时发现并改掉）。
+                // 挂这一拍的差异：脚本是"先 stopMusic（500 ms 淡出）再播 hide"，我们按用户口径
+                // 把静音放到 hide 播完（差 ~0.5 s 的淡出起点，notes §3.1）。
+                val closedPage = screenMotion
+                if (closedPage == "pm_extra_music") {
+                    musicSel = -1
+                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                            " → musicSel=-1（重开=未播放）")
+                    onExtraPageClosed?.invoke(closedPage)
+                } else {
+                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                            "（该页 shutDown 不动音乐，override.nut:3092/5242/5937）")
+                }
                 extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
                 // 以前这里是 `return` —— 那一帧**什么都不画**（GL 清屏后没有部件）⇒ 黑一帧。
                 // 现在直接在同一帧把新画面（EXTRA 菜单）画出来：`drawScreen` 会走 ② 分支，
@@ -2355,6 +2435,9 @@ class StageRenderer(
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
                 // EX24：EXTRA 四个页面板的撤黑判据 —— 板子真的画出 ≥1/4 屏才放行（见 [COVER_READY]）
                 contentCover = drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // EX25：逐帧取证（`--ei celldbg 1`）—— 部件表在 [drawMotionParts] 里已按实际 bm 画完，
+                // 这里只把"本次按下的那一格"里的部件连 `blendFor()` 结果打进日志（不读像素）
+                if (cellDbg) probeCell(parts)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
                 // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
                 // 所以两张都画也不会透出格子（见 drawDiaryPage 的注释）。
@@ -2872,7 +2955,7 @@ class StageRenderer(
     /** 换页/进面板时清空格内选中态（等价于引擎重建那批按钮） */
     private fun resetCellFocus(focus: Int = 0) {
         // EX24：换页/重开面板时把没闪完的 press 丢掉（否则 select=4 会落到新页同号格子上）
-        pressT0 = 0L; pressSlot = -1; pressThen = null
+        pressSlot = -1; pressFrame0 = -1; pressThen = null
         java.util.Arrays.fill(slotSel, 0)
         pageFocus = focus.coerceAtLeast(0)
         if (pageFocus in slotSel.indices) slotSel[pageFocus] = 2
@@ -3046,6 +3129,13 @@ class StageRenderer(
     @Volatile private var hideTransOn = false
     private var hideT0 = 0L
     @Volatile private var hideDone = false
+
+    /**
+     * EX25-③：右侧容器**关闭转场播完**的回调（参数 = 刚关掉的那个页面板包名，`pm_extra_music` 等）。
+     * 由 [drawScreen] 在 `hideDone` 那一拍、**切回菜单之前**调用；宿主（MainActivity）在里面
+     * 暂停 BGM（`AudioPlayer.stopBgm(500)`，= 脚本 `musicObj.stop(500)`）。见 notes §3.2。
+     */
+    @Volatile var onExtraPageClosed: ((String) -> Unit)? = null
 
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
@@ -3512,7 +3602,9 @@ class StageRenderer(
         // 覆盖该页原本算出的值（0/off 或 2/over）。出处 motionpanel.nut:1206-1217
         // `onPress` → `setSelect(4, 1)`；层级名与各页的槽号规则同 [extraPanelVars] 的三个分支：
         //   album bt_00..bt_08（0 基）、music/movie bt_01..（1 基）、memory bt_00..bt_20（0 基）。
-        val pc = pressCellActive()
+        // EX25：这里同时**锁存 press 的起始帧号**（[pressCellActiveOrLatch]）—— 这是唯一
+        // 「真的把 select=4 喂进面板」的地方，所以在这里数的帧就一定是画了 press 的帧。
+        val pc = pressCellActiveOrLatch()
         if (pc >= 0) {
             val nm = when (obj) {
                 "music", "movie" -> "bt_%02d".format(pc + 1)
@@ -4928,8 +5020,29 @@ class StageRenderer(
      */
     @Volatile private var pillAddColor = false
     fun setPillAdd(b: Boolean) { pillAddColor = b }
+    /**
+     * 混合模式：`bm` 显式写了就用它；**没写 bm 且带 `color:-1`（纯白副本）的帧按加法画**（EX25）。
+     *
+     * 为什么需要这条：四个 EXTRA 面板的 `press`（按下闪一下）里，这 13 帧**内部唯一变化**的东西
+     * 就是那个"白色副本"层：帧内容 `{"color":-1,"mask":512}`（0x200 = color 位），而且**从不写 bm** ——
+     *   · ALBUM  `thumbnail/press` L4：t=0/8 带 color 位，t=4/12 不带；
+     *   · MOVIE  `thumbnail/press` L4：t=0/8 带 color 位（t=4/12 还写了 `opa:0`）；
+     *   · MUSIC  `bt_panel/press` L1 `panel2`：t=0/8 带 color 位，t=4/12 不带；
+     *   · MEMORY `bt_memory/press` L2：t=0/8 带 color 位（opa 都是 200），t=4/12 不带。
+     * 忽略 `color` 的话这 13 帧**逐帧像素完全一样**（修前实测：MUSIC 行区域均值恒为 225.73，
+     * 见 notes §1.3）—— 用户"看不出闪"就是这么来的。
+     *
+     * 数据依据（全库扫描 `assets_lite` 下 motion 目录的全部 json，132 个 color 帧）：
+     *  · 110 个是 `color:-1`（纯白），且**只**出现在"闪光/按下副本"写法里：四个页面板的 `press`
+     *    闪层 + CONFIG 的 `press`/`cursor_*`/`btn_slider_knob` + 标题胶囊 `bt_START/{on,press}`；
+     *  · 另 22 个只有两种灰（`0x666666FF`/`0x999999FF`），只挂在 `thumbnail/{over,out}` 的缩略图
+     *    实例上 —— 它们是 tint 语义（压暗），**不**走加法；本判据要求 `color == -1`，所以它们保持原样。
+     * 旧的 `--ei pilladd 1`（任何 color 位都按加法）保留为 A/B 开关，默认关。
+     */
     private fun blendFor(p: MotionDoc.Part): Int {
-        if (pillAddColor && p.hasColor && !p.bmExplicit) return 17
+        if (p.bmExplicit) return p.bm
+        if (p.hasColor && p.color == -1) return 17      // 纯白副本 ⇒ 加法（发光/闪一下）
+        if (pillAddColor && p.hasColor) return 17       // A/B：任何 color 位都按加法
         return p.bm
     }
     /**

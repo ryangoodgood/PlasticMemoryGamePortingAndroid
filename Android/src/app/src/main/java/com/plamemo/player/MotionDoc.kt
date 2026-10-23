@@ -49,7 +49,19 @@ class MotionDoc(src: String) {
          *    「color 位 ⇒ 加法」目前只是**数据相关**（7/7），尚未拿到引擎侧的读点证据。
          */
         val bmExplicit: Boolean = true,
-        val hasColor: Boolean = false
+        val hasColor: Boolean = false,
+        /**
+         * 帧上 `color` 的原始值（**只有 `mask` 的 0x200 位存在时才有意义**，否则 0）。
+         * EX25：渲染器现在真的用它了 —— `color == -1`（纯白 `0xFFFFFFFF`）且**没写 bm** 的副本
+         * 按**加法**画（见 `StageRenderer.blendFor`）。
+         *
+         * 数据依据（全库扫描 `assets_lite` 下 motion 目录的全部 json）：带 color 位的帧 **132** 个，
+         * 其中 **110** 个是 `color:-1`，且只出现在"闪光/按下副本"这种写法里 —— 四个 EXTRA 面板的
+         * `press` 闪层、CONFIG 的 `press`/`cursor_*`/`btn_slider_knob`、标题胶囊 `bt_START/{on,press}`；
+         * 另 22 个是灰色 tint（`0x666666FF`/`0x999999FF`，只在 `thumbnail/{over,out}`），
+         * **不**走加法、保持原样（见 `work/_ex25_notes.md` §1.4）。
+         */
+        val color: Int = 0
     )
     class Layer(
         val type: Int, val label: String,
@@ -126,6 +138,8 @@ class MotionDoc(src: String) {
         var bmExplicit = true
         /** 本帧是否写了 `color`（`mask` 位 0x200）—— 判据实验用，见 [Content.hasColor] */
         var hasColor = false
+        /** 本帧 `color` 的原值（EX25：`-1` = 纯白副本 ⇒ 按加法画，见 [Content.color]） */
+        var color = 0
         var label = ""
         /** 最外层**嵌套层**的 label（例如面板格子是 `bt_03`）——渲染器按它做"第 N 格"的取舍 */
         var srcLayer = ""
@@ -389,7 +403,9 @@ class MotionDoc(src: String) {
             mo?.optDouble("timeOffset", 0.0)?.toFloat() ?: 0f,
             true,
             c.optInt("ccc", -1), c.optInt("zcc", -1),
-            (mask and 0x20000) != 0, (mask and 0x200) != 0
+            (mask and 0x20000) != 0, (mask and 0x200) != 0,
+            // `color` **只在 color 位存在时**才有值；其它帧给 0（渲染器不会把 0 当成白副本）
+            if ((mask and 0x200) != 0) c.optInt("color", 0) else 0
         )
     }
 
@@ -409,7 +425,10 @@ class MotionDoc(src: String) {
         fun m(x: Float, y: Float) = x + (y - x) * f
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), m(a.zx, b.zx), m(a.zy, b.zy),
             m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
-            a.ccc, a.zcc, a.bmExplicit, a.hasColor)
+            a.ccc, a.zcc, a.bmExplicit, a.hasColor,
+            // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
+            // 到下一帧（段首）才切换 —— 这正是 press 闪层"4 帧亮 / 4 帧灭"的节拍（见 [Content.color]）
+            if (a.hasColor) a.color else 0)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -671,7 +690,7 @@ class MotionDoc(src: String) {
                 p.opa = opaMul * (c.opa / 255f)
                 p.angle = c.angle
                 p.bm = c.bm
-                p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor
+                p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
                 p.clip = curClip
                 out.add(p)
             }
