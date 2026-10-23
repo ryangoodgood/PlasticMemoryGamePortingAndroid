@@ -1377,6 +1377,21 @@ class StageRenderer(
 
     fun fadeActive(): Boolean = fadePhase != FADE_IDLE
 
+    /**
+     * 立刻掐掉一段进行中的转场（EX25：连按两次返回要求"当场收尾"，不能等 32 帧）。
+     * 黑罩本帧归零；挂着的 `then` 不再执行（调用方自己负责收尾）。
+     */
+    fun abortFade(why: String) {
+        if (fadePhase == FADE_IDLE) return
+        android.util.Log.i("Plamemo", "fade abort（" + why + "，phase=" + fadePhase + "）")
+        fadePhase = FADE_IDLE
+        fadeLv = 0f
+        fadePending = null
+        fadeHold = null
+        fadeReleaseFlag = false
+        cgRevealByFade = false
+    }
+
     /** 当前这一帧的黑罩不透明度 0..1（并负责推进转场的四个阶段） */
     private fun fadeLevel(): Float {
         when (fadePhase) {
@@ -1499,36 +1514,100 @@ class StageRenderer(
     // （13 帧 @60fps = 0.217 s，正好等于脚本里那串 `::sync()`×13 的长度。）
     private val PRESS_FLASH_FRAMES = 13f
     private var pressSlot = -1                 // 页局部槽号（与 `bt_NN` 同一套）
-    private var pressT0 = 0L
+    /**
+     * 按下那一帧的**已渲染帧号**（[frameCount]）。
+     *
+     * ⚠️ EX25 修正：这里以前用 `SystemClock.uptimeMillis()` 配 `framesSince()`（= 毫秒/16.7），
+     * 也就是"13 帧"其实是 **217 ms 的墙钟**。而 `press` 的动画是由**实例时钟（帧数）**推进的：
+     * 渲染只要掉到 45 fps，217 ms 里只画得出 ~9 帧 ⇒ 数据里第 3 段（t=8..11 的第二次闪）被截掉，
+     * 实测模拟器开取证日志时正是 4 帧亮 + 4 帧灭 + **1 帧**亮就结束了（`cellparts f=505..513`）。
+     * 真机帧率更低时闪只剩一段，用户就更"看不出闪"。引擎的口径是帧（`::sync()` 13 次），
+     * 所以改成数**渲染帧**：任何帧率下都正好 13 帧。
+     */
+    private var pressFrame0 = 0
     private var pressThen: (() -> Unit)? = null
 
     /**
      * 点格子的第一拍：该格 `select=4`（press）保持数据里的 13 帧，然后执行 [then]（开始淡出转场）。
      * `cell` 是**页局部槽号**（与 `extraHit` 的 `cell:N` 同一个 N）。
-     * 只有 GL 线程的 [tickPress] 会推进它 —— 不用定时器，帧计数才是引擎的口径。
+     * 只有 GL 线程的 [tickPress] 会推进它 —— 数的是**渲染帧**，不是毫秒（见 [pressFrame0]）。
      */
     fun extraPressCell(cell: Int, then: () -> Unit) {
         pressSlot = cell
-        pressT0 = android.os.SystemClock.uptimeMillis()
+        // -1 = **还没被采样过**：由 GL 线程在第一帧真的把 `select=4` 喂进面板时锁存帧号。
+        // 直接在 UI 线程取 `frameCount` 会差一帧：那一帧的 `extraPanelVars` 已经算完了，
+        // 于是屏上先画一帧 `over` 再进 `press`（实测 13 帧里第一帧 add=0，见 notes §1.6）。
+        pressFrame0 = -1
         pressThen = then
         android.util.Log.i("Plamemo", "extra: press cell=" + cell + " → select=4，闪 " +
-                PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12）")
+                PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12，帧计数）")
     }
 
-    /** 正在按下的格子（-1 = 没有）；[extraPanelVars] 用它把该格 select 覆盖成 4 */
-    private fun pressCellActive(): Int = if (pressT0 > 0L) pressSlot else -1
+    /** 正在按下的格子（-1 = 没有）；**只读**，给日志/探针用（锁存只发生在 [pressCellActiveOrLatch]） */
+    private fun pressCellActive(): Int = pressSlot
+
+    /**
+     * 只由 [extraPanelVars] 调用：第一次真的把 `select=4` 喂进面板时**锁存帧号**。
+     *
+     * 为什么不能在这里之外锁存：`extraPressCell` 跑在 UI 线程，可能落在 GL 帧的
+     * "算完 vars、还没采样"之间 —— 那一帧屏上画的还是 `over`（日志里 press=1 但 add=0）。
+     * 锁存放在"写 select=4 的同一个函数里"，数的就一定是**画了 press 的帧**。
+     */
+    private fun pressCellActiveOrLatch(): Int {
+        if (pressSlot < 0) return -1
+        if (pressFrame0 < 0) pressFrame0 = frameCount
+        return pressSlot
+    }
+
+    /** 已经闪了几帧（press 期间给日志用） */
+    private fun pressFrame(): Int = if (pressSlot < 0 || pressFrame0 < 0) 0 else frameCount - pressFrame0
 
     /** 每帧一次（GL 线程）：闪够 13 帧就叫起挂着的转场 */
     private fun tickPress() {
-        val t0 = pressT0
-        if (t0 <= 0L) return
-        if (framesSince(t0) < PRESS_FLASH_FRAMES) return
-        pressT0 = 0L
+        if (pressSlot < 0 || pressFrame0 < 0) return
+        if (pressFrame() < PRESS_FLASH_FRAMES.toInt()) return
         pressSlot = -1
         val p = pressThen
         pressThen = null
         android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() + " 帧）→ 开始转场")
         p?.invoke()
+    }
+
+    // ===== EX25：按格取证的探针（`--ei celldbg 1`）=====
+    //
+    // 为什么要它：`press` 这一路"变量进去了 / 状态也切了"都只能证明**采样器**对，
+    // 证明不了**屏上真有像素变化**（用户实机就是"看不出闪"）。所以这里每帧做两件事：
+    //   ① 把"探针格"（正在按的那格，否则当前焦点格）矩形内的**部件**列出来
+    //      （标签 / 贴图·图标 / 不透明度 / 实际混合模式）；
+    //   ② `glReadPixels` 直接读这块矩形的**真实像素**，给出 mean/max。
+    // 一次点击的十几帧日志连起来，就是"按下→闪→转场"的逐帧像素证据（notes §1.5 的四张表）。
+    // 只在带 `--ei celldbg 1` 时跑，正常流程零开销。
+    @Volatile private var cellDbg = false
+    fun setCellDbg(b: Boolean) { cellDbg = b }
+
+    /** 探针格矩形内的部件（见上）——**不含**像素：模拟器的 `glReadPixels` 读默认帧缓冲拿到的是
+     *  一块不随帧更新的旧内容（实测：整屏淡到全黑时读数仍恒为 134.7），所以像素证据一律走宿主侧
+     *  录屏（`work/_ex25_accept.py` 的 screenrecord + 逐帧均值），这里只留部件级证据。 */
+    private fun probeCell(parts: List<MotionDoc.Part>, k: Float, dyOff: Float) {
+        val pr = pressCellActive()
+        val idx = if (pr >= 0) pr else pageFocus
+        val r = extraCellRects().getOrNull(idx) ?: return
+        val x0 = r[0]; val y0 = r[1]; val w = r[2]; val h = r[3]
+        val inside = parts.filter {
+            it.cx >= x0 - 1f && it.cx <= x0 + w + 1f && it.cy >= y0 - 1f && it.cy <= y0 + h + 1f
+        }
+        val desc = inside.joinToString(",") {
+            it.label + ":" + it.tex + "/" + it.icon +
+                    "@" + f1(it.opa * 255f) + "/bm" + blendFor(it)
+        }
+        val add = inside.count { blendFor(it) == 17 }
+        // `press=1` 只报**屏上真的画了 press** 的帧（`pressFrame0` 已锁存）：
+        // UI 线程可能在本帧算完 vars 之后才 set，那一帧屏上还是 `over`，报 1 会多算一帧。
+        val drawn = pressSlot >= 0 && pressFrame0 >= 0
+        android.util.Log.i("Plamemo", "cellparts f=" + frameCount + " tab=" + extraTab +
+                " i=" + idx + " press=" + (if (drawn) 1 else 0) +
+                " cell=[" + f1(x0) + "," + f1(y0) + " " + f1(w) + "x" + f1(h) + "]" +
+                " parts=" + inside.size + " add=" + add + " [" + desc + "]")
     }
 
     // ===== 标题菜单的 CONFIG / HELP 两个 motion 面板（EX15）=====
@@ -2252,6 +2331,19 @@ class StageRenderer(
             val hfT = extraHideFrame(mdoc.stateLastTime(extraObj, "hide"))
             if (hideDone && names.contains("hide")) {
                 hideDone = false
+                // EX25-③：**关闭转场播完**这一拍（= 脚本 `shutDown()` 的收尾处，override.nut:4865-4878）：
+                //   · `musicSel = -1` ⇒ 该页 `bt_0N::playing` 全部回 0，**重开时是"未播放"**
+                //     （脚本 `stopMusic()` 里 `currentMusic = null` ⇒ `isMusicPlaying()` 假 ⇒
+                //      `setupPanel` 写 `bt_0N::playing = 0`，见 override.nut:4354-4362 / system.nut:1620-1625）；
+                //   · 再回调宿主去**暂停 BGM**（`musicObj.stop(500)` = 500 ms 淡出，system.nut:1620-1625）。
+                // 为什么挂这一拍：用户要求"容器关闭动画结束之后暂停 BGM"；脚本里 `stopMusic()` 写在
+                // `setMotion("hide")` **之前**（L4867 vs L4877），靠 500 ms 淡出与 31 帧 hide 同时结束。
+                // 我们按用户口径把"真正静音"放在动画收尾，并把出处/差异写进 notes §3.2。
+                val closedPage = screenMotion
+                musicSel = -1
+                android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                        " → musicSel=-1（重开=未播放）")
+                onExtraPageClosed?.invoke(closedPage)
                 extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
                 // 以前这里是 `return` —— 那一帧**什么都不画**（GL 清屏后没有部件）⇒ 黑一帧。
                 // 现在直接在同一帧把新画面（EXTRA 菜单）画出来：`drawScreen` 会走 ② 分支，
@@ -2355,6 +2447,8 @@ class StageRenderer(
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
                 // EX24：EXTRA 四个页面板的撤黑判据 —— 板子真的画出 ≥1/4 屏才放行（见 [COVER_READY]）
                 contentCover = drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                // EX25：逐帧取证（`--ei celldbg 1`）—— 必须画完再读像素
+                if (cellDbg) probeCell(parts, k, dyOff)
                 // DIARY 正文页（`pm_extra_diary/diary/normal`）盖在 MEMORY 的 21 格之上：
                 // 原版是「点格子 → 开正文面板」，正文面板自己带整屏 `base`（tex#000/0000 960×544），
                 // 所以两张都画也不会透出格子（见 drawDiaryPage 的注释）。
@@ -2872,7 +2966,7 @@ class StageRenderer(
     /** 换页/进面板时清空格内选中态（等价于引擎重建那批按钮） */
     private fun resetCellFocus(focus: Int = 0) {
         // EX24：换页/重开面板时把没闪完的 press 丢掉（否则 select=4 会落到新页同号格子上）
-        pressT0 = 0L; pressSlot = -1; pressThen = null
+        pressSlot = -1; pressThen = null
         java.util.Arrays.fill(slotSel, 0)
         pageFocus = focus.coerceAtLeast(0)
         if (pageFocus in slotSel.indices) slotSel[pageFocus] = 2
@@ -3046,6 +3140,13 @@ class StageRenderer(
     @Volatile private var hideTransOn = false
     private var hideT0 = 0L
     @Volatile private var hideDone = false
+
+    /**
+     * EX25-③：右侧容器**关闭转场播完**的回调（参数 = 刚关掉的那个页面板包名，`pm_extra_music` 等）。
+     * 由 [drawScreen] 在 `hideDone` 那一拍、**切回菜单之前**调用；宿主（MainActivity）在里面
+     * 暂停 BGM。见 [extraCgTapClose] 与 notes §3。
+     */
+    @Volatile var onExtraPageClosed: ((String) -> Unit)? = null
 
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
@@ -3512,7 +3613,7 @@ class StageRenderer(
         // 覆盖该页原本算出的值（0/off 或 2/over）。出处 motionpanel.nut:1206-1217
         // `onPress` → `setSelect(4, 1)`；层级名与各页的槽号规则同 [extraPanelVars] 的三个分支：
         //   album bt_00..bt_08（0 基）、music/movie bt_01..（1 基）、memory bt_00..bt_20（0 基）。
-        val pc = pressCellActive()
+        val pc = pressCellActiveOrLatch()
         if (pc >= 0) {
             val nm = when (obj) {
                 "music", "movie" -> "bt_%02d".format(pc + 1)
@@ -3966,11 +4067,14 @@ class StageRenderer(
         // （tools/accept_start.py:139-141 那两步不允许改动）。
         if (extraCgTex > 0 || extraCgPending != null) {
             if (cgCloseT0 > 0L) {
-                cgCloseT0 = 0L; extraCgClear = true; extraCgName = null; extraCgUiShow = true
+                // 第二下返回：当场收尾（连按两次仍是"关 CG → 回页面板"），把黑罩也一起掐掉
+                finishCgCloseNow("back×2")
                 android.util.Log.i("Plamemo", "extra: cg close（立即收尾）→ 继续收起页面")
             } else {
-                cgCloseT0 = android.os.SystemClock.uptimeMillis()
-                android.util.Log.i("Plamemo", "extra: cg close → back to page（done(): hide 31 帧）")
+                // EX25：第一下返回 = 播**进入的反向**（黑罩 32 帧盖黑 → 面板 32 帧渐显），
+                // 与"点一下 CG"走同一条（[extraCgTapClose]），不再单独维护一条淡出曲线。
+                extraCgTapClose()
+                android.util.Log.i("Plamemo", "extra: cg close → back to page（反向进入：黑 32 帧 → 面板渐显）")
                 return "cg"
             }
         }
@@ -4340,31 +4444,38 @@ class StageRenderer(
             val cdspan = motion("pm_extra_cgview")?.stateLastTime("cgview", "hide") ?: 0f
             val span = if (cdspan > 0f) cdspan else 31f
             cgHideT = (android.os.SystemClock.uptimeMillis() - cgCloseT0) / 1000f * 60f
-            if (cgHideT >= span) {
-                cgCloseT0 = 0L
-                extraCgClear = true
-                extraCgName = null
-                extraCgUiShow = true
-                android.util.Log.i("Plamemo", "extra: cg close done（hide 播完 " + f1(span) + "f）")
-                return
+            if (cgExitFade) {
+                // EX25：**反向进入**的退出 —— 贴图不能淡出（淡出会透出面板，"CG 逐渐变黑"就变成
+                // "CG 逐渐透明"）。它保持满不透明，由黑罩按 8/255 盖黑；到全黑那一帧由
+                // [extraCgTapClose] 的 `then` 统一释放，所以这里既不淡出也不清屏。
+                if (cgHideT > span) cgHideT = span       // `cgview/hide` 停在末帧
+            } else {
+                if (cgHideT >= span) {
+                    cgCloseT0 = 0L
+                    extraCgClear = true
+                    extraCgName = null
+                    extraCgUiShow = true
+                    android.util.Log.i("Plamemo", "extra: cg close done（hide 播完 " + f1(span) + "f）")
+                    return
+                }
+                cgAlpha = (1f - cgHideT / span).coerceIn(0f, 1f)
             }
-            cgAlpha = (1f - cgHideT / span).coerceIn(0f, 1f)
         }
         // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
         // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
         val s = minOf(960f / extraCgW, 544f / extraCgH)
         val w = extraCgW * s
         val h = extraCgH * s
-        resetRot(); setBlend(0)
-        drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
-            extraCgW.toFloat(), extraCgH.toFloat(),
-            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
-        setBlend(0)
-        // CG 查看器的 UI 层：`pm_extra_cgview` 的 `cgview/show` 里只有一个 32×32 的 `base`
-        // （数据 coord (0,0)），`motioninfo` 用 `disp`/`changeDisp` 切 show/hide。
-        // 它的 canvas 是 **1280×720** ⇒ 缩放 k=960/1280=0.75、dy=(544−720·0.75)/2。
+        // ---- `pm_extra_cgview` 的 UI 层是 **CG 的底衬**，必须先画 ----
+        // 数据事实（EX25 修）：`cgview/show|hide` 只有一层 `base` = `tex/0000`（图集里 32×32）
+        // 配 `zx=30, zy=17` ⇒ 960×544 的**黑底**；文档 canvas 是 **1280×720** ⇒ 缩放 k=960/1280=0.75、
+        // 所以它在屏上是 **720×408** 的一块黑。以前把它画在 CG **之后**，于是：
+        //   · `hide` 从 t=0（opa 255）开始淡出 ⇒ CG 上盖着一块 720×408 的黑矩形，
+        //     退出转场那 32 帧里一直是"CG 中间黑一块、四周还是亮的"（证据
+        //     `work/_ex25_shots/_f287.png`）。用户要的是"CG 整屏逐渐变黑"，这块必须让开。
+        // 顺序改成"底衬 → CG"后，黑底被 CG 完全盖住（`show` 时它 t=0 的 opa 本来就是 0）。
         if (cgHideT >= 0f) {
-            // 关闭中：播 `cgview/hide`（数据 lastTime=31），与图片淡出同时进行
+            // 关闭中：播 `cgview/hide`（数据 lastTime=31）
             val cd = motion("pm_extra_cgview")
             if (cd != null) {
                 val k2 = 960f / cd.w
@@ -4379,6 +4490,12 @@ class StageRenderer(
                 drawMotionParts("pm_extra_cgview", cd.parts("cgview", "show", 0f), k2, dy2, 1f)
             }
         }
+        // **CG 最后画**：它在最上层，黑罩（drawFadeOverlay，在 drawExtraCg 之后）再盖它
+        resetRot(); setBlend(0)
+        drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
+            extraCgW.toFloat(), extraCgH.toFloat(),
+            (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
+        setBlend(0)
     }
 
     /** 看 CG 时点一下：切换 `pm_extra_cgview` 的 `disp`（脚本 `changeDisp` 就是 `disp = 1-disp` + 播 show/hide） */
@@ -4405,14 +4522,58 @@ class StageRenderer(
     //   图片按 31 帧淡出 + `cgview/hide`（lastTime=31）同帧数播完再清屏。
     @Volatile private var cgCloseT0 = 0L
     @Volatile private var cgFadeT0 = 0L          // EX23：CG 贴图就绪后按 8/255 每帧淡入（Init2 的 fade_in）
+    /**
+     * EX25：这次关闭走的是**「进入的反向逐帧对应」**（黑罩负责把 CG 盖黑），而不是贴图自己淡出。
+     * 为 true 时 `drawExtraCg` 保持贴图满不透明（不许淡出、不许自己清屏），
+     * 清屏交给黑罩到全黑那一帧的 `then`（见 [extraCgTapClose]）。
+     */
+    @Volatile private var cgExitFade = false
 
-    /** 单击全屏 CG → 关闭（`done()` 的动画）。返回 false = 当前没在看 CG */
+    /**
+     * 单击全屏 CG → 关闭。**用户要求：退出必须是进入的反向逐帧对应** ——
+     * "CG 逐渐变黑、然后 EXTRA 界面逐渐出现"。
+     *
+     * 进入（EX24 已实现）：面板 → 黑罩 32 帧升到全黑 → CG 贴图就绪 → 黑罩 32 帧淡回（CG 逐渐显示）。
+     * 退出（本轮补齐）：CG → 黑罩 32 帧升到全黑 → 到全黑那一帧释放 CG 贴图 → 停黑到面板画出来 →
+     *   黑罩再用**同一条 8/255 曲线、同样 32 帧**淡回（面板逐渐出现）。
+     * 两边共用 [startFade]/[FADE_UP_CG]，所以"同帧数、同方向（8/255 每帧）"是代码层面的对称，
+     * 不是各写一条曲线（见 notes §2 的亮度曲线对照）。
+     *
+     * 出处：`MyCGViewFunction.done()`（override.nut:3888-3897）`play("cancel")` → `fade_out` →
+     * `visible=false` → `setMotion("hide")`；`fade_out/fade_in` 都是每帧 8/255（L3835-3871）。
+     * ⚠️ 脚本里 `done()` **只**淡出贴图、没有"变黑再出面板"这一层 —— 那一步是按用户口述补的，
+     *    与进入方向的黑罩（EX23/EX24）成对，见 notes §2.3 的"脚本未规定"标注。
+     */
     fun extraCgTapClose(): Boolean {
         if (extraCgTex <= 0 && extraCgPending == null) return false
         if (cgCloseT0 > 0L) return true
+        if (fadePhase != FADE_IDLE) return true
         cgCloseT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("Plamemo", "extra: cg tap → done()（fade_out + cgview/hide 31 帧）")
+        cgExitFade = true
+        startFade(hold = { contentReady() }, upFrames = FADE_UP_CG, why = "cgclose") {
+            // 到全黑这一帧：CG 功成身退（黑罩已经在它上面了，此刻撤贴图不会露馅）
+            extraCgClear = true
+            extraCgName = null
+            extraCgUiShow = true
+            android.util.Log.i("Plamemo", "extra: cg 退出转场到全黑 → 释放 CG 贴图，停黑等面板就绪")
+        }
+        android.util.Log.i("Plamemo", "extra: cg tap → done() 反向进入（黑罩 32 帧盖黑 → 面板 32 帧渐显）")
         return true
+    }
+
+    /**
+     * 立刻把 CG 关闭收尾（连按两次返回时的第二下，以及 `setExtraCg(null)` 的硬关）：
+     * 掐掉黑罩 + 撤贴图 + 复位关闭态。**不再播** 32 帧反向转场。
+     */
+    private fun finishCgCloseNow(why: String) {
+        cgCloseT0 = 0L
+        cgExitFade = false
+        cgFadeT0 = 0L
+        extraCgClear = true
+        extraCgName = null
+        extraCgUiShow = true
+        abortFade(why)
+        android.util.Log.i("Plamemo", "extra: cg close（立即收尾，why=" + why + "）")
     }
 
     /** 正在播关闭动画（这段时间里不再接受其它输入，见 [extraBusy]） */
@@ -4928,8 +5089,29 @@ class StageRenderer(
      */
     @Volatile private var pillAddColor = false
     fun setPillAdd(b: Boolean) { pillAddColor = b }
+    /**
+     * 混合模式：`bm` 显式写了就用它；**没写 bm 且带 `color:-1`（纯白副本）的帧按加法画**（EX25）。
+     *
+     * 为什么需要这条：四个 EXTRA 面板的 `press`（按下闪一下）里，唯一在这 13 帧**内部变化**的
+     * 就是那个"白色副本"层 ——
+     *   · ALBUM  `thumbnail/press` layer4：t=0/8 带 color 位、t=4/12 不带；
+     *   · MOVIE  `thumbnail/press` layer4：t=0/8 带 color 位（t=4/12 还写了 `opa:0`）；
+     *   · MUSIC  `bt_panel/press` layer1 `panel2`：t=0/8 带 color 位、t=4/12 不带；
+     *   · MEMORY `bt_memory/press` layer2：t=0/8 带 color 位（opa 都是 200）、t=4/12 不带。
+     * 忽略 `color` 的话这 13 帧**逐帧像素完全一样**（实测：MUSIC 行区域在 press 的 13 帧里
+     * 均值恒为 225.73，见 notes §1.3），所以用户"看不出闪"——闪的是这一层，不是别的。
+     *
+     * 数据依据（全库扫描 `assets_lite` 下 motion 目录的全部 json，132 个 color 帧）：
+     *  · 110 个是 `color:-1`（纯白），且**只**出现在"闪光/按下副本"写法里：四个页面板的 `press`
+     *    闪层 + CONFIG 的 `press`/`cursor_*`/`btn_slider_knob` + 标题胶囊 `bt_START/{on,press}`；
+     *  · 另外 22 个只有两种灰 (`0x666666FF` / `0x999999FF`)，只挂在 `thumbnail/{over,out}` 的
+     *    缩略图实例上 —— 它们是 tint 语义（压暗），**不**走加法，这里刻意不碰（见 notes §1.4）。
+     * 旧的 `--ei pilladd 1`（任何 color 位都按加法）保留为 A/B 开关，默认关。
+     */
     private fun blendFor(p: MotionDoc.Part): Int {
-        if (pillAddColor && p.hasColor && !p.bmExplicit) return 17
+        if (p.bmExplicit) return p.bm
+        if (p.hasColor && p.color == -1) return 17      // 纯白副本 ⇒ 加法（发光/闪一下）
+        if (pillAddColor && p.hasColor) return 17       // A/B：任何 color 位都按加法
         return p.bm
     }
     /**

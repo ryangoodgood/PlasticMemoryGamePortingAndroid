@@ -214,12 +214,18 @@ object AudioPlayer {
         th.start()
     }
 
-    fun stopBgm() {
+    /**
+     * 停 BGM。
+     * @param fadeMs 淡出时长（默认 60 ms，够消"啪"声）。EX25-③：MUSIC 关页用 **500 ms** ——
+     *   脚本 `MusicModeFunction.stopMusic()` 是 `musicObj.stop(500)`（system.nut:1622），
+     *   与关闭动画 31 帧（≈517 ms）同步结束。
+     */
+    fun stopBgm(fadeMs: Int = 60) {
         val t = bgm ?: return
         bgm = null
         bgmRun = false
         bgmThread = null
-        fadeOutAndRelease(t, 60, volBgm)
+        fadeOutAndRelease(t, fadeMs, volBgm)
     }
 
     fun stopAll() {
