@@ -403,7 +403,12 @@ class MainActivity : AppCompatActivity() {
                         // --ei allseen 1：等价于脚本里的全局 `::allSeen`（override.nut L3612 等），
                         // 让 isCgOpen / isMusicOpen / isMovieOpen 一律通过（图鉴/回想全解锁）。
                         renderer.setAllSeen(intent.getIntExtra("allseen", 0) == 1)
-                        renderer.extraEnterMenu()
+                        // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再切面板；
+                // 面板自己的 `BG/show`(24 帧) 从黑上渐显 —— 这就是原版"变黑再出现"的转场。
+                renderer.startFade {
+                    renderer.setTitle(null)
+                    renderer.extraEnterMenu()
+                }
                         val et = intent.getIntExtra("extratab", 0)
                         if (et in 1..4) renderer.extraOpenTab(et - 1)
                         // --ei diary N：直接打开第 N 篇正文（0 基，用于截图/命中测试；正式流程是点 MEMORY 格子）
@@ -1072,7 +1077,10 @@ class MainActivity : AppCompatActivity() {
                         renderer.setExtraCgGroup(group, 0)
                         log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
                         renderer.extraCellGuardMark()
-                        loadExtraCg(name)
+                        // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再加载 CG；
+                        // CG 贴图就绪后自己按 8/255 每帧淡入（drawExtraCg 的 cgFadeT0）——
+                        // 这就是用户描述的"蓝框闪一下 → 变黑 → CG 逐渐显示"。
+                        renderer.startFade { loadExtraCg(name) }
                     }
                     // MUSIC：选中态（`bt_panel/on` 的行底板）+ 记下当前曲目 + 放这首 BGM。
                     // 音频来自 `Android/psv`（`sound_body.bin` + `sound_info.psb.m.json`，构建时并进
@@ -1086,7 +1094,8 @@ class MainActivity : AppCompatActivity() {
                         pool.execute { decodeAndPlayBgm(name.lowercase()) }
                     }
                     // MOVIE：用现有影片播放器，播完回到面板（不推进剧本）
-                    2 -> { if (name != null) { renderer.extraCellGuardMark(); playBootMovie(name) { view.requestRender() } } }
+                    // EX23：先淡出到黑再开播；影片**不做淡入**（原版 MOVIE 是"变黑后直接播放"）
+                    2 -> { if (name != null) { renderer.extraCellGuardMark(); renderer.startFade { playBootMovie(name) { view.requestRender() } } } }
                     // DIARY/MEMORY：在 GL 里打开 `pm_extra_diary` 正文页（不再跳 GalleryActivity）。
                     // 第 k 条回想 ↔ 正文第 k 篇（`replaymode` 81 条 ↔ `page` 帧 t=1..81）。
                     3 -> {
@@ -1198,7 +1207,12 @@ class MainActivity : AppCompatActivity() {
                 // 由渲染器在"面板首帧有内容"那一帧撤掉（extraEnterMenu 的 pendingTitleClear）。
                 // 里程碑 3：EXTRA 走原版 GL 面板（左侧标签板 `pm_extra_panel`），
                 // 点四行再切到四个页面板（`pm_extra_album/music/movie/memory`，mbase 默认开）
-                renderer.extraEnterMenu()
+                // EX23：先淡出到黑（≈32 帧，脚本 fade_out 8/255 每帧），再切面板；
+                // 面板自己的 `BG/show`(24 帧) 从黑上渐显 —— 这就是原版"变黑再出现"的转场。
+                renderer.startFade {
+                    renderer.setTitle(null)
+                    renderer.extraEnterMenu()
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: extra → pm_extra_panel/normal (GL，不再跳 GalleryActivity)")
@@ -1216,13 +1230,14 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                renderer.openTitlePanel("config")
+                renderer.startFade { renderer.openTitlePanel("config") }   // EX23：淡出到黑再开 CONFIG
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                renderer.openTitlePanel("pm_help")
+                // EX23：和 CONFIG 同一条转场（先淡出到黑，再由 `help_title/show` 渐显）
+                renderer.startFade { renderer.openTitlePanel("pm_help") }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: help → motion/pm_help help_title/show（GL）")

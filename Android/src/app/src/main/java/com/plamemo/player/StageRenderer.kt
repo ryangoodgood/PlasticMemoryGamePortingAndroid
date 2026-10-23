@@ -373,6 +373,7 @@ class StageRenderer(
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uStage, 960f, 544f)
         resetRot()
+        fadeLv = fadeLevel()                 // EX23：这一帧的黑罩（淡出结束时在这里执行挂起的切换）
         // 整屏合成模式（EXTRA 面板等）—— **必须排在标题分支之前**（EX22-①）：
         // 进 EXTRA 时标题先留着当"上一帧画面"（避免点一下就变黑），只有这一支会去画面板；
         // 若先走标题分支就永远不会画面板（实测：亮度一直停在标题的 132，面板打不开）。
@@ -386,6 +387,7 @@ class StageRenderer(
                 if (blankFrames <= 8) android.util.Log.i("Plamemo",
                     "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion + " st=" + screenStateName)
             }
+            drawFadeOverlay()                        // EX23：淡出到黑的罩子
             recordFrame(t0)
             return
         }
@@ -397,6 +399,7 @@ class StageRenderer(
             if (titlePanel != null) drawTitlePanel()
             // CONFIG 的 `YESNO_INIT` 确认框盖在面板之上（EX19；此前对话框只在 ADV 分支画）
             if (dlgState != null) drawDialog()
+            drawFadeOverlay()                        // EX23：淡出到黑的罩子
             recordFrame(t0)
             return
         }
@@ -1304,6 +1307,49 @@ class StageRenderer(
     }
 
     fun clearScreen() { screenStateName = null }
+
+    // ===== 通用转场：淡出到黑 ≈32 帧（EX23）=====
+    //
+    // 出处：`MyCGViewFunction.fade_in/fade_out`（override.nut:3835-3871）每帧 **8/255**
+    // （`(256.0/30.0).tointeger()`）⇒ 255/8 ≈ **32 帧**；调用点 `Init2()` L3808-3818（首次进入：
+    // setOpacity(0) → fade_in）、`next()` L3873-3886（换变体：fade_out → fade_in）、
+    // `done()` L3888-3897（关闭：fade_out → hide）。所以"变黑 → 内容渐显"是**原版转场**，不是 bug。
+    @Volatile private var fadeT0 = 0L
+    @Volatile private var fadeFrames = 32f          // 255/8 ≈ 32
+    @Volatile private var fadePending: (() -> Unit)? = null
+    private var fadeLv = 0f
+
+    /** 开始一段"淡出到黑 → 执行 [then] → 由新内容自己渐显"的转场（重复调用会被忽略） */
+    fun startFade(then: (() -> Unit)? = null) {
+        if (fadeT0 > 0L) return
+        fadeT0 = android.os.SystemClock.uptimeMillis()
+        fadePending = then
+        android.util.Log.i("Plamemo", "fade → black 开始（" + fadeFrames.toInt() + " 帧）")
+    }
+
+    fun fadеActive(): Boolean = fadeT0 > 0L
+
+    /** 当前这一帧的黑罩不透明度 0..1（并负责在淡出结束时执行挂起的切换） */
+    private fun fadeLevel(): Float {
+        val t0 = fadeT0
+        if (t0 <= 0L) return 0f
+        val t = (android.os.SystemClock.uptimeMillis() - t0) / 1000f * 60f
+        if (t < fadeFrames) return (t / fadeFrames).coerceIn(0f, 1f)
+        // 淡出结束：执行挂起的切换，然后撤掉黑罩（新内容自己 show/fade_in 从黑里出来）
+        val p = fadePending
+        fadePending = null
+        fadeT0 = 0L
+        android.util.Log.i("Plamemo", "fade → black 结束，执行切换")
+        p?.invoke()
+        return 0f
+    }
+
+    /** 画一层全屏黑罩（在所有内容之上） */
+    private fun drawFadeOverlay() {
+        val lv = fadeLv
+        if (lv <= 0f) return
+        drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
+    }
 
     // ===== 标题菜单的 CONFIG / HELP 两个 motion 面板（EX15）=====
     //
@@ -3908,6 +3954,7 @@ class StageRenderer(
             return false
         }
         diaryIdx = i.coerceIn(0, total - 1)
+        diaryShowT0 = android.os.SystemClock.uptimeMillis()   // EX22-②：进场播 `diary/show`(31 帧) 再落 normal
         // 进正文页 = 重建正文面板（脚本 `openMenuPanel("pm_extra_diary", motion="show")`，
         // override.nut:6761-6765）⇒ 实例时钟清零，正文页里的过渡动作从头播。
         motion("pm_extra_diary")?.resetInstances()
@@ -3921,6 +3968,8 @@ class StageRenderer(
     }
 
     /** 只在 GL 线程调用（[drawScreen] 的 pm_extra_memory 分支之后） */
+    private var diaryShowT0 = 0L
+
     private fun drawDiaryPage() {
         val d = motion("pm_extra_diary") ?: return
         val k = 960f / d.w                        // screenSize 960×544 ⇒ k=1、dyOff=0（仍按 doc 算）
@@ -3931,8 +3980,20 @@ class StageRenderer(
         // `test` 是 `page/text` 的参数 id，`text_base` 是 `page/text_base` 的 —— 两个都喂，谁用到谁取。
         val prm = mapOf("text_base" to v.toFloat(), "test" to v.toFloat())
         val names = d.stateNames("diary")
-        val stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
-        val parts = d.parts("diary", stt, 0f, prm)
+        var stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
+        // EX22-②：进场按数据播 `diary/show`（lastTime=31）再落 `normal` —— 之前直接 normal ⇒ 瞬现。
+        var stT = 0f
+        if (diaryShowT0 > 0L) {
+            val showLen = d.stateLastTime("diary", "show")
+            stT = (android.os.SystemClock.uptimeMillis() - diaryShowT0) / 1000f * 60f
+            if (showLen > 0f && stT < showLen && names.contains("show")) {
+                stt = "show"
+            } else {
+                diaryShowT0 = 0L
+                stT = 0f
+            }
+        }
+        val parts = d.parts("diary", stt, stT, prm)
         if (parts.isEmpty()) {
             if (diaryDbg <= 3) android.util.Log.i("Plamemo", "diary: draw " + stt + " parts=0（贴图没加载？）")
             return
@@ -4012,12 +4073,19 @@ class StageRenderer(
             extraCgTex = id[0]
             b.recycle()
             extraCgPending = null
+            cgFadeT0 = android.os.SystemClock.uptimeMillis()   // EX23：新图从这一帧开始 8/255 淡入
             android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH)
         }
         if (extraCgTex <= 0) return
         // 关闭动画（`done()`）：图片按 31 帧淡出（脚本 fade_out 每帧 −256/30，L3855-3871），
         // 同时 `cgview/hide`（lastTime=31）一起播；播完才真正清屏（`extraCgClear`）。
         var cgAlpha = 1f
+        // EX23：新图就绪后按 8/255 每帧升 alpha（≈32 帧）= 脚本 Init2() 的 fade_in
+        if (cgCloseT0 <= 0L && cgFadeT0 > 0L) {
+            val ft = (android.os.SystemClock.uptimeMillis() - cgFadeT0) / 1000f * 60f
+            cgAlpha = (ft * 8f / 255f).coerceIn(0f, 1f)
+            if (cgAlpha >= 1f) cgFadeT0 = 0L
+        }
         var cgHideT = -1f
         if (cgCloseT0 > 0L) {
             val cdspan = motion("pm_extra_cgview")?.stateLastTime("cgview", "hide") ?: 0f
@@ -4087,6 +4155,7 @@ class StageRenderer(
     // ⇒ 移动端"点一下关闭"是**按用户要求新增的交互**（原版没有），但复用的是 `done()` 那条关闭动画：
     //   图片按 31 帧淡出 + `cgview/hide`（lastTime=31）同帧数播完再清屏。
     @Volatile private var cgCloseT0 = 0L
+    @Volatile private var cgFadeT0 = 0L          // EX23：CG 贴图就绪后按 8/255 每帧淡入（Init2 的 fade_in）
 
     /** 单击全屏 CG → 关闭（`done()` 的动画）。返回 false = 当前没在看 CG */
     fun extraCgTapClose(): Boolean {
