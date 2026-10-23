@@ -56,6 +56,8 @@ ramnit_payload_dump.txt
 
 # ---- 运行时/测试产物 ----
 work/
+# 2026-10-23：权限探测残留（受限进程没有删除权限，删不掉；不影响构建）
+docs/spec/_probe.md
 # 2026-10-23：本轮沙箱只能写「继承低完整性标签」的目录（work/docs/out/tools 都不是），
 # 所以构建用的 gradle home 与截图/录屏证据临时落在 _r26ev/（约 2 GB，不入库）。
 _r26ev/
