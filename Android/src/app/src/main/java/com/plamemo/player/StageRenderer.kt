@@ -4415,14 +4415,12 @@ class StageRenderer(
                             "f > " + FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60)")
                     return "ignored:hold"
                 }
-                // 脚本 `next()` 只有一个方向（"下一张"），没有 prev、也没有"组"的概念：
-                //   · 往左甩 = next()（`MainLoop` 3820-3833 的触摸分支）—— 到组内最后一个变体
-                //     就什么都不做，`extraCgNext()` 自己打一行 `cg next at edge`；
-                //   · 往右甩 = **无操作**（EX32：不再映射成翻组）。
-                if (dx < 0f) return "cgnext"
-                android.util.Log.i("Plamemo", "extra: cg 向右甩 → 无操作" +
-                        "（脚本 next() 只有一个方向、没有 prev；override.nut:3820-3833）")
-                return "ignored:cg-right"
+                // EX36（用户："CG 向右划切换变体失效"）：脚本 `MyCGViewFunction.MainLoop` 3820-3833 是
+                // `if (_touched) this.next();` —— **任何触摸/甩动都只做"下一张"**，不分方向。
+                // 所以左右甩都返回 cgnext（到组内最后一个变体时 `extraCgNext()` 自己打 `cg next at edge`）。
+                android.util.Log.i("Plamemo", "extra: cg 甩动 dx=" + f1(dx) +
+                        " → next()（脚本 3820-3833：触摸即下一张，不分方向）")
+                return "cgnext"
             }
             return null
         }
@@ -4474,11 +4472,11 @@ class StageRenderer(
         //    `onMouseUp` 走 `onMotionDrag` 而**不**执行按钮 `exp` ⇒ 不再当点击）。旧写法用的
         //    `ady >= 60` 是"一行的高度"，比 dragdiff 大得多，会让 20~59px 的拖动既滚不动也被当点击。
         if ((extraTab == 1 || extraTab == 3) && diaryIdx < 0 && ady > DRAG_DIFF && ady > adx) {
-            if (holdFrames <= SWIPE_MIN_HOLD_FRAMES) {
-                android.util.Log.i("Plamemo", "extra: swipe ignored (hold=" + holdFrames + "f <= " +
-                        SWIPE_MIN_HOLD_FRAMES + "f, 脚本 s_swipe_limit)")
-                return "ignored:hold"
-            }
+            // EX36：去掉"最少按住 10 帧(167ms)"这道门槛 —— 真机上快速一滑常常 <167 ms，会被整条吞掉，
+            // 用户反馈"MUSIC/DIARY 向下滑难滑"。脚本 `SwipeControl` 的 `s_swipe_limit=10` 是用来区分
+            // "点击 vs 拖动"的（m_touch_count > limit 才算 swipe），而我们这里已经有 `ady > dragdiff`
+            // 与 `ady > adx` 两道位移判据，功能上不依赖这条最小按住时间。
+            // （保留 `SWIPE_MIN_HOLD_FRAMES` 常量与日志格式，便于以后 A/B 回退。）
             if (swipeXGuard && (x0 > SWIPE_GUARD_X || x1 > SWIPE_GUARD_X)) {
                 android.util.Log.i("Plamemo", "extra: swipe ignored (x=" + f1(x0) + ".." + f1(x1) +
                         " > " + SWIPE_GUARD_X + ", 脚本 SwipeControl:6104)")
