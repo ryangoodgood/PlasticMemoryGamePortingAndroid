@@ -1206,10 +1206,17 @@ class MainActivity : AppCompatActivity() {
                             return
                         }
                         renderer.extraCellGuardMark()
+                        // EX34-②：**先设焦点 + 先记"正在播的是哪一行"，再闪 press**。
+                        // 以前 `extraMusicSelect` 放在 press 的那 13 帧回调里 ⇒ 这 13 帧（@60fps 217 ms）
+                        // 里 `musicSel` 还是**上一首**，`bt_NN::playing` 就还挂在旧行上（上一首若是第 1 行，
+                        // 用户看到的就是"选中先回到第 1 行，然后才到点的那一行"）。
+                        // 脚本顺序（override.nut:4602-4609）是 13×`::sync()` 之后才 `selectMusic`+`m_no`，
+                        // 但那是"引擎被同步冻住"的写法；`musicSel` 是我们自己的状态，早设一帧不会改变
+                        // 任何数据动画的帧数（press 仍然闪 13 帧），只把"高亮=播放行"这条不变量提前成立。
+                        renderer.extraMusicSelect(idx)
                         renderer.extraPressCell(i) {
                             // 闪的这 13 帧在 GL 线程计时 ⇒ 放音/重绘挪回主线程（原来就在主线程）
                             ui.post {
-                                renderer.extraMusicSelect(idx)
                                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                                 view.requestRender()
                                 pool.execute { decodeAndPlayBgm(name.lowercase()) }

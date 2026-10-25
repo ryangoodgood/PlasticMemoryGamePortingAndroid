@@ -337,13 +337,63 @@ class StageRenderer(
     // ---- 帧耗时统计（每 60 帧打一行，用来判断卡顿是代码 spike 还是模拟器基线）----
     private val frameTimes = LongArray(256)
     private var frameIdx = 0
+
+    // ===== EX34-④：`frameCount` 改成**逻辑帧**（60/s 的墙钟），不再是"GL 画了几帧" =====
+    //
+    // 旧语义（EX33 及以前）：`onDrawFrame` 每画一帧 `frameCount++` ⇒ 它就是**屏幕刷新率**。
+    // `RENDERMODE_CONTINUOUSLY` 下 120 Hz 手机 = 120/s，而数据里所有 `lastTime`（DIARY 翻篇 16、
+    // 面板 `show`/`hide` 31、CG 两拍 32+31、press 13、滚动 30）都是**引擎帧 @60fps**。
+    // 于是所有"按帧推进"的动画在高刷机上**快一倍**（用户报的"DIARY 翻页有动态但太快"：
+    // 16 帧 @60 = 267 ms，@120 = 133 ms）。
+    //
+    // 修法（方案 A，选它而不是"把 onDrawFrame 节流到 60 Hz"）：
+    //   · 节流 B 会让整机只出 60 帧、输入延迟最多 +16 ms，而且 90 Hz 屏上反而更抖；
+    //   · A 只改**时间基准**：帧数按墙钟累计（`+= dt/16.6667` 取整），**帧数常量一个不动**
+    //     （16/31/32/63/13/30 全部保持数据里的值），所有消费者（press、滚动节拍、实例时钟、
+    //     diaryNav、cgClose/cgSwap）读到的仍然是"引擎帧"，掉帧时也照 60/s 推进，与脚本 ::sync() 同口径。
+    //   · 代价：120 Hz 上"动画帧"每两帧才前进一次（60fps 观感，与原版一致），**绘制仍按刷新率**。
+    /** 一个逻辑帧的毫秒数（60 fps = 脚本 `setVariableFrame(1)` 的节拍） */
+    private val FRAME_MS = 16.6667
+    /** 上一次 `onDrawFrame` 的时刻（墙钟，ms）；0 = 还没画过 */
+    private var lastDrawAt = 0L
+    /** 不足一逻辑帧的余量（0..1），累加到下一帧 */
+    private var frameAcc = 0.0
+    /**
+     * 本次绘制**推进了几个逻辑帧**（0 = 这一帧距上一帧不足 16.67 ms，动画时间不前进）。
+     * 由 [advanceFrameClock] 在 `onDrawFrame` 开头写好；逐帧自增的那种计数器
+     * （`cgCloseF` / `cgSwapF`）必须按它推进，否则它们仍然是"渲染帧"口径。
+     */
+    private var frameStep = 1
+
+    /**
+     * 按墙钟推进 [frameCount]（逻辑帧）。见上面那段"为什么用 A 不用 B"。
+     *
+     * 卡顿保护：单帧最多补 8 帧（>133 ms 的一帧只算 8 帧，多余的余量丢掉）——
+     * 否则切后台回来 / 一次性解码大图之后，动画会"一瞬间跳完"，比慢更难看。
+     */
+    private fun advanceFrameClock(now: Long) {
+        if (lastDrawAt == 0L) {                 // 首帧：没有上一帧可比，按 1 帧起算
+            lastDrawAt = now
+            frameStep = 1
+            frameCount++
+            return
+        }
+        val dt = (now - lastDrawAt).coerceIn(0L, 250L)
+        lastDrawAt = now
+        frameAcc += dt / FRAME_MS
+        var n = frameAcc.toInt()
+        if (n >= 9) { n = 8; frameAcc = 0.0 } else if (n > 0) frameAcc -= n
+        frameStep = n
+        frameCount += n
+    }
+
+    /** 逻辑帧号（= 60/s 的墙钟帧数；渲染帧率无关）。见 [advanceFrameClock]。 */
     private var frameCount = 0
 
     private fun recordFrame(start: Long) {
         val d = (android.os.SystemClock.uptimeMillis() - start)
         frameTimes[frameIdx % frameTimes.size] = d
         frameIdx++
-        frameCount++
         if (frameCount < 32) return          // 前 30 帧是启动/首场景加载，不计入稳态统计
         if ((frameCount - 30) % 20 == 0) {
             val n = minOf(frameCount - 30, frameTimes.size)
@@ -360,6 +410,11 @@ class StageRenderer(
     override fun onDrawFrame(gl: GL10?) {
         if (frameDbg++ < 2) android.util.Log.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
+        // EX34-④：**先把逻辑帧时钟推进到"现在"**，再画这一帧 —— 这样本帧所有
+        // 「读 frameCount / 锁存 pressFrame0 / 算实例时钟」的地方拿到的都是同一个逻辑帧号。
+        // 放在最前面（而不是 recordFrame 那个出口）还有一个原因：onDrawFrame 有 5 个 return 分支，
+        // 只有这一个入口能保证每条分支都推进。
+        advanceFrameClock(t0)
         basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
         uploadReady()
         // 标题屏用 clear 铺满整屏，避免 16:9 舞台信箱化后左右出现黑边（用户反馈的「阴影」之一）
@@ -3061,11 +3116,24 @@ class StageRenderer(
      * 格内焦点换到 [focus]（页局部槽位号），并把 `select` 按引擎的顺序挪过去：
      * 旧焦点（值为 1/2）→ 3（`out`，褪色），新焦点 → 2（`over`，淡入 + 圆圈弹出）。
      * `focus = -1` 只清旧值（离焦）。
+     *
+     * @param instantOld **点格子**时用 true：旧焦点直接从 2/1 落到 **0(off)**，不播 `out`(16 帧)。
+     *
+     * EX34-②（用户："点某一行开始播放的瞬间，选中先是第 1 行，然后才回到所点的行"）：
+     *   · 引擎的顺序是 `onLeave → setSelect(3)`（motionpanel.nut:902-910）再 `onEnter → setSelect(2)`，
+     *     我们照抄 ⇒ 旧槽位要播 **16 帧** `out`，而 `out` 的 t=0 是**满亮的 0011 高亮**
+     *     （`bt_panel/out`：`panel2`=0011 `opa` 255 → t=15 才 0）⇒ 点下去那 0.27 s 里，
+     *     **上一个焦点行仍然是"选中"的样子**，新行同时只有 press 的白闪。
+     *   · PC 上不会看到这个：焦点跟着鼠标 hover 走（`updateFocus`），点之前 `out` 早就播完了；
+     *     手机没有 hover，焦点只在按下那一刻才移 ⇒ 旧行那 16 帧的 `out` 是**移动端才有的假象**。
+     *   · 而面板一打开 `resetCellFocus(0)` 就把焦点放在**第 1 槽**（引擎 `setMotionFocus(m_focus=0)`），
+     *     所以"旧行"几乎总是**第 1 行** —— 这正是用户描述的那一帧画面。
+     * ⇒ 点格子这条路径直接置 0，键盘/滚动那条路径（[extraNav]）保持脚本的 `out`。
      */
-    private fun applyCellFocus(focus: Int) {
+    private fun applyCellFocus(focus: Int, instantOld: Boolean = false) {
         for (i in slotSel.indices) {
             val v = slotSel[i]
-            if (v == 1 || v == 2) slotSel[i] = 3
+            if (v == 1 || v == 2) slotSel[i] = if (instantOld) 0 else 3
         }
         if (focus in slotSel.indices) slotSel[focus] = 2
     }
@@ -3074,13 +3142,18 @@ class StageRenderer(
     fun extraSetPageFocus(i: Int) {
         if (i < 0 || i == pageFocus) return
         pageFocus = i
-        applyCellFocus(i)
-        android.util.Log.i("Plamemo", "extra: cell focus=" + i + " slotSel=" +
+        // EX34-②：点格子 = 焦点**直接搬过去**（旧槽位不播 `out`），见 [applyCellFocus] 的 instantOld
+        applyCellFocus(i, instantOld = true)
+        android.util.Log.i("Plamemo", "extra: cell focus=" + i + " (tap, 旧槽位直接 off) slotSel=" +
                 slotSel.take(if (extraTab == 1) 6 else 21).joinToString(","))
     }
 
     /** 换页/进面板时清空格内选中态（等价于引擎重建那批按钮） */
     private fun resetCellFocus(focus: Int = 0) {
+        // EX34-② 取证：**正在播放时**若还有谁把焦点归零，日志里会直接看到这一行（f= 是逻辑帧号）。
+        // 正常路径（点行播放）不该出现它；出现就说明那条路径需要修，别再靠猜。
+        if (musicSel >= 0) android.util.Log.i("Plamemo",
+                "extra: resetCellFocus(" + focus + ") 时正在播放 idx=" + musicSel + "（f=" + frameCount + "）")
         // EX24：换页/重开面板时把没闪完的 press 丢掉（否则 select=4 会落到新页同号格子上）
         pressSlot = -1; pressFrame0 = -1; pressThen = null
         java.util.Arrays.fill(slotSel, 0)
@@ -3196,7 +3269,19 @@ class StageRenderer(
     fun extraMusicSelect(abs: Int) {
         val n = configList("musicmode").size
         if (n > 0) musicSel = abs.coerceIn(0, n - 1) else musicSel = abs
+        // EX34-②：**先设焦点，再算"正在播"** —— 保证「高亮行 == 播放行」是一条不变量。
+        // 用户报的现象是"选中先跳到第 1 行，然后才回到所点的行"；第 1 槽的 `select=2` 只有两个来源
+        // （[resetCellFocus] 与 [applyCellFocus]），所以这里把焦点按播放行**再钉一次**：
+        // 即使中间有任何一拍把焦点放回 0（例如面板 hide→show 重建、或别的路径调了 resetCellFocus），
+        // 到"开始播放"这一步一定回到用户点的那一行，不会停在第一行。
+        val slots = maxOf(1, extraCells())
+        val slot = musicSel - screenParam
+        if (slot in 0 until slots && slot != pageFocus) {
+            pageFocus = slot
+            applyCellFocus(slot, instantOld = true)
+        }
         android.util.Log.i("Plamemo", "extra: music select idx=" + musicSel +
+                " focus=" + pageFocus + " slot=" + slot + " param=" + screenParam +
                 " name=" + (configList("musicmode").getOrNull(musicSel) ?: "<none>"))
     }
 
@@ -4243,6 +4328,18 @@ class StageRenderer(
     private val SWIPE_PX_MEMORY = 80f
     /** Flick 的时长上限：`s_flick_limit = 60`（6253），按住超过 60 帧松手就不算甩动（6318） */
     private val FLICK_MAX_HOLD_FRAMES = 60
+    /**
+     * 横向**翻页**（ALBUM / DIARY）的按住上限：**移动端有意放宽到 120 帧 = 2.0 s**。
+     *
+     * 为什么放宽（EX34-③，用户真机"ALBUM 不能向左划"）：
+     *   · 脚本 `s_flick_limit = 60` 是**鼠标甩动**的心智（一划就放），手机上「按住 → 再往左抹」是
+     *     最常见的姿势，`holdFramesSince()` 按墙钟折算逻辑帧（`MainActivity:120`），按 1.05 s 就超 60 ⇒
+     *     `ignored:hold`，用户看到的是"完全没反应"（不是"翻页太慢"）。
+     *   · 120 px 的位移门槛**保持脚本值不动**（`FLICK_PX`，1:1 舞台坐标）；只放宽"按多久还算甩动"。
+     *   · 只放宽**横向翻页**这一支；看 CG 时的那一支（[extraSwipe] 的 cg 分支）仍是 60 帧 ——
+     *     那是 `MyCGViewFunction` 的按键语义，不是翻页。
+     */
+    private val FLICK_MAX_HOLD_FRAMES_PAGE = 120
     /** Swipe 的时长下限：`s_swipe_limit = 10`（6019），按住 ≤10 帧不算滑动（6094） */
     private val SWIPE_MIN_HOLD_FRAMES = 10
     /**
@@ -4343,9 +4440,12 @@ class StageRenderer(
         // ⇒ 删掉 `adx >= ady`。hold ≤ 60 帧（= 1.0 s，6318）照旧保留。
         val horizTarget = diaryIdx >= 0 || extraTab == 0
         if (horizTarget && adx >= FLICK_PX) {
-            if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
+            // EX34-③：这一支的上限放宽到 120 帧（2.0 s，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）；
+            // 位移门槛仍是脚本的 `|dx| >= 120` 舞台 px（`FlickControl:6332`），没有动。
+            if (holdFrames > FLICK_MAX_HOLD_FRAMES_PAGE) {
                 android.util.Log.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
-                        FLICK_MAX_HOLD_FRAMES + "f, 脚本 s_flick_limit)")
+                        FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60 帧；" +
+                        "移动端已放宽到 120 帧)")
                 return "ignored:hold"
             }
             val act = if (dx > 0f) "prev" else "next"        // 往右甩 = 上一页（脚本 6313-6342 + 3409-3441）
@@ -5032,7 +5132,9 @@ class StageRenderer(
         // ---- EX31：组内换变体的两拍（脚本 next()：fade_out 32 帧 → 换图 → fade_in 32 帧）----
         // 帧计数推进（与 press / 关闭两拍同一口径）；墙钟只做兜底，任何一步都不能停在黑屏。
         if (cgSwapPhase != 0) {
-            if (cgSwapF < 0) cgSwapF = 0 else cgSwapF++
+            // EX34-④：这两拍同样按**逻辑帧**推进（见 [advanceFrameClock]）。以前是每渲染帧 +1，
+            // 120 Hz 机上 32 帧的淡出只有 133 ms（原版 @60fps 是 267 ms）—— 与 DIARY 翻篇同一个病根。
+            if (cgSwapF < 0) cgSwapF = 0 else cgSwapF += frameStep
             val outLen = CG_FADE_OUT.toInt()          // fade_out：每帧 -8 ⇒ 32 帧（override.nut:3854-3871）
             val inLen = CG_FADE_OUT.toInt()           // fade_in ：每帧 +8 ⇒ 32 帧（override.nut:3835-3852）
             val wall = android.os.SystemClock.uptimeMillis() - cgSwapT0
@@ -5100,7 +5202,8 @@ class StageRenderer(
         //   不是墙钟毫秒：脚本的 32/31 是帧数，掉帧时墙钟会把两拍的帧数一起缩短。
         var closeT = -1f
         if (cgCloseT0 > 0L) {
-            cgCloseF++                                   // 关闭的第几帧（0 基）
+            // EX34-④：按**逻辑帧**推进（原来每渲染帧 +1 ⇒ 120 Hz 上 63 帧的关闭只有 0.5 s）
+            cgCloseF = if (cgCloseF < 0) 0 else cgCloseF + frameStep   // 关闭的第几帧（0 基）
             closeT = cgCloseF.toFloat()
             val total = CG_FADE_OUT + hideLast
             val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
@@ -5122,9 +5225,12 @@ class StageRenderer(
                 extraCgUiShow = true
                 return
             }
-            if (cgCloseF == CG_FADE_OUT.toInt())
+            // 逻辑帧一帧可能推进 2 帧（掉到 30 fps 时），所以用 >= + 一次性锁存，不能写 ==
+            if (cgCloseF >= CG_FADE_OUT.toInt() && !cgCloseBLogged) {
+                cgCloseBLogged = true
                 android.util.Log.i("Plamemo", "extra: cg close 拍B 起（第 " + cgCloseF +
                         " 帧）→ cgview/hide 黑 255→0，贴图已 visible=false")
+            }
         }
         // 贴图：拍 A 由 1 线性降到 0（`fade_out` 每帧 −8）；拍 B **一帧都不画**
         var cgAlpha = 1f
@@ -5231,6 +5337,8 @@ class StageRenderer(
     @Volatile var onCgSwap: ((String) -> Unit)? = null
     @Volatile private var cgCloseT0 = 0L        // 关闭起点（墙钟：只用于兜底超时和"正在关闭"标志）
     @Volatile private var cgCloseF = -1         // 关闭已经**画到第几帧**（0 基；由 GL 线程的 drawExtraCg 推进）
+    /** 拍A→拍B 那一行日志只打一次（逻辑帧一帧可能推进 2 帧，判据从 == 改成 >= 后要锁存） */
+    private var cgCloseBLogged = false
     private var cgDarkLogged = false            // 取证：每个 CG 实例只打一行"黑底采样值"
     @Volatile private var cgFadeT0 = 0L          // EX23：CG 贴图就绪后按 8/255 每帧淡入（Init2 的 fade_in）
 
@@ -5248,6 +5356,7 @@ class StageRenderer(
         }
         cgCloseT0 = android.os.SystemClock.uptimeMillis()
         cgCloseF = -1
+        cgCloseBLogged = false
         android.util.Log.i("Plamemo", "extra: cg close 开始（" + why +
                 "）→ 拍A fade_out " + CG_FADE_OUT.toInt() + "f（图 1→0，黑保持 show 终态 255）+ 拍B " +
                 "cgview/hide 黑 255→0（31f），合计 63f；期间吞输入（= lockMotion）")
