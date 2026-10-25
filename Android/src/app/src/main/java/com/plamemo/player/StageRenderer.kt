@@ -2908,6 +2908,12 @@ class StageRenderer(
                         " ink=[" + ink.joinToString(",") + "] linesY=[" + lines.joinToString(",") + "] " +
                         tb.joinToString(" | "))
             }
+            // EX35-①：左侧四行"选中变红字"的位置，在**数据侧**解决，这里不改坐标：
+            //   `pm_extra_panel` 的 `bt_*/on|over|press` 里红色副本 `backlog_on`(tex#008) 原本 coord=(4,0)，
+            //   而灰字 `base`(tex#007) 是 (2,0)；两张图 ink 逐像素相同（110×22 / 1544px / 质心 53.89 / origin(-1,11)）
+            //   ⇒ 红字被画右 2 px（手机 2x 下 4 屏幕 px，用户实测可见）。
+            //   已把 on|over|press 三个状态里那层的 coord 从 [4,0] 改成 [2,0]（assets 与 assets_lite 同步）。
+            //   为什么不在这里 p.cx -= 2f：`out`(16 帧) 里的红字本来就是 (2,0)，一刀切会让淡出那一拍再左移 2 px。
             // 不单独打日志：EXTRA 唯一的常驻摘要就是 `extraDraw`（含 tab/parts），这里再打一条是重复。
             probeLine("base", parts)          // EX28-③：`--ei linedbg 1` 时数一遍长红线（默认不跑）
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
@@ -4399,10 +4405,14 @@ class StageRenderer(
                 return null
             }
             val dx = x1 - x0; val dy = y1 - y0
-            if (Math.abs(dx) >= FLICK_PX && Math.abs(dx) >= Math.abs(dy)) {
-                if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
+            // EX35-③（用户澄清："album 不能向左划" 指的是 **CG 里换变体**）：判据与翻页那一支统一 ——
+            //   · 位移门槛仍是脚本 FlickControl(120) 的 **120 舞台 px**，且**只判 x**（6329/6332）；
+            //   · **不再要求 `adx >= ady`** —— 真机顺手一划是斜的，加了这条就会被判成"无方向"；
+            //   · 按住上限与翻页一致放宽到 120 帧（2.0 s，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
+            if (Math.abs(dx) >= FLICK_PX) {
+                if (holdFrames > FLICK_MAX_HOLD_FRAMES_PAGE) {
                     android.util.Log.i("Plamemo", "extra: cg flick ignored (hold=" + holdFrames +
-                            "f > " + FLICK_MAX_HOLD_FRAMES + "f, 脚本 FlickControl s_flick_limit=60)")
+                            "f > " + FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60)")
                     return "ignored:hold"
                 }
                 // 脚本 `next()` 只有一个方向（"下一张"），没有 prev、也没有"组"的概念：
@@ -4440,12 +4450,12 @@ class StageRenderer(
         // ⇒ 删掉 `adx >= ady`。hold ≤ 60 帧（= 1.0 s，6318）照旧保留。
         val horizTarget = diaryIdx >= 0 || extraTab == 0
         if (horizTarget && adx >= FLICK_PX) {
-            // EX34-③：这一支的上限放宽到 120 帧（2.0 s，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）；
-            // 位移门槛仍是脚本的 `|dx| >= 120` 舞台 px（`FlickControl:6332`），没有动。
-            if (holdFrames > FLICK_MAX_HOLD_FRAMES_PAGE) {
+            // EX35：网格翻页这一支**回退到脚本的 60 帧上限**（`FlickControl:6318` s_flick_limit=60）。
+            // EX34 曾把它放宽到 120 帧，那是为了修"ALBUM 左划"——但用户澄清那条指的是 CG 换变体，
+            // 网格翻页本身没人报过问题 ⇒ 撤销这处偏离（120 帧现在只用于 CG，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
+            if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
                 android.util.Log.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
-                        FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60 帧；" +
-                        "移动端已放宽到 120 帧)")
+                        FLICK_MAX_HOLD_FRAMES + "f, 脚本 s_flick_limit)")
                 return "ignored:hold"
             }
             val act = if (dx > 0f) "prev" else "next"        // 往右甩 = 上一页（脚本 6313-6342 + 3409-3441）

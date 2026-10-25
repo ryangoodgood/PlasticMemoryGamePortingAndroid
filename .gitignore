@@ -82,3 +82,11 @@ Android/assets/motion/pm_extra_memory/*
 # 已按用户要求从 pm_extra_panel 复制 tex#009(粉点 9x9) / tex#010(圈 21x21) 覆盖，需入库。
 !Android/assets/motion/pm_extra_movie/tex#004-texture.png
 !Android/assets/motion/pm_extra_movie/tex#005-texture.png
+# ── 本地修正过的素材：pm_extra_panel（左侧四行标签板）──
+# MUSIC 那行"选中变红字"的红色副本 `backlog_on`(tex#008) 在数据里 coord=(4,0)，而灰字 `base`(tex#007) 是 (2,0)；
+# 两张图 ink 逐像素相同（110×22 / 1544px / 质心 53.89 / origin(-1,11)）⇒ 红字被画右 2px（手机 2x 下 4 屏幕 px）。
+# 已把 bt_music 的 on/over/press 三个状态里那层改成 coord=(2,0)（与 out 一致）。需入库。
+!Android/assets/motion/pm_extra_panel.json
+!Android/assets/motion/pm_extra_panel/
+Android/assets/motion/pm_extra_panel/*
+!Android/assets/motion/pm_extra_panel/pm_extra_panel.json
