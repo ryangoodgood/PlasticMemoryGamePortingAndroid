@@ -409,6 +409,16 @@ class MainActivity : AppCompatActivity() {
                         renderer.setDialog("NOTIFY_normal")
                         return@runOnUiThread
                     }
+                    // 调试开关先于任何"直接跳转"分支处理：带 `--ei extra 1` 的那条会 return@runOnUiThread，
+                    // 以前 linedbg/flickdbg 写在 else 分支里 ⇒ 带 extra 时永远不生效（2026-10-25 修）。
+                    if (intent?.getIntExtra("linedbg", 0) == 1) {
+                        renderer.setLineDbg(true)
+                        log("linedbg=1 → 逐帧统计长红线部件 + 沿行读像素")
+                    }
+                    if (intent?.getIntExtra("flickdbg", 0) == 1) {
+                        renderer.setFlickDbg(true, intent.getIntExtra("lum", 1) == 1)
+                        log("flickdbg=1 → 逐帧 screenLum（均值/d/状态）")
+                    }
                     // --ei extra 1 [--ei extratab 1..4]：直接进**可交互**的 EXTRA（里程碑 3 的截图/命中测试入口）
                     if (intent?.getIntExtra("extra", 0) == 1) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -901,6 +911,14 @@ class MainActivity : AppCompatActivity() {
             "cg" -> {
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender(); return
+            }
+            // EX28-①：DIARY 正文页 → 播数据里的 `diary/hide`（31 帧：base/info 的 opa 在 t=16..30
+            // 淡到 0、left_page 在 t=0..15 淡出），播完渲染器自己清 diaryIdx 回 MEMORY 的 21 格
+            "diary-hide" -> {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("extra: back → diary (hide 31f)")
+                return
             }
             "diary" -> { view.requestRender(); return }
             "menu" -> { view.requestRender(); return }

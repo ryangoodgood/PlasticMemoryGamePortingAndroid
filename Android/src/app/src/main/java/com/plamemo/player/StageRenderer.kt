@@ -387,8 +387,19 @@ class StageRenderer(
                 blankFrames++
                 if (blankFrames <= 8) android.util.Log.i("Plamemo",
                     "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion + " st=" + screenStateName)
+                // EX30 兜底：这一帧真的一个部件都没画（数据没加载好 / 刚好跨在换页那一拍 /
+                // 页面板 `show` 的 t=0 整窗在屏外且底座也没画）⇒ **整屏黑**。60 fps 录屏实测到过：
+                // 该帧均值 1.9/255、前后两帧逐像素一致（`_r26ev/r29f/f0480.png`）。
+                // 这里强制补画菜单底座，宁可多露一帧菜单，也不再留黑帧。
+                if (extraIsOpen()) {
+                    drawExtraBasePanel()
+                    if (blankFrames <= 8) android.util.Log.i("Plamemo",
+                        "blankFrame → 兜底画菜单底座 f=" + frameCount + " motion=" + screenMotion)
+                }
             }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
+            if (lineDbgOn) linePixelProbe()          // EX28-③：本帧画完后沿选中行读一次像素
+            if (flickDbgOn) screenLuminance()        // EX29：开/关容器闪烁的逐帧均值
             recordFrame(t0)
             return
         }
@@ -2356,6 +2367,7 @@ class StageRenderer(
                 "hide" -> hfT.coerceAtLeast(0f)
                 else -> 0f
             }
+            lastStt = stt; lastT = tNow          // EX29：给 screenLum 那行日志用（本帧真正的状态/帧号）
             // 四个离散参数：`select` = 按钮四态（0=off 1=on 2=over 3=out 4=press）、
             // `disable` = 禁用态；`param`/`count`/`title` 是**面板自己的**参数 id
             // （album 的 `counter/digit.count`、memory 的 `memory/title.title`）。
@@ -2434,6 +2446,7 @@ class StageRenderer(
                 // B 那一半的原因与选项见 work/_ex12_notes.md §2。
                 if (screenBase || extraTab >= 0) drawExtraBasePanel()
                 // EX24：EXTRA 四个页面板的撤黑判据 —— 板子真的画出 ≥1/4 屏才放行（见 [COVER_READY]）
+                probeLine(screenMotion, parts)   // EX28-③：页面板里若也画了长红线，同样数出来
                 contentCover = drawMotionParts(screenMotion, parts, k, dyOff, 1f)
                 // EX25：逐帧取证（`--ei celldbg 1`）—— 部件表在 [drawMotionParts] 里已按实际 bm 画完，
                 // 这里只把"本次按下的那一格"里的部件连 `blendFor()` 结果打进日志（不读像素）
@@ -2445,6 +2458,15 @@ class StageRenderer(
                 if (extraCgTex > 0 || extraCgPending != null) drawExtraCg()
                 return
             }
+            // EX30 兜底：这一帧页面板**一个部件都没有**（数据/嵌套实例还没就绪，或刚好跨在换页那一拍）
+            // ⇒ 以前会落下去走别的分支、最后什么都不画 = **整屏黑一帧**。60 fps 录屏实测：
+            // 该帧整屏均值 1.9/255，前后两帧逐像素完全一样（`_r26ev/r29f/f0480.png`）；
+            // `--ei flickdbg 1` 同时会打同帧 parts=0 + blankFrame。用户报的「开/关容器时不时闪一下」就是它。
+            // 这里改成画菜单底座：宁可多露一帧菜单，也绝不留在黑屏。
+            android.util.Log.i("Plamemo", "extra: 页面板部件为空 f=" + frameCount +
+                    " motion=" + screenMotion + " st=" + stt + " → 兜底画菜单底座（不留黑帧）")
+            drawExtraBasePanel()
+            return
         }
         // ② EXTRA 菜单 / 存档页：整屏合成（BG + PANEL 之类）
         if (mdoc != null) {
@@ -2481,6 +2503,7 @@ class StageRenderer(
             }
             // 左侧标签板（BG）的进出场：进 EXTRA 播 `BG/show`、退出播 `BG/hide`（见 [bgTick]）
             val (bst, bt) = if (screenMotion == "pm_extra_panel") bgTick() else ("normal" to 0f)
+            lastStt = if (screenMotion == "pm_extra_panel") bst else "normal"; lastT = bt   // EX29
             for (o in picks) {
                 val stt = if (screenMotion == "pm_extra_panel" && o == "BG") bst
                           else if (mdoc.stateNames(o).contains("normal")) "normal"
@@ -2575,8 +2598,78 @@ class StageRenderer(
         }
     }
 
+    // ---------------- EX29：开/关容器的逐帧指标（`--ei flickdbg 1`，默认关）----------------
+    //
+    // 用户报「开启/关闭右侧容器时会闪一下」。定位它需要**每帧**的两个数字，而不是猜：
+    //   ① 这一帧画出来的是什么动画状态（`show`/`hide`/normal + 已播到第几帧 + 部件数 + 黑罩不透明度）；
+    //   ② 这一帧**整屏平均亮度**（直接 glReadPixels 读刚画完的默认帧缓冲，舞台矩形 960×544@viewS）。
+    // 两者打在同一行里，所以"亮度骤降的那一帧"能当场对到状态/帧号上 —— 不需要 screenrecord + 拆帧。
+    // 只在开关打开时读像素，并且有帧数预算（默认 900 帧 ≈ 15 s），跑完就不读了（不影响帧率无关的部分）。
+    @Volatile private var flickDbgOn = false
+    @Volatile private var lumOn = false
+    private var lumBudget = 0
+    private var lumPrev = -1f
+    private var lumAnom = 0
+    @Volatile private var lastStt = ""        // 本帧真正用的状态名（drawScreen 写）
+    @Volatile private var lastT = 0f          // 本帧的状态内帧号（drawScreen 写）
+
+    /** `--ei flickdbg 1`：逐帧状态 + 整屏亮度；`lum` = 是否读像素（默认跟着 flickdbg 开） */
+    fun setFlickDbg(on: Boolean, lum: Boolean = true) {
+        flickDbgOn = on
+        lumOn = on && lum
+        lumBudget = if (lumOn) 900 else 0
+        lumPrev = -1f
+        lumAnom = 0
+        android.util.Log.i("Plamemo", "flickdbg=" + on + " lum=" + lumOn + " 预算=" + lumBudget +
+                " 帧（逐帧打 screenLum：均值 + 与上一帧的差 + 状态/帧号）")
+    }
+
+    /** 本帧画完后读一次舞台像素，算整屏均值（0..255），并和上一帧比差 */
+    private fun screenLuminance() {
+        if (!lumOn || lumBudget <= 0) return
+        lumBudget--
+        val s = viewS
+        val w = (960 * s).toInt().coerceIn(1, 4096)
+        val h = (544 * s).toInt().coerceIn(1, 4096)
+        val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+        try {
+            GLES20.glReadPixels(viewX, viewY, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "screenLum fail: " + e); lumOn = false; return
+        }
+        buf.rewind()
+        var sum = 0L; var n = 0; var dark = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val i = (y * w + x) * 4
+                val r = buf.get(i).toInt() and 0xFF
+                val g = buf.get(i + 1).toInt() and 0xFF
+                val b = buf.get(i + 2).toInt() and 0xFF
+                val l = (r * 30 + g * 59 + b * 11) / 100
+                sum += l; n++
+                if (l < 16) dark++
+                x += 4
+            }
+            y += 4
+        }
+        val mean = if (n > 0) sum.toFloat() / n else 0f
+        val d = if (lumPrev >= 0f) mean - lumPrev else 0f
+        val anom = lumPrev >= 0f && kotlin.math.abs(d) > 40f
+        if (anom) lumAnom++
+        lumPrev = mean
+        android.util.Log.i("Plamemo", "screenLum f=" + frameCount +
+                " mean=" + f1(mean) + " d=" + f1(d) + (if (anom) " ANOM" else "") +
+                " anoms=" + lumAnom + " dark%=" + f1(100f * dark / n.coerceAtLeast(1)) +
+                " motion=" + screenMotion + " st=" + screenStateName + " anim=" + lastStt +
+                "@" + f1(lastT) + " parts=" + screenParts + " blank=" + blankFrames +
+                " fade=" + f2(fadeLv) + " hideT=" + hideTransOn + " showT=" + transOn)
+    }
+
     /** 日志里统一 1 位小数（Locale.US，避免某些机型打出逗号小数点） */
     private fun f1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
+    private fun f2(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
 
     // ================= EXTRA 面板的「内容层」（里程碑 2 / EX7 重写）=================
     /**
@@ -2737,6 +2830,7 @@ class StageRenderer(
                         tb.joinToString(" | "))
             }
             // 不单独打日志：EXTRA 唯一的常驻摘要就是 `extraDraw`（含 tab/parts），这里再打一条是重复。
+            probeLine("base", parts)          // EX28-③：`--ei linedbg 1` 时数一遍长红线（默认不跑）
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
         }
     }
@@ -3212,6 +3306,7 @@ class StageRenderer(
         transOn = false
         extraCgClear = true
         diaryIdx = -1
+        diaryHideT0 = 0L            // EX28-①：收起整页时不可能还在播正文 hide，兜底清掉
         setScreen("pm_extra_panel", "normal")
         // 进 EXTRA 播 `BG/show`（24 帧，标签列从上方滑下 + 四行逐行淡入，见 [bgState]）；
         // 从页面收起回来（keepSel）就直接是稳态。
@@ -3241,7 +3336,7 @@ class StageRenderer(
      *   忽略输入**。这不是"假装有出处"——脚本原版没有这段窗口，也就不需要门闩。
      */
     private fun extraBusy(): Boolean = hideTransOn || transOn || bgState != "normal" || bgExitAfterHide ||
-        cgCloseT0 > 0L
+        cgCloseT0 > 0L || diaryHideT0 > 0L      // EX28-①：DIARY 关正文的 31 帧里吞掉输入（脚本 shutDown 语义）
 
     fun extraIsBusy(): Boolean = extraBusy()
 
@@ -3677,6 +3772,7 @@ class StageRenderer(
         screenBase = true
         extraCgClear = true
         diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
+        diaryHideT0 = 0L                   // EX28-①：换页/重开一律把正文 hide 状态丢掉（同上一行）
         setScreen(EXTRA_TAB_PKG[i], "normal")
         // 打开一页 = 把左侧光标的 mode 也设成这一行：脚本 `goExtra("extra_music")` 先写
         // `m_extra_status.mode = 1`，再 `changeCursor(mode)`（override.nut:3061-3083）。
@@ -4077,14 +4173,23 @@ class StageRenderer(
                 return "cg"
             }
         }
+        // EX28-①：DIARY 关闭 = 播数据里的 `diary/hide`（31 帧）把整页淡掉，**不再瞬切**。
+        // 动画期间再按一次返回 = **当场收尾**并继续往下走（这一下当作"收起页面"），所以连按两次
+        // 返回键仍然是"关正文 → 收页面"，不会卡在动画里（同 CG 两拍关闭的处理，见上面 cgCloseT0）。
+        if (diaryHideT0 > 0L) {
+            finishDiaryHide("back 再按一次 → 立即收尾", force = true)
+        }
         if (extraBusy()) {                                            // EX12-A：过渡中不吃返回键
             android.util.Log.i("Plamemo", "extra: back 过渡中 → 忽略（busy）")
             return "busy"
         }
         if (diaryIdx >= 0) {
-            android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx + " → memory")
-            diaryIdx = -1
-            return "diary"
+            // 脚本 `shutDown()`（override.nut:5937 那一段 → ReplayModeFunction.shutDown → setMotion("hide")）
+            // = 先播 hide 再回落；数据 pm_extra_diary 的 `diary/hide` lastTime=31：
+            //   base(tex#000/0000 960×544 整屏底) / info(tex#001/0001) 在 t=15 仍满、t=30 写 `opa:0`
+            //   ⇒ 16..30 帧线性淡出；left_page（正文图集帧）在 t=0..15 淡出；left_lay 不动。
+            startDiaryHide()
+            return "diary-hide"
         }
         if (extraTab >= 0) {
             // 出场不瞬移：先播数据里的 `hide`（31 帧），播完由 drawScreen 调 extraEnterMenu()
@@ -4331,6 +4436,11 @@ class StageRenderer(
      */
     fun extraDiaryOpen(i: Int): Boolean {
         if (extraTab != 3) return false          // 正文只挂在 MEMORY（左侧第 4 行 DIARY）上
+        // EX28-①：正在播 `diary/hide` 的 31 帧里不接受"再开一篇"（那会让 hide 淡掉的是新页，且 diaryIdx 被改写）
+        if (diaryHideT0 > 0L) {
+            android.util.Log.i("Plamemo", "diary: 关闭动画进行中 → 忽略 open idx=" + i)
+            return false
+        }
         // 脚本 `showDiary(n)`：13 帧 sync 之后 **先判 `isCgOpen(n)`，没解锁直接 return**（override.nut L5626-5628）。
         // 不判的话，画面上"空着的格子"（未解锁 ⇒ type/comment/unread 都是 0）点进去照样能看到正文 —— 用户实机就是这么发现的。
         if (!isMemoryEntryOpen(i)) {
@@ -4362,6 +4472,44 @@ class StageRenderer(
     /** 只在 GL 线程调用（[drawScreen] 的 pm_extra_memory 分支之后） */
     private var diaryShowT0 = 0L
 
+    // ---------------- DIARY 正文页的出场（EX28-①）----------------
+    //
+    // 数据（`assets/motion/pm_extra_diary/pm_extra_diary.json` → `object.diary.motion.hide`，lastTime=31）：
+    //   · `base`  = tex#000/0000，960×544 整屏底；frameList `t=0 icon 0000` / `t=15 同` /
+    //                `t=30 opa:0` ⇒ **16..30 帧把整屏淡掉**，露出下面 MEMORY 的 21 格；
+    //   · `info`  = tex#001/0001，360×31 @coord(0,244)，同样 t=15 满、t=30 `opa:0`；
+    //   · `left_lay`（coord 2,4）**不动**；它的子实例 `left_page`（src `page` / icon `text_base`）
+    //     在 t=0 有内容、t=15 写 `opa:0` ⇒ 正文图集帧在 0..15 帧先淡出（比底板早半拍）。
+    //   · 脚本侧同一件事：`shutDown()` → `setMotion("hide")`（ReplayModeFunction.shutDown，
+    //     由 override.nut:5937 的 DIARY `shutDown` 调用；m_playing 语义见 L5752-5758）。
+    // ⇒ 关闭必须**逐帧播完 31 帧**，期间 `diaryIdx` 保留（正文还在画，只是 opa 在掉），播完才清。
+    @Volatile private var diaryHideT0 = 0L      // 0 = 不在关闭动画里
+    private var diaryHideF0 = 0                 // 起播时的 [frameCount]
+    @Volatile private var diaryHideDoneFrames = 0
+
+    /** 开始播 `diary/hide`：保留 diaryIdx 到播完（数据 31 帧 ≈0.52 s @60fps） */
+    private fun startDiaryHide() {
+        if (diaryHideT0 > 0L) return
+        diaryHideT0 = android.os.SystemClock.uptimeMillis()
+        diaryHideF0 = frameCount
+        diaryHideDoneFrames = 0
+        android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx +
+                " → 播 diary/hide（" + motion("pm_extra_diary")?.stateLastTime("diary", "hide") + " 帧）")
+    }
+
+    /**
+     * 收尾：清 `diaryIdx`（正文页从下一帧起不再画 ⇒ 只剩 MEMORY 的 21 格）。
+     * `force` = 来自"再按一次返回"的当场收尾（日志里写明，便于验收脚本区分）。
+     */
+    private fun finishDiaryHide(why: String, force: Boolean = false) {
+        if (diaryHideT0 == 0L) return
+        diaryHideT0 = 0L
+        diaryIdx = -1
+        android.util.Log.i("Plamemo", "extra: diary hide 播完（" + diaryHideDoneFrames + " 帧" +
+                (if (force) "，立即收尾" else "") + "：" + why + "）→ 回 MEMORY 21 格")
+        diaryHideDoneFrames = 0
+    }
+
     private fun drawDiaryPage() {
         val d = motion("pm_extra_diary") ?: return
         val k = 960f / d.w                        // screenSize 960×544 ⇒ k=1、dyOff=0（仍按 doc 算）
@@ -4375,7 +4523,21 @@ class StageRenderer(
         var stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
         // EX22-②：进场按数据播 `diary/show`（lastTime=31）再落 `normal` —— 之前直接 normal ⇒ 瞬现。
         var stT = 0f
-        if (diaryShowT0 > 0L) {
+        if (diaryHideT0 > 0L) {
+            // EX28-①：关闭 —— 帧计数驱动（不用墙钟，掉帧时也正好播满数据的 31 帧）
+            val hideLen = d.stateLastTime("diary", "hide")
+            val f = (frameCount - diaryHideF0).toFloat()
+            diaryHideDoneFrames = f.toInt()
+            // 兜底：只在"帧不推进/数据取不到"时放行（31 帧 @60fps 用不到它），绝不留在黑屏/卡住
+            val wallF = (android.os.SystemClock.uptimeMillis() - diaryHideT0) / 1000f * 60f
+            if (!names.contains("hide") || hideLen <= 0f || f >= hideLen || wallF > 300f) {
+                finishDiaryHide(if (wallF > 300f) "墙钟兜底 300 帧" else "数据 31 帧播完")
+                return                       // 这一帧起不再画正文页 ⇒ MEMORY 的 21 格露出来
+            }
+            stt = "hide"
+            stT = f
+            diaryShowT0 = 0L
+        } else if (diaryShowT0 > 0L) {
             val showLen = d.stateLastTime("diary", "show")
             stT = (android.os.SystemClock.uptimeMillis() - diaryShowT0) / 1000f * 60f
             if (showLen > 0f && stT < showLen && names.contains("show")) {
@@ -4831,6 +4993,97 @@ class StageRenderer(
                 " → item_01..04 select=" + menuSelVals.joinToString(","))
     }
 
+    // ---------------- EX28-③：选中行"长红线"的绘制取证（`--ei linedbg 1`，默认关）----------------
+    //
+    // 用户实机反馈：选中那一行"贯穿屏幕的红线"颜色偏深，怀疑画了两遍。
+    // 数据侧先做过的扫描（可以复算）：整库 `pm_extra_*` 里引用 `tex#000/0019`（795×22 长线，
+    // 图集 tex#000-texture.png 里该 icon 只有两种像素：全透明 16638 个 + **(252,106,127,255)** 852 个，
+    // 即线条本体 **完全不透明**）的地方**只有** `pm_extra_panel` 的
+    // `bt_{album,music,movie,diary}/{on,over,press}` → `レイヤ1/線選択２クリップ/線選択2` 一处。
+    // ⇒ "是不是画了两遍"只能在**部件表**里数、并在**屏幕上**量：这个开关就是干这两件事，
+    // 不改变绘制结果。用法：
+    //   adb shell am start -n com.plamemo.player/.MainActivity --ei fastboot 1 --ei noop 1 \
+    //       --ei extra 1 --ei linedbg 1
+    // 日志形如：
+    //   lineDbg f=123 base n=1 線選択2@111,-174 z1x1x1 o255 bm16 row=87
+    //   linePx f=123 y=87 n=812 mean=(252,106,127) top=((252,106,127),812)
+    @Volatile private var lineDbgOn = false
+    private var lineDbgSig = ""
+    private var lineDbgTick = 0
+    private var lineRowY = -1f                 // 这一帧长红线所在的舞台 y（读像素用）
+    private var lineProbeAt = -1000
+
+    fun setLineDbg(b: Boolean) { lineDbgOn = b }
+
+    /** 每帧数一遍部件表里的长红线（`tex#000/0019`）：位置 / 缩放 / opa / 混合模式 */
+    private fun probeLine(tag: String, parts: List<MotionDoc.Part>) {
+        if (!lineDbgOn) return
+        val hits = parts.filter { it.icon == "0019" }
+        if (hits.isNotEmpty()) lineRowY = hits[0].cy
+        val sig = tag + "#" + hits.size + hits.joinToString("|") {
+            it.label + "@" + f1(it.cx) + "," + f1(it.cy) + "/z" + f1(it.sx) + "x" + f1(it.sy) +
+                    "/o" + f1(it.opa * 255f) + "/bm" + blendFor(it)
+        }
+        if (sig == lineDbgSig && (lineDbgTick++ % 60 != 0)) return
+        lineDbgSig = sig
+        android.util.Log.i("Plamemo", "lineDbg f=" + frameCount + " " + tag + " n=" + hits.size +
+                " row=" + f1(lineRowY) + " " + sig)
+    }
+
+    /**
+     * 沿"选中行"扫一行像素（每 60 帧最多一次）。判据与 _ex25_notes §1.4 的比值写法一致：
+     * 图集色 = (252,106,127)；实测众数/均值 ÷ 图集色 ⇒ ≈1 = 单绘、≈2（或明显偏深）= 叠加。
+     * 只在 `--ei linedbg 1` 下执行，且读的是**本帧已经画完**的默认帧缓冲。
+     */
+    private fun linePixelProbe() {
+        if (!lineDbgOn || lineRowY < 0f) return
+        if (frameCount - lineProbeAt < 60) return
+        lineProbeAt = frameCount
+        val s = viewS
+        val stW = 960f * s
+        val xPix = viewX.toInt()
+        val w = stW.toInt().coerceIn(1, 4096)
+        val bandH = (3f * s).toInt().coerceAtLeast(2)
+        val yStage = lineRowY - 1f
+        val yPix = ((544f - (yStage + 3f)) * s + viewY).toInt()
+        if (yPix < 0) return
+        val buf = java.nio.ByteBuffer.allocateDirect(w * bandH * 4)
+        try {
+            GLES20.glReadPixels(xPix, yPix, w, bandH, GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE, buf)
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "linePx fail: " + e); return
+        }
+        buf.rewind()
+        var n = 0
+        var sr = 0L; var sg = 0L; var sb = 0L
+        val cnt = HashMap<Int, Int>()
+        for (i in 0 until w * bandH) {
+            val r = buf.get().toInt() and 0xFF
+            val g = buf.get().toInt() and 0xFF
+            val b = buf.get().toInt() and 0xFF
+            buf.get(); buf.get()                                   // a
+            // "红像素"判据与离线脚本一致：r>190 且 r-g>60 且 r-b>40
+            if (r > 190 && r - g > 60 && r - b > 40) {
+                n++; sr += r; sg += g; sb += b
+                val key = (r shl 16) or (g shl 8) or b
+                cnt[key] = (cnt[key] ?: 0) + 1
+            }
+        }
+        if (n == 0) {
+            android.util.Log.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=0（这一行没红像素）")
+            return
+        }
+        val top = cnt.entries.maxByOrNull { it.value }!!
+        val tr = (top.key shr 16) and 0xFF; val tg = (top.key shr 8) and 0xFF; val tb = top.key and 0xFF
+        // 比值 = 实测 ÷ 图集（图集 0019 的线条本体 = 252,106,127，完全不透明）
+        android.util.Log.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=" + n +
+                " mean=(" + (sr / n) + "," + (sg / n) + "," + (sb / n) + ")" +
+                " top=((" + tr + "," + tg + "," + tb + ")," + top.value + ")" +
+                " ratio=" + f2((sr.toFloat() / n) / 252f) + "/" + f2((sg.toFloat() / n) / 106f) +
+                "/" + f2((sb.toFloat() / n) / 127f))
+    }
+
     /** 兼容旧字段：`extraSelState` 已由 [menuSelVals] 取代（保留给日志/外部读取） */
     fun extraSelValue(i: Int): Int = menuSelVals.getOrElse(i) { 0 }
     fun setOpa0(b: Boolean) { opa0On = b }
@@ -4910,6 +5163,9 @@ class StageRenderer(
     private fun drawMotionParts(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float,
                                 alpha: Float, dy: Float = 0f): Float {
         if (alpha <= 0.004f) return 0f
+        // EX30：本帧"真的交给 GL 的部件数"——`screenParts` 以前只声明、只归零、**从不赋值**，
+        // 于是 `blankFrame` 每帧都误报、`flickdbg` 的 `parts=` 永远是 0（排查黑帧时被它误导过）。
+        screenParts += parts.size
         val doc = motion(pkg) ?: return 0f
         var cover = 0f
         if (mpDbg++ < 24) {
