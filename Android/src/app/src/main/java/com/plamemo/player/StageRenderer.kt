@@ -1020,10 +1020,15 @@ class StageRenderer(
         // （page/text 里的大字块 300×200 用 4 段会有可见折角）
         val n = if (own) 18 else if (w > 80f || h > 80f) 8 else 4
         val buf = meshVertexBuf(n * n * 6 * 4)
-        val u0 = sx / texW
-        val v0 = sy / texH
-        val du = sw / texW
-        val dv = sh / texH
+        // EX39：uv 在图标边界上内缩半个纹素。以前直接取 sx/texW、sw/texW，采样点正好落在
+        // 图标的第一/最后一排纹素的**边界**上，GL_LINEAR 会混进图集里相邻图标的内容 ——
+        // 卷页那张纸（tex#000/0002，下边紧贴 base 图的下沿）被网格放大后，那条混色边就变成
+        // 一条灰线 + 一圈深色描边，看起来就是「翻页的纸上多了一圈错误的边框」。
+        // 内缩半纹素后采样点落在首/末纹素的中心，既不改位置（差 0.5 纹素），也不再串色。
+        val u0 = if (texW > 0f) (sx + 0.5f) / texW else 0f
+        val v0 = if (texH > 0f) (sy + 0.5f) / texH else 0f
+        val du = if (texW > 0f && sw > 1f) (sw - 1f) / texW else 0f
+        val dv = if (texH > 0f && sh > 1f) (sh - 1f) / texH else 0f
         val p = FloatArray(2)
         val ss = FloatArray(6)
         val tt = FloatArray(6)
@@ -5054,7 +5059,9 @@ class StageRenderer(
         diaryShowT0 = 0L
         android.util.Log.i("Plamemo", "diary: 翻篇 " + state + " 起（" + from + "→" + to +
                 "）播 diary/" + state + " " + motion("pm_extra_diary")?.stateLastTime("diary", state) +
-                " 帧；text_base=" + (to + 1) + "（新）/ text=" + (from + 1) + "（旧），脚本 5914-5917")
+                " 帧；" + (if (state == "next") "text_base=" + (from + 1) + "（旧，垫在下面）/ test=" + (to + 1) + "（新，纸面上）"
+                            else "text_base=" + (to + 1) + "（新，垫在下面）/ test=" + (from + 1) + "（旧，被卷走）") +
+                "，脚本 5914-5917 / 5929-5933 按字面还原")
     }
 
     /** 开始播 `diary/hide`：保留 diaryIdx 到播完（数据 31 帧 ≈0.52 s @60fps） */
@@ -5088,10 +5095,25 @@ class StageRenderer(
         if (total <= 0) return
         val v = (diaryIdx + 1).coerceIn(1, total)
         // `test` 是 `page/text` 的参数 id，`text_base` 是 `page/text_base` 的 —— 两个都喂，谁用到谁取。
-        // EX31：翻篇那 16 帧里，两者**不是同一页**（脚本 toPrev 5914-5917 就是这么喂的）：
-        //   `text_base` = 新页（底下那张纸）、`text` = 旧页（被翻走的那张）。翻完落回 normal 时两者相同。
+        //
+        // EX39（本轮修的观感问题 2/3）：翻篇那 16 帧里两层**不是同一页**，而且 next 与 prev 的
+        // 分配**互为镜像** —— 依据是数据的时序 + 脚本字面：
+        //   · `diary/next`（数据）：t=0..7 只有 `text_base`（垫在下面的那页）+ `right_mesh`（右边那张
+        //     空白纸在卷）；t=8..15 才出现 `left_mesh`（纸）+ 它下面的 `page/text`（**落在纸上的那页**），
+        //     t=16 收尾。⇒ 纸上那页必须是**新页**（它落下来就是新页），垫在下面的必须是**旧页**
+        //     （否则 t=0 一开帧整页文字就瞬间跳成新页，正是用户说的「原来显示字的地方变成了下一页」）。
+        //   · `diary/prev`（数据）：反过来 —— t=0..7 是 `left_mesh`+`page/text`（旧页被卷走），
+        //     t=8..15 是 `right_mesh`（空白纸回来），`text_base` 全程垫在下面 ⇒ 垫的是**新页**、
+        //     纸上画的是**旧页**。
+        //   · 脚本字面（override.nut）：toPrev L5916-5917 写 `text_base=m_page+1`（新）/ `text=m_page_old+1`（旧）；
+        //     toNext L5931-5932 写 `textbase=m_page_old+1` / `rext=m_page+1` —— 两个名字是笔误
+        //     （数据里的参数 id 是 `text_base` / `test`），按语义还原后恰好就是"下面垫旧页、纸上画新页"。
+        //     ⇒ next 与 prev 同一条规则：**纸上是本次要显示的那页，text_base 是原来那页**。
+        // 翻完落回 normal 时 diaryNavState=null，两者都取 v（新页），不会留下错位。
         val vOld = if (diaryNavState != null) (diaryNavFrom + 1).coerceIn(1, total) else v
-        val prm = mapOf("text_base" to v.toFloat(), "test" to vOld.toFloat())
+        val vSheet = if (diaryNavState == "next") v else vOld
+        val vBase = if (diaryNavState == "next") vOld else v
+        val prm = mapOf("text_base" to vBase.toFloat(), "test" to vSheet.toFloat())
         val names = d.stateNames("diary")
         var stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
         // EX22-②：进场按数据播 `diary/show`（lastTime=31）再落 `normal` —— 之前直接 normal ⇒ 瞬现。
