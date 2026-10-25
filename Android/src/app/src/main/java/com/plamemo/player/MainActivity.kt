@@ -455,6 +455,16 @@ class MainActivity : AppCompatActivity() {
                         renderer.setFlickDbg(true, intent.getIntExtra("lum", 1) == 1)
                         log("flickdbg=1 → 逐帧 screenLum（均值/d/状态）")
                     }
+                    // EX33：MUSIC 逐帧取证（param / focus / 5 个槽的 select），排查"选中先跳第一行"
+                    if (intent?.getIntExtra("musicdbg", 0) == 1) {
+                        renderer.setMusicDbg(true)
+                        log("musicdbg=1 → 逐帧 musicFrame param/focus/sel5")
+                    }
+                    // EX33：黑帧取证 —— 空帧时把"上一次 drawMotionParts 的入参 + 贴图 id"一起打
+                    if (intent?.getIntExtra("blackdbg", 0) == 1) {
+                        renderer.setBlackDbg(true)
+                        log("blackdbg=1 → 空帧附带 lastDraw 摘要")
+                    }
                     // --ei extra 1 [--ei extratab 1..4]：直接进**可交互**的 EXTRA（里程碑 3 的截图/命中测试入口）
                     if (intent?.getIntExtra("extra", 0) == 1) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY

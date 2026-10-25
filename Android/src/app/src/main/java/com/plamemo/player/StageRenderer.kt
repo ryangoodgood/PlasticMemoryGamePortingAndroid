@@ -381,20 +381,31 @@ class StageRenderer(
         if (screenStateName != null) {
             if (titleState != null) drawTitle()      // 面板首帧有内容之前，标题垫在下面
             screenParts = 0
+            screenPartsTried = 0
+            frameCover = 0f
             drawScreen()
             // EX22-① 诊断：这一帧面板什么都没画、标题也已经撤掉 ⇒ 就是一帧黑屏
-            if (screenParts == 0 && titleState == null) {
+            // EX33-④：判据从"部件数 == 0"改成"**真的画上去的面积** < 2% 屏"，因为实测抓到的黑帧是
+            // `tried=26 drawn=4 cover=0.00` —— 部件表非空、还真的发出了 4 个极小的四边形，屏幕上却
+            // 是纯黑（`screenLum mean=0.0 dark%=100`）。数部件个数抓不到它，面积才抓得到。
+            // 另外：黑罩正在盖（fadeLv>0）时不算黑帧（那是正常转场），CG/正文页盖在上面时也不补底座。
+            if (titleState == null && frameCover < 0.02f && fadeLv <= 0.01f &&
+                extraCgTex <= 0 && extraCgPending == null && diaryIdx < 0) {
                 blankFrames++
                 if (blankFrames <= 8) android.util.Log.i("Plamemo",
-                    "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion + " st=" + screenStateName)
-                // EX30 兜底：这一帧真的一个部件都没画（数据没加载好 / 刚好跨在换页那一拍 /
+                    "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion +
+                    " st=" + screenStateName + " tried=" + screenPartsTried + " drawn=" + screenParts +
+                    (if (blackDbgOn) " last=" + lastDrawInfo else ""))
+                // EX30 兜底：这一帧真的没画出东西（数据没加载好 / 刚好跨在换页那一拍 /
                 // 页面板 `show` 的 t=0 整窗在屏外且底座也没画）⇒ **整屏黑**。60 fps 录屏实测到过：
                 // 该帧均值 1.9/255、前后两帧逐像素一致（`_r26ev/r29f/f0480.png`）。
                 // 这里强制补画菜单底座，宁可多露一帧菜单，也不再留黑帧。
                 if (extraIsOpen()) {
                     drawExtraBasePanel()
                     if (blankFrames <= 8) android.util.Log.i("Plamemo",
-                        "blankFrame → 兜底画菜单底座 f=" + frameCount + " motion=" + screenMotion)
+                        "blankFrame → 兜底画菜单底座 f=" + frameCount + " motion=" + screenMotion +
+                        "（本帧 cover=" + f2(frameCover) + " 打算画 " + screenPartsTried +
+                        " 个、真画 " + screenParts + " 个）")
                 }
             }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
@@ -1463,6 +1474,12 @@ class StageRenderer(
     // 的 opa 从 0 升到满：layer[0] t=0 opa:0 → t=15 无 opa（=255））。
     private val COVER_READY = 0.25f
     @Volatile private var contentCover = 0f   // EXTRA 菜单 / 四个页面板（drawScreen ①②）
+    /**
+     * EX33-④：**本帧**所有 [drawMotionParts] 真正画上去的覆盖度之和（每帧在 onDrawFrame 归零）。
+     * 和 [contentCover] 的区别：那个是"最近一次 drawScreen 的页面板"，会跨帧保留；这个只认这一帧。
+     * 用途 = 黑帧兜底判据：这一帧真的没画上任何像样的东西才补菜单底座。
+     */
+    private var frameCover = 0f
     @Volatile private var cgRevealByFade = false
     /** CONFIG / HELP 的 `show` 是否播完（[panelReady] 的判据，由 [drawTitlePanel] 每帧置位） */
     @Volatile private var titlePanelSettled = false
@@ -2659,6 +2676,13 @@ class StageRenderer(
         val anom = lumPrev >= 0f && kotlin.math.abs(d) > 40f
         if (anom) lumAnom++
         lumPrev = mean
+        // EX33-④：黑帧取证 —— 屏幕真的黑了（且不是黑罩）就把"这一帧到底画了什么"补一行
+        if (blackDbgOn && mean < 5f && fadeLv <= 0.01f) {
+            android.util.Log.i("Plamemo", "blackDetail f=" + frameCount + " mean=" + f1(mean) +
+                    " motion=" + screenMotion + " tab=" + extraTab + " base=" + screenBase +
+                    " tried=" + screenPartsTried + " drawn=" + screenParts +
+                    " cover=" + f2(contentCover) + " last=" + lastDrawInfo)
+        }
         android.util.Log.i("Plamemo", "screenLum f=" + frameCount +
                 " mean=" + f1(mean) + " d=" + f1(d) + (if (anom) " ANOM" else "") +
                 " anoms=" + lumAnom + " dark%=" + f1(100f * dark / n.coerceAtLeast(1)) +
@@ -2983,6 +3007,15 @@ class StageRenderer(
     private var lastMusicVarsLog = ""
 
     /**
+     * EX33：`--ei musicdbg 1` 的逐帧取证 —— MUSIC 页每帧把
+     * （滚动位置 param / 格内焦点 pageFocus / 播放行 musicSel / 5 个槽的 select）打一行。
+     * 只有"逐帧"才能看出"选中先跳到第一行、然后才落到目标行"这种两拍：变量摘要日志是
+     * **变化即打**，两次变化之间隔了几帧它不记。
+     */
+    @Volatile private var musicDbgOn = false
+    fun setMusicDbg(b: Boolean) { musicDbgOn = b }
+
+    /**
      * 页面内的**格内焦点**（页局部下标，0 基；MUSIC 0..4、MEMORY 0..20）。
      *
      * 原版这个量叫 `m_focus`，**由引擎维护**：`MotionPanel.moveCursor`（motionpanel.nut:4581-4639）
@@ -3276,6 +3309,12 @@ class StageRenderer(
     /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
     /** 面板这一帧画出了几个部件（0 = 空帧，见 onDrawFrame 的 blankFrame 诊断） */
     @Volatile private var screenParts = 0
+    /** 本帧**打算画**的部件数（= `parts.size` 之和）。只在黑帧诊断里和 [screenParts] 一起打。 */
+    private var screenPartsTried = 0
+    /** `--ei blackdbg 1`：把最近一次 [drawMotionParts] 的入参摘要留下来，空帧时一起打（排查黑帧） */
+    @Volatile private var blackDbgOn = false
+    fun setBlackDbg(b: Boolean) { blackDbgOn = b }
+    private var lastDrawInfo = ""
     /** 进入面板后累计的"空帧"数（EX22-① 的验收指标：应为 0） */
     @Volatile var blankFrames = 0
     private var pendingTitleClear = false
@@ -3705,6 +3744,15 @@ class StageRenderer(
                     android.util.Log.i("Plamemo", "extra: music vars pos=$param sel=$musicSel " +
                             "focus=$pageFocus :: $sb")
                 }
+                // EX33：`--ei musicdbg 1` 逐帧表（见 [musicDbgOn]）
+                if (musicDbgOn) {
+                    val sels = (0 until 5).map { slotSel.getOrElse(it) { 0 } }.joinToString(",")
+                    val nos = (0 until 5).map { (v["bt_%02d::no".format(it + 1)] ?: 0f).toInt() }
+                        .joinToString(",")
+                    android.util.Log.i("Plamemo", "musicFrame f=" + frameCount + " state=" + state +
+                            " param=" + param + " focus=" + pageFocus + " sel=" + musicSel +
+                            " sel5=[" + sels + "] no5=[" + nos + "]")
+                }
             }
             "movie" -> {
                 // ── 9 格：bt_01..bt_09（1 基）· L5160-5187 ──
@@ -3869,6 +3917,14 @@ class StageRenderer(
         extraCgClear = true
         diaryIdx = -1                      // 换页就退出 DIARY 正文（正文页只挂在 MEMORY 页上）
         diaryHideT0 = 0L                   // EX28-①：换页/重开一律把正文 hide 状态丢掉（同上一行）
+        // EX33-④ **预加载**：先把这一页的 motion doc 解析好，再 `setScreen`。
+        // 出处：`motion(pkg)` 是懒加载的（`motionDocs` 缓存，首次调用才 `loadMotionJson` + `MotionDoc(s)`），
+        // 而它是**在 GL 线程的 drawScreen 里**第一次被调的 —— 那一刻同一帧还要把这一页的十几张
+        // `tex#00N-texture.png` 解码 + `texImage2D` 上去。实测抓到过这样一帧：
+        //   `mean=0.0 dark%=100 parts=17 fade=0 motion=pm_extra_music st=normal anim=normal@0.0`
+        // 即"doc 就绪了、部件算出来了、贴图全没交上去" ⇒ 整屏黑。先在这里解析（UI 线程一次，之后命中缓存），
+        // 就不会再出现"doc 未就绪"的那一帧。
+        motion(EXTRA_TAB_PKG[i])
         setScreen(EXTRA_TAB_PKG[i], "normal")
         // 打开一页 = 把左侧光标的 mode 也设成这一行：脚本 `goExtra("extra_music")` 先写
         // `m_extra_status.mode = 1`，再 `changeCursor(mode)`（override.nut:3061-3083）。
@@ -3899,11 +3955,14 @@ class StageRenderer(
      * 返回 null = 这一步没有可用动作（例如 MOVIE 页没有翻页：`MyMovieModeFunction` 5073-5285 里
      * 没有 512/256/64/128，也没有 Flick/SwipeControl —— 脚本层确定没有翻页）。
      */
-    fun extraNav(action: String, via: String, drag: Boolean = false): String? {
+    fun extraNav(action: String, via: String, drag: Boolean = false,
+                 ignoreScrollBusy: Boolean = false): String? {
         if (!extraIsOpen()) return null
         // EX32-④：同 [extraSwipe] —— 正文页只受 m_playing（diaryNavState）与关闭两拍约束，
         // 不被页面进场动画的 `extraBusy()` 挡（脚本 override.nut:5857/5877 只看 m_playing）。
-        if (diaryIdx < 0 && extraBusy()) {                            // EX12-A：过渡中不吃输入
+        // EX33-③：`ignoreScrollBusy` 只给 [pumpPendingScroll]（排程的后续行）用 —— 它只放过
+        // "面板自己在播 up/down/*_scroll"这一种 busy，其它门闩（hide / 黑罩 / CG / 正文关闭）照挡。
+        if (diaryIdx < 0 && extraBusy() && !(ignoreScrollBusy && scrollTransActive())) {
             android.util.Log.i("Plamemo", "extra: $via $action 过渡中 → 忽略（busy）")
             return null
         }
@@ -4026,14 +4085,36 @@ class StageRenderer(
                     return "scroll-edge"
                 }
                 screenParam = newRow * cols
-                // EX32-②：MUSIC 滚动落点也跳过未解锁曲 —— **只在"焦点这一行滚到未解锁曲上"时**
-                // 才把焦点顺着滚动方向挪到第一首已解锁的（判据同 `nextMusic()` 的 while，override.nut:4808）。
-                // 焦点本来是"窗口内的一行"，正常情况下滚动不动它（脚本 `pageUp/pageDown` 也不动 m_focus）。
+                // ── EX33-③：滚动**不改焦点**，焦点必须留在**新窗口内** ──
+                // 脚本出处：
+                //   · `pageUp/pageDown`（override.nut L4571-4583 / L5597-5607）只动 `m_pos` + `setupPanel`，
+                //     **从不写 m_focus**；
+                //   · `SwipeControl` 每滚一行，除了 `setupPanel(±1)` 还会把**触摸开始时捕获的**
+                //     `m_swipe_focus` 重新 `setMotionFocus` 回去（**6216 / 6228**，释放那一拍 6178 同款），
+                //     也就是"焦点槽位不变、内容在它下面换"—— 这才是原版的样子。
+                // ⇒ 我们的 `pageFocus` 是**窗口内槽位号**（0..rows-1），滚动后先夹回新窗口；
+                //   只有"焦点这一槽滚到未解锁曲上"时，才顺着滚动方向挪（判据同 nextMusic 的 while，4808）。
+                //   以前这里少了"夹回新窗口"这一步，理论上能出现越界/回绕（`musicFocusSkipLocked` 的入参
+                //   语义就是槽位号，超出 rows 就会算出窗口外的行）。
                 if (extraTab == 1) {
-                    val absF = screenParam + pageFocus
-                    if (absF >= n || !musicOpen(configList("musicmode").getOrNull(absF))) {
-                        val nf = musicFocusSkipLocked(d, boxes)
-                        if (nf != pageFocus) { pageFocus = nf; applyCellFocus(nf) }
+                    val slots = maxOf(1, rowsVisible) * maxOf(1, cols)
+                    val f0 = pageFocus.coerceIn(0, slots - 1)
+                    if (f0 != pageFocus) {
+                        android.util.Log.i("Plamemo", "extra: MUSIC 焦点夹回窗口 pageFocus=$pageFocus → $f0" +
+                                "（槽位 0.." + (slots - 1) + "）")
+                        pageFocus = f0; applyCellFocus(f0)
+                    }
+                    val shown = screenParam + f0
+                    if (shown >= n || !musicOpen(configList("musicmode").getOrNull(shown))) {
+                        val nf = musicFocusSkipLocked(d, boxes).coerceIn(0, slots - 1)
+                        if (nf != f0) {
+                            pageFocus = nf; applyCellFocus(nf)
+                            android.util.Log.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
+                                    " → 焦点 $f0→$nf（新窗口槽位，夹在 0.." + (slots - 1) + "）")
+                        } else {
+                            android.util.Log.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
+                                    " 但该方向没有已解锁行 → 焦点不动（isMusicOpen=0 全假）")
+                        }
                     }
                 }
                 // 脚本 `pageUp/pageDown`：`setMotion("up"/"down", true)` + `setupPanel(∓1)`
@@ -4081,6 +4162,12 @@ class StageRenderer(
      */
     private val SWIPE_STEP_FRAMES = 14
 
+    /** 当前这段转场是不是**面板自己的**滚动动画（`up`/`down`/`up_scroll`/`down_scroll`）。
+     *  只有这种 busy 允许排程的后续行穿过（脚本 `SwipeControl:6211/6223` 就是这么叠着发的）。 */
+    private fun scrollTransActive(): Boolean =
+        transOn && (transState == "up" || transState == "down" ||
+                    transState == "up_scroll" || transState == "down_scroll")
+
     /**
      * 发下一行滚动（如果有）。返回 `extraNav` 的结果，没有待滚返回 null。
      * 由 [extraSwipe] 首次触发；后续行由 `drawScreen` **按 14 帧节拍**放（见 SWIPE_STEP_FRAMES），
@@ -4091,8 +4178,21 @@ class StageRenderer(
         if (pendingScroll == 0) return null
         val act = if (pendingScroll < 0) "up" else "down"
         scrollStepAt = frameCount
-        val r = extraNav(act, "swipe", drag = true)
-        if (r == null || r == "edge" || r.startsWith("scroll-edge")) {
+        // EX33-③：**这次调用必须绕过"面板自己在滚"的那道 busy**。
+        // 脚本 `SwipeControl.poll` 的 m_swipe_running 分支（override.nut:6207-6230）每凑够 14 帧就
+        // `setMotion("up_scroll"/"down_scroll", true)` + `setupPanel(∓1)` + `setMotionFocus` ——
+        // **不等上一段动画播完**（这正是"一次拖动滚好几行"的唯一节拍来源）。
+        // 我们这里 `down_scroll` 的数据动画是 30 帧，而节拍是 14 帧 ⇒ 第 2 行起每一拍都落在
+        // `extraBusy()`（transOn 还在）里，被 `extraNav` 直接 return null，于是排程被整队丢掉：
+        // 实测一次 dy=-240 的手势打了 `排程 4 行`，却只滚了 1 行（`pos 0→1`），剩下的 3 行消失。
+        val r = extraNav(act, "swipe", drag = true, ignoreScrollBusy = true)
+        if (r == null) {
+            // 只有"被别的门闩挡住"（hide/黑罩/CG/正文关闭）才会 null —— 这时保留排程，下一拍再试，
+            // 不能像以前那样 pendingScroll = 0 把队列丢掉（那会让"滑 4 行只动 1 行"永远复现）。
+            android.util.Log.i("Plamemo", "extra: 排程滚动暂停（被其它门闩挡住，剩 " + pendingScroll + " 行）")
+            return null
+        }
+        if (r == "edge" || r.startsWith("scroll-edge")) {
             pendingScroll = 0
             return r
         }
@@ -4231,8 +4331,18 @@ class StageRenderer(
         val dx = x1 - x0; val dy = y1 - y0
         val adx = Math.abs(dx); val ady = Math.abs(dy)
         // ① 横向甩动：ALBUM 页 / DIARY 正文页
+        //
+        // EX33-①（真机"ALBUM/DIARY 左滑失效"）：**判据只取 x 位移**，与脚本逐字一致 ——
+        //   override.nut:6329 `local _move = (this.m_touch_current - this.m_touch_base).tointeger();`
+        //   6332 `if (_move_length >= this.m_scale)`  →  m_flick = ±1
+        // 脚本的 `m_touch_base/m_touch_current` **只存 x**（6305 / 6311），dy 从头到尾没参与判据。
+        // 以前这里多写了一条 `adx >= ady`（"横甩必须比竖甩长"），是移植侧自己加的门槛：
+        // 真机上斜着划（|dy| 略大于 |dx|）时 |dx| 早就 ≥120，却因为这条被判成"无方向"
+        // → 落到下面的点击分支 → 什么都不发生（日志 `ignored:axis`）。实测：
+        //   dx=-269.7 dy=280.0 → 改前 `无匹配方向（tab=0 diary=-1）` / 改后 `page:1`。
+        // ⇒ 删掉 `adx >= ady`。hold ≤ 60 帧（= 1.0 s，6318）照旧保留。
         val horizTarget = diaryIdx >= 0 || extraTab == 0
-        if (horizTarget && adx >= FLICK_PX && adx >= ady) {
+        if (horizTarget && adx >= FLICK_PX) {
             if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
                 android.util.Log.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
                         FLICK_MAX_HOLD_FRAMES + "f, 脚本 s_flick_limit)")
@@ -5533,7 +5643,13 @@ class StageRenderer(
         if (alpha <= 0.004f) return 0f
         // EX30：本帧"真的交给 GL 的部件数"——`screenParts` 以前只声明、只归零、**从不赋值**，
         // 于是 `blankFrame` 每帧都误报、`flickdbg` 的 `parts=` 永远是 0（排查黑帧时被它误导过）。
-        screenParts += parts.size
+        //
+        // EX33-④：改成**只在真的把四边形交给 GL 之后**才 +1（以前是 `+= parts.size`，数的是"打算画
+        // 多少"）。差别是实测出来的：用户报的"切选项时不时黑屏"抓到的一帧是
+        //   `screenLum mean=0.0 dark%=100 parts=17 fade=0 motion=pm_extra_music st=normal anim=normal@0.0`
+        // —— 17 个部件全被 `motionPage()==0` / `opa<=0.004` 跳过，屏幕上纯黑，可 `parts` 却是 17，
+        // 于是 [onDrawFrame] 的"空帧兜底"没被触发。现在 `parts=T` 是要画、`screenParts=D` 是真画。
+        screenPartsTried += parts.size
         val doc = motion(pkg) ?: return 0f
         var cover = 0f
         if (mpDbg++ < 24) {
@@ -5544,6 +5660,13 @@ class StageRenderer(
                         " @" + q.cx.toInt() + "," + q.cy.toInt() + " " + q.sx + "x" + q.sy + " opa=" + q.opa)
             }
         }
+        if (blackDbgOn) {
+            lastDrawInfo = pkg + " n=" + parts.size + " a=" + f2(alpha) + " k=" + f2(k) +
+                " :: " + parts.take(4).joinToString(" | ") {
+                    it.label + "/" + it.tex + "/" + it.icon + " opa=" + f1(it.opa) +
+                    " tex=" + (motionPageTex[pkg + "/" + it.tex] ?: 0)
+                }
+        }
         for (p in parts) {
             val opa = p.opa * alpha
             if (opa <= 0.004f) continue
@@ -5551,6 +5674,7 @@ class StageRenderer(
             motionSkip?.let { if (p.label.startsWith(it)) continue }
             val ic = doc.icon(p.tex, p.icon) ?: continue
             val pg = motionPage(pkg, p.tex); if (pg == 0) continue
+            screenParts++                      // EX33-④：真的要把四边形交出去了才算"画了"
             val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
             val w = ic.w * p.sx * k
             val h = ic.h * p.sy * k
@@ -5568,6 +5692,7 @@ class StageRenderer(
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
+        frameCover += minOf(cover, 1f)
         return minOf(cover, 1f)
     }
 
