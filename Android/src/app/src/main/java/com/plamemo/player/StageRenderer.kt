@@ -3445,6 +3445,49 @@ class StageRenderer(
         return allSeen || sceneReadedAt(idx)
     }
 
+    // ---------------- DIARY 的 `checkBlackList`（EX32-④ 顺带核对）----------------
+    // 出处：override.nut:5968-6013。DIARY 翻篇有**两条**判据：
+    //   `if (this.isCgOpen(this.m_page) && !this.checkBlackList(this.m_page))`（5806 / 5838 / 5869 / 5895），
+    // 即"解锁了但被拉黑"的一篇**不许翻**。
+    //   `makeBlackList()`（5968-6000）逐条看 `cgmodelist[n][1]`（场景名，tolower 后）是否等于
+    //   `::dlcStorageList` 里的某个名字；命中就 `if (!m_owner.check_dlc(idx)) append(n)`。
+    // 数据出处（都在脚本里，不是猜的）：
+    //   · `::dlcStorageList`（override.nut:18-23）= ["pm3-25.txt","pm2-25.txt","pm2-24.txt","pm2-23.txt"]，
+    //     `::dlcCgIdList`（:14-17）= [87, 88]；
+    //   · `check_dlc(n)`（:7231-7243）：`g_Spec == "vita"` 时才查 `getDLCNameList()`，其它平台**恒 true**。
+    // 实测（Python 扫 `Android/assets/config/replaymode.json` 的 81 条）：**确实有 4 条命中**那 4 个 DLC
+    // 场景名 —— idx 39/40/41/66 = `PM2-23.txt` / `PM2-24.txt` / `PM2-25.txt` / `PM3-25.txt`（中间位置，
+    // 不是列表末尾）。所以"有数据"，要接。
+    //
+    // 那么 `check_dlc(idx)` 在我们这份包里是真还是假？—— `check_dlc` 查的是**DLC 装没装**
+    // （VITA 分支 `getDLCNameList()` 里有没有 `dlc%03d`）。本包 **4 个 DLC 场景全都在**：
+    // `assets/scenario/pm2-23.txt.scn.m.json` … `pm3-25.txt.scn.m.json`（lite 包同样有），
+    // 也就是"DLC 已安装" ⇒ 与脚本 PC 分支（`check_dlc` 恒 true）一致 ⇒ `m_black_list` 为空。
+    // 结论：判据接上了、结果为空；第一次用到时打一行日志把三段证据钉死（不是不实现）。
+    private val diaryBlackList: Set<Int> by lazy {
+        val dlc = setOf("pm3-25.txt", "pm2-25.txt", "pm2-24.txt", "pm2-23.txt")
+        val ents = configGroups("replaymode")
+        // `getDLCNameList()` 的等价物：包里有哪些 DLC 的场景文件
+        val have = runCatching { assets.list("scenario")?.toHashSet() ?: HashSet<String>() }
+            .getOrElse { HashSet<String>() }
+        val out = HashSet<Int>()
+        var hits = 0
+        for (i in ents.indices) {
+            val scene = ents[i].firstOrNull()?.lowercase() ?: continue
+            if (scene !in dlc) continue
+            hits++
+            // `check_dlc(idx)` = 这个 DLC 装没装（场景文件在不在）
+            val installed = scene.endsWith(".txt") && have.contains(scene + ".scn.m.json")
+            if (!installed) out.add(i)
+        }
+        android.util.Log.i("Plamemo", "diary: blacklist=" + out.size + " 条（dlcStorageList 命中 " + hits +
+                "/" + ents.size + " 条，4 个 DLC 场景文件均在包内 ⇒ check_dlc=1 ⇒ 不拉黑；脚本 5968-6013）")
+        out
+    }
+
+    /** 脚本 `checkBlackList(n)`（override.nut:6002-6013）：n 在 `m_black_list` 里 ⇒ 不许翻 */
+    private fun checkDiaryBlackList(idx: Int): Boolean = diaryBlackList.contains(idx)
+
     private fun sceneReadedAt(idx: Int): Boolean {
         val e = configGroups("replaymode").getOrNull(idx) ?: return false
         val scene = e.firstOrNull()?.lowercase() ?: return false
@@ -3475,6 +3518,55 @@ class StageRenderer(
         if (allSeen) return true
         if (name.isNullOrEmpty()) return false
         return Flow.readed.contains(name.lowercase())
+    }
+
+    /** 第 idx 首是否解锁（脚本 `isMusicOpen(n)`，见 [musicOpen]）。给 MainActivity 的"点行播放前判"用。 */
+    fun extraMusicOpen(idx: Int): Boolean =
+        idx >= 0 && musicOpen(configList("musicmode").getOrNull(idx))
+
+    /**
+     * MUSIC 上下/滚动切换时**跳过未解锁曲**（EX32-②）。
+     *
+     * 脚本出处：`nextMusic()`（override.nut:4795-4821）与 `randomMusic()`（4823-4848）都是
+     *   `while (n != c && !this.isMusicOpen(n)) n = (n + 1) % len;` —— 自动切歌**只落在已解锁曲**上。
+     * ⚠️ 手工上下键在脚本里只是面板焦点（`m_focus`，L4433-4465 只判边界），**不跳过**；
+     * 这里按用户要求把同一条 `isMusicOpen` 判据用到焦点移动/滚动落点上（见 notes §4 的"不知道"）。
+     *
+     * @param dir -1 = 往上/往前，+1 = 往下/往后
+     * @param boxes 当前页的格子矩形（顺序 = `bt_NN`，MUSIC 1 列）
+     * @return 新的 focus 下标；没得跳就返回原值
+     */
+    private fun musicFocusSkipLocked(dir: Int, boxes: List<FloatArray>): Int {
+        if (extraTab != 1 || boxes.isEmpty()) return pageFocus
+        val cols = maxOf(1, columnsOf(boxes))
+        val rows = maxOf(1, boxes.size / cols)
+        val n = configList("musicmode").size
+        var f = pageFocus
+        var hit = -1
+        var room = false
+        while (true) {
+            val nf = f + dir * cols
+            if (nf < 0 || nf >= rows * cols) break
+            room = true
+            f = nf
+            // 可见窗口里的绝对曲目下标：`_val = _row*m_colmuns + m_pos*m_colmuns`（m_colmuns=1）
+            val abs = screenParam + f
+            if (abs >= n || musicOpen(configList("musicmode").getOrNull(abs))) { hit = f; break }
+        }
+        if (hit < 0) {
+            // 窗口这个方向上没有下一行（焦点已在顶/底）⇒ 静默返回，不当成"跳过失败"刷日志
+            if (room) android.util.Log.i("Plamemo", "extra: MUSIC focus=" + pageFocus + " 方向 " + dir +
+                    " 全未解锁 → 焦点不动（isMusicOpen=0 全假）")
+            return pageFocus
+        }
+        // 只在**真的跳过**（走了不止一步）时打这一行；普通换一根就是整一步，不刷屏
+        val skipped = Math.abs(hit - pageFocus) / cols - 1
+        if (skipped > 0) {
+            android.util.Log.i("Plamemo", "extra: MUSIC focus " + pageFocus + "→" + hit + " 跳过 " + skipped +
+                    " 首未解锁（曲目 idx=" + (screenParam + pageFocus + dir * cols) + ".." +
+                    (screenParam + hit - dir * cols) + "，isMusicOpen=0；脚本 4808/4836 的 while 同判据）")
+        }
+        return hit
     }
 
     /**
@@ -3565,6 +3657,10 @@ class StageRenderer(
                     val nm = "bt_%02d".format(i + 1)
                     // `setupPanel` L4354-4360 逐字：先 `setVariable(_name, 0)`，
                     // **只有** `isMusicOpen(_val)` 为真才写 `_val+1`。
+                    // EX32-②（用户问的"未解锁判据"，核对原版对锁定行**写什么变量**）：
+                    //   原版 MUSIC **只有 `no` 一个变量**，锁定行 = `no` 停在第 0 帧（`bt_panel/on_parts`
+                    //   的 54 帧里帧 0 = 空），**没有 `disable`** —— 与 ALBUM/MOVIE（`setDisable`）、
+                    //   MEMORY（`disable`）都不同。所以这里**不要**给锁定行补 `disable`（那就是自己造变灰）。
                     // `isMusicOpen`（system.nut:1490-1529）：`musicAllSeen || allSeen` 直接真；
                     // 否则 bgmlist[n] 是字符串 ⇒ `getFileReaded("pm_bgm0NN")`（tolower 后在 rdfile 里）。
                     // 漏掉这个判据的话，**全新存档也会把 52 首曲名全画出来**（实测 fresh=1 时如此，
@@ -3805,7 +3901,9 @@ class StageRenderer(
      */
     fun extraNav(action: String, via: String, drag: Boolean = false): String? {
         if (!extraIsOpen()) return null
-        if (extraBusy()) {                                            // EX12-A：过渡中不吃输入
+        // EX32-④：同 [extraSwipe] —— 正文页只受 m_playing（diaryNavState）与关闭两拍约束，
+        // 不被页面进场动画的 `extraBusy()` 挡（脚本 override.nut:5857/5877 只看 m_playing）。
+        if (diaryIdx < 0 && extraBusy()) {                            // EX12-A：过渡中不吃输入
             android.util.Log.i("Plamemo", "extra: $via $action 过渡中 → 忽略（busy）")
             return null
         }
@@ -3829,11 +3927,19 @@ class StageRenderer(
                         " 第 " + diaryNavFrame() + " 帧）→ 忽略（m_playing）")
                 return "diary-busy"
             }
+            // EX32-④：关闭两拍（`diary/hide` 31 帧）期间不翻篇 —— 脚本 `shutDown()` 是同步收尾，
+            // 没有这个窗口；把它显式写出来（原来靠 extraBusy 顺带挡住，现在正文页不吃 extraBusy）。
+            if (diaryHideT0 > 0L) {
+                android.util.Log.i("Plamemo", "extra: diary $via $action 关闭动画中 → 忽略")
+                return "diary-busy"
+            }
             val old = diaryIdx
             var t = old + d
             var found = -1
+            // 扫过未解锁：脚本 `if (this.isCgOpen(this.m_page) && !this.checkBlackList(this.m_page))`
+            // （override.nut:5806 / 5838 / 5869 / 5895）—— 两条判据都在，[checkDiaryBlackList] 见下。
             while (t in 0 until total) {
-                if (isMemoryEntryOpen(t)) { found = t; break }
+                if (isMemoryEntryOpen(t) && !checkDiaryBlackList(t)) { found = t; break }
                 t += d
             }
             if (found < 0) {
@@ -3892,14 +3998,17 @@ class StageRenderer(
                 if (!drag) {
                     val fr = (pageFocus / cols).coerceIn(0, rowsVisible - 1)
                     if (d < 0 && fr > 0) {
-                        val nf = (pageFocus - cols).coerceAtLeast(0)
+                        // EX32-②：MUSIC 换焦点时跳过未解锁曲（脚本 4808/4836 的 while 判据）
+                        val nf = if (extraTab == 1) musicFocusSkipLocked(-1, boxes)
+                                 else (pageFocus - cols).coerceAtLeast(0)
                         pageFocus = nf; applyCellFocus(nf)
                         android.util.Log.i("Plamemo", "extra: $head key up → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到顶行，不滚；脚本 L" + (if (extraTab == 1) "4434" else "5534") + "）")
                         return "focus:" + pageFocus
                     }
                     if (d > 0 && fr < rowsVisible - 1) {
-                        val nf = (pageFocus + cols).coerceAtMost(boxes.size - 1)
+                        val nf = if (extraTab == 1) musicFocusSkipLocked(+1, boxes)
+                                 else (pageFocus + cols).coerceAtMost(boxes.size - 1)
                         pageFocus = nf; applyCellFocus(nf)
                         android.util.Log.i("Plamemo", "extra: $head key down → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到底行，不滚；脚本 L" + (if (extraTab == 1) "4451" else "5551") + "）")
@@ -3917,6 +4026,16 @@ class StageRenderer(
                     return "scroll-edge"
                 }
                 screenParam = newRow * cols
+                // EX32-②：MUSIC 滚动落点也跳过未解锁曲 —— **只在"焦点这一行滚到未解锁曲上"时**
+                // 才把焦点顺着滚动方向挪到第一首已解锁的（判据同 `nextMusic()` 的 while，override.nut:4808）。
+                // 焦点本来是"窗口内的一行"，正常情况下滚动不动它（脚本 `pageUp/pageDown` 也不动 m_focus）。
+                if (extraTab == 1) {
+                    val absF = screenParam + pageFocus
+                    if (absF >= n || !musicOpen(configList("musicmode").getOrNull(absF))) {
+                        val nf = musicFocusSkipLocked(d, boxes)
+                        if (nf != pageFocus) { pageFocus = nf; applyCellFocus(nf) }
+                    }
+                }
                 // 脚本 `pageUp/pageDown`：`setMotion("up"/"down", true)` + `setupPanel(∓1)`
                 // （override.nut L4571-4583 / L5597-5607）。数据里 `music|memory/up|down` 就是
                 // 80px/20 帧的滚动，`up_scroll|down_scroll` 才是拖动版（80px/30 帧）
@@ -4084,14 +4203,28 @@ class StageRenderer(
             }
             val dx = x1 - x0; val dy = y1 - y0
             if (Math.abs(dx) >= FLICK_PX && Math.abs(dx) >= Math.abs(dy)) {
-                if (holdFrames > FLICK_MAX_HOLD_FRAMES) return "ignored:hold"
-                // 脚本里 `next()` 是"下一张"，没有方向语义；这里按"往左甩 = 下一个"（与翻页一致）
+                if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
+                    android.util.Log.i("Plamemo", "extra: cg flick ignored (hold=" + holdFrames +
+                            "f > " + FLICK_MAX_HOLD_FRAMES + "f, 脚本 FlickControl s_flick_limit=60)")
+                    return "ignored:hold"
+                }
+                // 脚本 `next()` 只有一个方向（"下一张"），没有 prev、也没有"组"的概念：
+                //   · 往左甩 = next()（`MainLoop` 3820-3833 的触摸分支）—— 到组内最后一个变体
+                //     就什么都不做，`extraCgNext()` 自己打一行 `cg next at edge`；
+                //   · 往右甩 = **无操作**（EX32：不再映射成翻组）。
                 if (dx < 0f) return "cgnext"
-                return "cg-prev-none"      // 向右甩：脚本没有 prev，明确不处理
+                android.util.Log.i("Plamemo", "extra: cg 向右甩 → 无操作" +
+                        "（脚本 next() 只有一个方向、没有 prev；override.nut:3820-3833）")
+                return "ignored:cg-right"
             }
             return null
         }
-        if (extraBusy()) {                                            // EX12-A：过渡中不吃手势
+        // EX32-④：**DIARY 正文页不受 `extraBusy()` 管**。脚本里正文翻篇只看 `m_playing`
+        // （override.nut:5857 / 5877 的 `_flick > 0 && !this.m_playing`；L5791-5794 的 `if (m_playing) break;`），
+        // 进场动画（我们这边是 `diary/show` 31 帧）在脚本里是**同步**的、不构成门闩 ——
+        // 拿 `extraBusy()` 一把挡属于过度限制（真机上刚打开正文就滑的那一下会被吞）。
+        // 正文页的门闩 = [diaryNavState]（= m_playing）+ [diaryHideT0]（关闭两拍），都在下面。
+        if (diaryIdx < 0 && extraBusy()) {                            // EX12-A：过渡中不吃手势
             android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
             return "ignored:busy"
         }
@@ -4693,14 +4826,11 @@ class StageRenderer(
     // 组内变体清单来自 `cgmode` 的行 `[缩略图号, 变体1, 变体2…]`（行长 2..13）。
     private var extraCgList: List<String> = emptyList()
     private var extraCgIdx = 0
-    /** 当前 CG 在 `cgmode` 里的**组号**（0 基绝对下标）—— 脚本 `m_no`（override.nut:4075 / 4108）；翻组要用 */
-    private var extraCgGroupNo = 0
-
-    /** 打开某个 CG 组（`names` = 该组全部变体，`idx` = 当前显示到第几个） */
-    fun setExtraCgGroup(names: List<String>, idx: Int, groupNo: Int = -1) {
+    /** 打开某个 CG 组（`names` = 该组全部变体，`idx` = 当前显示到第几个）
+     *  EX32：`groupNo` 参数随「翻组」一起删除 —— 组号只在脚本那两条换组函数里用到。 */
+    fun setExtraCgGroup(names: List<String>, idx: Int) {
         extraCgList = names
         extraCgIdx = idx.coerceIn(0, maxOf(0, names.size - 1))
-        extraCgGroupNo = if (groupNo >= 0) groupNo else extraCgGroupNo
     }
 
     fun extraCgVariants(): List<String> = extraCgList
@@ -4744,65 +4874,12 @@ class StageRenderer(
         cgFadeT0 = 0L
     }
 
-    /**
-     * CG **翻页**（换组）：脚本 `MyCGViewFunction.forword()` / `backword()`（override.nut:4048-4112）。
-     * 这两条在原版里绑在 **R / L 键**上 —— 出处是数据本身：
-     * `pm_extra_cgview.json` → motioninfo 的两个按钮
-     *   {"bind":"R","exp":"forword()","name":"forword"} / {"bind":"L","exp":"backword()","name":"backword"}
-     * （同一个 motioninfo 里还有 A=next()、B=done()、X/Y=zoom、START=initialize()）。
-     * 语义（逐句照抄）：
-     *   · `_no++ / _no--`，**越界回绕**（L4058-4061 / L4091-4094）；
-     *   · `if (!isExistDlc(_no)) {} else _list = execCg(_no)`，`while (_list == null || _list.len() == 0)`
-     *     ⇒ 只看**有已解锁变体**的组，全锁的组整组跳过；
-     *   · `changePicture()`（L4114-4131）= fade_out(32 帧) → 用新的 `_list` 重建 picture、`m_current = 0`
-     *     → visible=true、opacity=0 → fade_in(32 帧) ⇒ 和换变体同一条两拍动画。
-     * 移动端映射：横甩到**最后一个变体**再往左甩 = 下一组；往右甩 = 上一组（原版没有"上一个变体"，
-     * 所以右甩只做翻页）。`dir` = +1 forward / -1 backward。
-     */
-    fun extraCgPage(dir: Int): String? {
-        if (extraCgList.isEmpty()) return null
-        if (cgSwapPhase != 0) {
-            android.util.Log.i("Plamemo", "extra: cg page 忽略 —— 换图两拍还在第 " + cgSwapPhase + " 段")
-            return null
-        }
-        val groups = configGroups("cgmode")
-        val n = groups.size
-        if (n <= 1) {
-            android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R(forword)" else "L(backword)") +
-                    " 只有一个 CG 组（n=" + n + "）→ 不动（脚本 4058 回绕到自己）")
-            return null
-        }
-        var g = extraCgGroupNo
-        var variants: List<String> = emptyList()
-        var firstOpen = 0
-        var hops = 0
-        while (hops < n) {
-            hops++
-            g = ((g + dir) % n + n) % n
-            // 脚本 `execCg(n)`（L4186-4247）从 `list[1]` 开始收 —— 因为 `list[0]` 是**组号**；
-            // 而我们的 configGroups() 已经把 [0] 丢掉了（见它的注释，组号另走 configIds），
-            // 所以这里**整行就是变体表**，不能再 drop(1)（第一版多丢了一个变体：实测从组 1
-            // 退回来时 name 变成 PM_EV001B、变体表只剩 1 项）。
-            // 解锁判据逐字照抄：`::allSeen || getFileReaded(storage)` ⇔ allSeen || Flow.readed
-            variants = groups[g]
-            firstOpen = variants.indexOfFirst { allSeen || Flow.readed.contains(it.lowercase()) }
-            if (firstOpen >= 0) break
-        }
-        if (firstOpen < 0) {
-            android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R" else "L") +
-                    " 扫遍 " + n + " 组都没有已解锁变体 → 不动（脚本 execCg 全空）")
-            return null
-        }
-        extraCgGroupNo = g
-        extraCgList = variants
-        extraCgIdx = firstOpen            // 脚本 changePicture(): m_current = 0 那条
-        val name = variants[firstOpen]
-        android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R(forword)" else "L(backword)") +
-                " → 组 " + (g + 1) + "/" + n + " 变体 idx=" + firstOpen + "/" + (variants.size - 1) +
-                " name=" + name + "（跳过 " + (hops - 1) + " 个全锁组；脚本 4063-4071 / 4096-4104）")
-        startCgSwap(name)
-        return name
-    }
+    // EX32（用户明确决定不做「CG 翻组」）：EX31 加的「翻到下一个 CG 组」整条路径**已删除**
+    // （脚本 override.nut:4048-4112 那两条换组函数、`changePicture()`、换组日志、组号状态一并删掉）。
+    // 依据（为什么它本来就不该由手势触发）：`MyCGViewFunction.MainLoop`（override.nut:3820-3833）里
+    // 触摸/点按只有一个动作 = `next()`，没有"上一个变体」；那两条换组函数在原版绑的是 **R / L 键盘键**
+    // （数据出处 `pm_extra_cgview.json` 的 motioninfo：两个按钮 bind R / bind L）。
+    // ⇒ CG 只剩「组内换变体」= [extraCgNext]（只前进、不 wrap、到边界打一行 `cg next at edge`）。
 
     /** DIARY 正文页等的条目名（含 ALBUM 整组变体）：给 MainActivity 取用 */
     fun extraItemNames(i: Int): List<String> {

@@ -104,6 +104,21 @@ class MainActivity : AppCompatActivity() {
     private var downX = 0f
     private var downY = 0f
     private var downFrame = 0
+    /** 按下时刻（墙钟）。EX32-④：甩动的"按住帧数"要按**逻辑帧**（60/秒）算，见 [holdFramesSince] */
+    private var downAt = 0L
+
+    /**
+     * 按住多少**逻辑帧** —— 脚本 `FlickControl.m_touch_count`（override.nut:6310）与
+     * `SwipeControl.m_touch_count`（6092）都是**每逻辑帧 +1**，而逻辑帧率是固定的
+     * （`this.System.setVariableFrame(1)` ⇒ 60 帧/秒），所以 60 帧 = 1.0 s 墙钟。
+     *
+     * 以前这里直接用 `renderer.frameNo()`（GL 实际渲染帧数）差算，两个后果都只在真机上暴露：
+     *   · 设备 90/120 Hz ⇒ 同样 0.6 s 的滑动被数成 72 帧 > `s_flick_limit=60` ⇒ `ignored:hold`；
+     *   · 渲染慢/WHEN_DIRTY 没出帧 ⇒ 帧数几乎不涨 ⇒ 竖滑的 `s_swipe_limit=10` 永远过不去。
+     * 换算成逻辑帧后两边都对齐脚本（模拟器 25~42 fps 也不会再"多给"帧）。
+     */
+    private fun holdFramesSince(t0: Long): Int =
+        (((SystemClock.uptimeMillis() - t0) * 60L) / 1000L).toInt()
     /**
      * 影片播放层的手指按下点 + "拖动/点击"判据的阈值。
      * `dragdiff = 5`：`motionpanel.nut:1111` 里 `abs(dragx-x) > dragdiff || abs(dragy-y) > dragdiff`
@@ -167,6 +182,7 @@ class MainActivity : AppCompatActivity() {
                         // EXTRA 的手势起点：甩动判定要「按下点 → 松手点」的位移 + 按住帧数
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
                         downX = e.x; downY = e.y; downFrame = renderer.frameNo()
+                        downAt = SystemClock.uptimeMillis()
                         if (renderer.titleStateName() == "menu") {
                             val p = renderer.screenToStage(e.x, e.y)
                             if (renderer.isSubOpen()) {
@@ -198,7 +214,8 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.extraIsOpen()) {
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
-                            val hold = renderer.frameNo() - downFrame
+                            // 逻辑帧（60/s）—— 脚本 m_touch_count 的口径，见 [holdFramesSince]
+                            val hold = holdFramesSince(downAt)
                             val r = renderer.extraSwipe(a[0], a[1], b[0], b[1], hold)
                             if (r != null) {
                                 log("extra gesture from " + a[0].toInt() + "," + a[1].toInt() + " to " +
@@ -208,20 +225,15 @@ class MainActivity : AppCompatActivity() {
                                 // （旧图 32 帧淡到黑 → 换图 → 新图 32 帧淡入，override.nut:3873-3886），
                                 // 交图时机由渲染器在拍A 播完那一帧回调 onCgSwap（见 onCreate 里的挂载）。
                                 if (r == "cgnext") {
-                                    // 组内下一个变体（脚本 A 键 / 触摸 = next()）。**到最后一个变体**再往左甩
-                                    // = 翻到下一个 CG 组（脚本 R 键 forword()，wrap + 跳过全锁组）：
-                                    // 这是 pm_extra_cgview 的 motioninfo 里 R/L 两个按钮的移动端映射
-                                    // （{"bind":"R","exp":"forword()"} / {"bind":"L","exp":"backword()"}）。
-                                    if (renderer.extraCgNext() == null) renderer.extraCgPage(+1)
+                                    // 组内下一个变体（脚本 `MyCGViewFunction.next()`，override.nut:3873-3886）。
+                                    // **到组内最后一个变体再甩 = 什么都不做**（`extraCgNext()` 返回 null 并打
+                                    // `cg next at edge`）—— EX32 删掉了"再甩就翻组"那条路径（用户明确不做）。
+                                    val nm = renderer.extraCgNext()
                                     // 64 帧两拍：请求帧的预算按"低帧率也够 64 帧"给（3000ms ⇒ ≥22fps），
                                     // 否则 WHEN_DIRTY 下动画会停在第 N 帧上（掉帧时也不会停在半黑）
-                                    animateFor(3000)
+                                    if (nm != null) animateFor(3000)
                                 }
-                                // 往右甩：原版没有"上一个变体"，L 键就是 backword() ⇒ 只做翻页（上一组）
-                                if (r == "cg-prev-none") {
-                                    renderer.extraCgPage(-1)
-                                    animateFor(3000)
-                                }
+                                // 往右甩 = 无操作（脚本没有 prev、也没有"组"；extraSwipe 已在那边打日志）
                                 // 正文页翻篇（`diary/next|prev` 16 帧）：同样要逐帧出图
                                 // 正文页翻篇 16 帧：1200ms 的请求帧预算 ⇒ 低到 14fps 也能播满 16 帧
                                 if (r.startsWith("diary:")) animateFor(1200)
@@ -1151,8 +1163,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         // 整组变体（`cgmode` 行 = `[缩略图号, 变体1, 变体2…]`），当前显示第 0 个
                         val group = renderer.extraItemNames(i).ifEmpty { listOf(name) }
-                        // groupNo = 这一格在 `cgmode` 里的**绝对组号**（= 脚本 m_no），翻组（forword/backword）要用
-                        renderer.setExtraCgGroup(group, 0, idx)
+                        // idx = 这一格在 `cgmode` 里的**绝对组号**（= 脚本 m_no）；EX32 起不再用于"翻组"（已删）
+                        renderer.setExtraCgGroup(group, 0)
                         log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
                         // NEW 角标（EX27）：脚本打开 CG 就置位 —— `setArraySystemFlag("album", n, 1, 1)`
                         // （override.nut:3576，n = i + m_page*m_page_size = extraItemIndex(i)）。
@@ -1175,6 +1187,14 @@ class MainActivity : AppCompatActivity() {
                     // EX24：也先闪一下 press（同一套 13 帧），闪完再放音；不改其它逻辑。
                     1 -> {
                         if (name == null) return
+                        // EX32-②（用户问的"未解锁判据"）：脚本 `playPlayMusic(n)` 在 13 帧 sync **之前**
+                        // 就先判 `if (!this.isMusicOpen(n)) return;`（override.nut:4597-4600）⇒ 未解锁：
+                        // 不放音、不闪 press、不动 `m_no`。判据 = `::musicAllSeen || ::allSeen` 或
+                        // `getFileReaded("pm_bgm0NN")`（system.nut:1490-1529），本移植对应 `Flow.readed`。
+                        if (!renderer.extraMusicOpen(idx)) {
+                            log("music: idx=" + idx + " 未解锁（isMusicOpen=0）→ 不播（脚本 4597-4600）")
+                            return
+                        }
                         renderer.extraCellGuardMark()
                         renderer.extraPressCell(i) {
                             // 闪的这 13 帧在 GL 线程计时 ⇒ 放音/重绘挪回主线程（原来就在主线程）
