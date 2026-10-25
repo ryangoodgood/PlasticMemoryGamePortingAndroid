@@ -61,7 +61,22 @@ class MotionDoc(src: String) {
          * 另 22 个是灰色 tint（`0x666666FF`/`0x999999FF`，只在 `thumbnail/{over,out}`），
          * **不**走加法、保持原样（见 `work/_ex25_notes.md` §1.4）。
          */
-        val color: Int = 0
+        val color: Int = 0,
+        /**
+         * 网格变形（content.mesh.bp，32 个 float = 4×4 的 16 个顶点 (x,y)）。
+         *
+         * **语义（本轮离线验证，见 work/_r38_mesh.md）**：bp 是**目标位置**、不是位移 ——
+         * 归一化到该层自己的矩形（0,0 = 左上、1,1 = 右下）。证据：pm_extra_diary 的 11 条 bp
+         * 每一行 y 都按 0 / 0.33 / 0.67 / 1 递增、每列 x 单调递增，四角基本落在 0/1；
+         * 只有「被翻起来的那个角」会明显内缩（0.86、0.62…），正是纸张在透视里被压窄。
+         * 16 个点就是**网格顶点本身**（不是贝塞尔控制点）：mesh.cc 全库恒为 null，
+         * 引擎侧只有 IEmotePlayer::SetMeshDivisionRatio（细分率，见 E-mote SDK 手册
+         * work/_emote_manual/api_tuning.html），所以按「格内双线性、逐格细分」渲染。
+         *
+         * null = 这一层不形变（数据里 bp:[] 的两帧也归到 null，见 pm_extra_diary 的 base）。
+         * 全库只有 pm_extra_diary 的 diary/next|prev 用到（13 条，其中 11 条带 32 个 float）。
+         */
+        val mesh: FloatArray? = null
     )
     class Layer(
         val type: Int, val label: String,
@@ -158,8 +173,24 @@ class MotionDoc(src: String) {
         var pMotions: List<Pair<String, String>> = emptyList()
         var pMax = 20
         var pInterval = 2
-        /** `particleDeleteOutsideScreen`（数据原值）：1 = 飞出屏幕就删 */
+        /** particleDeleteOutsideScreen（数据原值）：1 = 飞出屏幕就删 */
         var pDeleteOutside = false
+        /**
+         * 网格变形（32 float，见 [Content.mesh]）。null = 这一层画普通四边形。
+         * 有值 ⇒ 渲染器按 4×4 格点细分三角形（见 StageRenderer.drawMeshQuad）。
+         */
+        var mesh: FloatArray? = null
+        /**
+         * **网格所属层**的舞台矩形 [x, y, w, h]（960×544 坐标系、未乘 k、原点在屏幕左上）：
+         * x = ox + cx − icon.originX·sx，其余同理。bp 的 (u,v) 就是相对这个矩形归一化的。
+         *
+         * 为什么每个部件都带它：被 mesh 覆盖的不只是「那一层自己的四边形」—— left_mesh 下面
+         * 挂着 page/text 子实例（旧页的文字），子实例必须**跟着同一张纸一起弯**，否则字会浮在
+         * 纸外面（离线原型 _r26ev/_r38/proto/cmp_textfollow_t7.png 右半就是「不跟随」的样子）。
+         */
+        var meshRect: FloatArray? = null
+        /** true = 这块部件就是 mesh 的**主人**（细分密一些）；false = 从祖先继承来的 */
+        var meshOwn = false
     }
 
     val w: Float
@@ -405,8 +436,29 @@ class MotionDoc(src: String) {
             c.optInt("ccc", -1), c.optInt("zcc", -1),
             (mask and 0x20000) != 0, (mask and 0x200) != 0,
             // `color` **只在 color 位存在时**才有值；其它帧给 0（渲染器不会把 0 当成白副本）
-            if ((mask and 0x200) != 0) c.optInt("color", 0) else 0
+            if ((mask and 0x200) != 0) c.optInt("color", 0) else 0,
+            meshOf(c)
         )
+    }
+
+    /**
+     * 读一帧的网格变形（content.mesh.bp）。
+     *
+     * 只接受**正好 32 个 float**（4×4×2）：`pm_extra_diary` 里两条 32 长的除外，
+     * 另有两帧是 bp:[]（`base` 的整屏底、`prev/left_mesh` 的 t=0 淡入帧）⇒ 返回 null（不形变）。
+     * 长度不对、或出现非有限值/离谱值（>8 个图层宽）一律当「不可用」—— 渲染器会退回普通四边形。
+     */
+    private fun meshOf(c: JSONObject): FloatArray? {
+        val m = c.optJSONObject("mesh") ?: return null
+        val bp = m.optJSONArray("bp") ?: return null
+        if (bp.length() != 32) return null
+        val r = FloatArray(32)
+        for (i in 0 until 32) {
+            val v = bp.optDouble(i, Double.NaN)
+            if (v.isNaN() || v.isInfinite() || v > 8.0 || v < -8.0) return null
+            r[i] = v.toFloat()
+        }
+        return r
     }
 
     @Volatile var opaZeroAsUnset = false
@@ -423,12 +475,20 @@ class MotionDoc(src: String) {
         if (f <= 0f) return a
         if (f >= 1f) return b
         fun m(x: Float, y: Float) = x + (y - x) * f
+        // mesh：两边都有就逐顶点插值；只有一边有 ⇒ 沿用有值的那一边（中间帧没写 mesh 视为不变）。
+        // 依据：`diary/next` 的 `left_mesh` f0 是**终止帧**（t<8 根本不画），f1..f3 每帧都写了 bp；
+        // `prev/right_mesh` 的 f0 也是终止帧。真正需要「沿用」的只是段首有、段尾没写的写法。
+        val mesh = when {
+            a.mesh != null && b.mesh != null -> FloatArray(32) { a.mesh[it] + (b.mesh[it] - a.mesh[it]) * f }
+            a.mesh != null -> a.mesh
+            else -> b.mesh
+        }
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), m(a.zx, b.zx), m(a.zy, b.zy),
             m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
             a.ccc, a.zcc, a.bmExplicit, a.hasColor,
             // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
-            // 到下一帧（段首）才切换 —— 这正是 press 闪层"4 帧亮 / 4 帧灭"的节拍（见 [Content.color]）
-            if (a.hasColor) a.color else 0)
+            // 到下一帧（段首）才切换 —— 这正是 press 闪层「4 帧亮 / 4 帧灭」的节拍（见 [Content.color]）
+            if (a.hasColor) a.color else 0, mesh)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -552,7 +612,9 @@ class MotionDoc(src: String) {
     fun sample(obj: String, state: String, t: Float, elapsed: Float,
                params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
                out: MutableList<Part>, depth: Int = 0,
-               selectFor: Map<String, Float> = emptyMap(), path: String = "") {
+               selectFor: Map<String, Float> = emptyMap(), path: String = "",
+               // 从祖先继承下来的网格变形（见 [Part.mesh]）：嵌套实例里的文字要跟着同一张纸弯
+               mesh: FloatArray? = null, meshRect: FloatArray? = null) {
         if (depth > MAX_DEPTH) return
         val s = st(obj, state) ?: return
         curState = s
@@ -587,7 +649,7 @@ class MotionDoc(src: String) {
             val L = s.layers.getOrNull(li) ?: continue
             if (L.type == 1) continue                     // area / 文字框：只用于命中与落点
             emitLayer(obj, state, L, tt, elapsed, params, ox, oy, opaMul, out, depth, selectFor,
-                if (path.isEmpty()) curRoot else path)
+                if (path.isEmpty()) curRoot else path, mesh, meshRect)
         }
     }
 
@@ -616,7 +678,7 @@ class MotionDoc(src: String) {
     private fun emitLayer(obj: String, state: String, L: Layer, tt: Float, elapsed: Float,
                           params: Map<String, Float>, ox: Float, oy: Float, opaMul: Float,
                           out: MutableList<Part>, depth: Int, selectFor: Map<String, Float>,
-                          path: String) {
+                          path: String, mesh: FloatArray? = null, meshRect: FloatArray? = null) {
         if (depth > MAX_DEPTH) return
         // `setVariable("层名::变量", v)`：该层自己的变量并进它**整棵子树**的参数
         val vars = varsFor(L.label, params)
@@ -635,7 +697,8 @@ class MotionDoc(src: String) {
             // children 一起跳过，整棵子树从画面上消失。改成：自身不产生部件（不改 ox/oy），
             // 只把同一套 ox/oy/opaMul 继续往下传给 children。
             for (ch in sortedChildren(curState, L.children))
-                emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor, p2)
+                emitLayer(obj, state, ch, tt, elapsed, vars, ox, oy, opaMul, out, depth + 1, selectFor, p2,
+                    mesh, meshRect)
             return
         }
         var c = cur
@@ -664,6 +727,9 @@ class MotionDoc(src: String) {
             out.add(emitterPart(L, c, ox, oy, opaMul, i))
             return
         }
+        // 子树要继承的网格：本层若有 mesh，就是「本层矩形 + 本层 mesh」；否则沿用祖先的
+        var childMesh = mesh
+        var childRect = meshRect
         val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
         if (nested) {
             // 嵌套状态用**自己的时钟**：该实例被创建 / 换内容的那一刻归零，之后按
@@ -678,7 +744,7 @@ class MotionDoc(src: String) {
             val extra = curLayerParam[L.label]
             val subVars = if (extra == null) vars else vars + extra
             sample(c.src, stName, instT, instT, subVars, ox + c.cx, oy + c.cy,
-                opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
+                opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2, mesh, meshRect)
         } else {
             val ic = icon(c.src, c.icon)
             if (ic != null) {
@@ -692,6 +758,19 @@ class MotionDoc(src: String) {
                 p.bm = c.bm
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
                 p.clip = curClip
+                // 网格变形：bp 的 (u,v) 相对**本层矩形**归一化，矩形用 icon 的真实像素尺寸
+                // （originX/Y 是锚点，zx/zy 是本层缩放）。子层（page/text）继承同一份 mesh + 矩形，
+                // 这样文字会跟着纸一起弯（见 [Part.meshRect]）。
+                val ownMesh = c.mesh
+                if (ownMesh != null) {
+                    val ownRect = floatArrayOf(ox + c.cx - ic.ox * c.zx, oy + c.cy - ic.oy * c.zy,
+                        ic.w * c.zx, ic.h * c.zy)
+                    p.mesh = ownMesh; p.meshRect = ownRect; p.meshOwn = true
+                    childMesh = ownMesh; childRect = ownRect
+                } else if (mesh != null && meshRect != null) {
+                    // 祖先有 mesh：这块部件（例如 left_mesh 下面的 page/text 文字）跟着同一张纸弯
+                    p.mesh = mesh; p.meshRect = meshRect; p.meshOwn = false
+                }
                 out.add(p)
             }
         }
@@ -715,7 +794,8 @@ class MotionDoc(src: String) {
             val coy = if (isClip) oy else oy + c.cy
             for (ch in sortedChildren(curState, L.children))
                 emitLayer(obj, state, ch, tt, elapsed, vars,
-                    cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2)
+                    cox, coy, opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2,
+                    childMesh, childRect)
             // 注：children 共用父层参数；按层绑的变量在进入各自嵌套层时由 varsFor 生效
             curClip = oldClip
         }

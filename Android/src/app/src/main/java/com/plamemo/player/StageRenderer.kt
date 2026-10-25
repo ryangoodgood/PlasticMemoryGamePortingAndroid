@@ -949,6 +949,127 @@ class StageRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
+    // ===== mesh 变形（content.mesh.bp：4×4 = 16 个顶点，值域是图层自身的归一化矩形）=====
+    //
+    // 数据出处：pm_extra_diary 的 diary/next|prev 里 left_lay/left_mesh、right_lay/right_mesh
+    // 两层的 content.mesh.bp（各 32 个 float，见 MotionDoc.Content.mesh 的注释）；
+    // 全库 13 条 mesh 全在这一个包里，11 条带 32 个 float、2 条是空数组。
+    //
+    // 渲染方案（与 PC 侧的「网格细分」一致，依据 E-mote SDK 手册 IEmotePlayer::SetMeshDivisionRatio）：
+    //   · 4×4 顶点当 3×3 个格子，格内**双线性**；u/v 越界时按边界格线性延拓（子层文字可能压到纸外）
+    //   · 每个部件按自己的四边形铺 n×n 格（主人 n=18、继承来的 n=4），每格 2 个三角形
+    //   · 顶点位置走 shader 的 uPos=0/uSize=1 通道（直接给像素坐标），uv 走 uUV=0,0,1,1 通道
+    //     ⇒ 与 drawQuad 用同一个 program / 同一套 glBlendFunc / 同一个 opa
+    //   · 非法数据（bp 不是 32 个、矩形退化、非有限值）一律返回 false，调用方退回 drawQuad
+    /** 复用缓冲：pos2 + uv2 交错。够用就不重建（最坏 18×18 格 × 6 顶点 = 1944 顶点） */
+    private var meshVb: FloatBuffer? = null
+
+    private fun meshVertexBuf(floats: Int): FloatBuffer {
+        val cur = meshVb
+        if (cur != null && cur.capacity() >= floats) { cur.clear(); return cur }
+        var cap = 1024
+        while (cap < floats) cap = cap shl 1
+        val b = ByteBuffer.allocateDirect(cap * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        meshVb = b
+        return b
+    }
+
+    /**
+     * 4×4 网格在 (u,v) 处的目标位置，写进 out[0..1]。
+     *
+     * 格内双线性：先按 u*3 / v*3 找格子（下标夹在 0..2），局部坐标 s,t **不夹** ——
+     * 子层（page/text 的字）可能略微超出纸面，夹住会被压扁，线性延拓才是连续的。
+     */
+    private fun meshAt(bp: FloatArray, u: Float, v: Float, out: FloatArray) {
+        val fu = u * 3f
+        val fv = v * 3f
+        var i = Math.floor(fu.toDouble()).toInt()
+        var j = Math.floor(fv.toDouble()).toInt()
+        val su = fu - i
+        val sv = fv - j
+        if (i < 0) i = 0 else if (i > 2) i = 2
+        if (j < 0) j = 0 else if (j > 2) j = 2
+        val o00 = (j * 4 + i) * 2
+        val o10 = o00 + 2
+        val o01 = ((j + 1) * 4 + i) * 2
+        val o11 = o01 + 2
+        val w00 = (1f - su) * (1f - sv)
+        val w10 = su * (1f - sv)
+        val w01 = (1f - su) * sv
+        val w11 = su * sv
+        out[0] = bp[o00] * w00 + bp[o10] * w10 + bp[o01] * w01 + bp[o11] * w11
+        out[1] = bp[o00 + 1] * w00 + bp[o10 + 1] * w10 + bp[o01 + 1] * w01 + bp[o11 + 1] * w11
+    }
+
+    /**
+     * 画一块带网格变形的部件。返回 **false** = 没画（数据非法），调用方必须退回 [drawQuad]。
+     *
+     * 参数与 [drawQuad] 同口径（x/y/w/h 已经是乘过 k 的屏幕像素），另外：
+     *  · rect = mesh 所属层的矩形 rx,ry,rw,rh（同样乘过 k、加了信箱偏移）
+     *  · own  = 这块部件就是 mesh 的主人（细分 18）还是继承的（子层文字，细分 4）
+     */
+    private fun drawMeshQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
+                             x: Float, y: Float, w: Float, h: Float,
+                             rx: Float, ry: Float, rw: Float, rh: Float,
+                             mesh: FloatArray, own: Boolean, a: Float): Boolean {
+        if (mesh.size != 32) return false
+        if (!(rw > 0.5f) || !(rh > 0.5f) || !(w > 0f) || !(h > 0f)) return false
+        if (!rx.isFinite() || !ry.isFinite() || !rw.isFinite() || !rh.isFinite()) return false
+        if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite()) return false
+        // 细分密度：主人 18（= 每个网格格子再分 6 段）；继承来的子层按尺寸给 4 或 8
+        // （page/text 里的大字块 300×200 用 4 段会有可见折角）
+        val n = if (own) 18 else if (w > 80f || h > 80f) 8 else 4
+        val buf = meshVertexBuf(n * n * 6 * 4)
+        val u0 = sx / texW
+        val v0 = sy / texH
+        val du = sw / texW
+        val dv = sh / texH
+        val p = FloatArray(2)
+        val ss = FloatArray(6)
+        val tt = FloatArray(6)
+        for (j in 0 until n) {
+            val t0 = j.toFloat() / n
+            val t1 = (j + 1).toFloat() / n
+            for (i in 0 until n) {
+                val s0 = i.toFloat() / n
+                val s1 = (i + 1).toFloat() / n
+                // 两个三角形：(s0,t0)-(s1,t0)-(s1,t1) 与 (s0,t0)-(s1,t1)-(s0,t1)
+                ss[0] = s0; ss[1] = s1; ss[2] = s1; ss[3] = s0; ss[4] = s1; ss[5] = s0
+                tt[0] = t0; tt[1] = t0; tt[2] = t1; tt[3] = t0; tt[4] = t1; tt[5] = t1
+                for (k in 0 until 6) {
+                    val s = ss[k]
+                    val t = tt[k]
+                    // 顶点在**未变形**空间里的位置 → 换成本层矩形的归一化 (u,v)
+                    meshAt(mesh, (x + s * w - rx) / rw, (y + t * h - ry) / rh, p)
+                    buf.put(rx + p[0] * rw)
+                    buf.put(ry + p[1] * rh)
+                    buf.put(u0 + s * du)
+                    buf.put(v0 + t * dv)
+                }
+            }
+        }
+        val verts = n * n * 6
+        buf.position(0)
+        GLES20.glUseProgram(program)
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
+        GLES20.glUniform2f(uPos, 0f, 0f)
+        GLES20.glUniform2f(uSize, 1f, 1f)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, 1f, 1f, 1f, a)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, buf)
+        GLES20.glEnableVertexAttribArray(aPos)
+        buf.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, buf)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, verts)
+        return true
+    }
+
     private fun drawGlyph(tex: Int, sx: Float, sy: Float, sw: Float, sh: Float,
                           x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float) {
         val imgW = fontTexW[tex] ?: 1
@@ -5835,7 +5956,19 @@ class StageRenderer(
             } else resetRot()
             setBlend(blendFor(p))
             applyClip(p.clip, k, dyOff + dy)
-            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h, x, y, w, h, 1f, 1f, 1f, opa)
+            // EX38：带 mesh 的部件不走整块四边形 —— 按 4×4 网格细分三角形（纸张卷页）
+            var meshDrawn = false
+            val mp = p.mesh
+            val mr = p.meshRect
+            if (mp != null && mr != null && p.angle == 0f) {
+                // 退化保护：任何一步不成立就退回普通 quad（绝不留空/黑屏）
+                meshDrawn = drawMeshQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                    x, y, w, h,
+                    mr[0] * k, mr[1] * k + dyOff + dy, mr[2] * k, mr[3] * k,
+                    mp, p.meshOwn, opa)
+            }
+            if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                x, y, w, h, 1f, 1f, 1f, opa)
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
