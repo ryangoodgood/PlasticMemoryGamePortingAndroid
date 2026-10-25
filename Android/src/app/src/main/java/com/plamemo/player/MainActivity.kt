@@ -152,6 +152,10 @@ class MainActivity : AppCompatActivity() {
                         "，musicObj.stop(500) 淡出，override.nut:4867 / system.nut:1622）")
             }
         }
+        // EX31：CG 组内换变体的"交图"时机 —— 脚本 next() 是 fade_out(32f) 之后才 m_current++ 换图
+        // （override.nut:3877-3884）。渲染器在拍A（旧图淡到黑）播完那一帧调这里，解码期间停在
+        // cgview/show 的满黑上，解码完成后再由渲染器播拍B（新图淡入）。
+        renderer.onCgSwap = { nm -> loadExtraCg(nm) }
         view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(renderer)
@@ -199,8 +203,28 @@ class MainActivity : AppCompatActivity() {
                             if (r != null) {
                                 log("extra gesture from " + a[0].toInt() + "," + a[1].toInt() + " to " +
                                         b[0].toInt() + "," + b[1].toInt() + " hold=" + hold + "f → " + r)
-                                // 看 CG 时的横甩 = 组内下一个变体（脚本 MyCGViewFunction.next()：只前进、不 wrap）
-                                if (r == "cgnext") renderer.extraCgNext()?.let { nm -> loadExtraCg(nm) }
+                                // 看 CG 时的横甩 = 组内下一个变体（脚本 MyCGViewFunction.next()：只前进、不 wrap）。
+                                // EX31：换图**不在这里做** —— extraCgNext() 起的是脚本 next() 的两拍
+                                // （旧图 32 帧淡到黑 → 换图 → 新图 32 帧淡入，override.nut:3873-3886），
+                                // 交图时机由渲染器在拍A 播完那一帧回调 onCgSwap（见 onCreate 里的挂载）。
+                                if (r == "cgnext") {
+                                    // 组内下一个变体（脚本 A 键 / 触摸 = next()）。**到最后一个变体**再往左甩
+                                    // = 翻到下一个 CG 组（脚本 R 键 forword()，wrap + 跳过全锁组）：
+                                    // 这是 pm_extra_cgview 的 motioninfo 里 R/L 两个按钮的移动端映射
+                                    // （{"bind":"R","exp":"forword()"} / {"bind":"L","exp":"backword()"}）。
+                                    if (renderer.extraCgNext() == null) renderer.extraCgPage(+1)
+                                    // 64 帧两拍：请求帧的预算按"低帧率也够 64 帧"给（3000ms ⇒ ≥22fps），
+                                    // 否则 WHEN_DIRTY 下动画会停在第 N 帧上（掉帧时也不会停在半黑）
+                                    animateFor(3000)
+                                }
+                                // 往右甩：原版没有"上一个变体"，L 键就是 backword() ⇒ 只做翻页（上一组）
+                                if (r == "cg-prev-none") {
+                                    renderer.extraCgPage(-1)
+                                    animateFor(3000)
+                                }
+                                // 正文页翻篇（`diary/next|prev` 16 帧）：同样要逐帧出图
+                                // 正文页翻篇 16 帧：1200ms 的请求帧预算 ⇒ 低到 14fps 也能播满 16 帧
+                                if (r.startsWith("diary:")) animateFor(1200)
                                 view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -1085,6 +1109,15 @@ class MainActivity : AppCompatActivity() {
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
             }
+            // EX31（用户第 5 条）：DIARY 正文页上点左侧 = 关闭。**原版没有这个入口**（pm_extra_diary 的
+            // motioninfo 唯一按钮是 {"bind":"B","exp":"shutDown()","name":"cancel"}），移动端按用户
+            // 要求新增；动画复用脚本 shutDown() 的 `diary/hide`（31 帧），不新造。
+            hit == "diary-leftclose" -> {
+                val r = renderer.extraDiaryClose("hit")
+                log("extra tap diary-leftclose → " + r)
+                if (r == "diary-hide") animateFor(1200)    // 31 帧淡出期间逐帧出图（低帧率也播得完）
+                view.requestRender()
+            }
             hit == "leftclose" -> {
                 if (renderer.extraClosePage()) {
                     log("extra tap left strip → 收起页面")
@@ -1118,7 +1151,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         // 整组变体（`cgmode` 行 = `[缩略图号, 变体1, 变体2…]`），当前显示第 0 个
                         val group = renderer.extraItemNames(i).ifEmpty { listOf(name) }
-                        renderer.setExtraCgGroup(group, 0)
+                        // groupNo = 这一格在 `cgmode` 里的**绝对组号**（= 脚本 m_no），翻组（forword/backword）要用
+                        renderer.setExtraCgGroup(group, 0, idx)
                         log("extra: cg group i=" + i + " variants=" + group.joinToString(","))
                         // NEW 角标（EX27）：脚本打开 CG 就置位 —— `setArraySystemFlag("album", n, 1, 1)`
                         // （override.nut:3576，n = i + m_page*m_page_size = extraItemIndex(i)）。

@@ -3811,20 +3811,43 @@ class StageRenderer(
         }
         if (extraCgTex > 0 || extraCgPending != null) return null     // 看 CG 时不吃方向输入
         // ① DIARY 正文页：只认 prev / next（一篇一页）
+        //
+        // 脚本 MyReplayModeFunction.MainLoop（override.nut:5779-5905）的三条判据，逐条照抄：
+        //   · 扫过未解锁：do { m_page 加减 1; if 越界 -> 夹住/停; if (isCgOpen(m_page) && !checkBlackList)
+        //     { toPrev()/toNext(); break; } } while (1)（L5796-5812 / L5822-5844）
+        //     ⇒ 翻一篇不是"下标 +1"，而是沿方向找下一篇【已解锁】的；一篇都没有就停在原地。
+        //   · 到边界不翻、不回绕：if (m_page < 0) { m_page = 0; break; }（L5800-5804）/
+        //     if (m_page >= m_page_max) { m_page = m_page_max - 1; ...; break; }（L5826-5836）。
+        //   · 翻页期间算"在播动画"：toPrev/toNext 都置 m_playing = true（L5918 / L5933），由 Init2()
+        //     在 onStop 里清掉（L5752-5758）⇒ 播完之前再翻一律不响应（EX31：这一拍就是数据里的动画）。
         if (diaryIdx >= 0) {
             val d = when (action) { "prev" -> -1; "next" -> +1; else -> return null }
             val total = diaryTotal()
             if (total <= 0) return null
+            if (diaryNavState != null) {                              // 脚本 m_playing 门闩
+                android.util.Log.i("Plamemo", "extra: diary $via $action 翻篇动画中（" + diaryNavState +
+                        " 第 " + diaryNavFrame() + " 帧）→ 忽略（m_playing）")
+                return "diary-busy"
+            }
             val old = diaryIdx
-            // 脚本 toPrev/toNext 到边界就停（5826-5828 把 m_page 夹回 m_page_max-1），不回绕
-            diaryIdx = (diaryIdx + d).coerceIn(0, total - 1)
-            if (diaryIdx == old) {
-                android.util.Log.i("Plamemo", "extra: diary $via $action at edge idx=" + diaryIdx + "/" + total)
+            var t = old + d
+            var found = -1
+            while (t in 0 until total) {
+                if (isMemoryEntryOpen(t)) { found = t; break }
+                t += d
+            }
+            if (found < 0) {
+                android.util.Log.i("Plamemo", "extra: diary $via $action at edge idx=" + old + "/" + total +
+                        "（脚本 5800-5804 / 5826-5836：到边界夹住不动，不回绕）")
                 return "diary-edge"
             }
-            android.util.Log.i("Plamemo", "extra: diary $via " + action + " → idx=" + diaryIdx +
-                    " frame=t=" + (diaryIdx + 1) + "/" + total)
-            return "diary:" + diaryIdx
+            if (found != old + d)
+                android.util.Log.i("Plamemo", "extra: diary 跳过未解锁 " + (old + d) + ".." + (found - d) +
+                        "（脚本 5806 / 5838 的 isCgOpen 判据）")
+            startDiaryNav(if (d > 0) "next" else "prev", old, found)
+            android.util.Log.i("Plamemo", "extra: diary $via " + action + " → idx=" + found +
+                    " frame=t=" + (found + 1) + "/" + total + "（播 diary/" + diaryNavState + "）")
+            return "diary:" + found
         }
         if (extraTab < 0) return null
         val boxes = extraCellRects()
@@ -4291,9 +4314,22 @@ class StageRenderer(
     fun extraHit(x: Float, y: Float): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) return "cg"
-        // ① DIARY 正文页整屏盖住 MEMORY：正文页上没有格子可点，只有返回键/甩动翻篇
-        //    （`pm_extra_diary` motioninfo 里唯一的按钮是 `cancel`，bind "B" = 返回键）。
-        if (diaryIdx >= 0) return null
+        // ① DIARY 正文页整屏盖住 MEMORY：正文页上没有格子可点，只有翻篇（甩动/方向键）与关闭。
+        //    **关闭的正式入口原版只有取消键**：pm_extra_diary 的 motioninfo 唯一按钮是
+        //    {"bind":"B","exp":"shutDown()","name":"cancel"}（`pm_extra_diary.json` → motioninfo[5]）
+        //    ⇒ 「点左侧关闭」是**移动端按用户要求新增的交互**（原版没有这个入口，EX31 用户第 5 条）。
+        //    复用已有的 `diary/hide`（31 帧淡出，见 startDiaryHide），不新造动画。
+        //    命中区用**数据矩形**：与页面板"整条左列都是收起区"同一条判据（四行矩形的右边缘），
+        //    不是手写坐标 —— 见下面 extraTab >= 0 的那段（同一行代码）。
+        if (diaryIdx >= 0) {
+            if (diaryHideT0 > 0L) return null            // 关闭动画里再点没意义（幂等，由 startDiaryHide 保证）
+            val rows = extraTabRowRects()
+            if (rows.isNotEmpty()) {
+                val stripRight = rows.maxOf { it[0] + it[2] }
+                if (x <= stripRight) return "diary-leftclose"
+            }
+            return null
+        }
         // ② 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
         //    （`mbase` 默认开），所以进了页面之后左列仍然在画面上、仍然是切页入口。
         val rows = extraTabRowRects()
@@ -4469,6 +4505,24 @@ class StageRenderer(
         return true
     }
 
+    /**
+     * 正文页「点左侧 → 关闭」（EX31，用户第 5 条）。**原版没有这个入口**：pm_extra_diary 的
+     * motioninfo 里只有一个按钮 {"bind":"B","exp":"shutDown()","name":"cancel"}（数据 motioninfo[5]），
+     * 即原版只能用取消键关。这里复用脚本 shutDown() 的那条动画（override.nut:5937-5944
+     * → setMotion("hide")，数据 diary/hide lastTime=31），不新造。
+     * 返回 "diary-hide" / "busy" / null，与 [extraBack] 的返回词同一套（MainActivity 直接复用分支）。
+     */
+    fun extraDiaryClose(via: String): String? {
+        if (diaryIdx < 0) return null
+        if (diaryHideT0 > 0L) {
+            android.util.Log.i("Plamemo", "diary: 关闭动画中再点左侧（" + via + "）→ 幂等忽略")
+            return "busy"
+        }
+        startDiaryHide()
+        android.util.Log.i("Plamemo", "extra: diary " + via + " 点左侧 → 关闭（原版只有取消键，移动端新增入口）")
+        return "diary-hide"
+    }
+
     /** 只在 GL 线程调用（[drawScreen] 的 pm_extra_memory 分支之后） */
     private var diaryShowT0 = 0L
 
@@ -4486,6 +4540,45 @@ class StageRenderer(
     @Volatile private var diaryHideT0 = 0L      // 0 = 不在关闭动画里
     private var diaryHideF0 = 0                 // 起播时的 [frameCount]
     @Volatile private var diaryHideDoneFrames = 0
+
+    // ---------------- DIARY 正文页的"翻篇"（EX31：用户报的第 2/3 条）----------------
+    //
+    // 数据（Android/assets_lite/motion/pm_extra_diary/pm_extra_diary.json → object.diary.motion）：
+    //   · next（lastTime=16）：left_lay(2,4) 下挂 page/text_base 实例 = 底下的**新页**；
+    //     第二个 left_lay(2,4) 下挂 left_mesh（tex#000/0002 的 mesh.bp 逐帧变形）+ page/text 实例 =
+    //     **被翻走的那张纸**；right_lay(437,2) 下挂 right_mesh（同样逐帧变形）。
+    //   · prev（lastTime=16）：同结构，left_lay 的 coord(2,0)、right_lay(434,7)，keyframe 在 t=0；
+    //   · normal（lastTime=1）：只有 base / info / 一个 left_lay（= page/text_base，底下的当前页）。
+    // 脚本（work/script_src/override.nut）：
+    //   · toPrev()（L5907-5920）：setMotion("prev") → setVariable("text_base", m_page+1)（新页）
+    //     + setVariable("text", m_page_old+1)（被翻走的旧页）→ m_playing = true；
+    //   · toNext()（L5922-5935）：setMotion("next") → setVariable("textbase", ...) + ("rext", ...)
+    //     —— 这两个名字少了/多了下划线，数据里没有同名实例 ⇒ **原版 next 这条是空写**（原版 bug）；
+    //     我们按 toPrev 的字段名对称处理（text_base = 新页、text = 旧页），并在 §4 记进不知道清单。
+    //   · 播完由 onStop → Init2()（L5750-5758）清 m_playing 并 setMotion("normal")。
+    // ⇒ 时长为**数据的 lastTime**（16），用 frameCount 数帧；墙钟只做兜底。
+    @Volatile private var diaryNavState: String? = null   // "next" / "prev"；null = 不在翻篇
+    private var diaryNavF0 = 0                            // 起播时的 [frameCount]
+    private var diaryNavFrom = -1                         // 翻篇前那一页（喂给 page/text 的 test 参数）
+    @Volatile private var diaryNavT0 = 0L                 // 墙钟：只用于兜底
+
+    /** 翻篇播到第几帧（给日志/门闩用） */
+    fun diaryNavFrame(): Int = if (diaryNavState == null) -1 else frameCount - diaryNavF0
+
+    fun diaryNavActive(): Boolean = diaryNavState != null
+
+    /** 起一次翻篇：记下旧页 + 新页，状态名 = 数据里那条（next/prev） */
+    private fun startDiaryNav(state: String, from: Int, to: Int) {
+        diaryNavState = state
+        diaryNavF0 = frameCount
+        diaryNavFrom = from
+        diaryNavT0 = android.os.SystemClock.uptimeMillis()
+        diaryIdx = to
+        diaryShowT0 = 0L
+        android.util.Log.i("Plamemo", "diary: 翻篇 " + state + " 起（" + from + "→" + to +
+                "）播 diary/" + state + " " + motion("pm_extra_diary")?.stateLastTime("diary", state) +
+                " 帧；text_base=" + (to + 1) + "（新）/ text=" + (from + 1) + "（旧），脚本 5914-5917")
+    }
 
     /** 开始播 `diary/hide`：保留 diaryIdx 到播完（数据 31 帧 ≈0.52 s @60fps） */
     private fun startDiaryHide() {
@@ -4518,7 +4611,10 @@ class StageRenderer(
         if (total <= 0) return
         val v = (diaryIdx + 1).coerceIn(1, total)
         // `test` 是 `page/text` 的参数 id，`text_base` 是 `page/text_base` 的 —— 两个都喂，谁用到谁取。
-        val prm = mapOf("text_base" to v.toFloat(), "test" to v.toFloat())
+        // EX31：翻篇那 16 帧里，两者**不是同一页**（脚本 toPrev 5914-5917 就是这么喂的）：
+        //   `text_base` = 新页（底下那张纸）、`text` = 旧页（被翻走的那张）。翻完落回 normal 时两者相同。
+        val vOld = if (diaryNavState != null) (diaryNavFrom + 1).coerceIn(1, total) else v
+        val prm = mapOf("text_base" to v.toFloat(), "test" to vOld.toFloat())
         val names = d.stateNames("diary")
         var stt = if (names.contains("normal")) "normal" else names.firstOrNull() ?: "normal"
         // EX22-②：进场按数据播 `diary/show`（lastTime=31）再落 `normal` —— 之前直接 normal ⇒ 瞬现。
@@ -4537,6 +4633,26 @@ class StageRenderer(
             stt = "hide"
             stT = f
             diaryShowT0 = 0L
+        } else if (diaryNavState != null) {
+            // EX31：正文页翻上一篇/下一篇 —— 播数据里的 `diary/next` / `diary/prev`（各 16 帧）。
+            // 帧计数驱动（掉帧时也正好播满数据那 16 帧）；墙钟只做兜底（16 帧 @60fps 约 0.27 s）。
+            val nav = diaryNavState!!
+            val navLen = d.stateLastTime("diary", nav)
+            val f = (frameCount - diaryNavF0).toFloat()
+            val wallF = (android.os.SystemClock.uptimeMillis() - diaryNavT0) / 1000f * 60f
+            if (!names.contains(nav) || navLen <= 0f || f >= navLen || wallF > 200f) {
+                android.util.Log.i("Plamemo", "diary: 翻篇 " + nav + " 播完（" + diaryNavFrame() + "/" +
+                        f1(navLen) + " 帧" + (if (wallF > 200f) "，墙钟兜底" else "") + "）→ normal idx=" +
+                        diaryIdx + "（脚本 onStop → Init2 清 m_playing，5750-5758）")
+                diaryNavState = null
+                diaryNavT0 = 0L
+                diaryNavFrom = -1
+                stT = 0f
+            } else {
+                stt = nav
+                stT = f
+                diaryShowT0 = 0L
+            }
         } else if (diaryShowT0 > 0L) {
             val showLen = d.stateLastTime("diary", "show")
             stT = (android.os.SystemClock.uptimeMillis() - diaryShowT0) / 1000f * 60f
@@ -4577,29 +4693,115 @@ class StageRenderer(
     // 组内变体清单来自 `cgmode` 的行 `[缩略图号, 变体1, 变体2…]`（行长 2..13）。
     private var extraCgList: List<String> = emptyList()
     private var extraCgIdx = 0
+    /** 当前 CG 在 `cgmode` 里的**组号**（0 基绝对下标）—— 脚本 `m_no`（override.nut:4075 / 4108）；翻组要用 */
+    private var extraCgGroupNo = 0
 
     /** 打开某个 CG 组（`names` = 该组全部变体，`idx` = 当前显示到第几个） */
-    fun setExtraCgGroup(names: List<String>, idx: Int) {
+    fun setExtraCgGroup(names: List<String>, idx: Int, groupNo: Int = -1) {
         extraCgList = names
         extraCgIdx = idx.coerceIn(0, maxOf(0, names.size - 1))
+        extraCgGroupNo = if (groupNo >= 0) groupNo else extraCgGroupNo
     }
 
     fun extraCgVariants(): List<String> = extraCgList
     fun extraCgIndex(): Int = extraCgIdx
 
-    /** 组内下一个变体；到边界返回 null（脚本里就是"到最后一个就不动"） */
+    /**
+     * 组内下一个变体。返回下一个变体的名字（**不再由调用方立刻换图**：换图时机在拍A 播完之后，
+     * 由 [onCgSwap] 交给宿主解码 —— 见字段区的说明）。到边界返回 null 且不换（脚本 3875 那条 if）。
+     */
     fun extraCgNext(): String? {
         if (extraCgList.isEmpty()) return null
+        // 边界判据**先于**"正在换变体"的门闩：脚本 3875 那句 if 在最外层，翻不动就是翻不动；
+        // 这样在最后一变体上连甩两次，第二下仍然是"到边界"（而不是"忙"）。
         if (extraCgIdx + 1 >= extraCgList.size) {
             android.util.Log.i("Plamemo", "extra: cg next at edge idx=" + extraCgIdx +
                     "/" + (extraCgList.size - 1))
             return null
         }
+        if (cgSwapPhase != 0) {
+            android.util.Log.i("Plamemo", "extra: cg next 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
+                    " 段第 " + cgSwapF + " 帧（脚本 next()：64 帧同步淡出淡入，中间收不到输入）")
+            return null
+        }
         extraCgIdx++
         val n = extraCgList[extraCgIdx]
+        // 起两拍：拍A 旧图 1→0（32 帧）→ 交给宿主换图（停黑等上传）→ 拍B 新图 0→1（32 帧）。
+        // 出处：override.nut:3873-3886（next）+ 3854-3871（fade_out，-8/帧）+ 3835-3852（fade_in，+8/帧）。
+        startCgSwap(n)
         android.util.Log.i("Plamemo", "extra: cg next → idx=" + extraCgIdx + "/" +
-                (extraCgList.size - 1) + " name=" + n)
+                (extraCgList.size - 1) + " name=" + n + "（拍A fade_out " + CG_FADE_OUT.toInt() +
+                " 帧 → 换图 → 拍B fade_in " + CG_FADE_OUT.toInt() + " 帧，override.nut:3873-3886）")
         return n
+    }
+
+    /** 起一次"换图两拍"（拍A 旧图 32 帧淡到黑 → 交图 → 拍B 新图 32 帧淡入） */
+    private fun startCgSwap(name: String) {
+        cgSwapName = name
+        cgSwapPhase = 1
+        cgSwapF = -1
+        cgSwapT0 = android.os.SystemClock.uptimeMillis()
+        cgFadeT0 = 0L
+    }
+
+    /**
+     * CG **翻页**（换组）：脚本 `MyCGViewFunction.forword()` / `backword()`（override.nut:4048-4112）。
+     * 这两条在原版里绑在 **R / L 键**上 —— 出处是数据本身：
+     * `pm_extra_cgview.json` → motioninfo 的两个按钮
+     *   {"bind":"R","exp":"forword()","name":"forword"} / {"bind":"L","exp":"backword()","name":"backword"}
+     * （同一个 motioninfo 里还有 A=next()、B=done()、X/Y=zoom、START=initialize()）。
+     * 语义（逐句照抄）：
+     *   · `_no++ / _no--`，**越界回绕**（L4058-4061 / L4091-4094）；
+     *   · `if (!isExistDlc(_no)) {} else _list = execCg(_no)`，`while (_list == null || _list.len() == 0)`
+     *     ⇒ 只看**有已解锁变体**的组，全锁的组整组跳过；
+     *   · `changePicture()`（L4114-4131）= fade_out(32 帧) → 用新的 `_list` 重建 picture、`m_current = 0`
+     *     → visible=true、opacity=0 → fade_in(32 帧) ⇒ 和换变体同一条两拍动画。
+     * 移动端映射：横甩到**最后一个变体**再往左甩 = 下一组；往右甩 = 上一组（原版没有"上一个变体"，
+     * 所以右甩只做翻页）。`dir` = +1 forward / -1 backward。
+     */
+    fun extraCgPage(dir: Int): String? {
+        if (extraCgList.isEmpty()) return null
+        if (cgSwapPhase != 0) {
+            android.util.Log.i("Plamemo", "extra: cg page 忽略 —— 换图两拍还在第 " + cgSwapPhase + " 段")
+            return null
+        }
+        val groups = configGroups("cgmode")
+        val n = groups.size
+        if (n <= 1) {
+            android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R(forword)" else "L(backword)") +
+                    " 只有一个 CG 组（n=" + n + "）→ 不动（脚本 4058 回绕到自己）")
+            return null
+        }
+        var g = extraCgGroupNo
+        var variants: List<String> = emptyList()
+        var firstOpen = 0
+        var hops = 0
+        while (hops < n) {
+            hops++
+            g = ((g + dir) % n + n) % n
+            // 脚本 `execCg(n)`（L4186-4247）从 `list[1]` 开始收 —— 因为 `list[0]` 是**组号**；
+            // 而我们的 configGroups() 已经把 [0] 丢掉了（见它的注释，组号另走 configIds），
+            // 所以这里**整行就是变体表**，不能再 drop(1)（第一版多丢了一个变体：实测从组 1
+            // 退回来时 name 变成 PM_EV001B、变体表只剩 1 项）。
+            // 解锁判据逐字照抄：`::allSeen || getFileReaded(storage)` ⇔ allSeen || Flow.readed
+            variants = groups[g]
+            firstOpen = variants.indexOfFirst { allSeen || Flow.readed.contains(it.lowercase()) }
+            if (firstOpen >= 0) break
+        }
+        if (firstOpen < 0) {
+            android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R" else "L") +
+                    " 扫遍 " + n + " 组都没有已解锁变体 → 不动（脚本 execCg 全空）")
+            return null
+        }
+        extraCgGroupNo = g
+        extraCgList = variants
+        extraCgIdx = firstOpen            // 脚本 changePicture(): m_current = 0 那条
+        val name = variants[firstOpen]
+        android.util.Log.i("Plamemo", "extra: cg page " + (if (dir > 0) "R(forword)" else "L(backword)") +
+                " → 组 " + (g + 1) + "/" + n + " 变体 idx=" + firstOpen + "/" + (variants.size - 1) +
+                " name=" + name + "（跳过 " + (hops - 1) + " 个全锁组；脚本 4063-4071 / 4096-4104）")
+        startCgSwap(name)
+        return name
     }
 
     /** DIARY 正文页等的条目名（含 ALBUM 整组变体）：给 MainActivity 取用 */
@@ -4634,10 +4836,63 @@ class StageRenderer(
             // EX24：如果这张图是在"黑罩保持"里打开的（[cgRevealByFade]），贴图自己的淡入要关掉 ——
             // 黑罩此刻仍是全黑，图必须**一开始就画满**，由黑罩按同一条 8/255 曲线淡出（[FADE_UP_CG]）。
             // 否则两个 32 帧淡入叠成 64 帧，而且贴图 alpha=0 的那几帧黑罩一撤就露面板（用户报的闪烁）。
-            cgFadeT0 = if (cgRevealByFade) 0L else android.os.SystemClock.uptimeMillis()
+            // EX31：换变体（cgSwapPhase != 0）时也不要让贴图自己淡入 —— 两拍统一由 [cgSwapF] 驱动
+            cgFadeT0 = if (cgRevealByFade || cgSwapPhase != 0) 0L else android.os.SystemClock.uptimeMillis()
             cgDarkLogged = false                              // 新图：黑底取证日志再打一次
             android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
                     (if (cgRevealByFade) "（淡入交给黑罩放行，EX24）" else ""))
+        }
+        // ---- EX31：组内换变体的两拍（脚本 next()：fade_out 32 帧 → 换图 → fade_in 32 帧）----
+        // 帧计数推进（与 press / 关闭两拍同一口径）；墙钟只做兜底，任何一步都不能停在黑屏。
+        if (cgSwapPhase != 0) {
+            if (cgSwapF < 0) cgSwapF = 0 else cgSwapF++
+            val outLen = CG_FADE_OUT.toInt()          // fade_out：每帧 -8 ⇒ 32 帧（override.nut:3854-3871）
+            val inLen = CG_FADE_OUT.toInt()           // fade_in ：每帧 +8 ⇒ 32 帧（override.nut:3835-3852）
+            val wall = android.os.SystemClock.uptimeMillis() - cgSwapT0
+            when (cgSwapPhase) {
+                1 -> {
+                    if (cgSwapF >= outLen) {
+                        cgSwapPhase = 2; cgSwapF = 0
+                        cgSwapT0 = android.os.SystemClock.uptimeMillis()   // 等图有**自己**的一份预算
+                        val nm = cgSwapName
+                        android.util.Log.i("Plamemo", "extra: cg swap 拍A 完（" + outLen +
+                                " 帧，旧图 1→0 = fade_out）→ visible=false、m_current++、initialize()" +
+                                " → 换图 name=" + nm + "（override.nut:3877-3884）")
+                        nm?.let { onCgSwap?.invoke(it) }
+                    }
+                }
+                2 -> {
+                    // 脚本这里是"换图 + 新图 setOpacity(0)"，中间没有帧预算（解码在宿主线程）；
+                    // 我们停在全黑，直到新贴图**上传完**（pending 消费掉且名字对上）再进拍B。
+                    // ⚠️ 名字比较必须**忽略大小写**：config 里是 `PM_EV001B`，loadExtraCg 一律转小写后
+                    // 才 setExtraCg（资产目录也是小写）—— 第一版按原文比较，永远不相等，于是每次换
+                    // 变体都白等满 2500 ms 兜底（实测日志 44.558 就 upload、46.503 才进拍B）。
+                    val cur = extraCgName
+                    val want = cgSwapName
+                    val ready = extraCgTex > 0 && extraCgPending == null &&
+                            cur != null && want != null && cur.equals(want, ignoreCase = true)
+                    if (ready) {
+                        cgSwapPhase = 3; cgSwapF = 0
+                        cgSwapT0 = android.os.SystemClock.uptimeMillis()
+                        android.util.Log.i("Plamemo", "extra: cg swap 拍B 起（贴图已就绪 " + extraCgName +
+                                "）→ 新图 0→1，fade_in " + inLen + " 帧（override.nut:3881-3883）")
+                    } else if (wall > CG_SWAP_MAX_MS) {
+                        android.util.Log.i("Plamemo", "WARN extra: cg swap 等图超时 " + wall +
+                                "ms > " + CG_SWAP_MAX_MS + "ms（pending=" + (extraCgPending != null) +
+                                " name=" + extraCgName + "）→ 强行进拍B，绝不停在黑屏")
+                        cgSwapPhase = 3; cgSwapF = 0
+                        cgSwapT0 = android.os.SystemClock.uptimeMillis()
+                    }
+                }
+                3 -> {
+                    if (cgSwapF >= inLen) {
+                        android.util.Log.i("Plamemo", "extra: cg swap 拍B 完（" + inLen +
+                                " 帧，新图 0→1）→ idx=" + extraCgIdx + "/" + (extraCgList.size - 1) +
+                                " name=" + extraCgName + "（setPosition()，override.nut:3884）")
+                        cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
+                    }
+                }
+            }
         }
         if (extraCgTex <= 0) return
         val cd = motion("pm_extra_cgview")
@@ -4688,6 +4943,12 @@ class StageRenderer(
         var cgAlpha = 1f
         if (closeT >= 0f) {
             cgAlpha = (1f - closeT / CG_FADE_OUT).coerceIn(0f, 1f)
+        } else if (cgSwapPhase == 1) {
+            cgAlpha = (1f - cgSwapF / CG_FADE_OUT).coerceIn(0f, 1f)   // 拍A：fade_out 32 帧
+        } else if (cgSwapPhase == 2) {
+            cgAlpha = 0f                                            // 停黑（等新图上传）
+        } else if (cgSwapPhase == 3) {
+            cgAlpha = (cgSwapF / CG_FADE_OUT).coerceIn(0f, 1f)       // 拍B：fade_in 32 帧
         } else if (cgFadeT0 > 0L) {
             // EX23：新图就绪后按 8/255 每帧升 alpha（≈32 帧）= 脚本 Init2() 的 fade_in
             val ft = (android.os.SystemClock.uptimeMillis() - cgFadeT0) / 1000f * 60f
@@ -4757,6 +5018,30 @@ class StageRenderer(
     // ⇒ 移动端"点一下关闭"是**按用户要求新增的交互**（原版没有），但必须复用 `done()` 的两拍：
     //   **拍 A 贴图 32 帧淡到黑 → 拍 B 黑 255→0 露出面板（31 帧）**，合计 63 帧。
     //   规格/取证全文：`work/_r26_spec_cgclose.md` §3；施工笔记：`work/_r26_cgclose.md`。
+    // ---- 组内**换变体**（EX31，用户第 1 条"CG 翻页"）----
+    //
+    // 脚本 `MyCGViewFunction.next()`（override.nut:3873-3886）逐句：
+    //   if (m_picture.len() > m_current + 1) {          ← 只前进、到最后一个就整句不执行（没有 prev、不 wrap）
+    //       this.fade_out(this.m_picture[this.m_current]);   ← 3854-3871：每帧 -（256/30 取整）= -8
+    //                                                        ⇒ 255/8 = **32 次 ::sync()** = 32 帧
+    //       m_picture[m_current].visible = false; m_current++; this.initialize();
+    //       visible = true; setOpacity(0); this.fade_in(...) ← 3835-3852：每帧 +8 ⇒ **32 帧**
+    //       this.setPosition(); }
+    // ⇒ 换变体 = 「旧图 32 帧暗到黑（黑底 `cgview/show` 此刻就是 255）」+「新图 32 帧从黑亮起」。
+    //   修复前我们是"直接换贴图 + 新图自己 32 帧淡入"，逐帧亮度见 _r26ev/cg_before.mp4：
+    //   124.0 → **0.0 一帧硬切** → 32 帧升回（缺了前一段淡出）。
+    private var cgSwapName: String? = null       // 待换入的变体名（拍A 播完那一帧交给宿主解码）
+    private var cgSwapPhase = 0                  // 0=不在换；1=拍A(旧图 1→0)；2=等新图上传(全黑)；3=拍B(新图 0→1)
+    private var cgSwapF = -1                     // 当前这一拍画到第几帧（0 基，GL 线程推进）
+    @Volatile private var cgSwapT0 = 0L          // 墙钟：只用于兜底（绝不允许卡在黑屏）
+    /** 换变体两拍的墙钟兜底：拍A 32 帧 + 拍B 32 帧 + 解码/上传余量 */
+    private val CG_SWAP_MAX_MS = 2500L
+    /**
+     * 交图回调：拍A（旧图淡到黑）播完那一帧调用，参数 = 下一个变体名。
+     * 宿主（MainActivity）在里面解码并 [setExtraCg]；解码完成前一直停在"全黑"（= 脚本那句
+     * `visible = false` 之后、新 `fade_in` 之前），所以不会出现"图还没到就先亮"的黑屏/闪帧。
+     */
+    @Volatile var onCgSwap: ((String) -> Unit)? = null
     @Volatile private var cgCloseT0 = 0L        // 关闭起点（墙钟：只用于兜底超时和"正在关闭"标志）
     @Volatile private var cgCloseF = -1         // 关闭已经**画到第几帧**（0 基；由 GL 线程的 drawExtraCg 推进）
     private var cgDarkLogged = false            // 取证：每个 CG 实例只打一行"黑底采样值"
@@ -4769,6 +5054,11 @@ class StageRenderer(
 
     /** 起一次关闭（拍 A + 拍 B 的帧号起点）。已经在关闭中**不重启**（重启会把"全黑那一拍"抹掉） */
     private fun startCgClose(why: String) {
+        // 关闭优先：正在换变体的两拍一律作废（否则关闭会把"半黑的换图"带进两拍黑）
+        if (cgSwapPhase != 0) {
+            android.util.Log.i("Plamemo", "extra: cg swap 作废（第 " + cgSwapPhase + " 段）—— 改为关闭")
+            cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
+        }
         cgCloseT0 = android.os.SystemClock.uptimeMillis()
         cgCloseF = -1
         android.util.Log.i("Plamemo", "extra: cg close 开始（" + why +
@@ -4782,6 +5072,7 @@ class StageRenderer(
         android.util.Log.i("Plamemo", "WARN extra: cg close 强制收尾（" + why + "，墙钟 " + wall +
                 "ms，画到第 " + cgCloseF + " 帧）→ 直接回面板")
         cgCloseT0 = 0L; cgCloseF = -1
+        cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
         extraCgClear = true
         extraCgName = null
         extraCgUiShow = true
