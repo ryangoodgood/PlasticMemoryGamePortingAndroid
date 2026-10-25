@@ -4418,9 +4418,14 @@ class StageRenderer(
                 // EX36（用户："CG 向右划切换变体失效"）：脚本 `MyCGViewFunction.MainLoop` 3820-3833 是
                 // `if (_touched) this.next();` —— **任何触摸/甩动都只做"下一张"**，不分方向。
                 // 所以左右甩都返回 cgnext（到组内最后一个变体时 `extraCgNext()` 自己打 `cg next at edge`）。
-                android.util.Log.i("Plamemo", "extra: cg 甩动 dx=" + f1(dx) +
-                        " → next()（脚本 3820-3833：触摸即下一张，不分方向）")
-                return "cgnext"
+                // EX37（用户："cg 切换上一个变体无效"）：左划 = 下一个变体（脚本 next()），
+                // 右划 = **上一个变体**（移动端新增，脚本没有 prev —— 与"点=关闭"同属移动端补充）。
+                if (dx < 0f) {
+                    android.util.Log.i("Plamemo", "extra: cg 左甩 dx=" + f1(dx) + " → 下一个变体")
+                    return "cgnext"
+                }
+                android.util.Log.i("Plamemo", "extra: cg 右甩 dx=" + f1(dx) + " → 上一个变体（移动端新增）")
+                return "cgprev"
             }
             return null
         }
@@ -5080,6 +5085,31 @@ class StageRenderer(
         android.util.Log.i("Plamemo", "extra: cg next → idx=" + extraCgIdx + "/" +
                 (extraCgList.size - 1) + " name=" + n + "（拍A fade_out " + CG_FADE_OUT.toInt() +
                 " 帧 → 换图 → 拍B fade_in " + CG_FADE_OUT.toInt() + " 帧，override.nut:3873-3886）")
+        return n
+    }
+
+    /**
+     * 组内**上一个**变体（EX37；**移动端新增**，脚本 `MyCGViewFunction` 只有 next()，没有 prev）。
+     * 要求来自用户："cg 切换上一个变体无效" ⇒ 右划 = 上一个变体。
+     * 两拍与 next 完全对称：拍A 旧图 32 帧淡到黑 → 交图 → 拍B 新图 32 帧淡入（override.nut:3854-3886）。
+     * 到组内第一个变体返回 null 且不换（打 `cg prev at edge`），与 next 的边界语义一致。
+     */
+    fun extraCgPrev(): String? {
+        if (extraCgList.isEmpty()) return null
+        if (extraCgIdx - 1 < 0) {
+            android.util.Log.i("Plamemo", "extra: cg prev at edge idx=" + extraCgIdx + "/0")
+            return null
+        }
+        if (cgSwapPhase != 0) {
+            android.util.Log.i("Plamemo", "extra: cg prev 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
+                    " 段第 " + cgSwapF + " 帧")
+            return null
+        }
+        extraCgIdx--
+        val n = extraCgList[extraCgIdx]
+        startCgSwap(n)
+        android.util.Log.i("Plamemo", "extra: cg prev → idx=" + extraCgIdx + "/" +
+                (extraCgList.size - 1) + " name=" + n + "（移动端新增：脚本只有 next()；两拍同 next）")
         return n
     }
 

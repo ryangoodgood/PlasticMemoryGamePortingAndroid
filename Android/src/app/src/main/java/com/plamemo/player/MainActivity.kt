@@ -233,7 +233,11 @@ class MainActivity : AppCompatActivity() {
                                     // 否则 WHEN_DIRTY 下动画会停在第 N 帧上（掉帧时也不会停在半黑）
                                     if (nm != null) animateFor(3000)
                                 }
-                                // 往右甩 = 无操作（脚本没有 prev、也没有"组"；extraSwipe 已在那边打日志）
+                                // EX37：右甩 = 组内**上一个**变体（移动端新增，脚本只有 next()）；两拍同上
+                                if (r == "cgprev") {
+                                    val nm = renderer.extraCgPrev()
+                                    if (nm != null) animateFor(3000)
+                                }
                                 // 正文页翻篇（`diary/next|prev` 16 帧）：同样要逐帧出图
                                 // 正文页翻篇 16 帧：1200ms 的请求帧预算 ⇒ 低到 14fps 也能播满 16 帧
                                 if (r.startsWith("diary:")) animateFor(1200)
