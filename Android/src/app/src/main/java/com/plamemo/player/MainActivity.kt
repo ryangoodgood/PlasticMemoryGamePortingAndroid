@@ -60,6 +60,13 @@ class MainActivity : AppCompatActivity() {
     private var soundBase = 0L
     private var soundAfd: android.content.res.AssetFileDescriptor? = null
     private var curBgm = ""
+    // ---- PC 存档（save/0000 + save/0001，见 PcSave.kt / work/save_impl_notes.md）----
+    private val saveStore by lazy { PcSave.Store(applicationContext) }
+    /** systemdata 里已有的累计游玩秒数（读档时叠加本次进程时长） */
+    private var playBaseSec = 0
+    private val playT0 = SystemClock.elapsedRealtime()
+    /** 最近一帧的 178x100 RGB24（自动存档用它当缩略图，避免 onPause 里再抓帧） */
+    private var lastThumbRgb: ByteArray? = null
     /**
      * EX46-③：标题界面 BGM。脚本 `TITLEBGM = "pm_bgm048"`（override.nut:6444），
      * 由 `playTitleBgm()`（application.nut:592-599）在标题/菜单期间一直放着。
@@ -443,8 +450,11 @@ class MainActivity : AppCompatActivity() {
             log("skip debug on")
         }
         // 调试：--ei saveslot N / --ei loadslot N（存档槽位，截图与回归用）
-        intent?.getIntExtra("saveslot", 0)?.let { n -> if (n > 0) ui.postDelayed({ saveSlot(n) }, 6000) }
-        intent?.getIntExtra("loadslot", 0)?.let { n -> if (n > 0) ui.postDelayed({ loadSlot(n) }, 6000) }
+        intent?.getIntExtra("saveslot", 0)?.let { n -> if (n in 1..6) ui.postDelayed({ saveSlot(n) }, 6000) }
+        if (intent?.hasExtra("loadslot") == true) {
+            val n = intent.getIntExtra("loadslot", 0)
+            if (n in 0..6) ui.postDelayed({ loadSlot(n) }, 6000)     // 0 = 自动存档（调试验收）
+        }
         // 调试：--ei backlog 1 推进 N 句后直接打开回想（截图用）
         if (intent?.getIntExtra("backlog", 0) == 1) {
             ui.postDelayed({
@@ -466,6 +476,13 @@ class MainActivity : AppCompatActivity() {
         }
         loadFlags()
         loadUnlocks()
+        // PC 存档目录与已有累计时长（save/0000/savedata_00.bin 的 sysflag.playTime）
+        runCatching {
+            val sys = saveStore.readSystem()
+            playBaseSec = ((sys?.get("sysflag") as? Map<*, *>)?.get("playTime") as? Number)?.toInt() ?: 0
+            log("PcSave dir=" + saveStore.root.absolutePath + " system=" + saveStore.systemFile().exists() +
+                    " playBase=" + playBaseSec)
+        }.onFailure { log("PcSave init fail: " + it) }
 
         pool.execute {
             try {
@@ -567,11 +584,8 @@ class MainActivity : AppCompatActivity() {
                         val mb = intent.getIntExtra("mbase", 1)
                         renderer.setScreenBase(mb != 0 && mscreen != "pm_extra_panel")
                         if (mscreen == "pm_saveload") {
-                            // 面板的 6 格对应存档槽 1..6（slot0.png 是自动存档，不占格子）
-                            for (i in 0 until 6) {
-                                val f = java.io.File(filesDir, "slot" + (i + 1) + ".png")
-                                renderer.setSlotThumb(i, if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null)
-                            }
+                            // 面板的 6 格 = save/0001/savedata_00.bin 的 slot 0..5（PC 手动槽第 0 页）
+                            refreshSlotThumbs()
                         }
                         return@runOnUiThread
                     }
@@ -930,6 +944,8 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     waitingChoice = false
                     choices.visibility = View.GONE
+                    // [G] autoSaveMode bit0（选择支自动存档），savesystem.nut:5164-5166
+                    autoSavePc()
                     loadScene(Flow.keyOf(c.optString("s"), c.optString("g")))
                 }
             }
@@ -1776,6 +1792,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun endScene() {
         val o = scene ?: return
+        // [G] autoSaveMode bit1（场景切换自动存档），savesystem.nut:6036-6045
+        autoSavePc()
         val nk = afterScene(o)
         if (nk == null) { if (!waitingChoice) status.text = "END: " + o.optString("title", ""); return }
         if (nk.startsWith("|")) { status.text = "RETURN"; return }
@@ -1887,6 +1905,12 @@ class MainActivity : AppCompatActivity() {
         val tx = o.optInt("tx", -1)
         curIsRead = rdInfo != null && tx >= 0 && tx < rdInfo[1]
         curWho = who; curText = text
+        // [G] savesystem.nut:900-913 setReaded(sceneId, value)：把"读到第几句"写进 rdscene
+        if (tx >= 0) {
+            val old = sceneReaded[sceneKey]
+            val nt = maxOf(old?.getOrNull(1) ?: 0, tx + 1)
+            if (old == null || nt != old[1]) sceneReaded[sceneKey] = intArrayOf(old?.getOrNull(0) ?: 0, nt)
+        }
         val readMark = if (curIsRead) "  【已读】" else ""
         status.text = "$scName  ${i + 1}/${lines.length()}  $who" + (if (curBgm.isNotEmpty()) "  ♪ $curBgm" else "") + readMark
         scheduleAuto()
@@ -2136,6 +2160,7 @@ class MainActivity : AppCompatActivity() {
     private fun flagsJson(): String {
         val o = JSONObject()
         val g = JSONObject(); for ((k, v) in Flow.game) g.put(k, v); o.put("game", g)
+        val st = JSONObject(); for ((k, v) in Flow.str) st.put(k, v); o.put("str", st)
         val sy = JSONObject(); for ((k, v) in Flow.sys) sy.put(k, v); o.put("sys", sy)
         val rd = JSONArray(); for (x in Flow.readed) rd.put(x); o.put("readed", rd)
         val md = JSONArray(); for (x in Flow.medals) md.put(x); o.put("medals", md)
@@ -2162,6 +2187,7 @@ class MainActivity : AppCompatActivity() {
             val o = JSONObject(s)
             if (o.has("game")) {
                 val g = o.optJSONObject("game"); if (g != null) for (k in g.keys()) Flow.game[k] = g.getDouble(k)
+                val st = o.optJSONObject("str"); if (st != null) for (k in st.keys()) Flow.str[k] = st.getString(k)
                 val sy = o.optJSONObject("sys"); if (sy != null) for (k in sy.keys()) Flow.sys[k] = sy.getDouble(k)
                 val rd = o.optJSONArray("readed"); if (rd != null) for (i in 0 until rd.length()) Flow.readed.add(rd.getString(i))
                 val md = o.optJSONArray("medals"); if (md != null) for (i in 0 until md.length()) Flow.medals.add(md.getString(i))
@@ -2175,35 +2201,146 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- 存档槽位（自动 + 3 个手动） ----------------
 
-    private fun slotInfo(i: Int): Triple<String, String, Long> {
-        val sp = getSharedPreferences("save", 0)
-        if (i == 0) {
-            val sc = sp.getString("scene", "") ?: ""
-            val li2 = sp.getInt("li", -1)
-            return Triple(sc, "自动　" + sc + " #" + (li2 + 1), 0L)
+    private fun playSeconds(): Int =
+        playBaseSec + ((SystemClock.elapsedRealtime() - playT0) / 1000L).toInt()
+
+    /** 当前行在剧本 texts 里的 0 基下标（烘焙 JSON 的 tx） */
+    private fun txNow(): Int = runCatching { lines.getJSONObject(li).optInt("tx", -1) }.getOrDefault(-1)
+
+    /** PC point 反解出的文本下标 -> 本移植的 lines 下标（tx 单调） */
+    private fun liForTx(tx: Int): Int {
+        if (lines.length() == 0) return 0
+        var best = 0
+        for (i in 0 until lines.length()) {
+            val t = lines.optJSONObject(i)?.optInt("tx", -1) ?: -1
+            if (t < 0) continue
+            if (t <= tx) best = i
+            if (t >= tx) return i
         }
-        val sc = sp.getString("slot" + i + "_scene", "") ?: ""
-        val t = sp.getString("slot" + i + "_text", "") ?: ""
-        val ms = sp.getLong("slot" + i + "_time", 0L)
-        return Triple(sc, if (sc.isEmpty()) "（空）" else sc + "\n" + t, ms)
+        return best
     }
 
+    private fun saveCfg(): GameSave.Cfg = GameSave.Cfg(
+        setVolBgm.toDouble(), setVolSe.toDouble(), setVolVoice.toDouble(),
+        (1f - setMsPerChar / 50f).coerceIn(0f, 1f).toDouble(),
+        (1f - autoWaitMs / 2000f).coerceIn(0f, 1f).toDouble()
+    )
+
+    /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
+    private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null) {
+        val base = runCatching { saveStore.readSystem() }.getOrNull()
+        saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave))
+    }
+
+    private fun makeGamedata(thumb: ByteArray?): LinkedHashMap<String, Any?> = GameSave.gamedata(
+        saveStore, sceneKey, if (txNow() >= 0) txNow() else 0, GameSave.saveText(curWho, curText),
+        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded
+    )
+
+    /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
+    private fun captureSaveThumb(cb: (ByteArray?) -> Unit) {
+        renderer.captureFrame { bmp ->
+            thumbPool.execute {
+                val rgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
+                if (rgb != null) lastThumbRgb = rgb
+                ui.post { cb(rgb) }
+            }
+        }
+        view.requestRender()
+    }
+
+    private fun refreshSlotThumbs() {
+        val page = runCatching { saveStore.readPage(0) }.getOrNull()
+        for (i in 0 until 6) {
+            val s = page?.getOrNull(i)
+            renderer.setSlotThumb(i, if (s != null && !s.empty) saveStore.thumbnailBitmap(s) else null)
+        }
+        view.requestRender()
+    }
+
+    private fun pcSlotInfo(i: Int): Triple<String, String, Long> {
+        val s = if (i == 0) autoSlotOrNull() else runCatching { saveStore.readSlot(0, i - 1) }.getOrNull()
+        if (s == null || s.empty) return Triple("", "（空）", 0L)
+        val label = (if (s.title.isEmpty()) s.sceneKey else s.title) + "\n" + s.text
+        return Triple(s.sceneKey, label, s.millis())
+    }
+
+    /** 自动存档在 PC 布局里的位置：autopoint 是 0..59 的轮转指针（savesystem.nut:3227-3234） */
+    private fun autoSlotOrNull(): PcSave.Slot? {
+        val sys = runCatching { saveStore.readSystem() }.getOrNull() ?: return null
+        val t0 = sys["title0"] as? Map<*, *> ?: return null
+        var ap = (t0["autopoint"] as? Number)?.toInt() ?: 0
+        if (ap !in 0 until 60) ap = 0
+        val no = PcSave.AUTO_START + (ap - 1 + 60) % 60
+        return runCatching { saveStore.readSlot(no / 6, no % 6) }.getOrNull()
+    }
+
+    /**
+     * 手动槽位 1..6 → save/0001/savedata_00.bin 的 index 0..5
+     * （PC PACKMODE=1：page = no/6，slot = no%6，见 savesystem.nut:3043-3054）。
+     * PC 共 10 页 × 6 = 60 个手动槽；本移植面板只有 6 格，先用第 0 页。
+     */
     private fun saveSlot(i: Int) {
-        if (i == 0) return
-        val sp = getSharedPreferences("save", 0).edit()
-        sp.putString("slot" + i + "_scene", sceneKey)
-        sp.putInt("slot" + i + "_li", li)
-        sp.putString("slot" + i + "_bgm", curBgm)
-        sp.putString("slot" + i + "_text", ((if (curWho.isEmpty()) "" else curWho + "：") + curText).take(60))
-        sp.putLong("slot" + i + "_time", System.currentTimeMillis())
-        sp.putString("slot" + i + "_flags", flagsJson())
-        sp.apply()
-        captureThumb("slot" + i)
-        log("save slot " + i + " " + sceneKey + "#" + li)
-        android.widget.Toast.makeText(this, "已保存到槽位 " + i, android.widget.Toast.LENGTH_SHORT).show()
+        if (i !in 1..6) return
+        if (sceneKey.isBlank() || lines.length() == 0) {
+            android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show(); return
+        }
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finish(rgb: ByteArray?) {
+            if (!done.compareAndSet(false, true)) return
+            runCatching {
+                saveStore.putSlot(0, i - 1, makeGamedata(rgb))
+                writeSystemData(lastSave = i)
+                log("PcSave slot " + i + " -> " + saveStore.gameFile(0).absolutePath +
+                        " idx=" + (i - 1) + " scene=" + sceneKey + " tx=" + txNow() + " point=" + saveStore.pointAt(sceneKey, txNow()))
+                refreshSlotThumbs()
+                android.widget.Toast.makeText(this, "已保存到槽位 " + i, android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                log("PcSave slot fail: " + it)
+                android.widget.Toast.makeText(this, "保存失败：" + it.message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        captureSaveThumb { rgb -> finish(rgb) }
+        ui.postDelayed({ finish(lastThumbRgb) }, 900)   // 没抓到新帧就退回上一张
     }
 
     private fun loadSlot(i: Int) {
+        if (i == 0) { if (loadAutoFromPc()) return; loadSlotSp(0); return }
+        val s = runCatching { saveStore.readSlot(0, i - 1) }.getOrNull()
+        if (s == null || s.empty) {
+            android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return
+        }
+        GameSave.applySystem(saveStore, runCatching { saveStore.readSystem() }.getOrNull(), sceneReaded)
+        val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        renderer.setSceneReaded(sceneReaded)
+        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = ""                 // [G] PC 格式里没有 BGM 字段，loadScene 用 bgmBefore(li) 回扫
+        pendingLi = liForTx(tx)
+        log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
+        loadScene(key)
+    }
+
+    private fun loadAutoFromPc(): Boolean {
+        val s = autoSlotOrNull() ?: return false
+        if (s.empty) return false
+        return runCatching {
+            GameSave.applySystem(saveStore, saveStore.readSystem(), sceneReaded)
+            val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+            renderer.setSceneReaded(sceneReaded)
+            if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+            curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+            pendingBgm = ""
+            pendingLi = liForTx(tx)
+            log("PcSave load auto " + key + " point=" + s.point + " tx=" + tx)
+            loadScene(key)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 旧 SharedPreferences 存档的读法（自动存档的兼容回退；手动槽位已改走 PC 格式） */
+    private fun loadSlotSp(i: Int) {
         val sp = getSharedPreferences("save", 0)
         val sc: String
         val li2: Int
@@ -2227,8 +2364,23 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = bgm
         pendingLi = li2
-        log("load slot " + i + " " + sc + "#" + li2)
+        log("load slot(SP) " + i + " " + sc + "#" + li2)
         loadScene(sc)
+    }
+
+    /** 自动存档（10 页 × 6 = 60 个轮转槽；PC doAutoSave no = autopoint，见 savesystem.nut:3219-3269） */
+    private fun autoSavePc() {
+        if (titleMode || sceneKey.isBlank() || lines.length() == 0) return
+        runCatching {
+            val sys = saveStore.readSystem()
+            val t0 = sys?.get("title0") as? Map<*, *>
+            var ap = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
+            if (ap !in 0 until 60) ap = 0
+            val no = PcSave.AUTO_START + ap
+            saveStore.putSlot(no / 6, no % 6, makeGamedata(lastThumbRgb))
+            writeSystemData(autopoint = (ap + 1) % 60)
+            log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) + " scene=" + sceneKey)
+        }.onFailure { log("PcSave auto fail: " + it) }
     }
 
     /** 截当前 GL 画面 → 320×180 PNG 存到 filesDir/<名字>.png（存档缩略图 / 标题背景） */
@@ -2250,6 +2402,8 @@ class MainActivity : AppCompatActivity() {
                     java.io.FileOutputStream(java.io.File(filesDir, name + ".png")).use {
                         scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
                     }
+                    // 同一帧顺手留一份 PC 存档要的 178x100 RGB24（自动存档直接用它，不再抓帧）
+                    lastThumbRgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
                     log("thumb " + name + " " + scaled.width + "x" + scaled.height)
                 } catch (e: Throwable) { log("thumb fail: " + e) }
             }
@@ -2294,12 +2448,15 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
-    /** 菜单：4 个槽位（自动 + 1/2/3），带缩略图，点一下选保存/读取 */
+    /** 菜单：自动 + 6 个手动槽（与 pm_saveload 的 6 格对应，缩略图读 PC 格式里的 178x100 RGB24） */
     private fun showSlots() {
+        // 一页只解析一次（每行 64,171 B × 6；逐行 readSlot 会把 UI 线程拖住）
+        val page0 = runCatching { saveStore.readPage(0) }.getOrNull()
+        val auto = autoSlotOrNull()
         val lv = android.widget.ListView(this)
         lv.setBackgroundColor(0xFF0B0F16.toInt())
         lv.adapter = object : android.widget.BaseAdapter() {
-            override fun getCount() = 4
+            override fun getCount() = 7
             override fun getItem(i: Int) = i
             override fun getItemId(i: Int) = i.toLong()
             override fun getView(i: Int, convert: View?, parent: android.view.ViewGroup?): View {
@@ -2311,11 +2468,13 @@ class MainActivity : AppCompatActivity() {
                 row.removeAllViews()
                 val iv = android.widget.ImageView(this@MainActivity)
                 iv.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                val tf = java.io.File(filesDir, if (i == 0) "slot0.png" else "slot" + i + ".png")
-                val bmp = if (tf.exists()) android.graphics.BitmapFactory.decodeFile(tf.path) else null
+                val s = if (i == 0) auto else page0?.getOrNull(i - 1)
+                val bmp = if (s != null && !s.empty) saveStore.thumbnailBitmap(s) else null
                 if (bmp != null) iv.setImageBitmap(bmp) else iv.setBackgroundColor(0xFF121722.toInt())
                 row.addView(iv, LinearLayout.LayoutParams(160, 90))
-                val (_, label, ms) = slotInfo(i)
+                val label = if (s == null || s.empty) "（空）"
+                            else (if (s.title.isEmpty()) s.sceneKey else s.title) + "\n" + s.text
+                val ms = if (s == null || s.empty) 0L else s.millis()
                 val t = if (i == 0) "自动存档" else "槽位 " + i
                 val time = if (ms > 0) java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(ms)) else ""
                 row.addView(TextView(this@MainActivity).apply {
@@ -2494,6 +2653,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit()
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()
+        autoSavePc()      // PC 侧 onPause 等价：写自动存档页 + systemdata
         super.onPause()
     }
 

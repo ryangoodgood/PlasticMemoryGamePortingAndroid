@@ -12,6 +12,8 @@ package com.plamemo.player
  */
 object Flow {
     val game = HashMap<String, Double>()
+    /** 字符串型 f.xxx（PC flags0 里 clear_scn / okigae_next / schedule_next / skinship_next / to_skinship） */
+    val str = HashMap<String, String>()
     val sys = HashMap<String, Double>()
     val readed = HashSet<String>()
     val medals = HashSet<String>()
@@ -46,6 +48,9 @@ object Flow {
         Regex("""^setFileReaded\s*\(\s*"([^"]*)"\s*\)$""").find(s)?.let { readed.add(it.groupValues[1]); return }
         Regex("""^giveMedal\s*\(\s*"([^"]*)"\s*\)$""").find(s)?.let { medals.add(it.groupValues[1]); return }
         Regex("""^unlockCostume\s*\(\s*(\d+)\s*\)$""").find(s)?.let { sys["costume_" + it.groupValues[1]] = 1.0; return }
+        Regex("""^f\.(\w+)\s*=\s*"([^"]*)"$""").find(s)?.let {
+            str[it.groupValues[1]] = it.groupValues[2]; return
+        }
         Regex("""^f\.(\w+)\s*=\s*f\.(\w+)\s*\+\s*(-?\d+)$""").find(s)?.let {
             game[it.groupValues[1]] = num(it.groupValues[2]) + it.groupValues[3].toInt(); return
         }
@@ -88,6 +93,6 @@ object Flow {
 
     /** 清空（新游戏 / 清档用） */
     fun resetAll() {
-        game.clear(); sys.clear(); readed.clear(); medals.clear(); routeEnd = -1
+        game.clear(); str.clear(); sys.clear(); readed.clear(); medals.clear(); routeEnd = -1
     }
 }

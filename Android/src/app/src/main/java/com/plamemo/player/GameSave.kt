@@ -1,0 +1,276 @@
+package com.plamemo.player
+
+import java.util.Calendar
+
+/**
+ * PC 存档字段 <-> Android 运行时状态。
+ *
+ * 每一条都标注来源：
+ *  - [G] = 脚本原文（envplayer.nut:5434-5480 getSaveData / savesystem.nut storeSave）
+ *  - [A] = 我们补的（PC 数据里没有对应项，或本移植还没有等价状态）
+ *
+ * PC 里 **没有** 的：BGM 名、行号、medal、独立缩略图文件、JSON 元数据。
+ * 所以这里也一律不写：BGM 由读档后按行号回扫（MainActivity.bgmBefore），medal 留给 SharedPreferences。
+ */
+object GameSave {
+
+    /** [G] envplayer.nut:5410-5419 createSaveText：有说话人时套 【…】 */
+    fun saveText(who: String, text: String): String =
+        if (who.isEmpty()) text else "\u3010" + who + "\u3011" + text
+
+    /**
+     * 组装一条 gamedata0（64,171 B）。
+     * 字段表全部来自 assets/config/backup.psb.m.json，不新增字段。
+     *
+     * @param sceneKey Android 的 "storage|target"（target 带 *）
+     * @param tx       当前行在剧本 texts 里的 0 基下标（烘焙 JSON 的 tx）
+     * @param thumb    178x100 RGB24；null = 全 0（PC 空缩略图）
+     */
+    fun gamedata(
+        store: PcSave.Store,
+        sceneKey: String,
+        tx: Int,
+        text: String,
+        title: String,
+        thumb: ByteArray?,
+        playTimeSec: Int,
+        sceneReaded: Map<String, IntArray>
+    ): LinkedHashMap<String, Any?> {
+        val gd = LinkedHashMap<String, Any?>()
+        val bar = sceneKey.indexOf('|')
+        val storage = if (bar >= 0) sceneKey.substring(0, bar) else sceneKey
+        val target = if (bar >= 0) sceneKey.substring(bar + 1) else "*start"
+
+        // [G] getSaveData(): storage / target / point / title / 日期 / playTime
+        gd["storage"] = storage
+        gd["target"] = target
+        gd["point"] = store.pointAt(sceneKey, tx)
+        gd["start"] = storage + target          // [G] sceneStart = curSceneName（savesystem.nut:2924）
+        gd["cur"] = ""                          // [G] sceneCur（本移植的 jump 不走这里）
+        gd["arg"] = ""                          // [G] sceneArg
+        gd["text"] = text.take(80)              // [G] UTF-16[80]
+        gd["title"] = title.take(64)            // [G] curSceneInfo.title
+        val c = Calendar.getInstance()
+        gd["year"] = c.get(Calendar.YEAR)
+        gd["mon"] = c.get(Calendar.MONTH) + 1   // [G] savedate.mon 是 1 基（实测 1..9）
+        gd["mday"] = c.get(Calendar.DAY_OF_MONTH)
+        gd["hour"] = c.get(Calendar.HOUR_OF_DAY)
+        gd["min"] = c.get(Calendar.MINUTE)
+        gd["sec"] = c.get(Calendar.SECOND)
+        gd["playTime"] = playTimeSec
+        gd["timeOrigin"] = -1                   // [G] 实测恒 -1
+        gd["fileNo"] = 0                        // [G] 实测恒 0
+        gd["historyCount"] = 0                  // [A] Android 没有每行的 flags 快照
+        gd["history"] = emptyList<Map<String, Any?>>()
+        gd["thumbnail"] = thumb ?: ByteArray(PcSave.THUMB_BYTES)
+        gd["flags"] = flagsOf(store)
+        return gd
+    }
+
+    /**
+     * flags0（196 B）。
+     * [G] 字段名/宽度来自 backup.psb.m.json flags0；数值由 Flow.game 同名 f.xxx 直接对应。
+     * [G] costume_00 是 setArrayFlag("costume", i, 1, 1) 的位图（override.nut:7103-7117），
+     *     我们 Flow 里没有 setArrayFlag，只有 unlockCostume 记的 sys["costume_N"]，这里打包成位图。
+     */
+    private fun flagsOf(store: PcSave.Store): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        var costume = 0L
+        for ((k, v) in Flow.sys) if (k.startsWith("costume_") && v != 0.0) {
+            val n = k.removePrefix("costume_").toIntOrNull() ?: continue
+            if (n in 0..31) costume = costume or (1L shl n)
+        }
+        for (f in store.fields("flags0")) {
+            out[f.name] = when {
+                f.type == PcSave.TYPES.UTF8 -> Flow.str[f.name] ?: ""
+                f.name == "costume_00" -> (Flow.game["costume_00"]?.toLong() ?: 0L) or costume
+                // true_end / schedule_day 是 int8
+                f.type == PcSave.TYPES.I8 || f.type == PcSave.TYPES.I32 -> (Flow.game[f.name] ?: 0.0).toLong()
+                else -> 0L
+            }
+        }
+        return out
+    }
+
+    /** sysflag0（129 B）里的 scn_end 位图。 [G] override.nut:7093-7096 setArraySystemFlag("scn_end", id, 1, 1) */
+    private fun scnEndBits(base: IntArray?): IntArray {
+        val out = base?.copyOf() ?: IntArray(4)
+        // [G] 脚本原文走 setArraySystemFlag -> Flow 存成 sys_scn_end_00..03
+        for ((k, v) in Flow.sys) {
+            if (k.startsWith("sys_scn_end_")) {
+                val i = k.removePrefix("sys_scn_end_").toIntOrNull() ?: continue
+                if (i in 0..3) out[i] = v.toInt()
+            } else if (k.startsWith("scnEnd_")) {
+                val n = k.removePrefix("scnEnd_").toIntOrNull() ?: continue
+                if (n in 0..127) out[n / 32] = out[n / 32] or (1 shl (n % 32))
+            }
+        }
+        return out
+    }
+
+    /**
+     * 组装 systemdata（67,725 B）。
+     * [G] systemdata = config + sysflag + title0（titledata0: autopoint/lastSave/quickdata/rdfile/rdscene/sysflag）
+     * [G] rdfile = 400 位 = filelist 下标（savesystem.nut:1012-1044）
+     * [G] rdscene = 800 x readed{select,text}（savesystem.nut:900-947）
+     * [A] config 首次写入用 GUI/资源/config/config.psb.m.json 的 init（与 PC 默认一致）
+     */
+    fun system(
+        store: PcSave.Store,
+        base: LinkedHashMap<String, Any?>?,
+        playTimeSec: Int,
+        sceneReaded: Map<String, IntArray>,
+        cfg: Cfg,
+        autopoint: Int? = null,
+        lastSave: Int? = null
+    ): LinkedHashMap<String, Any?> {
+        val sys = base ?: LinkedHashMap()
+        val config = nested(sys, "config")
+        for ((k, v) in store.configDefaults) if (!config.containsKey(k)) config[k] = v
+        config["bgmVolume"] = cfg.bgmVolume
+        config["seVolume"] = cfg.seVolume
+        config["sysseVolume"] = cfg.seVolume
+        config["voiceVolume"] = cfg.voiceVolume
+        config["textSpeed"] = cfg.textSpeed
+        config["autoSpeed"] = cfg.autoSpeed
+        sys["config"] = config
+
+        val sysflag = nested(sys, "sysflag")
+        sysflag["playTime"] = playTimeSec
+        sys["sysflag"] = sysflag
+
+        val title0 = nested(sys, "title0")
+        if (autopoint != null) title0["autopoint"] = autopoint % (PcSave.AUTO_PAGES * PcSave.PAGE_SIZE)
+        if (lastSave != null) title0["lastSave"] = lastSave
+        if (!title0.containsKey("autopoint")) title0["autopoint"] = 0
+        if (!title0.containsKey("lastSave")) title0["lastSave"] = 0
+
+        val bits = BooleanArray(400)
+        for (n in Flow.readed) {
+            val i = store.rdfileIndex(n)
+            if (i in 0 until 400) bits[i] = true
+        }
+        title0["rdfile"] = bits
+
+        val rd = ArrayList<Map<String, Any?>>(800)
+        for (i in 0 until 800) {
+            val key = store.sceneKeys.getOrNull(i) ?: ""
+            val rec = sceneReaded[key]
+            rd.add(linkedMapOf<String, Any?>("select" to (rec?.getOrNull(0) ?: 0), "text" to (rec?.getOrNull(1) ?: 0)))
+        }
+        title0["rdscene"] = rd
+
+        val sf0 = nested(title0, "sysflag")
+        for (f in store.fields("sysflag0")) {
+            if (f.type == PcSave.TYPES.I32) {
+                val cur = (sf0[f.name] as? Number)?.toInt() ?: 0
+                sf0[f.name] = when {
+                    f.name.startsWith("scn_end_") -> {
+                        val bits = scnEndBits(intArrayOf(
+                            (sf0["scn_end_00"] as? Number)?.toInt() ?: 0,
+                            (sf0["scn_end_01"] as? Number)?.toInt() ?: 0,
+                            (sf0["scn_end_02"] as? Number)?.toInt() ?: 0,
+                            (sf0["scn_end_03"] as? Number)?.toInt() ?: 0
+                        ))
+                        bits[(f.name.removePrefix("scn_end_").toIntOrNull() ?: 0).coerceIn(0, 3)]
+                    }
+                    f.name == "costume_00" -> {
+                        var v = (Flow.game["costume_00"]?.toLong() ?: 0L) or cur.toLong()
+                        for ((k, x) in Flow.sys) if (k.startsWith("costume_") && x != 0.0) {
+                            val n = k.removePrefix("costume_").toIntOrNull() ?: continue
+                            if (n in 0..31) v = v or (1L shl n)
+                        }
+                        v
+                    }
+                    f.name == "isla" -> maxOf(cur, (Flow.game["isla"] ?: 0.0).toInt())
+                    f.name == "route_end" -> Flow.routeEnd
+                    else -> cur
+                }
+            } else if (f.name == "route_end") {
+                sf0[f.name] = Flow.routeEnd
+            }
+        }
+        title0["sysflag"] = sf0
+        sys["title0"] = title0
+        return sys
+    }
+
+    /** 把一条 gamedata0 写回运行时（读档）。返回 (sceneKey, tx)。 */
+    fun apply(store: PcSave.Store, gd: Map<String, Any?>, sceneReaded: HashMap<String, IntArray>): Pair<String, Int> {
+        Flow.game.clear(); Flow.str.clear()
+        (gd["flags"] as? Map<*, *>)?.let { fl ->
+            for (f in store.fields("flags0")) {
+                val v = fl[f.name] ?: continue
+                when {
+                    f.type == PcSave.TYPES.UTF8 -> Flow.str[f.name] = v.toString()
+                    f.name == "costume_00" -> {
+                        val bits = (v as? Number)?.toLong() ?: 0L
+                        for (i in 0..31) if ((bits shr i) and 1L != 0L) Flow.sys["costume_" + i] = 1.0
+                    }
+                    else -> Flow.game[f.name] = (v as? Number)?.toDouble() ?: 0.0
+                }
+            }
+        }
+        val storage = gd["storage"]?.toString() ?: ""
+        val rawTarget = gd["target"]?.toString() ?: ""
+        val target = if (rawTarget.isEmpty()) "*start" else rawTarget
+        val key = storage + "|" + target
+        val point = (gd["point"] as? Number)?.toInt() ?: 0
+        return key to store.txForPoint(key, point)
+    }
+
+    /** 读 systemdata 的全局位（rdfile/rdscene/sysflag0）。[G] 与存档槽无关，每次读档都恢复。 */
+    fun applySystem(store: PcSave.Store, sys: LinkedHashMap<String, Any?>?, sceneReaded: HashMap<String, IntArray>) {
+        if (sys == null) return
+        val title0 = sys["title0"] as? Map<*, *>
+        val sf0 = title0?.get("sysflag") as? Map<*, *>
+        Flow.sys.clear()
+        if (sf0 != null) {
+            for (f in store.fields("sysflag0")) {
+                val v = sf0[f.name]
+                when {
+                    f.type == PcSave.TYPES.I32 || f.type == PcSave.TYPES.I8 -> {
+                        val n = (v as? Number)?.toInt() ?: 0
+                        Flow.sys["sys_" + f.name] = n.toDouble()
+                        if (f.name.startsWith("scn_end_")) {
+                            val base = f.name.removePrefix("scn_end_").toIntOrNull() ?: continue
+                            for (bit in 0..31) if ((n shr bit) and 1 != 0) Flow.sys["scnEnd_" + (base * 32 + bit)] = 1.0
+                        } else if (f.name == "costume_00") {
+                            for (bit in 0..31) if ((n shr bit) and 1 != 0) Flow.sys["costume_" + bit] = 1.0
+                        } else if (f.name == "route_end") {
+                            Flow.routeEnd = n
+                        }
+                    }
+                }
+            }
+        }
+        val bits = title0?.get("rdfile") as? BooleanArray
+        if (bits != null) {
+            Flow.readed.clear()
+            for (i in bits.indices) if (bits[i]) store.rdfileNames.getOrNull(i)?.let { Flow.readed.add(it) }
+        }
+        @Suppress("UNCHECKED_CAST")
+        val rd = title0?.get("rdscene") as? List<Map<String, Any?>>
+        if (rd != null) {
+            sceneReaded.clear()
+            for (i in rd.indices) {
+                val m = rd[i]
+                val sel = (m["select"] as? Number)?.toInt() ?: 0
+                val txt = (m["text"] as? Number)?.toInt() ?: 0
+                if (sel != 0 || txt != 0) store.sceneKeys.getOrNull(i)?.let { sceneReaded[it] = intArrayOf(sel, txt) }
+            }
+        }
+    }
+
+    /** 当前设置 -> config 字段（textSpeed 与 MainActivity 的 msPerChar 是同一公式，见 applyConfigValue） */
+    class Cfg(val bgmVolume: Double, val seVolume: Double, val voiceVolume: Double, val textSpeed: Double, val autoSpeed: Double)
+
+    @Suppress("UNCHECKED_CAST")
+    private fun nested(m: MutableMap<String, Any?>, key: String): MutableMap<String, Any?> {
+        val cur = m[key] as? MutableMap<String, Any?>
+        if (cur != null) return cur
+        val n = LinkedHashMap<String, Any?>()
+        m[key] = n
+        return n
+    }
+}
