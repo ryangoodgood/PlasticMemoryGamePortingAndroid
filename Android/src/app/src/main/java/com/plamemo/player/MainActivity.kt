@@ -199,7 +199,8 @@ class MainActivity : AppCompatActivity() {
                                         view.requestRender()
                                     }
                                 }
-                            } else {
+                            } else if (!renderer.titlePanelOpen()) {
+                                // EX42：HELP/CONFIG 盖在标题上时，悬停不要再落到背后的主菜单按钮
                                 val h = renderer.titleHit(p[0], p[1])?.trim()
                                 if (h != null && (h in setOf("new game", "continue", "extra", "config", "help") || h.startsWith("base"))) {
                                     renderer.setHover(h)
@@ -1338,6 +1339,19 @@ class MainActivity : AppCompatActivity() {
             }
             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
             view.requestRender()
+            return
+        }
+        // EX42（用户："help 希望点一下图片退出，目前的问题是还会点到主菜单的按钮"）：
+        // HELP 面板开着时，**点图片任意处 = 退出**，而且这一支必须排在 titleHit 之前 ——
+        // 否则点空的图区会穿透到背后的主菜单按钮（HELP 面板本身没有可点控件，见 pm_help 的 motioninfo）。
+        // 关闭走与返回键完全同一条路径（hide + 淡黑 → 15 帧渐显标题），不另写一份。
+        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "help") {
+            log("help tap " + p[0].toInt() + "," + p[1].toInt() + " → 关闭（点图片即退出）")
+            if (renderer.titlePanelBack()) {
+                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 15f, why = "help-exit")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+            }
             return
         }
         val hit = renderer.titleHit(p[0], p[1]) ?: ""
