@@ -948,14 +948,9 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             if (renderer.titlePanelBack()) {
-                // EX41（用户："help 是先逐渐黑屏再逐渐展示图片，退出时一样"）：
-                // 退出时**同时**淡黑，黑到全黑后等 `hide` 播完（`titlePanel` 变 null），
-                // 再用 15 帧把黑罩撤掉 ⇒ 标题菜单"逐渐显出来"，与进入时的顺序对称。
-                // （进入：fade → 开面板 → 等 show 播完 → 撤黑；退出：hide+fade → 等面板关闭 → 渐隐黑罩）
-                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 15f, why = "title-exit")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: back → " + renderer.titlePanelName() + " 播 hide + 淡黑（退出后渐显标题）")
+                log("title: back → " + renderer.titlePanelName() + " 播 hide")
                 return
             }
         }
