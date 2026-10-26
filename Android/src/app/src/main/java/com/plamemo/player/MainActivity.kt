@@ -175,14 +175,19 @@ class MainActivity : AppCompatActivity() {
         // 我们按用户口径把静音挂在收尾回调上，淡出时长照脚本的 500 ms（与脚本差 ~0.5 s 的淡出起点）。
         renderer.onExtraPageClosed = { pkg ->
             ui.post {
-                AudioPlayer.stopBgm(500)
-                log("music: 容器关闭完成 → 暂停 BGM（page=" + pkg +
-                        "，musicObj.stop(500) 淡出，override.nut:4867 / system.nut:1622）")
+                // 只有 MUSIC 页关掉时要先掐掉"用户点的那首歌"（脚本 MyMusicModeFunction.shutDown
+                // → stopMusic()，override.nut:4865-4878 / system.nut:1620-1625）；
+                // MOVIE 没有歌，只需要把菜单 BGM 接回来（进门 title_extra_movie 6715-6728 停过）。
+                if (pkg == "pm_extra_music") {
+                    AudioPlayer.stopBgm(500)
+                    log("music: 容器关闭完成 → 停止当前曲（page=" + pkg +
+                            "，musicObj.stop(500) 淡出，override.nut:4867 / system.nut:1622）")
+                }
                 // EX46-③：从 MUSIC/MOVIE 页**按返回键**回菜单时也要把菜单 BGM 接回来。
                 // 以前只有"点左侧空白收起"那条路（dispatchExtra 的 leftclose）调了 resume，
                 // 走返回键回来就静音了 —— 与"进页面暂停、退出恢复"这条需求不一致。
-                // resumeExtraMenuBgm() 自己判 extraMenuBgm 是否为空，没暂停过就什么都不做。
-                resumeExtraMenuBgm()
+                // EX47-①：ensureExtraMenuBgm 自己判：暂停过就接回来，从没暂停过且没在响才起播。
+                ensureExtraMenuBgm("关 " + pkg + " 回 EXTRA 菜单")
             }
         }
         // EX31：CG 组内换变体的"交图"时机 —— 脚本 next() 是 fade_out(32f) 之后才 m_current++ 换图
@@ -1182,34 +1187,49 @@ class MainActivity : AppCompatActivity() {
      * 脚本出处：`title_extra_music`（override.nut:6712-6723）与 `title_extra_movie`
      * （L6725-6736）第一句都是 `this.stopBGM();`，而 `stopBGM( time = 500 )`
      * （application.nut:428-432）→ `this.bgm.stop(500)` ⇒ **500 ms 音量淡出**（不是硬停）。
+     * 另外两页 `title_extra_album`（L6679-6690）与 `title_extra_memory`/diary（L6738-6774）
+     * **没有** stopBGM —— 原版进 ALBUM / DIARY 时菜单 BGM 继续响。
      *
-     * EX46-③（用户："点进 MUSIC / MOVIE 页时菜单 BGM 没有淡出暂停"）：
-     * 原来这里只记 `curBgm`，而菜单期间放的是**标题 BGM**（`TITLE_BGM`），`decodeAndPlayBgm`
-     * 直接调 `AudioPlayer.playBgm`、**没有**写 `curBgm`（见 enterMenu / showTitleOverlay）
-     * ⇒ `curBgm` 是空串 ⇒ 这里直接 `return`，什么都没停。现在按"AudioPlayer 真的在出声"
-     * 补名字，并打日志（进页面时能看到到底停没停、停的是哪一首）。
+     * 菜单期到底在放哪一首：**一定是标题 BGM**（`playTitleBgm()` → `playBGM(TITLEBGM)`，
+     * application.nut:592-599；`TITLEBGM = "pm_bgm048"`，override.nut:6444；本移植见 enterMenu
+     * 的 `decodeAndPlayBgm(TITLE_BGM)`）。以前按 `curBgm` 猜，而 `curBgm` 只记**剧本** BGM，
+     * 于是读档后残留的 `curBgm` 会让"恢复"放出场景曲 —— 这里直接记 TITLE_BGM。
      */
-    private fun pauseExtraMenuBgm() {
+    private fun pauseExtraMenuBgm(where: String) {
         if (extraMenuBgm.isNotEmpty()) {
-            log("extra: 进 MUSIC/MOVIE → 菜单 BGM 已经在暂停中（" + extraMenuBgm + "），不重复停")
+            log("extra: " + where + " → 菜单 BGM 已经在暂停中（" + extraMenuBgm + "），不重复停")
             return
         }
         val playing = AudioPlayer.isPlayingBgm() || AudioPlayer.isBgmAudible()
-        val b = curBgm.ifEmpty { if (playing) TITLE_BGM else "" }
+        // 菜单期在响的只有标题 BGM（见上）；curBgm 是剧本 BGM，不能拿来当菜单 BGM 的名字
+        val b = if (playing) TITLE_BGM else ""
         extraMenuBgm = b
         if (b.isNotEmpty()) {
-            log("extra: 进 MUSIC/MOVIE → 暂停菜单 BGM " + b +
+            log("extra: " + where + " → 暂停菜单 BGM " + b +
                     "（stopBGM() = 500 ms 淡出，脚本 override.nut:6715/6728）")
             AudioPlayer.stopBgm(500)
         } else {
-            log("extra: 进 MUSIC/MOVIE → 当前没有在播的菜单 BGM（curBgm 空、AudioPlayer 空闲），不停")
+            log("extra: " + where + " → 当前没有在播的菜单 BGM（AudioPlayer 空闲），不停")
         }
     }
-    private fun resumeExtraMenuBgm() {
+    /**
+     * 退出 MUSIC/MOVIE / 进 ALBUM / 进 DIARY → **保证菜单 BGM 在响**。
+     *
+     * EX47-①（用户："进入 diary 和 album 音乐没有自动播放"）：脚本在这两页**不碰音乐**
+     * （title_extra_album L6679-6690、title_extra_memory/diary L6738-6774 都没有 stopBGM/playBGM），
+     * 所以它们听到的就是**菜单 BGM（pm_bgm048）**。只要进这两页时把已经停掉的那首接回来，
+     * 行为就与原版一致；反过来，若它本来就在响就什么都不做（不重启、不跳拍）。
+     */
+    private fun ensureExtraMenuBgm(where: String) {
         val b = extraMenuBgm
-        if (b.isEmpty()) return
+        if (b.isEmpty()) {
+            if (AudioPlayer.isPlayingBgm() || AudioPlayer.isBgmAudible()) return
+            log("extra: " + where + " → 菜单 BGM 没在响 → 起播 " + TITLE_BGM)
+            pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(TITLE_BGM) }
+            return
+        }
         extraMenuBgm = ""
-        log("extra: 退出 MUSIC/MOVIE → 恢复菜单 BGM " + b)
+        log("extra: " + where + " → 恢复菜单 BGM " + b)
         pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(b) }
     }
 
@@ -1224,7 +1244,16 @@ class MainActivity : AppCompatActivity() {
                 // EX43（用户："进入 music 与 movie 选项自动暂停背景音乐，退出后自动恢复"）：
                 // 脚本侧这两个页面自己会放/停 BGM（selectMusic/playMusic、startMovie），
                 // 所以进门时把菜单 BGM 停掉，收回菜单时再接着放（EX43 用 stop/replay 模拟暂停）。
-                if ((i == 1 || i == 2) && r != null && r.startsWith("open")) pauseExtraMenuBgm()
+                // EX47-①：`title_extra_music`/movie 一进门 `stopBGM()`（6715/6728）；
+                // ALBUM / DIARY 的入口**没有**这句（6679/6738）⇒ 那两页要保证菜单 BGM 在响。
+                if (r.startsWith("open")) {
+                    when (i) {
+                        1 -> pauseExtraMenuBgm("进 MUSIC 页")
+                        2 -> pauseExtraMenuBgm("进 MOVIE 页")
+                        0 -> ensureExtraMenuBgm("进 ALBUM 页（脚本 6679 不停 BGM）")
+                        3 -> ensureExtraMenuBgm("进 MEMORY/DIARY 页（脚本 6738 不停 BGM）")
+                    }
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
             }
@@ -1235,12 +1264,14 @@ class MainActivity : AppCompatActivity() {
                 val r = renderer.extraDiaryClose("hit")
                 log("extra tap diary-leftclose → " + r)
                 if (r == "diary-hide") animateFor(1200)    // 31 帧淡出期间逐帧出图（低帧率也播得完）
+                // 关正文页回到 MEMORY：脚本 DIARY 的 shutDown（5937-5944）不碰音乐 ⇒ 菜单 BGM 继续
+                ensureExtraMenuBgm("关 DIARY 正文页")
                 view.requestRender()
             }
             hit == "leftclose" -> {
                 if (renderer.extraClosePage()) {
                     log("extra tap left strip → 收起页面")
-                    resumeExtraMenuBgm()
+                    ensureExtraMenuBgm("收起页面回 EXTRA 菜单")
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender()
                 }
@@ -1313,12 +1344,23 @@ class MainActivity : AppCompatActivity() {
                         // 任何数据动画的帧数（press 仍然闪 13 帧），只把"高亮=播放行"这条不变量提前成立。
                         // EX43（用户："music 播放时再点击不能使其结束而是使其重新播放"）：
                         // 脚本 playMusic()（override.nut:4622-4636）：点**正在播的那一首** ⇒ stopMusic + cleanUpIcon；
-                        // 其它情况才 startMusic。这里先判，命中就停、不闪 press、不重播。
+                        // 其它情况才 startMusic。
+                        // EX47-②（用户："那圈蓝色描边该闪没闪"）—— **停止这条也要走 press 的 13 帧闪**：
+                        // 脚本 playPlayMusic（4585-4620）不分开始/停止，统一先 for 13 x ::sync()；
+                        // 那 13 帧里引擎已经 onPress → setSelect(4)（motionpanel.nut:1206-1217），
+                        // 数据 bt_panel/press 的 0011 在 t=0 / t=8 带 color:-1（加法白闪），t=4 / t=12 复原。
+                        // 以前这里直接 return，所以"点一下停止"整行**一帧都不闪**，与"点一下开始"不同。
                         if (renderer.extraMusicSel() == idx && AudioPlayer.isPlayingBgm()) {
-                            renderer.extraMusicStop()
-                            AudioPlayer.stopBgm(200)
-                            log("music: idx=" + idx + " 再点 → 停止（脚本 4626-4629 stopMusic + cleanUpIcon）")
-                            view.requestRender()
+                            // press 的 13 帧由渲染器逐帧数 ⇒ 必须先切连续出图（同"开始播放"那条）
+                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            renderer.extraPressCell(i) {
+                                ui.post {
+                                    renderer.extraMusicStop()
+                                    AudioPlayer.stopBgm(200)
+                                    log("music: idx=" + idx + " 再点 → 停止（脚本 4626-4629 stopMusic + cleanUpIcon）")
+                                    view.requestRender()
+                                }
+                            }
                             return
                         }
                         renderer.extraMusicSelect(idx)
@@ -1497,6 +1539,9 @@ class MainActivity : AppCompatActivity() {
                     renderer.setTitle(null)
                     renderer.extraEnterMenu()
                 }
+                // EX47-①：EXTRA 面板自己就是菜单 BGM 的场景（脚本进 EXTRA 不碰音乐，见 6641-6677）；
+                // 若从别处回来时它已经被停掉，这里把它接回来，省得 ALBUM/DIARY 一进去是静音。
+                ensureExtraMenuBgm("进 EXTRA 面板")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: extra → pm_extra_panel/normal (GL，不再跳 GalleryActivity)")

@@ -1926,25 +1926,31 @@ class StageRenderer(
         if (pressFrame() < PRESS_FLASH_FRAMES.toInt()) return
         val slot = pressSlot
         pressSlot = -1
-        // EX46-①（用户："MUSIC 暂停/停止时选中框会闪烁，期望停播后稳定停在**高亮态**"）：
-        // MUSIC 那一格点完**不再把 select 退回 2(over)**，而是**保持 4(press)**。
+        // EX47-②（用户："那圈蓝色描边本来应该闪、现在不闪"）—— 13 帧 press 闪完**回到 2(over)**。
         //
-        // 出处：motionpanel.nut:1206-1217 的 onPress 只写 `setSelect(4, 1)`（另一条
-        // `bind && !enterFlag → setSelect(0)` 要求指针已经离开按钮，手指停在行上时不走它），
-        // 之后脚本对音乐行再没有任何 setSelect / 焦点重置（override.nut:4585-4620 playPlayMusic
-        // 只写 m_no / playing）。E-mote 的 motion 到 lastTime 且 loopTime<0 就**停在末帧**：
-        // `bt_panel/press` 的 lastTime=13、末帧 t=12 是 0011（满的高亮底板）+ 曲名，静止。
+        // 蓝框是哪一层（数据 assets/motion/pm_extra_music.json → object.bt_panel）：
+        //   每行底板 = tex#000/0010（1,474,674x58 素板）与 tex#000/0011（1,534,674x58
+        //   **带浅蓝描边的那块板**，即用户说的"外面那圈蓝框"）。
+        //   · off   = 0010 静态（无蓝框）
+        //   · on    = 0011 静态
+        //   · **over = 60 帧、loopTime=0**：panel2(0011) opa 255 @t=0 → 100 @t=30 → 255 @t=59，
+        //     1 秒一轮的呼吸/闪；panel1(0010) 同时 255→0。这是**唯一**让蓝框动的状态，
+        //     也是引擎 onEnter 的落点（motionpanel.nut:892-900 onEnter → setSelect(2)）。
+        //   · out   = 16 帧：0011 opa 255→0（离焦淡出）
+        //   · press = 13 帧：0011 在 t=0 / t=8 带 color:-1（加法白闪）、t=4 / t=12 复原；
+        //     lastTime=13 ⇒ 停在末帧就是**静态 0011**（蓝框不动）。
         //
-        // 反面（旧行为）：13 帧闪完把 select 退回 2 → `bt_panel/over`。而 over 的
-        // **loopTime=0**（60 帧一轮：panel2 的 0011 在 t=0 opa 255 → t=30 opa 100 → t=59 又 255），
-        // 也就是"选中框一直在呼吸"。手机没有 hover，这个 over 会**永久**跟着手指；
-        // 播放/停止时再叠上实例时钟清零（见 syncSlotResets）就是用户看到的"闪"。
-        // 只在 MUSIC 页这么做：其它三页按下后都会离开这一屏（CG/影片/正文），原版那 13 帧
-        // 一过面板就重建了，留在 press 末帧没有意义。
+        // EX46-① 曾让 MUSIC 点完停在 4(press) 末帧，于是蓝框既没有 press 后的 over 呼吸、
+        // 也没有任何动画。原版 onPress 只有 13 帧，之后指针仍在该行 ⇒ 焦点保持 ⇒ 落回 over，
+        // 蓝框继续 1 秒一轮地闪。停止（同曲再点）与开始走同一条 press→over，本函数不改 select。
         if (extraTab == 1 && slot in slotSel.indices) {
-            slotSel[slot] = 4
+            // 旧焦点一律收掉（保持"只有一个焦点"），被按的这一格回到 over
+            for (i in slotSel.indices) {
+                if (i != slot && (slotSel[i] == 1 || slotSel[i] == 2 || slotSel[i] == 4)) slotSel[i] = 0
+            }
+            slotSel[slot] = 2
             if (slot != pageFocus) pageFocus = slot
-            android.util.Log.i("Plamemo", "extra: press 闪完 → 保持 select=4（MUSIC，press 末帧 t=12 = 0011 静止高亮，motionpanel.nut:1208）slot=" + slot)
+            android.util.Log.i("Plamemo", "extra: press 闪完 → select=2(over)（MUSIC：0011 蓝框 60 帧循环 255→100→255，motionpanel.nut:894）slot=" + slot)
         }
         val p = pressThen
         pressThen = null
@@ -2716,14 +2722,21 @@ class StageRenderer(
                 // 挂这一拍的差异：脚本是"先 stopMusic（500 ms 淡出）再播 hide"，我们按用户口径
                 // 把静音放到 hide 播完（差 ~0.5 s 的淡出起点，notes §3.1）。
                 val closedPage = screenMotion
+                // EX47-①：MUSIC 与 MOVIE **进门时都调了 stopBGM**（脚本 6715 / 6728），
+                // 所以这两页关掉时都要把菜单 BGM 接回来（用户在 EX43 就要"退出恢复"）。
+                // ALBUM（3092）/ DIARY（5937）的 shutDown 不碰音乐 ⇒ 不通知。
                 if (closedPage == "pm_extra_music") {
                     musicSel = -1
                     android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
                             " → musicSel=-1（重开=未播放）")
                     onExtraPageClosed?.invoke(closedPage)
+                } else if (closedPage == "pm_extra_movie") {
+                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                            " → 退出 MOVIE（进门时 stopBGM 过，接回菜单 BGM）")
+                    onExtraPageClosed?.invoke(closedPage)
                 } else {
                     android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
-                            "（该页 shutDown 不动音乐，override.nut:3092/5242/5937）")
+                            "（该页 shutDown 不动音乐，override.nut:3092/5937）")
                 }
                 extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
                 // 以前这里是 `return` —— 那一帧**什么都不画**（GL 清屏后没有部件）⇒ 黑一帧。
@@ -5320,6 +5333,13 @@ class StageRenderer(
         diaryNavT0 = android.os.SystemClock.uptimeMillis()
         diaryIdx = to
         diaryShowT0 = 0L
+        // EX47-③（用户："diary 翻到未看过的日记时，外层 NEW 标志未更新"）：
+        // 脚本 toPrev / toNext 末尾都调 checkAllRead()（override.nut:5919 / 5934），
+        // 它第一句就是 setArraySystemFlag("diary", this.m_page, 1, 1)（L5950，m_page = 新页）。
+        // 打开正文那条路（extraDiaryOpen）已经写位；**翻页这条路以前没写** ⇒ 翻到未读那页，
+        // 退回 MEMORY 时 bt_NN::unread 仍是 1（= NEW 角标不消）。这里补上同两句。
+        diarySeen.add(to)
+        markSeenAt("diary", to)
         android.util.Log.i("Plamemo", "diary: 翻篇 " + state + " 起（" + from + "→" + to +
                 "）播 diary/" + state + " " + motion("pm_extra_diary")?.stateLastTime("diary", state) +
                 " 帧；" + (if (state == "next") "text_base=" + (from + 1) + "（旧，垫在下面）/ test=" + (to + 1) + "（新，纸面上）"
