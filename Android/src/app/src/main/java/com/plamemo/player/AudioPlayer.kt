@@ -52,6 +52,14 @@ object AudioPlayer {
     /** BGM 是否正在播（标题界面用它避免重复起播） */
     fun isPlayingBgm(): Boolean = bgm != null
 
+    /**
+     * EX44：BGM 是否真的在出声（给 **GL 线程**读，所以单独一个 @Volatile 标记 ——
+     * `bgm` 那个字段不是 volatile，跨线程读可能读到缓存值）。语义与脚本的 `isMusicPlaying()`
+     * 对齐（override.nut:4661-4665：没在放音就把 bt_NN::playing 全清掉）。
+     */
+    @Volatile private var bgmAudible = false
+    fun isBgmAudible(): Boolean = bgmAudible
+
     private fun mask(ch: Int) = if (ch >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
 
     private fun attrs(usage: Int) = AudioAttributes.Builder()
@@ -173,6 +181,7 @@ object AudioPlayer {
         t.setVolume(volBgm)
         bgm = t
         bgmRun = true
+        bgmAudible = true
         android.util.Log.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B")
         // 先预写半个 buffer 再 play：避免起播 underrun（那也是「啪」的来源之一）
         var preoff = loopStart
@@ -220,9 +229,10 @@ object AudioPlayer {
      *   脚本 `MusicModeFunction.stopMusic()` 是 `musicObj.stop(500)`（system.nut:1622）。
      */
     fun stopBgm(fadeMs: Int = 60) {
-        val t = bgm ?: return
+        val t = bgm ?: run { bgmAudible = false; return }
         bgm = null
         bgmRun = false
+        bgmAudible = false
         bgmThread = null
         fadeOutAndRelease(t, fadeMs, volBgm)
     }

@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -171,6 +172,12 @@ class MainActivity : AppCompatActivity() {
         // （override.nut:3877-3884）。渲染器在拍A（旧图淡到黑）播完那一帧调这里，解码期间停在
         // cgview/show 的满黑上，解码完成后再由渲染器播拍B（新图淡入）。
         renderer.onCgSwap = { nm -> loadExtraCg(nm) }
+        // EX44（用户第 1 条"MOVIE 播放时左侧没对齐，有像素漏出来"）：
+        // 影片层（PlayerView）必须摆在**舞台自己的像素矩形**上 —— 这个矩形由 StageRenderer
+        // 的 onSurfaceChanged 用与 glViewport 完全相同的整数算出（见 StageRenderer.stageRectPx）。
+        // 以前 PlayerView 是 MATCH_PARENT：media3 的 AspectRatioFrameLayout 会按**窗口**再做一次
+        // FIT，与 GL 的整数信箱是两套独立取整，差 1-2 px 就够让舞台左侧漏出一条面板像素。
+        renderer.onStageRectPx = { x, y, w, h -> ui.post { applyMovieRect(x, y, w, h) } }
         view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(renderer)
@@ -307,6 +314,11 @@ class MainActivity : AppCompatActivity() {
             useController = false
             visibility = View.GONE
             isClickable = true
+            // EX44：影片铺满"舞台矩形"而不是"窗口减信箱"。RESIZE_MODE_FILL 让画面直接撑满这块
+            // 矩形 —— 原版就是这么做的：影片四边形恒为 SCWIDTH×SCHEIGHT = 960×544（savesystem.nut:
+            // 3736-3746 的 win 分支 + setZoom(scale)/setCenter(480,272)），与视频自身尺寸无关
+            // （PM_MV012 是 960×540，原版照样按 1.0 缩放铺进 960×544 的四边形）。
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
             // 点一下 = 停止播放（EX14 用户要求）。两条来源：
             //   · 剧本影片（`playMovie`）：原来就是"点击跳过"，行为不变（[skipMovie]）。
             //   · EXTRA MOVIE 的鉴赏播放（`playBootMovie`）：脚本里 `MyMovieModeFunction.MainLoop`
@@ -329,7 +341,10 @@ class MainActivity : AppCompatActivity() {
                         val dx = Math.abs(e.x - pvDownX)
                         val dy = Math.abs(e.y - pvDownY)
                         if (dx <= PV_DRAG_DIFF && dy <= PV_DRAG_DIFF) {
-                            if (bootOnEnd != null) log("extra: movie tap → 停播（等价 thread_movie 回面板）")
+                            // EX44：启动/OP 不可跳过 —— 关口在 skipMovie() 里，这里只记一行日志
+                            if (bootOnEnd != null) log(
+                                if (bootSkippable) "extra: movie tap → 停播（等价 thread_movie 回面板）"
+                                else "boot/op movie: tap → 忽略（不可跳过）")
                             skipMovie()
                         } else {
                             log("extra: movie drag → 忽略（dx=" + dx.toInt() + " dy=" + dy.toInt() + " > 5）")
@@ -601,7 +616,8 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({
                 renderer.clearDialog()
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                playBootMovie("PM_bootMV") { showTitleScreen() }
+                // EX44：启动影片不可跳过（用户第 5 条）
+                playBootMovie("PM_bootMV", skippable = false) { showTitleScreen() }
             }, 600)
         }, 2000)
     }
@@ -939,6 +955,12 @@ class MainActivity : AppCompatActivity() {
      * 每一层都由渲染器按当前状态判断（见 StageRenderer.extraBack），不在这里重复状态机。
      */
     override fun onBackPressed() {
+        // EX44（用户第 5 条）：启动影片 / OP 播放期间返回键也跳不过 —— 影片自己会播完，
+        // 否则「按一下返回」等于退出整个 Activity（默认 super 行为），那是另一种跳过。
+        if (bootOnEnd != null && !bootSkippable) {
+            log("boot/op movie: back → 忽略（不可跳过，等播放结束）")
+            return
+        }
         // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）
         if (renderer.titlePanelOpen()) {
             // CONFIG 的 B 语义（EX18）：光标在条目上时只回页签、不关闭
@@ -948,9 +970,15 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             if (renderer.titlePanelBack()) {
+                // EX44（用户第 4 条："help 的主界面进入和退出都是动态的"）：退出也走
+                // 「淡黑 → 渐显标题」。做法照被回退的 EX41（commit c63d4e0）原样加回来：
+                // hide（26/21 帧）与淡黑**同时**开始，黑到全黑后等面板关掉（titlePanel 变 null），
+                // 再用 15 帧把黑罩撤掉 ⇒ 标题菜单逐渐显出来（与进入时 fade → show 的顺序对称）。
+                // 只加退出这一段，**不**加 EX42 的"点图片退出"（用户当时要求先回退那条）。
+                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 15f, why = "title-exit")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: back → " + renderer.titlePanelName() + " 播 hide")
+                log("title: back → " + renderer.titlePanelName() + " 播 hide + 淡黑（退出后渐显标题）")
                 return
             }
         }
@@ -980,7 +1008,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             "exit" -> {
-                renderer.setTitle("menu")
+                // EX44（用户第 3 条）：返回标题 = 复用原实例（脚本 6575 的 TITLEMENU/show3 31 帧），
+                // 不重播 62 帧的 show，也不把 hover/param 打回第一项
+                renderer.setTitle("menu", fromExtra = true)
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("extra: exit → title menu")
@@ -1484,7 +1514,8 @@ class MainActivity : AppCompatActivity() {
             if (opEnabled && renderer.titleStateName() == "card") {
                 // 原版 `titleMovie()`（override.nut:7285-7292）：`playMovie(OPMOVIE)` 后 `setFileReaded("pm_bgm046")`。
                 Flow.readed.add("pm_bgm046")
-                playBootMovie("op") {
+                // EX44：OP 不可跳过（用户第 5 条）—— 只能等它自己播完
+                playBootMovie("op", skippable = false) {
                     if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
                     view.requestRender()
@@ -1794,8 +1825,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** EX44：最近一次从渲染器量到的舞台像素矩形（x, y, w, h；左上原点） */
+    private var movieRect = intArrayOf(0, 0, 0, 0)
+
+    /**
+     * 把影片层钉到舞台矩形上（EX44，用户第 1 条）。
+     * 出处：原版 playMovieUtil()（savesystem.nut:3710-3747）—— 影片是按舞台尺寸（960×544）
+     * 居中的一块四边形，而不是"整窗减信箱"；GL 那边 onSurfaceChanged 的整数信箱才是唯一基准。
+     * 参数来自 StageRenderer.onStageRectPx（同一套整数），所以影片左边缘 == 舞台左边缘。
+     */
+    private fun applyMovieRect(x: Int, y: Int, w: Int, h: Int) {
+        if (w <= 0 || h <= 0) return
+        if (movieRect[0] == x && movieRect[1] == y && movieRect[2] == w && movieRect[3] == h) return
+        movieRect = intArrayOf(x, y, w, h)
+        if (::playerView.isInitialized) {
+            playerView.layoutParams = FrameLayout.LayoutParams(w, h).apply {
+                leftMargin = x
+                topMargin = y
+            }
+            playerView.requestLayout()
+            log("movie layer rect = " + x + "," + y + " " + w + "x" + h + "（= 舞台 glViewport 矩形）")
+        }
+    }
+
+    /** 影片开播前再对一次位：onSurfaceChanged 可能早于 playerView 建好（首帧前） */
+    private fun syncMovieRect() {
+        val r = renderer.stageRectPx() ?: return
+        applyMovieRect(r[0], r[1], r[2], r[3])
+    }
+
     private fun playMovie(name: String) {
         hideMovie()
+        syncMovieRect()
         movieDone = false
         val p = ExoPlayer.Builder(this).build()
         exo = p
@@ -1815,8 +1876,21 @@ class MainActivity : AppCompatActivity() {
     /** 与剧本无关的一次性影片（启动 LOCO / OP）：播完或点击时回调，不推进剧本 */
     private var bootOnEnd: (() -> Unit)? = null
 
-    private fun playBootMovie(name: String, onEnd: () -> Unit) {
+    /**
+     * EX44（用户第 5 条「最开始的 op 视频是不能跳过的」）：这次 boot 影片能不能被点掉。
+     * 出处（脚本）：启动/OP 都走 SaveSystem.playMovie()（savesystem.nut:537-566）→
+     *   playMovieUtil()（3710-3790）。跳过键只有在 elapsedTime >= cancelWait 之后才被检查
+     *   （L3766-3772，cancelWait = DEFAULT_MOVIE_CANCELWAIT × 60 = 180 帧），而且「看过一次」
+     *   还会把 ENTER 并进 cancelKey（L558-561）。原版**没有**「点一下立刻跳过 OP」这种入口。
+     *   我们这边的「点一下停播」是 EX14 给 EXTRA MOVIE 鉴赏加的手势（原版 shutDown() 在播放中
+     *   直接 return，override.nut:5242-5251）⇒ EXTRA 保持可点停，启动/OP 关掉。
+     */
+    private var bootSkippable = true
+
+    private fun playBootMovie(name: String, skippable: Boolean = true, onEnd: () -> Unit) {
         hideMovie()
+        syncMovieRect()
+        bootSkippable = skippable
         bootOnEnd = onEnd
         val p = ExoPlayer.Builder(this).build()
         exo = p
@@ -1854,7 +1928,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun skipMovie() {
-        if (bootOnEnd != null) { finishBootMovie(); return }
+        if (bootOnEnd != null) {
+            // EX44：启动影片 / OP 不可跳过（用户第 5 条）。脚本里这条路径唯一的"跳过"是
+            // playMovieUtil() 的取消键（savesystem.nut:3766-3772），而且要等 cancelWait；
+            // 手机上"点一下"直接映射成跳片 = 我们自己的入口，这里关掉。
+            if (!bootSkippable) {
+                log("boot/op movie: 点击被忽略（不可跳过，脚本无此入口）")
+                return
+            }
+            finishBootMovie(); return
+        }
         if (exo == null) return
         hideMovie()
         if (li + 1 < lines.length()) { li++; show(li) } else endScene()

@@ -82,6 +82,27 @@ class StageRenderer(
     @Volatile private var viewX = 0
     @Volatile private var viewY = 0
 
+    // ===== EX44：影片层（ExoPlayer 的 PlayerView）必须**与舞台矩形逐像素重合** =====
+    //
+    // 出处（原版）：SaveSystem.playMovieUtil()（savesystem.nut:3710-3747）把影片当成一块
+    // **SCWIDTH×SCHEIGHT = 960×544** 的四边形放在舞台中心：
+    //   scale = min(bounds.width/960, bounds.height/544)（L3742）→ setZoom(scale)；
+    //   setOffset(480, 272) + setCenter(480, 272)（L3745-3746）；
+    //   而 win 分支干脆把 bounds 写成 960×544（L3736-3740）⇒ 影片四边形 = 舞台本身。
+    // 我们的影片不是 GL 四边形，而是盖在 GLSurfaceView 上的 PlayerView，它由 media3 的
+    // AspectRatioFrameLayout 按**窗口**再做一次 FIT —— 与 onSurfaceChanged 的整数信箱是两套
+    // 独立取整（vx = ((w-960s)/2).toInt()  vs  (parentW-childW)/2），差 1-2 px 时舞台上就会从
+    // 左边漏出一条面板像素（用户第 1 条：左侧没对齐，有像素漏出来）。
+    // 修法：把这里算出的**同一个整数矩形**交给宿主，让 PlayerView 就摆在它上面
+    // （见 onStageRectPx / MainActivity.applyMovieRect），影片再 FIT 就只会落在舞台内。
+    /** 舞台在 Surface 里的像素矩形（左上原点、y 向下）：x, y, w, h —— 未量到时为空数组 */
+    @Volatile private var stageRect = IntArray(0)
+    /** 量到（或尺寸变了）就回调宿主；GL 线程调用，宿主自己 post 到 UI 线程改 layoutParams */
+    @Volatile var onStageRectPx: ((Int, Int, Int, Int) -> Unit)? = null
+
+    /** 舞台像素矩形（左上原点）：x, y, w, h；未测量时返回 null */
+    fun stageRectPx(): IntArray? = stageRect.takeIf { it.size == 4 }?.copyOf()
+
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
         captureCb = cb
         android.util.Log.i("Plamemo", "capture requested " + surfW + "x" + surfH)
@@ -330,8 +351,17 @@ class StageRenderer(
         GLES20.glViewport(vx, vy, vw, vh)
         // scissor（type=7 裁剪窗）需要把舞台坐标换算到 Surface 像素：先除 s、加 vx/vy，再翻 y。
         viewS = s; viewX = vx; viewY = vy
+        // EX44：把「舞台在 Surface 里的像素矩形」存下来 + 通知宿主 —— 影片层（PlayerView）要用
+        // **同一个整数矩形**，否则 media3 按窗口那次 FIT 会和这里的整数信箱差 1-2 px，
+        // 左边露出一条面板像素（用户第 1 条）。GL 的 y 原点是左下，换回左上：surfH - vy - vh。
+        val rx = vx; val ry = h - vy - vh; val rw = vw; val rh = vh
+        val changed = stageRect.size != 4 || stageRect[0] != rx || stageRect[1] != ry ||
+                stageRect[2] != rw || stageRect[3] != rh
+        stageRect = intArrayOf(rx, ry, rw, rh)
+        if (changed) onStageRectPx?.invoke(rx, ry, rw, rh)
         // 对位用：把「舞台在 Surface 里的像素矩形」打出来，截图比对脚本据此换算
-        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh)
+        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh +
+            " stageRect=" + rx + "," + ry + " " + rw + "x" + rh)
     }
 
     // ---- 帧耗时统计（每 60 帧打一行，用来判断卡顿是代码 spike 还是模拟器基线）----
@@ -1240,6 +1270,13 @@ class StageRenderer(
     // ---------------- 标题界面（PC pm_title 的部件表，见 docs/标题界面复刻.md） ----------------
     @Volatile private var titleState: String? = null
     @Volatile private var titleT0 = 0L
+    /**
+     * EX44：从 EXTRA 返回标题菜单那一拍的时间戳（0 = 不在返回动画里）。
+     * 非 0 时 drawTitleMotion 的 menu 分支先播 TITLEMENU/show3（31 帧），播完才落回稳态 ——
+     * 出处 override.nut:6575（m_focus_initial 已是 0 ⇒ motion = show3/show4）与 6530-6533
+     * （cur == extra 时直接复用 m_next_func，不重建菜单对象）。
+     */
+    @Volatile private var menuReturnT0 = 0L
     @Volatile private var titleDy = 0f            // 上移量（0 → -544 就是「页面上移」）
     private var titleDoc: org.json.JSONObject? = null
     private var dlgDbg = 0
@@ -1327,15 +1364,39 @@ class StageRenderer(
         return null
     }
 
-    /** 切到某个标题状态（card / menu / …）；传 null 关闭标题，回到剧本 */
-    fun setTitle(state: String?) {
+    /**
+     * 切到某个标题状态（card / menu / …）；传 null 关闭标题，回到剧本。
+     *
+     * EX44（用户第 3 条："extra 退出到主界面时，是不重新加载主界面的"）：
+     * fromExtra = true = **从 EXTRA 返回**。脚本里这条路和"首次进菜单"是两段不同的动画：
+     *   · 首次：title_main_menu() 在 m_focus_initial == 1 时用 motion = "show"
+     *     （override.nut:6577-6585）⇒ TITLEMENU/show **62 帧**（面板从 y=497 滑上来、五个标签
+     *     34/38/42/46/50 依次淡入、图章缩放进场）—— 那才叫"重新加载主界面"；
+     *   · 返回：m_focus_initial 已经是 0 ⇒ motion = m_next_mode == 0 ? "show3" : "show4"
+     *     （override.nut:6575）⇒ TITLEMENU/show3 **31 帧**、7 层（与 normal 同一套层 = 原样淡回来）；
+     *     而且 titleMenu() 对 cur == "extra" 直接复用 m_next_func（override.nut:6530-6533），
+     *     不重建菜单对象 ⇒ 这就是"保持原实例"。
+     * 所以返回时只播 show3，并且**保留 hoverLabel / titleParam / titleDy**（同一个实例的状态）。
+     */
+    fun setTitle(state: String?, fromExtra: Boolean = false) {
         if (titleDoc == null) titleDoc = runCatching {
             org.json.JSONObject(assets.open("title.json").bufferedReader().use { it.readText() })
         }.getOrNull()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (fromExtra && state == "menu") {
+            titleState = state
+            titleT0 = now
+            subMode = 0; subF0 = -1f; subSel = 0
+            menuReturnT0 = now
+            android.util.Log.i("Plamemo", "setTitle menu（从 EXTRA 返回：复用实例，TITLEMENU/show3 31f，" +
+                "脚本 6575/6530）hover=" + hoverLabel + " param=" + titleParam)
+            return
+        }
         titleState = state
-        titleT0 = android.os.SystemClock.uptimeMillis()
+        titleT0 = now
         titleDy = 0f
         subMode = 0; subF0 = -1f; subSel = 0
+        menuReturnT0 = 0L
         // 原版进菜单时总有一项是高亮的：默认停在第一项
         hoverLabel = if (state == "menu") "new game" else null
         android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
@@ -2973,7 +3034,8 @@ class StageRenderer(
                 // 日志里保留 "exit → title menu" 这个词（验收脚本 tools/accept_start.py:142 用它判定）
                 android.util.Log.i("Plamemo", "extra: BG/hide 播完 → exit → title menu")
                 clearScreen()
-                setTitle("menu")
+                // EX44：返回标题菜单 = 复用原实例（TITLEMENU/show3 31 帧），不重播 62 帧的 show
+                setTitle("menu", fromExtra = true)
             }
             // **本帧仍按 `hide` 的末帧画**：若这里立刻返回 `normal`，标签列会"瞬移回来"闪一下
             // （实测 f=171 bg=normal@0.0 vert=272，正是刚才滑出去的位置）。下一帧走标题/稳态。
@@ -3405,6 +3467,11 @@ class StageRenderer(
      */
     fun extraMusicStop() {
         musicSel = -1
+        // EX44：把 ♪ 那棵子树的实例时钟也清掉 —— playing 由 1 变 0 时 bt_panel/playing 的
+        // nowplaying 层会因为"t=0 帧没有 content"而消失（见 playing 变量的注释），
+        // 但实例时钟是按"路径+内容"记的（MotionDoc.instanceClock）：不清的话下次再播会从
+        // 上次停下的相位接着跳，而引擎是把那棵子播放器**重新创建**（t 从 0 起）。
+        motion("pm_extra_music")?.resetInstancesUnder("playing")
         android.util.Log.i("Plamemo", "extra: music stop（同一首再点 → stopMusic + cleanUpIcon，脚本 4626-4629）")
     }
 
@@ -3936,7 +4003,24 @@ class StageRenderer(
                     // （`m_no - m_pos` 那一行 → `bt_panel/playing` 的 `playing=1`：帧 1 = ‖ 图标
                     //   `tex#000/0003` + 挂上 `bt_panel/nowplaying` 那条 ♪NOW PLAYING 动画，
                     //   见 `bt_panel/playing.nowplaying` 的 t=1 帧）
-                    v[nm + "::playing"] = if (musicSel == idx) 1f else 0f
+                    //
+                    // EX44（用户第 2 条："MUSIC 暂停时也是有动态效果，和播放时一样"）：
+                    // 判据必须是**真的在放音**，不能只看"选中了哪一首"。脚本就是这么写的 ——
+                    // `setPlayingIcon()`（override.nut:4651-4671）先 `cleanUpIcon()`，再
+                    // `if (!this.isMusicPlaying()) { this.cleanUpIcon(); return; }`（L4661-4665），
+                    // 只有 isMusicPlaying() 为真才把那一行 `playing` 置 1。
+                    // 判据用 AudioPlayer.isBgmAudible()（EX44 新增的 @Volatile 标记；GL 线程要读，
+                    // 不能直接读非 volatile 的 bgm 字段）。
+                    // 只按 musicSel 判的后果：EX25-③/EX43 关页会把 BGM 停掉（musicObj.stop(500)），
+                    // 但 musicSel 还留着 ⇒ 那一行 `playing` 一直是 1 ⇒ bt_panel/playing 的 t=1 帧
+                    // 一直挂着 bt_panel/nowplaying（♪ 那条 81 帧循环动画，t=0/3/6/9/12… 七个音符依次
+                    // 上跳 5px）⇒ 声音停了、图标却"和播放时一样"在动。
+                    // 数据侧核对：playing=0 ⇒ 该状态参数 tt=0 ⇒ `nowplaying` 层的 t=0 帧没有 content
+                    // （bt_panel/playing 的 frameList = [t0 空, t1 有 content, t2 终止]），MotionDoc.segAt
+                    // 落到"无 content 的帧"直接返回 null（MotionDoc.kt 的 segAt L392-410）⇒ 那一层
+                    // 根本不会被画出来，动画自然停。
+                    v[nm + "::playing"] =
+                        if (musicSel == idx && AudioPlayer.isBgmAudible()) 1f else 0f
                     // `select` = **格内焦点**（引擎 `setSelect`，motionpanel.nut:849-910）：
                     //   2(over) = 60 帧淡入动画（帧末就是高亮底板 `tex#000/0011`，674×58），
                     //   3(out)  = 16 帧淡出，0(off) = `tex#000/0010`，1(on) = 静态高亮。
@@ -3951,7 +4035,9 @@ class StageRenderer(
                     // 预填槽同样要过 `isMusicOpen(_val-1)`（L4381 / L4407）
                     v[nm + "::no"] =
                         if (val0 - 1 in 0 until n && musicOpen(names.getOrNull(val0 - 1))) val0.toFloat() else 0f
-                    v[nm + "::playing"] = if (musicSel == val0 - 1) 1f else 0f
+                    // EX44：判据同主 5 行（必须真的在放音，见上面 playing 的注释）
+                    v[nm + "::playing"] =
+                        if (musicSel == val0 - 1 && AudioPlayer.isBgmAudible()) 1f else 0f
                 }
                 // 一条**变即打**的摘要：MUSIC 的三件事（曲名帧号 `no` / 选中 `select` / 播放 `playing`）
                 // 逐行落日志，验收时不用猜画面。低频：只在 (pos, sel, focus) 变化时打一行。
@@ -6167,6 +6253,17 @@ class StageRenderer(
                 passes.add(Triple("TITLE_BG", "stop", elapsed))
                 passes.add(Triple("TITLE_BG", "normal", elapsed))
                 fun steady() {
+                    // EX44：从 EXTRA 返回的那一拍 —— 按脚本 6575 播 TITLEMENU/show3（31 帧，
+                    // 与 normal 同一套 7 层），**不重播 62 帧的 show**（那才是"重新加载主界面"）。
+                    // 帧数直接取数据（pm_title.json 的 TITLEMENU/show3.lastTime = 31）。
+                    val rt = menuReturnT0
+                    if (rt > 0L) {
+                        val rf = (android.os.SystemClock.uptimeMillis() - rt) / 1000f * 60f
+                        val rl = doc.stateLastTime("TITLEMENU", "show3").let { if (it > 0f) it else 31f }
+                        if (rf < rl) { passes.add(Triple("TITLEMENU", "show3", rf)); return }
+                        menuReturnT0 = 0L
+                        android.util.Log.i("Plamemo", "menu return: show3 播完（" + rl.toInt() + "f）→ 稳态")
+                    }
                     if (elapsed < 61f) passes.add(Triple("TITLEMENU", "show", elapsed))
                     else passes.add(Triple("TITLE_MENU_BASE", "normal", elapsed))
                 }
