@@ -21,8 +21,22 @@ import kotlin.math.min
  */
 object AudioPlayer {
     private var voice: AudioTrack? = null
-    private var bgm: AudioTrack? = null
+
+    /**
+     * 一条 BGM 轨 + 它的世代号（EX48-②）。
+     *
+     * [released] 是给**写线程**看的闸门：`stopBgm` 把它置 true 之后才把轨道交给淡出线程去 release。
+     * 写线程每圈都看它 ⇒ 不会出现「AudioTrack 已经被 release，线程还在 write」
+     * （那条路径在真机上是 IllegalStateException / 返回 -3 之后继续空转）。
+     */
+    private class BgmTrack(val t: AudioTrack, val gen: Int) {
+        @Volatile var released = false
+    }
+
+    @Volatile private var bgm: BgmTrack? = null
     @Volatile private var bgmRun = false
+    /** 每次起播/停止都 +1：写线程只认自己那一代，避免旧线程跟着新曲继续写（原来共用一个 bgmRun） */
+    @Volatile private var bgmGen = 0
     private var bgmThread: Thread? = null
     @Volatile private var bgmUnderruns = 0
     private val ses = ArrayList<AudioTrack>()
@@ -43,13 +57,13 @@ object AudioPlayer {
         volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
         volVoice = (voiceVolume * headroom).coerceIn(0f, 1f)
-        runCatching { bgm?.setVolume(volBgm) }
+        runCatching { bgm?.t?.setVolume(volBgm) }
         android.util.Log.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
     }
 
     fun underrunCount(): Int = bgmUnderruns
 
-    /** BGM 是否正在播（标题界面用它避免重复起播） */
+    /** BGM 是否正在播（标题界面用它避免重复起播）。bgm 现在是 @Volatile，跨线程读可靠 */
     fun isPlayingBgm(): Boolean = bgm != null
 
     /**
@@ -127,7 +141,8 @@ object AudioPlayer {
         t
     } catch (e: Throwable) { null }
 
-    /** 返回时长（毫秒）—— 口型要按这段时间跑播放头 */
+    /** 返回时长（毫秒）—— 口型要按这段时间跑播放头。EX48-②：加锁（voice/ses 是共享字段） */
+    @Synchronized
     fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int {
         stopVoice()
         val pcm = faded(src, channels)
@@ -136,13 +151,15 @@ object AudioPlayer {
         return (frames * 1000L / maxOf(1, sampleRate)).toInt()
     }
 
+    @Synchronized
     fun stopVoice() {
         val t = voice ?: return
         voice = null
         fadeOutAndRelease(t, 40, volVoice)
     }
 
-    /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合） */
+    /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合）。EX48-②：加锁 */
+    @Synchronized
     fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
         if (ses.size >= 4) {
             ses.removeAt(0)?.let { fadeOutAndRelease(it, 40, volSe) }
@@ -166,87 +183,128 @@ object AudioPlayer {
         return xf
     }
 
+    /**
+     * 放 BGM。EX48-② 加固（真机反馈「播放 music 音乐有崩溃」的代码级排查）：
+     *   · 整个函数体包 try/catch ⇒ 任何 AudioTrack 异常都只打 `bgm: play fail`，不再冒到主线程；
+     *   · 每条轨道带世代号 [bgmGen] + [BgmTrack.released] 闸门，写线程不会再往已释放的轨道里写；
+     *   · 起播前查 `state == STATE_INITIALIZED`，没初始化成功就直接放弃（不再对野轨道 setVolume/play）；
+     *   · 起播/停止都在 `@Synchronized` 里换指针，避免两个线程同时 stop/play 造成重复释放。
+     */
+    @Synchronized
     fun playBgm(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
-        stopBgm()
-        val loopStart = crossfadeLoopInPlace(src, channels, sampleRate)
-        val pcm = src
-        val minBuf = AudioTrack.getMinBufferSize(sampleRate, mask(channels), AudioFormat.ENCODING_PCM_16BIT)
-        // 缓冲区给到 ~0.5 秒：卡顿/GC/解码尖峰时也不至于把 BGM 抽干（欠载 = 那声「啪」的直接来源）
-        val halfSecond = sampleRate * channels * 2 / 2
-        val bufSize = maxOf(minBuf * 4, halfSecond)
-        val t = try {
-            AudioTrack.Builder()
-                .setAudioAttributes(attrs(AudioAttributes.USAGE_MEDIA))
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(mask(channels))
-                        .build()
-                )
-                .setBufferSizeInBytes(bufSize)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-        } catch (e: Throwable) { return }
-        t.setVolume(volBgm)
-        bgm = t
-        bgmRun = true
-        bgmAudible = true
-        android.util.Log.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B")
-        // 先预写半个 buffer 再 play：避免起播 underrun（那也是「啪」的来源之一）
-        var preoff = loopStart
-        runCatching {
-            val pre = min(bufSize / 2, pcm.size)
-            while (preoff < pre) {
-                val n = min(pre - preoff, pcm.size)
-                val w = t.write(pcm, 0, n)
-                if (w <= 0) break
-                preoff += w
+        try {
+            if (src.isEmpty()) { android.util.Log.i("Plamemo", "bgm: play fail empty pcm"); return }
+            stopBgm()
+            val loopStart = crossfadeLoopInPlace(src, channels, sampleRate)
+            val pcm = src
+            val minBuf = AudioTrack.getMinBufferSize(sampleRate, mask(channels), AudioFormat.ENCODING_PCM_16BIT)
+            // 缓冲区给到 ~0.5 秒：卡顿/GC/解码尖峰时也不至于把 BGM 抽干（欠载 = 那声「啪」的直接来源）
+            val halfSecond = sampleRate * channels * 2 / 2
+            val bufSize = maxOf(minBuf * 4, halfSecond)
+            val t = try {
+                AudioTrack.Builder()
+                    .setAudioAttributes(attrs(AudioAttributes.USAGE_MEDIA))
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(mask(channels))
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            } catch (e: Throwable) {
+                android.util.Log.i("Plamemo", "bgm: play fail build " + e)
+                return
             }
-        }
-        runCatching { t.play() }
-        val th = Thread {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
-            var off = preoff
-            val chunk = 4096
-            try {
-                while (bgmRun) {
-                    if (off >= pcm.size) off = loopStart
-                    val n = min(chunk, pcm.size - off)
-                    if (n <= 0) { off = loopStart; continue }
-                    val w = t.write(pcm, off, n)
-                    if (w < 0) break
-                    if (w == 0) { Thread.sleep(2); continue }
-                    off += w
-                    runCatching {
-                        val u = t.underrunCount
-                        if (u > bgmUnderruns) {
-                            bgmUnderruns = u
-                            android.util.Log.i("Plamemo", "bgm underrun #" + u + " (卡顿把 BGM 抽干了)")
+            // 建好之后先验状态：初始化失败的轨道后续每一步都可能抛 IllegalStateException
+            if (t.state != AudioTrack.STATE_INITIALIZED) {
+                android.util.Log.i("Plamemo", "bgm: play fail state=" + t.state)
+                runCatching { t.release() }
+                return
+            }
+            runCatching { t.setVolume(volBgm) }
+            val track = BgmTrack(t, ++bgmGen)
+            bgm = track
+            bgmRun = true
+            bgmAudible = true
+            android.util.Log.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B gen=" + track.gen)
+            // 先预写半个 buffer 再 play：避免起播 underrun（那也是「啪」的来源之一）
+            var preoff = loopStart
+            runCatching {
+                val pre = min(bufSize / 2, pcm.size)
+                while (preoff < pre) {
+                    val n = min(pre - preoff, pcm.size)
+                    val w = t.write(pcm, 0, n)
+                    if (w <= 0) break
+                    preoff += w
+                }
+            }
+            runCatching { t.play() }.onFailure {
+                android.util.Log.i("Plamemo", "bgm: play fail play() " + it)
+            }
+            val th = Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+                var off = preoff
+                val chunk = 4096
+                try {
+                    // 三个闸门：全局在放 / 还是我这一代 / 这条轨道还没交给释放
+                    while (bgmRun && track.gen == bgmGen && !track.released) {
+                        if (off >= pcm.size) off = loopStart
+                        val n = min(chunk, pcm.size - off)
+                        if (n <= 0) { off = loopStart; continue }
+                        val w = t.write(pcm, off, n)
+                        if (w < 0) {
+                            android.util.Log.i("Plamemo", "bgm: play fail write=" + w + " gen=" + track.gen)
+                            break
+                        }
+                        if (w == 0) { Thread.sleep(2); continue }
+                        off += w
+                        runCatching {
+                            val u = t.underrunCount
+                            if (u > bgmUnderruns) {
+                                bgmUnderruns = u
+                                android.util.Log.i("Plamemo", "bgm underrun #" + u + " (卡顿把 BGM 抽干了)")
+                            }
                         }
                     }
+                } catch (e: Throwable) {
+                    // 走到这里通常就是「轨道已经被释放」—— 正常竞态，不当崩溃
+                    android.util.Log.i("Plamemo", "bgm: play fail writer " + e)
                 }
-            } catch (e: Throwable) { }
+            }
+            th.isDaemon = true
+            bgmThread = th
+            th.start()
+        } catch (e: Throwable) {
+            android.util.Log.i("Plamemo", "bgm: play fail " + e)
         }
-        th.isDaemon = true
-        bgmThread = th
-        th.start()
     }
 
     /**
      * 停 BGM。
-     * @param fadeMs 淡出时长（默认 60 ms，够消"啪"声）。EX25-③：MUSIC 关页用 **500 ms** ——
+     * @param fadeMs 淡出时长（默认 60 ms，够消「啪」声）。EX25-③：MUSIC 关页用 **500 ms** ——
      *   脚本 `MusicModeFunction.stopMusic()` 是 `musicObj.stop(500)`（system.nut:1622）。
+     *
+     * EX48-②：换指针与「交出释放」都在锁里做，且**先把 released 闸门拉起来**再交给淡出线程 ——
+     * 这样写线程要么已经退出、要么下一圈就看到 released 退出，绝不会再写一条正在被 release 的轨道。
+     * 每条轨道只可能被这里交出一次（bgm 换 null 在锁内是原子的），所以不存在重复 release。
      */
+    @Synchronized
     fun stopBgm(fadeMs: Int = 60) {
-        val t = bgm ?: run { bgmAudible = false; return }
+        val cur = bgm
         bgm = null
         bgmRun = false
         bgmAudible = false
         bgmThread = null
-        fadeOutAndRelease(t, fadeMs, volBgm)
+        bgmGen++
+        if (cur == null) return
+        cur.released = true
+        fadeOutAndRelease(cur.t, fadeMs, volBgm)
     }
 
+    @Synchronized
     fun stopAll() {
         stopVoice(); stopBgm()
         for (tt in ses) fadeOutAndRelease(tt, 30, volSe)

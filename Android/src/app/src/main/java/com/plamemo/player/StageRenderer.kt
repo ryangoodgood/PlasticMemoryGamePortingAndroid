@@ -3578,8 +3578,13 @@ class StageRenderer(
         }
     }
 
-    /** 槽位变量签名缓存（key = 对象名/层名） */
-    private val slotSig = HashMap<String, String>()
+    /**
+     * 槽位变量签名缓存（key = 对象名/层名）。
+     *
+     * EX48-②：与 MotionDoc.instStart 同一类问题 —— GL 线程每帧 get/put（[syncSlotResets]），
+     * 主线程在 [resetCellFocus] / [extraEnterMenu] 里 clear()，普通 HashMap 会 CME。改并发容器。
+     */
+    private val slotSig = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** 已经进过正文页的回想下标（`setArraySystemFlag("diary", n, 1, 1)`，override.nut L5950） */
     private val diarySeen = HashSet<Int>()
@@ -6160,6 +6165,9 @@ class StageRenderer(
         assets.open("motion/" + pkg + "/" + pkg + ".json").bufferedReader().use { it.readText() }
     }
 
+    // EX48-②：UI 线程会预加载（[extraOpenTab] 的 motion(pkg)），GL 线程也会懒加载 ⇒ 加锁，
+    // 防止两边同时 put 同一个 HashMap（加载完就只走 containsKey 的快速返回，开销可忽略）。
+    @Synchronized
     private fun motion(pkg: String = "pm_title"): MotionDoc? {
         if (motionDocs.containsKey(pkg)) return motionDocs[pkg]
         val d = try {

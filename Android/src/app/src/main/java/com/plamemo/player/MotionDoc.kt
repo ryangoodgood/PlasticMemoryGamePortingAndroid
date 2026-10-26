@@ -830,8 +830,18 @@ class MotionDoc(src: String) {
     // 内容变了（`off`→`over`、无→`NEW`）⇒ 视为新实例，t 归零。
     private class InstKey(val content: String, val start: Float)
 
-    /** 路径 → (内容签名, 起始帧) */
-    private val instStart = HashMap<String, InstKey>()
+    /**
+     * 路径 → (内容签名, 起始帧)。
+     *
+     * EX48-②：**必须是线程安全的**。这张表是**两个线程**写的：
+     *   · GL 线程：每帧 [instanceClock] 里 get/put（渲染时顺手建立实例）；
+     *   · 主线程：[resetInstances] / [resetInstancesUnder]（extraMusicStop、换焦点、换页）。
+     * 原来是 HashMap ⇒ 主线程 keys.removeAll{} 一边迭代、GL 线程一边 put，实测崩在
+     * ConcurrentModificationException（EX47 真机反馈「点某首曲子会崩」；模拟器 2026-10-26 复现，
+     * 栈：MotionDoc.resetInstancesUnder → StageRenderer.extraMusicStop → MainActivity.dispatchExtra）。
+     * 换成 ConcurrentHashMap 后两边互不干扰。
+     */
+    private val instStart = java.util.concurrent.ConcurrentHashMap<String, InstKey>()
 
     /** 当前这次采样的"现在"（帧）。递归中不变，只由 [parts]/[partsWithVars] 设定。 */
     private var curNow = 0f
@@ -856,7 +866,10 @@ class MotionDoc(src: String) {
     fun resetInstancesUnder(label: String) {
         if (label.isEmpty()) return
         val needle = "/" + label + "/"
-        instStart.keys.removeAll { k -> k.contains(needle) || k.endsWith("/" + label) }
+        // EX48-②：先取快照再逐个删 —— 不在迭代器里做 remove（GL 线程同时在 put，见 [instStart]）。
+        // 弱一致：这一拍新增的实例可能漏删，下一拍 [instanceClock] 会按「内容变了就归零」自己纠正。
+        val doomed = instStart.keys.filter { k -> k.contains(needle) || k.endsWith("/" + label) }
+        for (k in doomed) instStart.remove(k)
     }
 
     /** 该实例此刻的 t（帧）：内容没变就接着走，变了就归零。 */
