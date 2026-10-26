@@ -970,12 +970,12 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             if (renderer.titlePanelBack()) {
-                // EX44（用户第 4 条："help 的主界面进入和退出都是动态的"）：退出也走
-                // 「淡黑 → 渐显标题」。做法照被回退的 EX41（commit c63d4e0）原样加回来：
-                // hide（26/21 帧）与淡黑**同时**开始，黑到全黑后等面板关掉（titlePanel 变 null），
-                // 再用 15 帧把黑罩撤掉 ⇒ 标题菜单逐渐显出来（与进入时 fade → show 的顺序对称）。
-                // 只加退出这一段，**不**加 EX42 的"点图片退出"（用户当时要求先回退那条）。
-                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 15f, why = "title-exit")
+                // EX45（用户："进入是逐渐黑屏然后图片逐渐显示，退出也是图片逐渐黑屏然后主菜单显示，同样不重载"）：
+                // · 淡黑：hide（26/21 帧）与淡黑同时开始 —— 图片逐渐黑掉；
+                // · 黑到全黑后等面板关掉（titlePanel 变 null）；
+                // · 然后**一帧撤罩**（upFrames=0）⇒ 主菜单直接"出来"，不再渐显（渐显是进入时的 show 干的事）；
+                // · 标题不重建：EX44 的 setTitle(fromExtra=true) 只播 TITLEMENU/show3，hover/param 全部保留。
+                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 0f, why = "title-exit")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: back → " + renderer.titlePanelName() + " 播 hide + 淡黑（退出后渐显标题）")
