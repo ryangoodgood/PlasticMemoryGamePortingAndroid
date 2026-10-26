@@ -763,8 +763,24 @@ class MotionDoc(src: String) {
                 // 这样文字会跟着纸一起弯（见 [Part.meshRect]）。
                 val ownMesh = c.mesh
                 if (ownMesh != null) {
-                    val ownRect = floatArrayOf(ox + c.cx - ic.ox * c.zx, oy + c.cy - ic.oy * c.zy,
-                        ic.w * c.zx, ic.h * c.zy)
+                    var rx = ox + c.cx - ic.ox * c.zx
+                    var ry = oy + c.cy - ic.oy * c.zy
+                    var rw = ic.w * c.zx
+                    var rh = ic.h * c.zy
+                    // EX40（用户："PC 肯定没有重叠的边框，先按铺满整页来做"）：
+                    // 卷页纸 `tex#000/0002` 是 440×440，但它自己印的那圈边框只占图标内 22..420（宽 398），
+                    // 而书页框（`base` 的 `0000` 左页）宽 441 —— 按 1:1 画就会在页框里再套一圈小框。
+                    // 源码里没有任何缩放（`left_mesh`/`right_mesh` 的所有帧 zx/zy 都是 1，只看得到 1~7px 的 coord 抖动），
+                    // 所以按用户指示"铺满整页"：以**纸的中心**为基准放大 441/398 = 1.108，让纸印的框与页框重合。
+                    // 只对 `pm_extra_diary` 的 `next`/`prev` 生效（全库只有这个包用 mesh），子层继承同一份矩形，
+                    // 文字仍随纸弯（u,v 相对放大后的纸归一化，位移 <5%，肉眼不可辨）。
+                    if (obj == "diary" && (state == "next" || state == "prev")) {
+                        val F = 1.108f
+                        val ccx = rx + rw / 2f; val ccy = ry + rh / 2f
+                        rw *= F; rh *= F
+                        rx = ccx - rw / 2f; ry = ccy - rh / 2f
+                    }
+                    val ownRect = floatArrayOf(rx, ry, rw, rh)
                     p.mesh = ownMesh; p.meshRect = ownRect; p.meshOwn = true
                     childMesh = ownMesh; childRect = ownRect
                 } else if (mesh != null && meshRect != null) {
