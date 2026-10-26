@@ -79,14 +79,24 @@ object AudioPlayer {
         return pcm
     }
 
-    /** 后台淡出再停：避免把波形从中间切断（切断 = 咔嗒声） */
+    /**
+     * 后台淡出再停：避免把波形从中间切断（切断 = 咔嗒声）。
+     *
+     * EX46-③：**这必须是"音量斜坡"，不是"等一会儿再停"**。用户要的"淡出暂停"就是听得到
+     * 音量一路降下去；原来固定 12 步（每步 ms/12）、调用方给 150 ms，听起来像"啪一下没了"。
+     * 现在步长 20 ms、步数随时长走（500 ms → 25 步 × 20 ms），上限 40 步。
+     * 脚本对应：Application.stopBGM( time = 500 )（application.nut:428-432）→ this.bgm.stop(500)；
+     * 进 MUSIC / MOVIE 页调的正是无参版本（title_extra_music override.nut:6715 /
+     * title_extra_movie L6728）。
+     */
     private fun fadeOutAndRelease(t: AudioTrack, ms: Int = 40, base: Float = 1f) {
         audioFx.execute {
             try {
-                val steps = 12
+                val steps = (ms / 20).coerceIn(6, 40)
+                val stepMs = (ms / steps).coerceAtLeast(1)
                 for (i in steps downTo 0) {
                     runCatching { t.setVolume(base * i / steps) }
-                    Thread.sleep((ms / steps).toLong())
+                    Thread.sleep(stepMs.toLong())
                 }
                 runCatching { t.pause() }
                 runCatching { t.flush() }

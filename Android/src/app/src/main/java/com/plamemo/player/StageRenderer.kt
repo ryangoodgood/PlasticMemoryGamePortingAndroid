@@ -1277,7 +1277,19 @@ class StageRenderer(
      * （cur == extra 时直接复用 m_next_func，不重建菜单对象）。
      */
     @Volatile private var menuReturnT0 = 0L
+    /**
+     * EX46-②：从 EXTRA 返回时，把菜单实例的时钟**往前挪**这么多毫秒 = 声明"出场早播完了"。
+     * `TITLEMENU/show` 是 62 帧（pm_title.json 的 lastTime），61 帧之后 `steady()` 才切稳态，
+     * 1100 ms ≈ 66 帧 > 62，留 4 帧余量（`framesSince()` 用毫秒换算，不能卡在 60.96 帧）。
+     */
+    private val MENU_INSTANCE_AGE_MS = 1100L
     @Volatile private var titleDy = 0f            // 上移量（0 → -544 就是「页面上移」）
+    /**
+     * EX46-②：菜单底下那两层白色卡片（`TITLE_BG/stop` + `TITLE_BG/normal`）在不在。
+     * true = 卡片屏 → 菜单的 62 帧 `show` 期间（`thread_title_menu` 等 30 帧才析构 m_objBg）；
+     * false = 从 EXTRA 回来（m_objBg 早在离开菜单时就被 title_main_menu 析构了，见 setTitle 的注释）。
+     */
+    @Volatile private var menuCardVisible = true
     private var titleDoc: org.json.JSONObject? = null
     private var dlgDbg = 0
     private var frameDbg = 0
@@ -1385,11 +1397,50 @@ class StageRenderer(
         val now = android.os.SystemClock.uptimeMillis()
         if (fromExtra && state == "menu") {
             titleState = state
-            titleT0 = now
+            // EX46-②（用户："EXTRA 退回主界面还是有问题"）——上一版只播 `show3`，但**时钟仍从 0 起**，
+            // 于是 show3 的 31 帧播完后 `elapsed` 只有 31 < 61，`steady()` 又接着从 t=31 播 `show`。
+            // `show`（pm_title.json 的 TITLEMENU/show）里五个标签是 t=34/38/42/46/50 才淡入的 ⇒
+            // 画面上就是"菜单淡进来 → 标签全没了 → 再一个一个冒出来"，也就是用户说的"还是有问
+            // 题"。
+            //
+            // 脚本这条路径到底是"回到已有实例、不播动画"还是"播 show3"？逐句对过：
+            //   · title_extra() 收到 cancel 时 `ret = "main_menu"`（override.nut:6663-6674）；
+            //   · titleLoop 的 default 分支把返回值当下一站（application.nut:669-681）⇒ main() 里
+            //     `cur = scene = "main_menu"`（L795-807），下一轮再进 titleLoop → titleCommand
+            //     ("main_menu") → **title_main_menu()**（application.nut:578-590）；
+            //   · 进 title_main_menu 时 `m_focus_initial` 已是 0 ⇒ motion = "show3"（6575-6585）——
+            //     所以**确实要播 show3**（31 帧淡回来），不是"完全不播"；
+            //   · 6530-6533 那条（cur == "extra" 时直接 `return this.m_next_func`）是 titleLoop 里
+            //     `arg/cur` 交换后的另一条短路，走不到 EXTRA→菜单这一趟（那一趟是从 main_menu 再
+            //     进 title_main_menu）。
+            // 所以"播 show3 + 保持原实例状态"是对的；错的是**时钟从 0 起**：show3 的 31 帧播完
+            // 后 elapsed 只有 31 < 61，steady() 又接着从 t=31 播 `show`。把起点前移过 `show`
+            // 的总长（62 帧 ≈ 1033 ms，这里取 1100 ms 留余量）—— 之后 steady() 只走 normal。
+            titleT0 = now - MENU_INSTANCE_AGE_MS
             subMode = 0; subF0 = -1f; subSel = 0
             menuReturnT0 = now
+            // 高亮落在哪一项：**不是"保留原值"，而是脚本算出来的值** ——
+            //   override.nut:2097      exitFunc() → m_owner.m_next_focus = this.m_focus（退出那一刻的项）
+            //   override.nut:1835-1839 TitleMenuFunction 构造 → m_focus = m_next_focus; m_mode = m_next_mode
+            //   override.nut:1852-1855 InitBG() → _panel.setVariable("param", m_focus)
+            // 从 EXTRA 退出 ⇒ m_next_focus = 2（"extra" 那一行，TitleMenuFunction.exitFunc 的 case 2）
+            // ⇒ 回来时粉色光标/`param` 必须落在第 3 项。以前"啥都不动"，只有在"进 EXTRA 前刚好停在
+            // EXTRA 行"时才对；从别的入口（读档/调试）进来就会错位。
+            titleParam = 2
+            hoverLabel = "extra"
+            // EX46-②：**白色卡片层（TITLE_BG）从 EXTRA 回来时不存在**。
+            // 脚本：卡片是 TitleScreenUI.InitBG() 建的 `m_objBg`（TITLE_BG/normal，见 2206-2220），
+            //   · 点 START 离开卡片时 `titleMenu` 只在 ret != "main_menu" 时销毁它（6557-6561），
+            //     ret 就是 "main_menu" ⇒ 卡片**先留着**，`title_main_menu` fork 的
+            //     `thread_title_menu()` 等 30 帧再析构（6460-6472）——那 30 帧正好是 `show` 把菜单
+            //     推上来的前 31 帧，t=31 `tmenu_bg`（夜景底）出现时卡片刚好消失；
+            //   · 而离开菜单去 EXTRA 时 `title_main_menu` 的收尾已经把它析构了（6596-6600）。
+            // 所以"从 EXTRA 回来"这一趟底下是**空的**，show3 是在空背景上把自己淡进来；
+            // 我们原来照常画 stop+normal 两层 ⇒ 用户看到的是"白底/PRESS START 闪一下再被菜单盖住"。
+            menuCardVisible = false
             android.util.Log.i("Plamemo", "setTitle menu（从 EXTRA 返回：复用实例，TITLEMENU/show3 31f，" +
-                "脚本 6575/6530）hover=" + hoverLabel + " param=" + titleParam)
+                "跳过 show；param=2/hover=extra（脚本 1835-1839/1852-1855/2097）titleT0=-" +
+                MENU_INSTANCE_AGE_MS + "ms）")
             return
         }
         titleState = state
@@ -1397,6 +1448,7 @@ class StageRenderer(
         titleDy = 0f
         subMode = 0; subF0 = -1f; subSel = 0
         menuReturnT0 = 0L
+        menuCardVisible = true      // EX46-②：走卡片屏这条路时，白色卡片层是存在的
         // 原版进菜单时总有一项是高亮的：默认停在第一项
         hoverLabel = if (state == "menu") "new game" else null
         android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
@@ -1639,6 +1691,56 @@ class StageRenderer(
         android.util.Log.i("Plamemo", "fade release 请求（" + why + "）")
     }
 
+    /**
+     * EX46-④：**直接从全黑起一段遮罩（没有淡到黑的过程）**，随后由 [releaseFade] 放行、按
+     * `upFrames` 帧淡回去。给"MOVIE 鉴赏播完/中断后回面板"用。
+     *
+     * 为什么要这个而不是 [startFade]：影片是盖在 GL 之上的 `PlayerView`，GL 的黑罩在它下面，
+     * 所以"淡到黑"这段在影片还开着的时候根本看不见；而原版这一段也不是淡到黑 —— 脚本
+     * `MyMovieModeFunction.thread_movie()`（override.nut:5253-5270）尾声是
+     * `this.setMotion("show2")`，数据 `pm_extra_movie.json` 的 `movie/show2` 里
+     * `base = tex#002/0004` 从 t=0 的 **opa 255** 线性降到 t=30 的 0（lastTime=31）
+     * ⇒ 原版就是"影片一停，先是一整屏黑，再用 31 帧把面板淡出来"。
+     *（同一套曲线的反向是 `hide2`（t=0 opa 0 → t=30 满），那就是起播前的"变黑"。）
+     *
+     * 兜底：这里进的是 FADE_HOLD，撤罩判据传 null ⇒ 只有 [releaseFade] 或
+     * [FADE_HOLD_MAX]（4 s）能放行；放行后走 FADE_UP，**一定**会回到 0，不会停在黑屏。
+     */
+    fun coverBlackNow(upFrames: Float, why: String) {
+        // 已经在"停黑等就绪"那一拍（例如影片起播的黑罩还没被首帧放行、或 onPlayerError 刚
+        // releaseFade 但 GL 线程还没消费）⇒ **直接接管**：本来屏上就是全黑，改成"撤罩时淡回"。
+        // 这种接管很关键，否则"瘦包没影片 → 立刻 onPlayerError → 回面板"这条路上黑罩会被忽略。
+        if (fadePhase == FADE_HOLD) {
+            fadeWhy = why
+            fadeUpFrames = upFrames
+            fadeHold = null
+            fadeReleaseFlag = false
+            fadeHeld = 0f
+            fadeHoldLogged = false
+            android.util.Log.i("Plamemo", "cover black 接管进行中的停黑（why=" + why +
+                    "，之后 " + upFrames.toInt() + " 帧淡回）")
+            return
+        }
+        if (fadePhase != FADE_IDLE) {
+            android.util.Log.i("Plamemo", "coverBlack 忽略（why=" + why + "，已有转场进行中 phase=" +
+                    fadePhase + "/" + fadeWhy + "）")
+            return
+        }
+        fadeT0 = android.os.SystemClock.uptimeMillis()
+        fadeHeld = 0f
+        fadePending = null
+        fadeHold = null
+        fadeWhy = why
+        fadeUpFrames = upFrames
+        fadeReleaseFlag = false
+        fadeHoldLogged = false
+        cgRevealByFade = false
+        contentCover = 0f; titlePanelSettled = false
+        fadePhase = FADE_HOLD
+        android.util.Log.i("Plamemo", "cover black（立刻全黑，why=" + why + "，等 release 后 " +
+                upFrames.toInt() + " 帧淡回；超时 " + FADE_HOLD_MAX.toInt() + " 帧兜底）")
+    }
+
     fun fadeActive(): Boolean = fadePhase != FADE_IDLE
 
     /** 当前这一帧的黑罩不透明度 0..1（并负责推进转场的四个阶段） */
@@ -1822,7 +1924,28 @@ class StageRenderer(
     private fun tickPress() {
         if (pressSlot < 0 || pressFrame0 < 0) return
         if (pressFrame() < PRESS_FLASH_FRAMES.toInt()) return
+        val slot = pressSlot
         pressSlot = -1
+        // EX46-①（用户："MUSIC 暂停/停止时选中框会闪烁，期望停播后稳定停在**高亮态**"）：
+        // MUSIC 那一格点完**不再把 select 退回 2(over)**，而是**保持 4(press)**。
+        //
+        // 出处：motionpanel.nut:1206-1217 的 onPress 只写 `setSelect(4, 1)`（另一条
+        // `bind && !enterFlag → setSelect(0)` 要求指针已经离开按钮，手指停在行上时不走它），
+        // 之后脚本对音乐行再没有任何 setSelect / 焦点重置（override.nut:4585-4620 playPlayMusic
+        // 只写 m_no / playing）。E-mote 的 motion 到 lastTime 且 loopTime<0 就**停在末帧**：
+        // `bt_panel/press` 的 lastTime=13、末帧 t=12 是 0011（满的高亮底板）+ 曲名，静止。
+        //
+        // 反面（旧行为）：13 帧闪完把 select 退回 2 → `bt_panel/over`。而 over 的
+        // **loopTime=0**（60 帧一轮：panel2 的 0011 在 t=0 opa 255 → t=30 opa 100 → t=59 又 255），
+        // 也就是"选中框一直在呼吸"。手机没有 hover，这个 over 会**永久**跟着手指；
+        // 播放/停止时再叠上实例时钟清零（见 syncSlotResets）就是用户看到的"闪"。
+        // 只在 MUSIC 页这么做：其它三页按下后都会离开这一屏（CG/影片/正文），原版那 13 帧
+        // 一过面板就重建了，留在 press 末帧没有意义。
+        if (extraTab == 1 && slot in slotSel.indices) {
+            slotSel[slot] = 4
+            if (slot != pageFocus) pageFocus = slot
+            android.util.Log.i("Plamemo", "extra: press 闪完 → 保持 select=4（MUSIC，press 末帧 t=12 = 0011 静止高亮，motionpanel.nut:1208）slot=" + slot)
+        }
         val p = pressThen
         pressThen = null
         android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() +
@@ -3254,6 +3377,8 @@ class StageRenderer(
 
     /** MUSIC 的「变量摘要」日志只在 (pos, sel, focus) 变化时打一行，避免每帧刷屏 */
     private var lastMusicVarsLog = ""
+    /** EX46-①：5 个槽的 `select` 值，变了才打一行（用来证明"停播不动 select"） */
+    private var lastMusicSelLog = ""
 
     /**
      * EX33：`--ei musicdbg 1` 的逐帧取证 —— MUSIC 页每帧把
@@ -3327,7 +3452,10 @@ class StageRenderer(
     private fun applyCellFocus(focus: Int, instantOld: Boolean = false) {
         for (i in slotSel.indices) {
             val v = slotSel[i]
-            if (v == 1 || v == 2) slotSel[i] = if (instantOld) 0 else 3
+            // EX46-①：**4（press）也要一起收**。MUSIC 点过一行之后（见 [tickPress]）那一格会
+            // 停在 4（= 原版 onPress 之后不再改 select 的状态），换焦点时必须把它收成 0/out，
+            // 否则上一行会一直亮着"高亮底板"。
+            if (v == 1 || v == 2 || v == 4) slotSel[i] = if (instantOld) 0 else 3
         }
         if (focus in slotSel.indices) slotSel[focus] = 2
     }
@@ -3401,6 +3529,24 @@ class StageRenderer(
             if (i <= 0) continue
             val label = k.substring(0, i)
             if (!label.startsWith("bt_")) continue
+            // EX46-①：**`playing` 不参与"这一格被动过"的判据**。
+            //
+            // 出处（数据的变量归属）：`bt_NN::playing` 喂的是 `bt_panel/select` 里那条独立的
+            // `playing` 子层（`bt_panel/playing`：0002=‖ / 0003=♪ / nowplaying 81 帧循环），
+            // 它与同一格里的 `select`（off/on/over/out/press）、曲名 `on_parts` 是**并列**的
+            // 两个 MotionPlayer。脚本对它们的写入也分开：`setPlayingIcon()/cleanUpIcon()`
+            // 只写 `playing`（override.nut:4638-4672），`setMotionFocus → setSelect` 只写
+            // `select`（motionpanel.nut:849-910）。
+            //
+            // 旧行为：`playing` 1↔0 也进签名 ⇒ 每次起播/停播都把**整格**的实例时钟清掉
+            // （resetInstancesUnder(label)），于是：① `over`/`press` 从 t=0 重播
+            // （over 的 t=0 是满亮 255，会"跳一下"）；② `on_parts` 回到 t=0 —— 而
+            // on_parts 的**第 0 帧是空的**（无 content），曲名会消失一帧再回来 ⇒ 用户看到的
+            // "暂停/停止时选中框会闪"（同曲再点停止、关页暂停 BGM 回来、BGM 解码间隙 都会命中）。
+            // 现在只有 `select`/`no`/`type`/`comment`/`unread`/`disable` 这些**同一格的内容变化**
+            // 才重置；♪ 那棵子树自己按"内容变了就归零"走（MotionDoc.instanceClock 的 InstKey），
+            // 不需要这一步。
+            if (k.length > i + 2 && k.substring(i + 2) == "playing") continue
             val sb = bySlot.getOrPut(label) { StringBuilder() }
             sb.append(k, i + 2, k.length).append('=').append(v).append(';')
         }
@@ -4057,14 +4203,35 @@ class StageRenderer(
                     android.util.Log.i("Plamemo", "extra: music vars pos=$param sel=$musicSel " +
                             "focus=$pageFocus :: $sb")
                 }
-                // EX33：`--ei musicdbg 1` 逐帧表（见 [musicDbgOn]）
+                // ── EX46-①：逐帧取证（用户要求"停播后 select 值 + 实例时钟"）。 ──
+                // `select` 一变就无条件打一行（低频：只在点行/换焦点时变）：值本身就能证明
+                // "停止播放时没有动过 select"（停止只写 `playing`，见 syncSlotResets 的注释）。
+                val selKey = (0 until 5).joinToString(",") { slotSel.getOrElse(it) { 0 }.toString() }
+                if (selKey != lastMusicSelLog) {
+                    lastMusicSelLog = selKey
+                    android.util.Log.i("Plamemo", "extra: MUSIC select5=[" + selKey + "] f=" + frameCount +
+                            " focus=" + pageFocus + " musicSel=" + musicSel +
+                            " audible=" + AudioPlayer.isBgmAudible())
+                }
+                // EX33 / EX46：`--ei musicdbg 1` 逐帧表（见 [musicDbgOn]）
+                // `instSel5` = 每格（bt_01..bt_05 这棵子树）**最年轻实例**已经播了多少帧
+                // （MotionDoc.instanceAge）。判据：停止播放后它必须**单调递增**；
+                // 若某帧掉回 0.x，就是"实例时钟被清零 ⇒ over/press/曲名从 t=0 重播"又回来了。
                 if (musicDbgOn) {
                     val sels = (0 until 5).map { slotSel.getOrElse(it) { 0 } }.joinToString(",")
                     val nos = (0 until 5).map { (v["bt_%02d::no".format(it + 1)] ?: 0f).toInt() }
                         .joinToString(",")
+                    val mdoc = motion("pm_extra_music")
+                    val inst = (0 until 5).map { i ->
+                        // 排除 "/playing" 那棵子树：♪ 的实例本来就会随内容切换重建，
+                        // 这里要证的是 select/曲名那一支的时钟没被清零。
+                        mdoc?.instanceAge("bt_%02d".format(i + 1), exclude = "playing")
+                            ?.let { f1(it) } ?: "-"
+                    }.joinToString(",")
                     android.util.Log.i("Plamemo", "musicFrame f=" + frameCount + " state=" + state +
                             " param=" + param + " focus=" + pageFocus + " sel=" + musicSel +
-                            " sel5=[" + sels + "] no5=[" + nos + "]")
+                            " sel5=[" + sels + "] no5=[" + nos + "] instSel5=[" + inst + "]" +
+                            " audible=" + AudioPlayer.isBgmAudible())
                 }
             }
             "movie" -> {
@@ -6250,8 +6417,13 @@ class StageRenderer(
                 passes.add(Triple("TITLE_BG", "normal", elapsed))
             }
             "menu" -> {
-                passes.add(Triple("TITLE_BG", "stop", elapsed))
-                passes.add(Triple("TITLE_BG", "normal", elapsed))
+                // EX46-②：卡片层只在"从卡片进菜单"那一趟存在（见 menuCardVisible 的注释）；
+                // 从 EXTRA 回来时它已经被 title_main_menu 析构了（override.nut:6596-6600），
+                // 这一趟底下是空的 —— 原来照画会让白卡/PRESS START 在 show3 的淡入里闪一下。
+                if (menuCardVisible) {
+                    passes.add(Triple("TITLE_BG", "stop", elapsed))
+                    passes.add(Triple("TITLE_BG", "normal", elapsed))
+                }
                 fun steady() {
                     // EX44：从 EXTRA 返回的那一拍 —— 按脚本 6575 播 TITLEMENU/show3（31 帧，
                     // 与 normal 同一套 7 层），**不重播 62 帧的 show**（那才是"重新加载主界面"）。

@@ -60,6 +60,18 @@ class MainActivity : AppCompatActivity() {
     private var soundBase = 0L
     private var soundAfd: android.content.res.AssetFileDescriptor? = null
     private var curBgm = ""
+    /**
+     * EX46-③：标题界面 BGM。脚本 `TITLEBGM = "pm_bgm048"`（override.nut:6444），
+     * 由 `playTitleBgm()`（application.nut:592-599）在标题/菜单期间一直放着。
+     * ⚠️ 它不写进 [curBgm]（`curBgm` 只记剧本 BGM）—— 进 MUSIC/MOVIE 页要暂停它时
+     * 就是靠这个常量补上名字，见 [pauseExtraMenuBgm]。
+     */
+    private val TITLE_BGM = "pm_bgm048"
+    /**
+     * EX46-④：`pm_extra_movie.json` 的 `movie/show2` 时长 —— 影片结束回面板时黑罩淡出的帧数。
+     * 数据：`show2.lastTime = 31`，`base = tex#002/0004` 在 t=0 是 opa 255、t=30 是 0。
+     */
+    private val MOVIE_RETURN_FADE = 31f
     private var pendingBgm = ""
     /** 场景已读表（来自 PC systemdata 的 rdscene）：key -> [select 位图, 已读文本数] */
     private val sceneReaded = HashMap<String, IntArray>()
@@ -166,6 +178,11 @@ class MainActivity : AppCompatActivity() {
                 AudioPlayer.stopBgm(500)
                 log("music: 容器关闭完成 → 暂停 BGM（page=" + pkg +
                         "，musicObj.stop(500) 淡出，override.nut:4867 / system.nut:1622）")
+                // EX46-③：从 MUSIC/MOVIE 页**按返回键**回菜单时也要把菜单 BGM 接回来。
+                // 以前只有"点左侧空白收起"那条路（dispatchExtra 的 leftclose）调了 resume，
+                // 走返回键回来就静音了 —— 与"进页面暂停、退出恢复"这条需求不一致。
+                // resumeExtraMenuBgm() 自己判 extraMenuBgm 是否为空，没暂停过就什么都不做。
+                resumeExtraMenuBgm()
             }
         }
         // EX31：CG 组内换变体的"交图"时机 —— 脚本 next() 是 fade_out(32f) 之后才 m_current++ 换图
@@ -708,7 +725,7 @@ class MainActivity : AppCompatActivity() {
         // 原版 `playTitleBgm()`（application.nut:592-599）播完就 `setFileReaded(TITLEBGM)`，
         // `TITLEBGM = "pm_bgm048"`（override.nut:6444）⇒ 进标题界面即把这条曲子记成"已听"。
         // 不写这句，我们的全新存档会比原版**少**一条已读（MUSIC 第 44 号会一直空着）。
-        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048"); Flow.readed.add("pm_bgm048") }
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(TITLE_BGM); Flow.readed.add(TITLE_BGM) }
         ov.addView(col, FrameLayout.LayoutParams(-1, -1))
         rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
         titleOverlay = ov
@@ -1159,12 +1176,33 @@ class MainActivity : AppCompatActivity() {
     // 没有真 pause（AudioTrack 的位置恢复），所以这里记下曲名，收回菜单时重新起播（从头开始）。
     // 记进不知道清单：原版这两页是**暂停**还是**停止**、恢复时是否从原位置继续。
     private var extraMenuBgm = ""
+    /**
+     * 进 MUSIC/MOVIE 页 → **淡出暂停**菜单 BGM。
+     *
+     * 脚本出处：`title_extra_music`（override.nut:6712-6723）与 `title_extra_movie`
+     * （L6725-6736）第一句都是 `this.stopBGM();`，而 `stopBGM( time = 500 )`
+     * （application.nut:428-432）→ `this.bgm.stop(500)` ⇒ **500 ms 音量淡出**（不是硬停）。
+     *
+     * EX46-③（用户："点进 MUSIC / MOVIE 页时菜单 BGM 没有淡出暂停"）：
+     * 原来这里只记 `curBgm`，而菜单期间放的是**标题 BGM**（`TITLE_BGM`），`decodeAndPlayBgm`
+     * 直接调 `AudioPlayer.playBgm`、**没有**写 `curBgm`（见 enterMenu / showTitleOverlay）
+     * ⇒ `curBgm` 是空串 ⇒ 这里直接 `return`，什么都没停。现在按"AudioPlayer 真的在出声"
+     * 补名字，并打日志（进页面时能看到到底停没停、停的是哪一首）。
+     */
     private fun pauseExtraMenuBgm() {
-        if (extraMenuBgm.isNotEmpty()) return
-        extraMenuBgm = curBgm
         if (extraMenuBgm.isNotEmpty()) {
-            log("extra: 进 MUSIC/MOVIE → 暂停菜单 BGM " + extraMenuBgm)
-            AudioPlayer.stopBgm(150)
+            log("extra: 进 MUSIC/MOVIE → 菜单 BGM 已经在暂停中（" + extraMenuBgm + "），不重复停")
+            return
+        }
+        val playing = AudioPlayer.isPlayingBgm() || AudioPlayer.isBgmAudible()
+        val b = curBgm.ifEmpty { if (playing) TITLE_BGM else "" }
+        extraMenuBgm = b
+        if (b.isNotEmpty()) {
+            log("extra: 进 MUSIC/MOVIE → 暂停菜单 BGM " + b +
+                    "（stopBGM() = 500 ms 淡出，脚本 override.nut:6715/6728）")
+            AudioPlayer.stopBgm(500)
+        } else {
+            log("extra: 进 MUSIC/MOVIE → 当前没有在播的菜单 BGM（curBgm 空、AudioPlayer 空闲），不停")
         }
     }
     private fun resumeExtraMenuBgm() {
@@ -1300,13 +1338,31 @@ class MainActivity : AppCompatActivity() {
                         if (name == null) return
                         renderer.extraCellGuardMark()
                         renderer.extraPressCell(i) {
+                            // 起播前变黑 = 数据的 `hide2`（`base` tex#002/0004 opa 0→255，31 帧）
                             renderer.startFade(hold = { false }, why = "movie") {
                                 // NEW 角标（EX27）：脚本起播就置位 —— `setArraySystemFlag("movie", _no, 1, 1)`
                                 // （override.nut:5263 `thread_movie`）。**先于**播放，所以瘦包没片子
                                 // （assets/movie 为空 → onPlayerError）照样把角标消掉，也能用日志证明。
                                 renderer.markExtraSeen(i)
                                 // ExoPlayer 必须在主线程建（GL 线程没有 Looper 保证）
-                                ui.post { playBootMovie(name) { view.requestRender() } }
+                                ui.post {
+                                    playBootMovie(
+                                        name,
+                                        // EX46-④：撤影片层**之前**先把 GL 黑罩盖上（此时影片层还压在上面，
+                                        // 黑罩在它下面画；等 3 帧后影片层再撤，看到的就是"黑"而不是面板）
+                                        preHide = {
+                                            renderer.coverBlackNow(MOVIE_RETURN_FADE, "movie-return")
+                                            view.requestRender()
+                                        }
+                                    ) {
+                                        // 影片结束/中断 → 回面板：脚本 `setMotion("show2")`（override.nut:5269），
+                                        // 数据里 show2 的黑底 t=0..30 从 255 淡到 0 ⇒ 31 帧淡出黑罩。
+                                        renderer.releaseFade("movie return → show2 面板淡入")
+                                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                        view.requestRender()
+                                        log("extra: movie 结束/中断 → 黑屏 31 帧 → 回 MOVIE 面板（show2）")
+                                    }
+                                }
                             }
                         }
                     }
@@ -1495,7 +1551,7 @@ class MainActivity : AppCompatActivity() {
         // 原版 `playTitleBgm()`（application.nut:592-599）播完就 `setFileReaded(TITLEBGM)`，
         // `TITLEBGM = "pm_bgm048"`（override.nut:6444）⇒ 进标题界面即把这条曲子记成"已听"。
         // 不写这句，我们的全新存档会比原版**少**一条已读（MUSIC 第 44 号会一直空着）。
-        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm("pm_bgm048"); Flow.readed.add("pm_bgm048") }
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(TITLE_BGM); Flow.readed.add(TITLE_BGM) }
         log("title: menu (TITLEMENU/show 62f)")
     }
 
@@ -1887,10 +1943,19 @@ class MainActivity : AppCompatActivity() {
      */
     private var bootSkippable = true
 
-    private fun playBootMovie(name: String, skippable: Boolean = true, onEnd: () -> Unit) {
+    /**
+     * EX46-④：影片层被撤掉**之前**要先做的事（GL 层先盖黑）。
+     * 影片是盖在 GLSurfaceView 之上的 `PlayerView`，所以"撤影片层→露出面板"这一拍
+     * 必须先让 GL 上真的有一帧全黑，否则合成时会闪一帧面板。见 [finishBootMovie]。
+     */
+    private var bootPreHide: (() -> Unit)? = null
+
+    private fun playBootMovie(name: String, skippable: Boolean = true,
+                              preHide: (() -> Unit)? = null, onEnd: () -> Unit) {
         hideMovie()
         syncMovieRect()
         bootSkippable = skippable
+        bootPreHide = preHide
         bootOnEnd = onEnd
         val p = ExoPlayer.Builder(this).build()
         exo = p
@@ -1923,6 +1988,20 @@ class MainActivity : AppCompatActivity() {
     private fun finishBootMovie() {
         val cb = bootOnEnd ?: return
         bootOnEnd = null
+        val pre = bootPreHide
+        bootPreHide = null
+        if (pre != null) {
+            // EX46-④（MOVIE 鉴赏结束/中断）：先让 GL 盖上全黑，**3 帧后再撤影片层**，
+            // 这样"影片没了"的那一拍屏上已经是黑的（脚本 show2 的第一帧也是满黑）。
+            // 兜底：黑罩在 [StageRenderer.coverBlackNow] 里进 FADE_HOLD，4 秒必定自己放行；
+            // 这里即使 cb 抛异常，也只是回不到"淡出黑"（不会永久黑屏）。
+            pre()
+            ui.postDelayed({
+                hideMovie()
+                cb()
+            }, 48L)
+            return
+        }
         hideMovie()
         cb()
     }

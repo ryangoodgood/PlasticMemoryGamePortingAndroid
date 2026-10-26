@@ -878,6 +878,33 @@ class MotionDoc(src: String) {
     @Volatile var instDbg = false
 
     /**
+     * EX46-①：某个层（label）下面**最年轻**的那个嵌套实例已经播了多少帧（null = 这一层现在没有实例）。
+     *
+     * 为什么需要它：用户报"MUSIC 停播时选中框会闪"，怀疑点在"实例时钟被每帧清零 ⇒ over 从
+     * t=0 重播"。光看 `select` 变量的值证明不了这件事（值一直是 2/4 也可能每帧重启实例），
+     * 所以渲染器在 `--ei musicdbg 1` 下把每格这个数逐帧打出来：**停止播放后它必须单调递增**。
+     * 取"最年轻"（最小年龄）= 只要这一层里有任何一个子实例被重建，这个数就会掉回 0，
+     * 正是要抓的现象（compare [resetInstancesUnder] / [instanceClock]）。
+     */
+    /** @param exclude 路径里含这一段的实例不算（MUSIC 用 "playing" 把 ♪ 那棵子树排除掉，
+     *                 否则"起播/停播时 ♪ 子实例被重建（年龄掉到 0）"会被误读成"整格重播"） */
+    fun instanceAge(label: String, exclude: String = ""): Float? {
+        if (label.isEmpty()) return null
+        val needle = "/" + label + "/"
+        val skip = if (exclude.isEmpty()) null else "/" + exclude
+        var best = Float.MAX_VALUE
+        var hit = false
+        for ((k, v) in instStart) {
+            if (!(k.contains(needle) || k.endsWith("/" + label))) continue
+            if (skip != null && k.contains(skip)) continue
+            hit = true
+            val d = curNow - v.start
+            if (d < best) best = d
+        }
+        return if (hit) best else null
+    }
+
+    /**
      * 把 type=4 层做成一个「发射器部件」。抽成公共函数是因为它可能出现在**两层位置**：
      *  · 状态顶层（`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）→ 走 [sample]；
      *  · 某个层的 children 里（`bt_START/on` 的 `アイラ1` 挂在 `layer[1]` 下面）→ 走 [emitLayer]。
