@@ -3398,6 +3398,16 @@ class StageRenderer(
      */
     @Volatile private var musicSel = -1
     fun extraMusicSel(): Int = musicSel
+    /**
+     * 停止播放并清掉 ♪ 标记（EX43）。出处：脚本 `playMusic()`（override.nut:4622-4636）——
+     * 点的是**正在播的那一首**时走 `this.stopMusic()`，然后 `cleanUpIcon()`（4616-4619）。
+     * `musicSel = -1` 让 `bt_%02d::playing` 全部回 0（数据里就是那句话）。
+     */
+    fun extraMusicStop() {
+        musicSel = -1
+        android.util.Log.i("Plamemo", "extra: music stop（同一首再点 → stopMusic + cleanUpIcon，脚本 4626-4629）")
+    }
+
     fun extraMusicSelect(abs: Int) {
         val n = configList("musicmode").size
         if (n > 0) musicSel = abs.coerceIn(0, n - 1) else musicSel = abs

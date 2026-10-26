@@ -1124,6 +1124,27 @@ class MainActivity : AppCompatActivity() {
      *
      * **没有 "prev"/"next"**：翻页只认甩动（[StageRenderer.extraSwipe]）与方向键（[onKeyDown]）。
      */
+    // ---- EX43：EXTRA 菜单 BGM 的"暂停/恢复" ----
+    // 用户要求：进 MUSIC / MOVIE 页自动暂停、退出自动恢复。AudioPlayer 目前只有 stop/play，
+    // 没有真 pause（AudioTrack 的位置恢复），所以这里记下曲名，收回菜单时重新起播（从头开始）。
+    // 记进不知道清单：原版这两页是**暂停**还是**停止**、恢复时是否从原位置继续。
+    private var extraMenuBgm = ""
+    private fun pauseExtraMenuBgm() {
+        if (extraMenuBgm.isNotEmpty()) return
+        extraMenuBgm = curBgm
+        if (extraMenuBgm.isNotEmpty()) {
+            log("extra: 进 MUSIC/MOVIE → 暂停菜单 BGM " + extraMenuBgm)
+            AudioPlayer.stopBgm(150)
+        }
+    }
+    private fun resumeExtraMenuBgm() {
+        val b = extraMenuBgm
+        if (b.isEmpty()) return
+        extraMenuBgm = ""
+        log("extra: 退出 MUSIC/MOVIE → 恢复菜单 BGM " + b)
+        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(b) }
+    }
+
     private fun dispatchExtra(hit: String) {
         when {
             hit == "cg" -> { renderer.setExtraCg(null, null); view.requestRender() }
@@ -1132,6 +1153,10 @@ class MainActivity : AppCompatActivity() {
                 // 两步式（PC）：先选中，再点一次才展开；页面开着时点左列 = 收起（选中不变）
                 val r = renderer.extraTapRow(i)
                 log("extra tap tab=" + i + " → " + r)
+                // EX43（用户："进入 music 与 movie 选项自动暂停背景音乐，退出后自动恢复"）：
+                // 脚本侧这两个页面自己会放/停 BGM（selectMusic/playMusic、startMovie），
+                // 所以进门时把菜单 BGM 停掉，收回菜单时再接着放（EX43 用 stop/replay 模拟暂停）。
+                if ((i == 1 || i == 2) && r != null && r.startsWith("open")) pauseExtraMenuBgm()
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
             }
@@ -1147,6 +1172,7 @@ class MainActivity : AppCompatActivity() {
             hit == "leftclose" -> {
                 if (renderer.extraClosePage()) {
                     log("extra tap left strip → 收起页面")
+                    resumeExtraMenuBgm()
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender()
                 }
@@ -1217,6 +1243,16 @@ class MainActivity : AppCompatActivity() {
                         // 脚本顺序（override.nut:4602-4609）是 13×`::sync()` 之后才 `selectMusic`+`m_no`，
                         // 但那是"引擎被同步冻住"的写法；`musicSel` 是我们自己的状态，早设一帧不会改变
                         // 任何数据动画的帧数（press 仍然闪 13 帧），只把"高亮=播放行"这条不变量提前成立。
+                        // EX43（用户："music 播放时再点击不能使其结束而是使其重新播放"）：
+                        // 脚本 playMusic()（override.nut:4622-4636）：点**正在播的那一首** ⇒ stopMusic + cleanUpIcon；
+                        // 其它情况才 startMusic。这里先判，命中就停、不闪 press、不重播。
+                        if (renderer.extraMusicSel() == idx && AudioPlayer.isPlayingBgm()) {
+                            renderer.extraMusicStop()
+                            AudioPlayer.stopBgm(200)
+                            log("music: idx=" + idx + " 再点 → 停止（脚本 4626-4629 stopMusic + cleanUpIcon）")
+                            view.requestRender()
+                            return
+                        }
                         renderer.extraMusicSelect(idx)
                         renderer.extraPressCell(i) {
                             // 闪的这 13 帧在 GL 线程计时 ⇒ 放音/重绘挪回主线程（原来就在主线程）
