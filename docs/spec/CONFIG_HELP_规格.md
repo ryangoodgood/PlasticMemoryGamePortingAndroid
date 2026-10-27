@@ -374,12 +374,15 @@ function openHelp( fromTitle = false )
 
 ## 7. 数据缺口
 
+> **2026-10-27 注（HEAD `8466080` / EX52）**：本节两条最严重的缺口已在后续提交补掉（下表已就地标注）。
+> 仍成立的：`motion/nowloading.psb`、`config/revision.psb`、`motion/pm_skinship.psb` 三条不影响 CONFIG/HELP。
+
 以下文件被脚本引用但 `Android/assets` 与 `Android/assets_lite` 里都**不存在**（已逐一路径实测）：
 
 | 缺失 | 被谁引用 | 影响 |
 |---|---|---|
-| `config/backup.psb` | `savesystem.nut:217`、`224`、`483`、`1466` | **最严重**：`config` 表全部键、类型（bool/int/float）、`init` 默认值都来自这里；缺失意味着 §3.2 的 20 个键没有任何默认值，`askInitConfig`/`initConfig` 的"恢复默认"无据可依 |
-| `sound/se.psb`、`sound/bgm.psb`、`voice/voice.psb` | `sound.nut:64-66` | HELP 取消音 `sysse.play("cancel")`（`pm_help.json` 唯一按钮的 `exp`）放不出声；`assets` 下无 `sound/`、`voice/`、`bgm/`、`se/` 任一目录 |
+| ~~`config/backup.psb`~~ **→ 2026-10-27 更正：已有反编译真值表** | `savesystem.nut:217`、`224`、`483`、`1466` | 原文说"最严重：config 全部键/类型/`init` 默认值都来自这里、缺失 ⇒ 无据可依"。**`f2f4964` 补入了 `Android/assets/config/backup.psb.m.json`（51 个配置键的真值表）**，CONFIG 与"恢复默认"已按它实现（`GameSave.system()` 用 `configDefaults` 初始化，见 `docs/存档PC格式与Android落地.md` §4）。原 `.psb` 本体仍不在 assets，但**语义缺口已补** |
+| ~~`sound/se.psb`、`sound/bgm.psb`、`voice/voice.psb`~~ **→ 2026-10-27 更正：取消音已能出声** | `sound.nut:64-66` | 原文："HELP 取消音 `sysse.play("cancel")` 放不出声；assets 下无 `sound/`…"。**现在有三条链路**：① 故事内 SE / BGM / 语音走 `Android/psv/sound_body.bin`+索引（ATRAC9）；② EXTRA 的 `cursor/ok/cancel` 走 `assets/sound/sysse/*.wav`（EX50 `953235b` 接入，EX51 `deab4b8` 换成 PSV HE-VAG 原始音源，出处 `override.nut:13/:32/:63/:3890`）；③ 瘦包（`-Plite=1`）不含 `Android/psv` 与 `Android/assets` ⇒ 仍然没声音，`logOnce` 静默跳过、不崩（`MainActivity.kt:2764`） |
 | `motion/nowloading.psb` | `motionpanel.nut:5572` | CONFIG/HELP 的 `elm` 不含 `loading` 键，`_show` 不会加载，**不影响**这两个界面 |
 | `config/revision.psb` | `application.nut:1016` | 仅调试版本号，且被 `if (0)` 包住（`application.nut:161-164`） |
 | `motion/pm_skinship.psb` | `override.nut:6887` | `isla_room` 入口用，与 CONFIG/HELP 无关 |
