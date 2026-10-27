@@ -187,8 +187,9 @@ class MainActivity : AppCompatActivity() {
                 // MOVIE 没有歌，只需要把菜单 BGM 接回来（进门 title_extra_movie 6715-6728 停过）。
                 if (pkg == "pm_extra_music") leaveMusicPageBgm("容器关闭完成 page=" + pkg)
                 // 回到 EXTRA 菜单 ⇒ 菜单 BGM 应该有声音。
-                // EX46-③ / EX48-①：点左侧空白收起、按返回键、这两条都走这个回调（hide 播完那一拍）；
-                // 换页**不走这里**（EX48 起是直接换页，见 dispatchExtra 的 tab 分支）。
+                // EX46-③ / EX48-①：点左侧空白收起、按返回键、这两条都走这个回调（hide 播完那一拍）。
+                // EX50-①：页面开着再点左列另一行也回到这条路径（先收起、不换页）⇒ 下面这句"恢复菜单 BGM"
+                // 仍然只服务"真的回到菜单"这一拍，不会在换页途中把 BGM 打回来。
                 extraResumeMenuBgm("关 " + pkg + " 回 EXTRA 菜单")
             }
         }
@@ -1020,12 +1021,14 @@ class MainActivity : AppCompatActivity() {
             "busy" -> { log("extra: back 过渡中 → 忽略"); view.requestRender(); return }
             // 关 CG = `done()` 的两拍（拍A 图淡到黑 32f + 拍B 黑淡出 31f），期间必须逐帧出图
             "cg" -> {
+                extraSe("cancel", "back → 关 CG（done() → cancel）")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender(); return
             }
             // EX28-①：DIARY 正文页 → 播数据里的 `diary/hide`（31 帧：base/info 的 opa 在 t=16..30
             // 淡到 0、left_page 在 t=0..15 淡出），播完渲染器自己清 diaryIdx 回 MEMORY 的 21 格
             "diary-hide" -> {
+                extraSe("cancel", "back → 关 DIARY 正文页")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("extra: back → diary (hide 31f)")
@@ -1035,6 +1038,7 @@ class MainActivity : AppCompatActivity() {
             "menu" -> { view.requestRender(); return }
             // 页面板 → 菜单：正在播数据里的 `hide`（31 帧），播完渲染器自己调 extraEnterMenu()
             "menu-hide" -> {
+                extraSe("cancel", "back → 收起页面（hide 31f）")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("extra: back → page (hide 31f)")
@@ -1052,6 +1056,7 @@ class MainActivity : AppCompatActivity() {
             // 菜单 → 标题：先播 `BG/hide`（31 帧，脚本 shutDown 重建 m_extraBg 用的就是这个状态），
             // 播完渲染器自己 setTitle("menu")，这里只保持渲染
             "exit-hide" -> {
+                extraSe("cancel", "back → 退出 EXTRA（BG/hide 31f）")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("extra: back → 播 BG/hide（31f）后回标题")
@@ -1142,6 +1147,10 @@ class MainActivity : AppCompatActivity() {
             if (act != null) {
                 val r = renderer.extraNav(act, "key")
                 log("extra key " + act + " → " + (r ?: "无动作"))
+                // 切换音：脚本 `defaultMotionInfo.touchEnable.enter` → `sysse.play("cursor")`（override.nut:32）。
+                // 这里对应"焦点真的挪了一格"（MUSIC/MEMORY 格内上下移动，extraNav 返回 "focus:N"）；
+                // "scroll:" 只滚窗口、脚本的 pageUp/pageDown 不写 m_focus（4571-4583 / 5597-5607）⇒ 不放。
+                if (r != null && r.startsWith("focus:")) extraSe("cursor", "焦点 → " + r.removePrefix("focus:"))
                 view.requestRender()
                 return true
             }
@@ -1286,31 +1295,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun dispatchExtra(hit: String) {
         when {
-            hit == "cg" -> { renderer.setExtraCg(null, null); view.requestRender() }
+            // 关 CG = 脚本 `MyCGViewFunction.done()`：第一句就是 `sysse.play("cancel")`（override.nut:3890）
+            hit == "cg" -> {
+                extraSe("cancel", "关 CG（done() → sysse.play(\"cancel\")，override.nut:3890）")
+                renderer.setExtraCg(null, null)
+                view.requestRender()
+            }
             hit.startsWith("tab:") -> {
                 val i = hit.removePrefix("tab:").toIntOrNull() ?: return
-                // EX48-①：页面**开着**时点**另一行** = **直接换页**（用户口径："从 music 切换到 movie"）。
-                // 以前这里一律走"收起"（PC 的两步式）⇒ 换页要多经过一次"页面关闭"，
-                // 而那一次会被 onExtraPageClosed 的"恢复菜单 BGM"接住 ⇒ MUSIC→MOVIE 两个都该静音的页
-                // 反而把 BGM 打回来了（EX47 真机 bug）。现在换页不经过菜单，BGM 只按**目标页**改状态。
+                // EX50-①（用户本轮要求，撤回 EX48-① 的"直接换页"）：页面**开着**时点左列任意一行
+                // = **先收起当前容器**（播 `hide` 31 帧回菜单），**不换页**。
+                // 原版的容器切换本来就是两步（PC：先关右侧容器，再点左列那一行展开新容器）；
+                // EX46..EX48 为了绕开 BGM 的"关闭→恢复"路径把它改成了窗口不动的直接换页，
+                // 现在按用户口径撤回：这条路径 == 点左列空白 / 返回键的 `hide` 路径
+                // （StageRenderer.extraTapRow 里 `extraTab >= 0` 的那个分支）。
+                //
+                // BGM 不再挂在"换页"上（EX48 修好的部分保持不动）：
+                //   · 收起完成那一拍由 onExtraPageClosed 统一处理（MUSIC 的 stopMusic + 接回菜单 BGM）；
+                //   · ALBUM/MEMORY 的 shutDown 不碰音乐 ⇒ 这里幂等补一次"保证在响"（同 leftclose 分支）。
                 val cur = renderer.extraTabIndex()
-                if (cur >= 0 && cur != i && !renderer.extraIsBusy()) {
-                    if (cur == 1) leaveMusicPageBgm("换页 " + cur + " → " + i)
-                    renderer.extraOpenTab(i)      // 窗口不动、只换内容（renderer 自己判 fromPage）
-                    extraApplyPageBgm(i, "换页 " + cur + "→" + i)
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    view.requestRender()
-                    log("extra: 直接换页 " + cur + " → " + i +
-                            "（不经过菜单；BGM paused=" + extraMenuBgmPaused + "）")
-                    return
-                }
-                // 两步式（PC）：菜单里点某行 = 展开；页面开着再点**同一行** = 收起（选中不变）
                 val r = renderer.extraTapRow(i)
-                log("extra tap tab=" + i + " → " + r)
-                // EX43/EX47/EX48：进门时按**目标页**设 BGM 期望态：
-                //   MUSIC/MOVIE 一进门 stopBGM（6715/6728）；ALBUM/DIARY 的入口没有这句（6679/6738）⇒ 保证在响。
-                //   收起（close）这条**不改状态**：由 hide 播完的 onExtraPageClosed 统一恢复。
-                if (r.startsWith("open")) extraApplyPageBgm(i, "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
+                log("extra tap tab=" + i + (if (cur >= 0) "（页面开着 tab=" + cur + "）" else "") + " → " + r)
+                when {
+                    // 过渡（hide 正在播）里连点左列：busy 吞掉，不叠加第二次收起
+                    r == "busy" -> return
+                    r == "close" -> {
+                        extraSe("cancel", "收起 " + EXTRA_PAGE_LOG.getOrElse(cur) { "tab=" + cur } + "（点左列第 " + i + " 行）")
+                        if (cur == 0 || cur == 3)
+                            extraResumeMenuBgm("收起 " + EXTRA_PAGE_LOG.getOrElse(cur) { "tab=" + cur } + " 回 EXTRA 菜单")
+                    }
+                    r == "open" -> {
+                        extraSe("ok", "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
+                        // EX43/EX47/EX48：进门时按**目标页**设 BGM 期望态：
+                        //   MUSIC/MOVIE 一进门 stopBGM（6715/6728）；ALBUM/DIARY 的入口没有这句（6679/6738）⇒ 保证在响。
+                        extraApplyPageBgm(i, "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
+                    }
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
             }
@@ -1320,6 +1340,9 @@ class MainActivity : AppCompatActivity() {
             hit == "diary-leftclose" -> {
                 val r = renderer.extraDiaryClose("hit")
                 log("extra tap diary-leftclose → " + r)
+                // 取消音：关正文页 = 脚本 `shutDown()` 的取消那一拍（pm_extra_diary 的唯一按钮 name="cancel"；
+                // sysse 的 cancel 出处见 override.nut:3890 / pm_help.json 的 `sysse.play("cancel")`）
+                if (r == "diary-hide") extraSe("cancel", "关 DIARY 正文页")
                 if (r == "diary-hide") animateFor(1200)    // 31 帧淡出期间逐帧出图（低帧率也播得完）
                 // 关正文页回到 MEMORY：脚本 DIARY 的 shutDown（5937-5944）不碰音乐 ⇒ 菜单 BGM 继续
                 // EX48-①：目标容器是 MEMORY（paused=false 的页面）⇒ 保证在响（幂等，正在响就什么都不做）
@@ -1332,6 +1355,7 @@ class MainActivity : AppCompatActivity() {
                 val closing = renderer.extraTabIndex()
                 if (renderer.extraClosePage()) {
                     log("extra tap left strip → 收起页面 tab=" + closing)
+                    extraSe("cancel", "点左列空白收起 " + EXTRA_PAGE_LOG.getOrElse(closing) { "tab=" + closing })
                     if (closing == 0 || closing == 3) extraResumeMenuBgm("收起 " + EXTRA_PAGE_LOG.getOrElse(closing) { "tab=" + closing } + " 回 EXTRA 菜单")
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender()
@@ -1371,6 +1395,9 @@ class MainActivity : AppCompatActivity() {
                         // 位一写进 Flow.sys，下一帧 `bt_NN::new` 现算就是 0（关 CG 不用补）。
                         renderer.markExtraSeen(i)
                         renderer.extraCellGuardMark()
+                        // 确认音：脚本按下 ALBUM 的格子 = `onMotionButton` → 按钮 `change` → `sysse.play("ok")`
+                        // （override.nut:63；带 seid 的按钮除外，EXTRA 的格子没有 seid）
+                        extraSe("ok", "ALBUM 格 " + i + " → 看 CG " + name)
                         // EX24：三拍走完用户描述的那条链 ——
                         //   ① 按下闪一下：该格 select=4（press）13 帧，motionpanel.nut:1206-1217；
                         //   ② 淡出到黑：32 帧，8/255（override.nut:3854-3871 的 fade_out）；
@@ -1396,6 +1423,7 @@ class MainActivity : AppCompatActivity() {
                             return
                         }
                         renderer.extraCellGuardMark()
+                        extraSe("ok", "MUSIC 格 " + i + " → 曲 " + name)
                         // EX34-②：**先设焦点 + 先记"正在播的是哪一行"，再闪 press**。
                         // 以前 `extraMusicSelect` 放在 press 的那 13 帧回调里 ⇒ 这 13 帧（@60fps 217 ms）
                         // 里 `musicSel` 还是**上一首**，`bt_NN::playing` 就还挂在旧行上（上一首若是第 1 行，
@@ -1412,6 +1440,7 @@ class MainActivity : AppCompatActivity() {
                         // 数据 bt_panel/press 的 0011 在 t=0 / t=8 带 color:-1（加法白闪），t=4 / t=12 复原。
                         // 以前这里直接 return，所以"点一下停止"整行**一帧都不闪**，与"点一下开始"不同。
                         if (renderer.extraMusicSel() == idx && AudioPlayer.isPlayingBgm()) {
+                            extraSe("ok", "MUSIC 格 " + i + " → 再点停止（仍是一次按下）")
                             // press 的 13 帧由渲染器逐帧数 ⇒ 必须先切连续出图（同"开始播放"那条）
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             renderer.extraPressCell(i) {
@@ -1444,6 +1473,7 @@ class MainActivity : AppCompatActivity() {
                     2 -> {
                         if (name == null) return
                         renderer.extraCellGuardMark()
+                        extraSe("ok", "MOVIE 格 " + i + " → 播 " + name)
                         renderer.extraPressCell(i) {
                             // 起播前变黑 = 数据的 `hide2`（`base` tex#002/0004 opa 0→255，31 帧）
                             renderer.startFade(hold = { false }, why = "movie") {
@@ -1483,6 +1513,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> {
                         if (idx < 0) return
                         renderer.extraCellGuardMark()
+                        extraSe("ok", "MEMORY 格 " + i + " → 正文 " + idx)
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         view.requestRender()
                         renderer.extraPressCell(i) {
@@ -2669,6 +2700,115 @@ class MainActivity : AppCompatActivity() {
         runCatching { soundCh?.close() }
         runCatching { soundAfd?.close() }
         super.onDestroy()
+    }
+
+    // ---------------- EX50-②：EXTRA 的系统音效（sysse：cursor / ok / cancel） ----------------
+    //
+    // 脚本点位（都在 work/script_src/override.nut，逐句对得上）：
+    //   · :13   this.sysse <- this.SysSound("sound/sysse.psb", "syssearc", "sysse")
+    //   · :32   defaultMotionInfo.touchEnable.enter  → this.sysse.play("cursor")   ← 切换（焦点进入）
+    //   · :63   defaultMotionInfo.touchEnable.change → this.sysse.play("ok")       ← 确认（按下/决定）
+    //           （带 seid 的按钮改放 seid，:44；带 se 的走 playSound，:57 —— EXTRA 的格子两者都没有）
+    //   · :3890 MyCGViewFunction.done()              → this.sysse.play("cancel")   ← 取消（关 CG）
+    //           同一句也是 pm_help.json 唯一按钮的 exp。
+    //
+    // 音源：`GUI/资源/sound/syssearc.json` 里三个条目 → PMSE_Z003_Cursor / PMSE_Z001_OK / PMSE_Z002_Cancel；
+    //   PC/win 包实际文件是 syssearc-resources/{cursor,ok,cancel}.xwma.xwma（WMA v2 / XWMA RIFF）。
+    //   Android 没有 WMA 解码器，PSV 的 syssearc 又是 sound_body.bin 里的 PSB 裸 AT9（无 RIFF 头，
+    //   Atrac9.decode 吃不了）⇒ 先放同用途的占位 PCM：assets/sound/sysse/{cursor,ok,cancel}.wav
+    //   （44.1 kHz / 16 bit / 单声道，生成脚本 work/gen_sysse_wav.js）。
+    //   **以后拿到转码后的真音源，按同名覆盖这三个 wav 即可，Kotlin 这边不用改。**
+    private val seLastAt = HashMap<String, Long>()
+    private val sysSePcmCache = HashMap<String, ShortArray>()
+    private val sysSeFmt = HashMap<String, IntArray>()
+
+    /** 同一种音 60 ms 内只响一次：同一次操作可能同时走两个入口（例如 back 的 "cg" 与收尾） */
+    private val SE_DEDUP_MS = 60L
+
+    /**
+     * 播一次 EXTRA 的系统音效。[kind] = "cursor" / "ok" / "cancel"，[where] 只用于日志。
+     * 只在 EXTRA 相关操作上调用（不碰全游戏其它按钮）。
+     */
+    private fun extraSe(kind: String, where: String) {
+        val now = SystemClock.uptimeMillis()
+        val last = seLastAt[kind] ?: 0L
+        if (now - last < SE_DEDUP_MS) {
+            log("se: " + kind + " 去重（" + (now - last) + "ms） @" + where)
+            return
+        }
+        seLastAt[kind] = now
+        if (isFinishing || isDestroyed) return
+        try {
+            val pcm = sysSePcm(kind) ?: return
+            val fm = sysSeFmt[kind] ?: intArrayOf(44100, 1)
+            AudioPlayer.playSe(pcm, fm[0], fm[1])
+            log("se: " + kind + " " + fm[0] + "Hz/" + fm[1] + "ch @" + where)
+        } catch (e: Throwable) {
+            log("se: " + kind + " fail " + e)
+        }
+    }
+
+    private fun sysSePcm(kind: String): ShortArray? {
+        sysSePcmCache[kind]?.let { return it }
+        val pcm = loadSysSeWav(kind) ?: run {
+            logOnce("se: assets/sound/sysse/" + kind + ".wav 缺/读不出 → 本次不放音（瘦包不带 Android/assets）")
+            return null
+        }
+        sysSePcmCache[kind] = pcm
+        return pcm
+    }
+
+    /**
+     * 读 assets/sound/sysse/<kind>.wav（PCM16 RIFF）。只认 fmt=1 / 16 bit；
+     * 其它格式当缺失处理（宁可静音，也别把噪声放出来）。采样率/声道记进 [sysSeFmt]。
+     */
+    private fun loadSysSeWav(kind: String): ShortArray? {
+        return try {
+            val b = assets.open("sound/sysse/" + kind + ".wav").use { it.readBytes() }
+            if (b.size < 44 || String(b, 0, 4, Charsets.US_ASCII) != "RIFF") null
+            else {
+                var p = 12
+                var fmt = 1
+                var ch = 1
+                var rate = 44100
+                var bits = 16
+                var off = -1
+                var len = 0
+                while (p + 8 <= b.size) {
+                    val id = String(b, p, 4, Charsets.US_ASCII)
+                    val sz = le32(b, p + 4)
+                    val body = p + 8
+                    if (id == "fmt " && body + 16 <= b.size) {
+                        fmt = (b[body].toInt() and 0xFF) or ((b[body + 1].toInt() and 0xFF) shl 8)
+                        ch = (b[body + 2].toInt() and 0xFF) or ((b[body + 3].toInt() and 0xFF) shl 8)
+                        rate = le32(b, body + 4)
+                        bits = (b[body + 14].toInt() and 0xFF) or ((b[body + 15].toInt() and 0xFF) shl 8)
+                    } else if (id == "data") {
+                        off = body
+                        len = sz
+                        break
+                    }
+                    if (sz <= 0 || body + sz > b.size) break
+                    p = body + sz + (sz and 1)
+                }
+                if (fmt != 1 || bits != 16 || off < 0 || off > b.size - 2) null
+                else {
+                    val n = min(len, b.size - off) / 2
+                    if (n <= 0) null
+                    else {
+                        val out = ShortArray(n)
+                        for (i in 0 until n) {
+                            out[i] = (((b[off + 2 * i].toInt() and 0xFF) or
+                                    ((b[off + 2 * i + 1].toInt() and 0xFF) shl 8))).toShort()
+                        }
+                        sysSeFmt[kind] = intArrayOf(rate, maxOf(1, ch))
+                        out
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            null
+        }
     }
 
     private fun findRiff(b: ByteArray): Int {

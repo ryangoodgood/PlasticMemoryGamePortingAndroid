@@ -3839,9 +3839,12 @@ class StageRenderer(
 
     /**
      * 点左侧第 i 行（PC 的两步式，用户实机反馈第 3 条）：
-     *   · 页面**开着**时：任何左列点击都只是**收起**（红色选中不变），不切页；
-     *   · 菜单里：点**已选中**那行 → 展开该页；点**别的行** → 只把选中挪过去，不展开。
-     * 返回 "select" / "open" / "close"，供 MainActivity 打日志。
+     *   · 页面**开着**时：任何左列点击（**包括点另一行**）都只是**收起**（红色选中不变），不切页。
+     *     EX50-①：这是用户本轮明确要回的行为 —— "extra 四个选项要先收起容器，才能切换到另一个容器"。
+     *     EX46..EX48 曾把"点另一行"改成窗口不动的直接换页，那条分支已从
+     *     MainActivity.dispatchExtra 的 tab 分支里删掉；现在**所有**左列点击都从这里走。
+     *   · 菜单里（extraTab < 0）：点任意一行 = 选中该行并**展开**（用户要求"点一下就打开"）。
+     * 返回 "busy" / "close" / "open"，供 MainActivity 打日志 + 播 sysse。
      */
     fun extraTapRow(i: Int): String {
         if (extraBusy()) {
@@ -4407,6 +4410,8 @@ class StageRenderer(
         if (i < 0 || i >= EXTRA_TAB_PKG.size) return
         // 从「另一页」切过来时**窗口不动、只换内容**（用户报的第 3 条：PC 里切右侧界面容器不重弹）。
         // 只有从 EXTRA 菜单（`extraTab == -1`）第一次进页面时，才播一遍 `show` 让窗口滑进来。
+        // EX50-①：交互路径上已经没有"页面开着直接切另一页"了（extraTapRow 一律先收起）；
+        // `fromPage == true` 只剩调试入口（MainActivity 的 --ei extratab）会走到。
         val fromPage = extraTab >= 0
         extraTab = i
         screenParam = 0
