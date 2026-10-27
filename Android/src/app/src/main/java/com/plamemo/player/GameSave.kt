@@ -273,6 +273,33 @@ object GameSave {
         }
     }
 
+    /**
+     * systemdata 里是否有"值得在启动时应用"的全局状态。
+     *
+     * 启动时如果无脑 applySystem，一个全 0 的 0000 会把 unlocks.json / SP 里的已读解锁清掉；
+     * 所以只有出现下面任一证据才认它是真存档：rdfile 有置位 / rdscene 有非 0 / sysflag0 有非 0 /
+     * playTime > 0。全 0 视为"还没有系统存档"，保留 SP + unlocks.json 的现状。
+     */
+    fun hasGlobalState(sys: Map<String, Any?>?): Boolean {
+        if (sys == null) return false
+        val t0 = sys["title0"] as? Map<*, *> ?: return false
+        val bits = t0["rdfile"] as? BooleanArray
+        if (bits != null && bits.any { it }) return true
+        val rd = t0["rdscene"] as? List<*>
+        if (rd != null) {
+            for (e in rd) {
+                val m = e as? Map<*, *> ?: continue
+                val sel = (m["select"] as? Number)?.toInt() ?: 0
+                val txt = (m["text"] as? Number)?.toInt() ?: 0
+                if (sel != 0 || txt != 0) return true
+            }
+        }
+        val sf = t0["sysflag"] as? Map<*, *>
+        if (sf != null) for (v in sf.values) if ((v as? Number)?.toInt() != 0) return true
+        val play = (sys["sysflag"] as? Map<*, *>)?.get("playTime") as? Number
+        return (play?.toInt() ?: 0) > 0
+    }
+
     /** 当前设置 -> config 字段（textSpeed 与 MainActivity 的 msPerChar 是同一公式，见 applyConfigValue） */
     class Cfg(val bgmVolume: Double, val seVolume: Double, val voiceVolume: Double, val textSpeed: Double, val autoSpeed: Double)
 

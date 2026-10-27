@@ -214,6 +214,30 @@ rdfile set = 193，rdsceneReaded = 620（与 PC 存档一致）
 
 ---
 
+### 6.4 读档入口：启动读 0000 / 标题 LOAD / EXTRA（2026-10-27 EX54）
+
+* **启动**：`MainActivity` 在 `loadFlags` + `loadUnlocks` 之后读 `save/0000`；
+  若 `GameSave.hasGlobalState()` 为真（rdfile 有置位 / rdscene 非 0 / sysflag0 非 0 / playTime>0），
+  调 `GameSave.applySystem`：
+  - `Flow.readed` ← rdfile；`sceneReaded` ← rdscene；`Flow.sys` ← sysflag0
+    （album/movie/diary 已见位、scn_end、costume、isla、route_end、sc*）；
+  - **EXTRA 的 CG / BGM / MOVIE / DIARY 解锁与 NEW 角标从此以 0000 为准**，
+    不再只看 SP + `assets/unlocks.json`；
+  - 0000 全 0 时**跳过**（保留 SP/unlocks），避免空文件把解锁清空。
+* **标题 CONTINUE 子层**：
+  - `LOAD` → 打开存档列表（`save/0001/savedata_00.bin`，槽位 1–6）；
+  - `QUICK LOAD` → 读 `titledata0.quickdata`（一份 gamedata0；空则提示“没有快速存档”）；
+  - 选中后 `exitTitleForGame()`：清标题画面、切 `RENDERMODE_WHEN_DIRTY`、显示工具条，
+    并关掉存档对话框（以前读档后对话框会留在画面上）。
+* **新游戏 / 继续**：`startGameNew/Continue` 也走 `exitTitleForGame()`；
+  新游戏只 `Flow.resetSlot()`（清本局 flags），**不再清 readed/sys/medals**，
+  否则下一次自动存档会把 0000 写成全 0（图鉴/EXTRA 全灭）。
+* 验证边界（2026-10-27 23:49，Vivo V2548A）：EX54 装上手机后启动日志
+  `system state: rdfile=193 scenes=620 sys=131 routeEnd=0`，`--ei extra 1` 能打开 EXTRA 菜单
+  （截图 `_ex53/extra54.png`）⇒ **启动读 0000 这条已实测**。
+  标题 CONTINUE → LOAD / QUICK LOAD **只做了编译与代码路径检查，未在手机上点过**；
+  测试没有删手机数据、没有 push 临时文件（手动槽 `save/0001/savedata_00.bin` 时间戳保持 22:40）。
+
 ## 7. 不知道 / 未做（不编）
 
 1. **目录语义**：用户说“每个槽一个目录 save/0000、save/0001”。实测 PC 是

@@ -91,7 +91,16 @@ object Flow {
         return nv
     }
 
-    /** 清空（新游戏 / 清档用） */
+    /**
+     * 只清"本局"（剧情标志）—— 开始新游戏用。
+     * `sys` / `readed` / `medals` / `routeEnd` 是跨周目的全局属性（PC 的 sysflag0/rdfile），
+     * 不能跟着新游戏一起清，否则图鉴/EXTRA 会全空，下一次自动存档还会把 save/0000 写成 0。
+     */
+    fun resetSlot() {
+        game.clear(); str.clear()
+    }
+
+    /** 清空（清档用） */
     fun resetAll() {
         game.clear(); str.clear(); sys.clear(); readed.clear(); medals.clear(); routeEnd = -1
     }

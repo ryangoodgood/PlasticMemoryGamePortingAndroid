@@ -116,6 +116,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootView: FrameLayout
     private lateinit var titleOverlay: FrameLayout
     private var hasSave = false
+    /** 存档列表对话框（读档成功后要主动关掉，否则它留在游戏画面上） */
+    private var slotsDlg: android.app.AlertDialog? = null
     private lateinit var autoBtn: Button
     private lateinit var skipBtn: Button
     /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
@@ -328,14 +330,16 @@ class MainActivity : AppCompatActivity() {
             // 长按清档：以前是「一碰就清」，测试时很容易误触把进度和标志一起抹掉 ⇒ 先确认
             setOnLongClickListener {
                 AlertDialog.Builder(this@MainActivity)
-                    .setTitle("清除存档？")
-                    .setMessage("会清掉进度位置与全部游戏标志（分支条件），并从头开始。")
-                    .setPositiveButton("清除") { _, _ ->
+                    .setTitle("清除当前进度？")
+                    .setMessage("只清当前进度位置与本局分支标志，保留图鉴/EXTRA 解锁与 save/0000、save/0001 里的存档文件。")
+                    .setPositiveButton("清除进度") { _, _ ->
                         getSharedPreferences("save", 0).edit().clear().apply()
-                        Flow.resetAll()
+                        // 全局属性（readed/sys/medals）保留：它们现在以 save/0000 为准
+                        Flow.resetSlot()
                         curBgm = ""
                         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
                         pendingScene = null; pendingLi = -1
+                        exitTitleForGame()
                         loadScene("pm00_01.txt|*start")
                     }
                     .setNegativeButton("取消", null)
@@ -489,6 +493,16 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val sys = saveStore.readSystem()
             playBaseSec = ((sys?.get("sysflag") as? Map<*, *>)?.get("playTime") as? Number)?.toInt() ?: 0
+            // 启动即读 save/0000 的全局状态（rdfile / rdscene / sysflag0）——
+            // 这是 EXTRA 的 CG/BGM/影片/日记解锁与 NEW 角标的真正来源。
+            // 以前只在"读槽"时 applySystem，所以导入 PC 的 0000 后标题/EXTRA 仍是 SP+unlocks.json 的旧状态。
+            if (!freshSave && GameSave.hasGlobalState(sys)) {
+                applySystemMerged(sys)
+                log("system state: rdfile=" + Flow.readed.size + " scenes=" + sceneReaded.size +
+                        " sys=" + Flow.sys.size + " routeEnd=" + Flow.routeEnd)
+            } else {
+                log("system state: 0000 为空/无全局状态 → 保留 SP + unlocks.json（freshSave=" + freshSave + "）")
+            }
             log("PcSave dir=" + saveStore.root.absolutePath + " system=" + saveStore.systemFile().exists() +
                     " playBase=" + playBaseSec)
         }.onFailure { log("PcSave init fail: " + it) }
@@ -731,7 +745,7 @@ class MainActivity : AppCompatActivity() {
         }
         item("开始新游戏") {
             getSharedPreferences("save", 0).edit().clear().apply()
-            Flow.resetAll()
+            Flow.resetSlot()
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
             pendingScene = "pm00_01.txt|*start"; pendingLi = -1
             ov.visibility = View.GONE
@@ -1624,9 +1638,13 @@ class MainActivity : AppCompatActivity() {
             val sub = renderer.subMenuHit(p[0], p[1])
             log("submenu tap=" + (sub ?: "outside/inside") + " at " + p[0].toInt() + "," + p[1].toInt())
             if (sub != null) {
-                // 真读档不在本任务范围：先只打日志 + 收起
-                log("submenu: " + sub + " (读档未实现，先收起)")
+                // CONTINUE 子层的两条真入口：LOAD = 存档列表（读 save/0001），QUICK LOAD = save/0000 的 quickdata
+                log("submenu: " + sub)
                 renderer.collapseSubMenu(); view.requestRender()
+                when (sub) {
+                    "load" -> showSlots()
+                    "quick load" -> loadQuick()
+                }
             }
             return
         }
@@ -1745,8 +1763,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startGameNew() {
         getSharedPreferences("save", 0).edit().clear().apply()
-        Flow.resetAll()
+        // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
+        Flow.resetSlot()
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        exitTitleForGame()
         renderer.setTitle(null)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
         pendingScene = "pm00_01.txt|*start"; pendingLi = -1
@@ -1754,6 +1774,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startGameContinue() {
+        exitTitleForGame()
         renderer.setTitle(null)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
         pendingScene = null
@@ -2355,13 +2376,95 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ finish(lastThumbRgb) }, 900)   // 没抓到新帧就退回上一张
     }
 
+    /**
+     * QUICK LOAD：读 systemdata 的 `title0.quickdata`（一份完整 gamedata0）。
+     * 字段与手动槽完全相同；没有快速存档（storage 为空）时只提示，不改任何状态。
+     */
+    private fun loadQuick() {
+        val sys = runCatching { saveStore.readSystem() }.getOrNull()
+        val t0 = sys?.get("title0") as? Map<*, *>
+        val qd = t0?.get("quickdata") as? Map<*, *>
+        val storage = qd?.get("storage")?.toString() ?: ""
+        if (qd == null || storage.isEmpty()) {
+            android.widget.Toast.makeText(this, "没有快速存档", android.widget.Toast.LENGTH_SHORT).show()
+            log("PcSave quick load: quickdata 为空")
+            return
+        }
+        @Suppress("UNCHECKED_CAST")
+        val gd = qd as Map<String, Any?>
+        applySystemMerged(sys)
+        val (key, tx) = GameSave.apply(saveStore, gd, sceneReaded)
+        renderer.setSceneReaded(sceneReaded)
+        exitTitleForGame()
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = ""
+        pendingLi = liForTx(tx)
+        val point = (qd["point"] as? Number)?.toInt() ?: 0
+        log("PcSave quick load " + key + " point=" + point + " tx=" + tx)
+        loadScene(key)
+    }
+
+    /**
+     * 读 0000 的全局属性，但**不丢当前会话已有**的"只增"位：
+     *  - rdfile / 读过的资源：并集；
+     *  - rdscene / 场景进度：text 取 max；
+     *  - sysflag0 的 album/movie/diary/scn_end/costume 位：按位或；isla 取 max。
+     *
+     * 这样启动读 0000 不会把 SP 里刚看过、但 0000 还没落盘的 EXTRA 角标打回去。
+     */
+    private fun applySystemMerged(sys: java.util.LinkedHashMap<String, Any?>?) {
+        val oldReaded = ArrayList(Flow.readed)
+        val oldScenes = HashMap(sceneReaded)
+        val oldSys = HashMap(Flow.sys)
+        GameSave.applySystem(saveStore, sys, sceneReaded)
+        Flow.readed.addAll(oldReaded)
+        for ((k, v) in oldScenes) {
+            val cur = sceneReaded[k]
+            if (cur == null) sceneReaded[k] = v
+            else sceneReaded[k] = intArrayOf(cur[0], maxOf(cur[1], v[1]))
+        }
+        for ((k, v) in oldSys) {
+            val nv = v.toInt()
+            if (nv == 0) continue
+            val bitwise = k.startsWith("sys_album_") || k.startsWith("sys_movie_") ||
+                    k.startsWith("sys_diary_") || k.startsWith("sys_scn_end_") || k == "sys_costume_00"
+            when {
+                bitwise -> Flow.sys[k] = (((Flow.sys[k] ?: 0.0).toInt()) or nv).toDouble()
+                k == "sys_isla" -> Flow.sys[k] = maxOf((Flow.sys[k] ?: 0.0).toInt(), nv).toDouble()
+            }
+        }
+        renderer.setSceneReaded(sceneReaded)
+    }
+
+    /**
+     * 从标题进入游戏：清标题画面、切回 WHEN_DIRTY、显示工具条、关掉存档列表。
+     * 只在**读档成功**后调用（空槽不把人从标题踢走）。
+     */
+    private fun exitTitleForGame() {
+        slotsDlg?.dismiss(); slotsDlg = null
+        if (!titleMode) return
+        titleMode = false
+        runCatching { renderer.setTitle(null) }
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+        if (::bar.isInitialized) {
+            bar.visibility = View.VISIBLE
+            ui.removeCallbacks(hideBar)
+            ui.postDelayed(hideBar, 3000)
+        }
+        hasSave = true
+        log("title → game（读档入口）")
+    }
+
     private fun loadSlot(i: Int) {
         if (i == 0) { if (loadAutoFromPc()) return; loadSlotSp(0); return }
         val s = runCatching { saveStore.readSlot(0, i - 1) }.getOrNull()
         if (s == null || s.empty) {
             android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return
         }
-        GameSave.applySystem(saveStore, runCatching { saveStore.readSystem() }.getOrNull(), sceneReaded)
+        exitTitleForGame()
+        applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
         renderer.setSceneReaded(sceneReaded)
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
@@ -2377,7 +2480,8 @@ class MainActivity : AppCompatActivity() {
         val s = autoSlotOrNull() ?: return false
         if (s.empty) return false
         return runCatching {
-            GameSave.applySystem(saveStore, saveStore.readSystem(), sceneReaded)
+            exitTitleForGame()
+            applySystemMerged(saveStore.readSystem())
             val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
             renderer.setSceneReaded(sceneReaded)
             if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
@@ -2409,6 +2513,7 @@ class MainActivity : AppCompatActivity() {
             fl = sp.getString("slot" + i + "_flags", null)
         }
         if (sc.isNullOrBlank()) { android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return }
+        exitTitleForGame()
         if (fl != null) applyFlags(fl)
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         curBgm = ""
@@ -2551,7 +2656,7 @@ class MainActivity : AppCompatActivity() {
                         .setNegativeButton("取消", null).show()
                 }
         }
-        android.app.AlertDialog.Builder(this)
+        slotsDlg = android.app.AlertDialog.Builder(this)
             .setTitle("存档 / 读档")
             .setView(lv)
             .setNegativeButton("关闭", null)
