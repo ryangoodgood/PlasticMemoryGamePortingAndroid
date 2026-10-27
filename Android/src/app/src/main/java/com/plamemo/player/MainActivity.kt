@@ -1,6 +1,7 @@
 package com.plamemo.player
 
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -16,6 +17,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -399,6 +403,8 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         val root = FrameLayout(this)
+        // 16:9 舞台之外（左右/上下信封条）必须是纯黑，不能透出系统壁纸/状态栏底色
+        root.setBackgroundColor(Color.BLACK)
         root.addView(view)
         root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
         root.addView(choices, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -418,6 +424,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(status)
         setContentView(root)
         rootView = root
+        hideSystemBars()
         hasSave = !pendingScene.isNullOrBlank()
         pokeUi()
 
@@ -2890,6 +2897,37 @@ class MainActivity : AppCompatActivity() {
             val cn = Atrac9.channels()
             ui.post { AudioPlayer.playSe(pcm, sr, cn) }
         } catch (e: Throwable) { }
+    }
+
+    /**
+     * 沉浸式全屏：隐藏顶部通知/状态栏与底部/侧边导航栏。
+     * 舞台之外的区域由 root 的纯黑背景 + GL 的黑色 clear 填满（左右黑边）。
+     * 对话框/切换应用后系统栏会自己回来，所以在 onResume / onWindowFocusChanged 再收一次。
+     */
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val c = WindowInsetsControllerCompat(window, window.decorView)
+        c.hide(WindowInsetsCompat.Type.systemBars())
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
     }
 
     override fun onPause() {

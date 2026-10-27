@@ -447,13 +447,10 @@ class StageRenderer(
         advanceFrameClock(t0)
         basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
         uploadReady()
-        // 标题屏用 clear 铺满整屏，避免 16:9 舞台信箱化后左右出现黑边（用户反馈的「阴影」之一）
-        if (titleState != null) {
-            if (titleState!!.startsWith("card")) GLES20.glClearColor(1f, 1f, 1f, 1f)
-            else GLES20.glClearColor(0.04f, 0.06f, 0.15f, 1f)
-        } else {
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
-        }
+        // 2026-10-28：**舞台之外必须是纯黑**（用户要求左右黑边保持黑色）。
+        // 以前标题卡 clear 白、菜单 clear 深蓝，是为了铺满整屏避免"阴影"；
+        // 现在沉浸式全屏 + 黑边，统一 clear 黑，标题/菜单自己的画面只画在 960x544 的 viewport 里。
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uStage, 960f, 544f)
