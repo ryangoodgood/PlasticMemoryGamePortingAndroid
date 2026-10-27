@@ -27,7 +27,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("bin", "webp", "mp4", "json", "opus", "at9", "psb")
+        noCompress += listOf("bin", "webp", "mp4", "json", "opus", "at9", "psb", "vag")
     }
 
     // 单 APK：assets 与 psv 两棵树的根合并进 assets/

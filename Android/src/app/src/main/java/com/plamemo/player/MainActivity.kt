@@ -2712,12 +2712,14 @@ class MainActivity : AppCompatActivity() {
     //   · :3890 MyCGViewFunction.done()              → this.sysse.play("cancel")   ← 取消（关 CG）
     //           同一句也是 pm_help.json 唯一按钮的 exp。
     //
-    // 音源：`GUI/资源/sound/syssearc.json` 里三个条目 → PMSE_Z003_Cursor / PMSE_Z001_OK / PMSE_Z002_Cancel；
-    //   PC/win 包实际文件是 syssearc-resources/{cursor,ok,cancel}.xwma.xwma（WMA v2 / XWMA RIFF）。
-    //   Android 没有 WMA 解码器，PSV 的 syssearc 又是 sound_body.bin 里的 PSB 裸 AT9（无 RIFF 头，
-    //   Atrac9.decode 吃不了）⇒ 先放同用途的占位 PCM：assets/sound/sysse/{cursor,ok,cancel}.wav
-    //   （44.1 kHz / 16 bit / 单声道，生成脚本 work/gen_sysse_wav.js）。
-    //   **以后拿到转码后的真音源，按同名覆盖这三个 wav 即可，Kotlin 这边不用改。**
+    // 音源（EX51 换成 PSV 真源，脚本 _ex51/psv_sysse2wav.py）：
+    //   `GUI/资源/sound/syssearc.json` 三个条目 → PMSE_Z003_Cursor / PMSE_Z001_OK / PMSE_Z002_Cancel；
+    //   PC/win 是 syssearc-resources/{cursor,ok,cancel}.xwma.xwma（WMA v2 / XWMA，44.1 kHz，Android 无解码器）。
+    //   PSV 侧 `sound_info.psb.m.json:syssearc = sound_body.bin[102436287,+37936]` 是个 PSB 容器，
+    //   里面 4 条是 **VAGp / HE-VAG ADPCM（48 kHz 单声道、16 B 帧 / 28 样本）**，不是 ATRAC9
+    //   ⇒ 已解成 PCM 覆盖 assets/sound/sysse/{cursor,ok,cancel}.wav（48 kHz / 16 bit / 单声道），
+    //   原始 .vag 留在 Android/assets/sound/sysse/ 备以后运行时解码。
+    //   本类只认 RIFF/PCM16（fmt=1）—— **换音源按同名覆盖 wav 即可，Kotlin 不用改。**
     private val seLastAt = HashMap<String, Long>()
     private val sysSePcmCache = HashMap<String, ShortArray>()
     private val sysSeFmt = HashMap<String, IntArray>()
