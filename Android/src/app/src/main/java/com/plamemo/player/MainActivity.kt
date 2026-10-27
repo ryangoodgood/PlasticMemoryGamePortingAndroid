@@ -283,9 +283,17 @@ class MainActivity : AppCompatActivity() {
                         // 这样 CG 上的"拖动"既不会当成单击关掉、也不会误触下一个变体（EX14）。
                         val pa = renderer.screenToStage(downX, downY)
                         val pb = renderer.screenToStage(e.x, e.y)
-                        if (Math.abs(pb[0] - pa[0]) > PV_DRAG_DIFF || Math.abs(pb[1] - pa[1]) > PV_DRAG_DIFF) {
+                        // EX52-①：**左列是按钮区，不是列表** ⇒ 判「点击 vs 拖动」用指尖 slop，
+                        // 不用引擎的 dragdiff=5（motionpanel.nut:1111，那是 PC 鼠标判据；1 舞台 px
+                        // 在真机上 ≈2 设备 px，轻点常飘 5~12 舞台 px）。实测 EX51：点左列第 2 行、
+                        // 手指飘 6.8 舞台 px 就被当成纵向拖动 ⇒ 日志 `ignored:edge`，**容器收不起来**
+                        // —— 用户「左列收回不对」。列表区仍用 5（那里要靠它区分点击与滚动）。
+                        val dragDiff = if (renderer.extraLeftStripStart(pa[0])) StageRenderer.EXTRA_LEFT_SLOP
+                                       else PV_DRAG_DIFF
+                        if (Math.abs(pb[0] - pa[0]) > dragDiff || Math.abs(pb[1] - pa[1]) > dragDiff) {
                             log("extra: drag " + Math.abs(pb[0] - pa[0]).toInt() + "/" +
-                                    Math.abs(pb[1] - pa[1]).toInt() + "px > 5 → 忽略（不算点击）")
+                                    Math.abs(pb[1] - pa[1]).toInt() + "px > " + dragDiff.toInt() +
+                                    " → 忽略（不算点击）")
                             return@setOnTouchListener true
                         }
                         // 看 CG 时，点击 = **关闭全屏 CG**（EX14 用户要求）。

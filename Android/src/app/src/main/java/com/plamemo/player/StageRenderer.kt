@@ -2129,6 +2129,18 @@ class StageRenderer(
          * 给 [startFade] 的 `upFrames` 用（只有 CG 走这条路，其它入口一帧撤掉）。
          */
         const val FADE_UP_CG = 32f
+
+        /**
+         * EX52-①：左列（容器级按钮区）判「点击 vs 拖动」用的**指尖 slop**（舞台 px）。
+         *
+         * 引擎的 `dragdiff = 5`（motionpanel.nut:1111）是 **PC 鼠标**判据：1 舞台 px 在真机上
+         * ≈ 2 设备 px，轻点一下手指常飘 5~12 舞台 px（模拟器实测 6.8）。照 5 px 判，这一下会被
+         * 当成拖动**整下吞掉**（`extra gesture … → ignored:edge/axis`），于是「点左列收不起容器」
+         * = 用户报的「左列收回不对」。
+         * 12 舞台 px ≈ 24 设备 px ≈ 8 dp（420 dpi 下 Android 自带的 scaledTouchSlop 也是 8 dp）。
+         * 只在**起点落在左列**时用；列表区的 dragdiff=5 不动（那里要靠它区分点击与滚动）。
+         */
+        const val EXTRA_LEFT_SLOP = 12f
     }
 
     /** 当前值（0..1 归一化）与 backup 初值，键名就是 `backup.psb.m.json` 的 51 个键 */
@@ -4850,6 +4862,18 @@ class StageRenderer(
             android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
             return "ignored:busy"
         }
+        // EX52-①：**左列（四行 + 行下方空白）不是任何列表的滚动区**，它是容器级控件区。
+        // 从这里起手的拖动不参与翻页/滚动，一律返回 null 交回「点击」分支
+        // （MainActivity 的 ACTION_UP 对左列改用指尖 slop 判点击，见 EXTRA_LEFT_SLOP）。
+        // 依据：脚本的 SwipeControl:6104 也是按**起点 x** 决定接不接这一甩；左列在数据里是
+        // 独立于 list_lay 的按钮层（pm_extra_panel 的 bt_NN_lay/item_NN），本来就不该滚。
+        // 实测（EX51 装机器，MUSIC 页开着）：点左列 MUSIC 行、手指只飘 6.8 舞台 px（≈12 设备 px）就被
+        // 判成纵向拖动 → "extra: MUSIC swipe dy=6.8 … steps=0 … → ignored:edge"，**容器收不起来**。
+        if (extraLeftStripStart(x0)) {
+            android.util.Log.i("Plamemo", "extra: 左列起手 x=" + f1(x0) +
+                    " → 不参与滑动，交回点击（容器级控件区）")
+            return null
+        }
         val dx = x1 - x0; val dy = y1 - y0
         val adx = Math.abs(dx); val ady = Math.abs(dy)
         // ① 横向甩动：ALBUM 页 / DIARY 正文页
@@ -5043,6 +5067,23 @@ class StageRenderer(
             out.add(floatArrayOf(x0 * k, y0 * k + dy, (x1 - x0) * k, (y1 - y0) * k))
         }
         return out
+    }
+
+    /**
+     * EX52-①：这个**起点**是否落在左列（左侧四行 + 行下方空白）= 容器级控件区。
+     *
+     * 阈值与 [extraHit] 的 `leftclose` / `diary-leftclose` **同一句**：四行数据矩形的右边缘，
+     * 不写坐标。用途只有两个：
+     *   · [extraSwipe]：从这里起手的拖动不参与翻页/滚动（返回 null 交回点击）；
+     *   · MainActivity 的 ACTION_UP：从这里起手的触摸用指尖 slop（[EXTRA_LEFT_SLOP]）判点击，
+     *     而不是引擎的鼠标判据 `dragdiff = 5`。
+     * 真机轻点的抖动常在 5~12 舞台 px，用 5 px 判会把整下吞掉 ⇒ 用户「点左列收不起容器」。
+     */
+    fun extraLeftStripStart(x: Float): Boolean {
+        if (!extraIsOpen()) return false
+        val rows = extraTabRowRects()
+        if (rows.isEmpty()) return false
+        return x <= rows.maxOf { it[0] + it[2] }
     }
 
     /** 当前页面板的格子命中矩形（`areaBoxes` 的 `bt_NN` 面积层，舞台坐标） */
