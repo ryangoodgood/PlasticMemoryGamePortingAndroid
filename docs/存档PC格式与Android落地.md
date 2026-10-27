@@ -216,27 +216,30 @@ rdfile set = 193，rdsceneReaded = 620（与 PC 存档一致）
 
 ### 6.4 读档入口：启动读 0000 / 标题 LOAD / EXTRA（2026-10-27 EX54）
 
-* **启动**：`MainActivity` 在 `loadFlags` + `loadUnlocks` 之后读 `save/0000`；
+* **启动**：`MainActivity` 在 `loadFlags` 之后读 `save/0000`；
   若 `GameSave.hasGlobalState()` 为真（rdfile 有置位 / rdscene 非 0 / sysflag0 非 0 / playTime>0），
-  调 `GameSave.applySystem`：
+  调 `applySystemMerged`（`GameSave.applySystem` + 只增位并集）：
   - `Flow.readed` ← rdfile；`sceneReaded` ← rdscene；`Flow.sys` ← sysflag0
     （album/movie/diary 已见位、scn_end、costume、isla、route_end、sc*）；
-  - **EXTRA 的 CG / BGM / MOVIE / DIARY 解锁与 NEW 角标从此以 0000 为准**，
-    不再只看 SP + `assets/unlocks.json`；
-  - 0000 全 0 时**跳过**（保留 SP/unlocks），避免空文件把解锁清空。
+  - **EXTRA 的 CG / BGM / MOVIE / DIARY 解锁与 NEW 角标从此以 0000 为准**；
+  - 0000 全 0 时跳过（保留 SP）；**包内不再有 `unlocks.json` / `resume.json`**
+    （2026-10-27 已从 `Android/assets/` 删除，APK 不再带默认存档）。
 * **标题 CONTINUE 子层**：
   - `LOAD` → 打开存档列表（`save/0001/savedata_00.bin`，槽位 1–6）；
-  - `QUICK LOAD` → 读 `titledata0.quickdata`（一份 gamedata0；空则提示“没有快速存档”）；
-  - 选中后 `exitTitleForGame()`：清标题画面、切 `RENDERMODE_WHEN_DIRTY`、显示工具条，
-    并关掉存档对话框（以前读档后对话框会留在画面上）。
+  - `QUICK LOAD` → 列出 `save/0001/savedata_10..19.bin` 里所有非空槽（按时间倒序），
+    点哪条读哪条；一页都没有才退回 `titledata0.quickdata`。
+    **用户确认快速存档就是 10..19 这些页，不是 quickdata。**
+  - 选中后 `exitTitleForGame()`：清标题画面、切 `RENDERMODE_WHEN_DIRTY`、显示工具条，并关掉存档对话框。
 * **新游戏 / 继续**：`startGameNew/Continue` 也走 `exitTitleForGame()`；
-  新游戏只 `Flow.resetSlot()`（清本局 flags），**不再清 readed/sys/medals**，
-  否则下一次自动存档会把 0000 写成全 0（图鉴/EXTRA 全灭）。
-* 验证边界（2026-10-27 23:49，Vivo V2548A）：EX54 装上手机后启动日志
-  `system state: rdfile=193 scenes=620 sys=131 routeEnd=0`，`--ei extra 1` 能打开 EXTRA 菜单
-  （截图 `_ex53/extra54.png`）⇒ **启动读 0000 这条已实测**。
-  标题 CONTINUE → LOAD / QUICK LOAD **只做了编译与代码路径检查，未在手机上点过**；
-  测试没有删手机数据、没有 push 临时文件（手动槽 `save/0001/savedata_00.bin` 时间戳保持 22:40）。
+  新游戏只 `Flow.resetSlot()`（清本局 flags），**不再清 readed/sys/medals**。
+* **验证（2026-10-28 00:02，Vivo V2548A，EX55）**：
+  - 启动日志 `unlocks: 包内无 unlocks.json（默认存档已移除）→ 只用 save/0000/SP`；
+  - `system state: rdfile=193 scenes=620 sys=131 routeEnd=0 diary=81/81`
+    ⇒ 读 0000 后 **DIARY 81/81 全解锁**（PC 原档确认 81/81）；
+  - 此前日志是 `diary=60/81`：原因是旧版 `assets/unlocks.json`（从一份 60/81 的 PC 存档导出）
+    在启动时覆盖了 0000；已把包内默认存档删掉，并把手机 0000 恢复成 PC 原档。
+    原 0000 已改名为 `save/0000/savedata_00.app.bak` 留在手机上（未删除）。
+  - 标题 CONTINUE → LOAD / QUICK LOAD 的**列表代码**已编译；手机上的点击仍待验。
 
 ## 7. 不知道 / 未做（不编）
 
@@ -254,8 +257,9 @@ rdfile set = 193，rdsceneReaded = 620（与 PC 存档一致）
 4. rdscene.select 的位号 ↔ 选项下标：PC 是 1<<n，但 n 与 scene.selects 的对应没有脚本证据；
    本移植只保存从 PC 导入/运行中已有的 select 值，不新增语义。
 5. medal：backup.psb 无此结构，PC 到底存哪没确认；本移植不写。
-6. quickdata（QUICKLOAD）：字段保留（64,171 B），本次**没有**接 QUICK SAVE/LOAD 的入口，
-   写的是全 0 / 旧值。
+6. quickdata（QUICKLOAD）：字段保留（64,171 B）。**2026-10-28 EX55 起**：QUICK LOAD 先列
+   `save/0001/savedata_10..19.bin` 的 60 个非空槽（用户确认快速存档在这里），全空才退回
+   `title0.quickdata`。**QUICK SAVE 仍未接**，不新增写入。
 7. cur / arg / timeOrigin：按 [G] 写空 / -1；cur 在原生里怎么用没有脚本读点。
 8. config 51 项里除 6 项外，Android 没有 UI，写的是 PC 默认值或旧值。
 9. **缩略图**：2026-10-27 在 emulator-5554 上写出的 `thumbnail` 是**全 0**（尺寸/位置正确，53400 B）。

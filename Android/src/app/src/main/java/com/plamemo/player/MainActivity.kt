@@ -499,7 +499,8 @@ class MainActivity : AppCompatActivity() {
             if (!freshSave && GameSave.hasGlobalState(sys)) {
                 applySystemMerged(sys)
                 log("system state: rdfile=" + Flow.readed.size + " scenes=" + sceneReaded.size +
-                        " sys=" + Flow.sys.size + " routeEnd=" + Flow.routeEnd)
+                        " sys=" + Flow.sys.size + " routeEnd=" + Flow.routeEnd +
+                        " diary=" + diaryUnlockedCount())
             } else {
                 log("system state: 0000 为空/无全局状态 → 保留 SP + unlocks.json（freshSave=" + freshSave + "）")
             }
@@ -784,7 +785,17 @@ class MainActivity : AppCompatActivity() {
                 log("unlocks: fresh=1 → 跳过 unlocks.json 导入（rdfile/rdscene/sysflag 全空）")
                 return
             }
-            val j = JSONObject(assets.open("unlocks.json").bufferedReader().use { it.readText() })
+            // 2026-10-27：**包内不再放默认存档**（unlocks.json / resume.json 已删除）。
+            // 全局属性只从 save/0000 来；这里只保留"如果包里有旧文件就导入"的兼容路径。
+            val text = runCatching {
+                assets.open("unlocks.json").bufferedReader().use { it.readText() }
+            }.getOrNull()
+            if (text == null) {
+                renderer.setSceneReaded(sceneReaded)
+                log("unlocks: 包内无 unlocks.json（默认存档已移除）→ 只用 save/0000/SP")
+                return
+            }
+            val j = JSONObject(text)
             val rd = j.optJSONArray("readedFiles")
             if (rd != null && Flow.readed.isEmpty()) for (i in 0 until rd.length()) {
                 val e = rd.opt(i)
@@ -2377,17 +2388,75 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * QUICK LOAD：读 systemdata 的 `title0.quickdata`（一份完整 gamedata0）。
-     * 字段与手动槽完全相同；没有快速存档（storage 为空）时只提示，不改任何状态。
+     * QUICK LOAD：用户确认"快速存档"就是 `save/0001/savedata_10..19.bin`（自动存档页），
+     * 不是 systemdata 的 `quickdata`。这里列出这 10 页里的所有非空槽（按时间倒序），点哪条读哪条；
+     * 一页都没有时才退回 `quickdata`（PC 脚本的 doQuickSave 字段，兼容旧存档）。
      */
     private fun loadQuick() {
+        val entries = ArrayList<PcSave.Slot>()
+        val firstPage = PcSave.AUTO_START / PcSave.PAGE_SIZE          // 10
+        for (page in firstPage until firstPage + PcSave.AUTO_PAGES) {  // 10..19
+            val slots = runCatching { saveStore.readPage(page) }.getOrNull() ?: continue
+            for (s in slots) if (!s.empty) entries.add(s)
+        }
+        if (entries.isEmpty()) {
+            log("PcSave quick: save/0001/savedata_10..19 全空 → 退回 quickdata")
+            loadQuickData()
+            return
+        }
+        entries.sortByDescending { it.millis() }
+        val lv = android.widget.ListView(this)
+        lv.setBackgroundColor(0xFF0B0F16.toInt())
+        lv.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount() = entries.size
+            override fun getItem(i: Int) = entries[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, convert: View?, parent: android.view.ViewGroup?): View {
+                val tv = (convert as? TextView) ?: TextView(this@MainActivity).apply {
+                    setTextColor(0xFFEDEFF3.toInt())
+                    textSize = 14f
+                    setPadding(28, 18, 28, 18)
+                }
+                val s = entries[i]
+                val time = if (s.millis() > 0) java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                    .format(java.util.Date(s.millis())) else ""
+                tv.text = "快速 " + s.page + "-" + (s.index + 1) + "　" + time + "\n" +
+                        (if (s.title.isEmpty()) s.sceneKey else s.title) + "\n" + s.text
+                return tv
+            }
+        }
+        lv.setOnItemClickListener { _, _, which, _ -> loadAutoSlot(entries[which]) }
+        slotsDlg = android.app.AlertDialog.Builder(this)
+            .setTitle("快速存档（save/0001/savedata_10..19）")
+            .setView(lv)
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    /** 从任意 `PcSave.Slot` 进游戏（快速存档列表用） */
+    private fun loadAutoSlot(s: PcSave.Slot) {
+        applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
+        val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        renderer.setSceneReaded(sceneReaded)
+        exitTitleForGame()
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = ""
+        pendingLi = liForTx(tx)
+        log("PcSave quick load page=" + s.page + " idx=" + s.index +
+                " " + key + " point=" + s.point + " tx=" + tx)
+        loadScene(key)
+    }
+
+    /** 兼容旧路径：`title0.quickdata` 里的一份 gamedata0 */
+    private fun loadQuickData() {
         val sys = runCatching { saveStore.readSystem() }.getOrNull()
         val t0 = sys?.get("title0") as? Map<*, *>
         val qd = t0?.get("quickdata") as? Map<*, *>
         val storage = qd?.get("storage")?.toString() ?: ""
         if (qd == null || storage.isEmpty()) {
             android.widget.Toast.makeText(this, "没有快速存档", android.widget.Toast.LENGTH_SHORT).show()
-            log("PcSave quick load: quickdata 为空")
+            log("PcSave quick load: quickdata 也为空")
             return
         }
         @Suppress("UNCHECKED_CAST")
@@ -2401,7 +2470,7 @@ class MainActivity : AppCompatActivity() {
         pendingBgm = ""
         pendingLi = liForTx(tx)
         val point = (qd["point"] as? Number)?.toInt() ?: 0
-        log("PcSave quick load " + key + " point=" + point + " tx=" + tx)
+        log("PcSave quick load quickdata " + key + " point=" + point + " tx=" + tx)
         loadScene(key)
     }
 
@@ -2435,6 +2504,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
         renderer.setSceneReaded(sceneReaded)
+    }
+
+    /** 启动日志用：当前 sceneReaded 能判成"已解锁"的 DIARY 条目数（与 StageRenderer.sceneReadedAt 同口径） */
+    private fun diaryUnlockedCount(): String {
+        return runCatching {
+            val j = JSONObject(assets.open("config/replaymode.json").bufferedReader().use { it.readText() })
+            val sec = j.optJSONObject("0") ?: j
+            val list = sec.optJSONArray("list") ?: return "0/0"
+            var n = 0
+            for (i in 0 until list.length()) {
+                val e = list.optJSONArray(i) ?: continue
+                val scene = e.optString(1, "").lowercase()
+                var label = e.optString(2, "")
+                if (label.isNotEmpty() && !label.startsWith("*")) label = "*" + label
+                if ((sceneReaded[scene + "|" + label]?.getOrNull(1) ?: 0) > 0) n++
+            }
+            n.toString() + "/" + list.length()
+        }.getOrDefault("?/?")
     }
 
     /**
