@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+        android:hasFragileUserData="true"（API 29+）：
+        卸载时由系统询问「是否保留应用数据」。存档在 Android/data/<包名>/files/save/，
+        没有这条属性时系统会直接连数据一起删。这是 Android 侧的附加属性，
+        **不影响** save/0000、save/0001 的 PC 二进制格式（PC 版照旧逐字节读）。
+    -->
     <application
         android:allowBackup="true"
+        android:hasFragileUserData="true"
         android:label="Plamemo Player"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">

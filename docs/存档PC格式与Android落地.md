@@ -164,6 +164,54 @@ $ adb shell ls -l .../files/save/0000 .../files/save/0001
 * 正常启动（不带参数）仍走启动影片 → 标题，无 FATAL/Exception。
 
 
+### 6.2 Android 侧属性：`android:hasFragileUserData`（2026-10-27）
+
+PC 的 `0000/0001` 里**没有**这个属性，它是 Android 清单上的一个开关，不占存档字节：
+
+```xml
+<application android:hasFragileUserData="true" ...>
+```
+
+* 作用（API 29+）：**卸载时由系统询问是否保留应用数据**；没有它系统直接删。
+* 存档目录不变：`/sdcard/Android/data/com.plamemo.player/files/save/`（`getExternalFilesDir`）。
+  实测（2026-10-27，emulator-5554）：
+  1. `aapt2 dump xmltree` 在 APK 里确认 `hasFragileUserData(0x0101059a)=true`；
+  2. `cmd package uninstall -k com.plamemo.player` → 包被卸载，`save/0001/savedata_00.bin` 仍在；
+  3. 重装后启动日志 `PcSave dir=... system=true playBase=17`，`--ei loadslot 1` 打出
+     `PcSave load slot 1 pm01_04.txt|*start point=11 tx=5` ⇒ 存档真的留下来了；
+  4. 系统卸载对话框（`android.intent.action.DELETE`）截图 `_ex53/uninstall.png`：
+     **"Keep app data　1.01 MB" 复选框**出现在 "Uninstall this app?" 下方 —— 这就是
+     `hasFragileUserData` 要求的"删除时询问是否删除数据"。
+* **PC 二进制一个字节都没改** —— 把 `save/` 拷到 PC 上照样读。
+
+### 6.3 sysflag0 写回修正（2026-10-27）
+
+旧版 `GameSave.system()` 只映射 `scn_end_*` / `costume_00` / `isla` / `route_end`，
+其余字段沿用文件旧值 ⇒ `album/movie/diary` 的 96 个已见位、`sc1..sc5` 日程状态、
+`costume_00` 解锁位在写 `0000` 时**不会被更新**。修正后：
+
+| 字段 | 写回规则 |
+|---|---|
+| `album_*` / `movie_*` / `diary_*` / `clear` / `sc*_*` | 取 `Flow.sys["sys_<字段>"]`，没有才保留旧值 |
+| `scn_end_*` | `scnEnd_N` 位（脚本实时）× 位图，**并上** `sys_scn_end_XX`（导入的原值） |
+| `costume_00` | `Flow.game.costume_00` × `sys_costume_00` × `sys_costume_N` 合并 |
+| `isla` | `max(文件旧值, sys_isla, Flow.game.isla)` |
+| `route_end` | 未设（Flow 里 −1）写 **0**（PC 的 int8 未设值），不是 0xFF |
+
+实测（2026-10-27，`pm clear` 后全新启动 → 存槽 → pull）：
+
+```
+unlocks flags 19 项（costume_00=32767, isla=21, diary_00=1, movie_00=1, sc1..sc5, scn_end_00..02）
+我们的 sysflag0：19 项逐值相同，0 处差异
+rdfile set = 193，rdsceneReaded = 620（与 PC 存档一致）
+```
+
+> 升级路径：旧版本 SharedPreferences 里这些键存在但值为 0，`containsKey` 会跳过导入 ⇒
+> 已在 `loadUnlocks` 加"只增位"补种（`costume_00 / isla / album_* / movie_* / diary_* / scn_end_* / sc*_*`），
+> 避免老安装升级后把解锁写没。**未在真机升级场景实测**（本轮只测了 `pm clear` 全新安装）。
+
+
+
 ---
 
 ## 7. 不知道 / 未做（不编）
@@ -186,3 +234,9 @@ $ adb shell ls -l .../files/save/0000 .../files/save/0001
    写的是全 0 / 旧值。
 7. cur / arg / timeOrigin：按 [G] 写空 / -1；cur 在原生里怎么用没有脚本读点。
 8. config 51 项里除 6 项外，Android 没有 UI，写的是 PC 默认值或旧值。
+9. **缩略图**：2026-10-27 在 emulator-5554 上写出的 `thumbnail` 是**全 0**（尺寸/位置正确，53400 B）。
+   `glReadPixels` 读默认帧缓冲在模拟器上拿到全 0（EX49 那次拿到过非 0，环境差异）；**真机未复核**。
+   面板对全 0 的处理是"空槽图"，不影响读档本身。
+10. **新游戏的 flags0 不跑 `initFlag0()`**：PC 新游戏会把 `costume`（当前穿着）、`costume_00` 默认套装、
+    `sc1..sc5` 的哨兵值 15 等写进 flags0（`override.nut:6909-6969`）；本移植新游戏从全 0 开始，
+    **只影响"全新存档的初始属性"**，从 PC 存档读入时原值会原样往返。日程/换装 UI 接上时再补。

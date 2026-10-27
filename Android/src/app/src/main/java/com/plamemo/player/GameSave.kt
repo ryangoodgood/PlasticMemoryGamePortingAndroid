@@ -164,6 +164,12 @@ object GameSave {
         for (f in store.fields("sysflag0")) {
             if (f.type == PcSave.TYPES.I32) {
                 val cur = (sf0[f.name] as? Number)?.toInt() ?: 0
+                // 脚本用 setArraySystemFlag(...) 写的位图字段，在 Flow.sys 里的键统一是
+                // "sys_<字段名>"（写侧 Flow.setSysArrayFlag、读侧 StageRenderer.arrayFlag）。
+                // 以前只映射 scn_end/costume/isla/route_end，其余走 cur ⇒ album/movie/diary
+                // 这 96 个"已见位"永远写不回 systemdata（NEW 角标读档后复活）。
+                // 现在默认先取 Flow.sys 的实时值，没有再保留文件旧值（未知字段原样回写）。
+                val live = (Flow.sys["sys_" + f.name] as? Double)?.toInt()
                 sf0[f.name] = when {
                     f.name.startsWith("scn_end_") -> {
                         val bits = scnEndBits(intArrayOf(
@@ -172,22 +178,27 @@ object GameSave {
                             (sf0["scn_end_02"] as? Number)?.toInt() ?: 0,
                             (sf0["scn_end_03"] as? Number)?.toInt() ?: 0
                         ))
-                        bits[(f.name.removePrefix("scn_end_").toIntOrNull() ?: 0).coerceIn(0, 3)]
+                        // 除了 scnEnd_N（脚本 setScnEnd 的实时位），还要并上 sys_scn_end_XX
+                        // —— 后者是 [applySystem]/loadUnlocks 进来的原值，首次写 0000（base==null）
+                        // 时不并会把它清掉（PC 导入的支线通关位丢失）。
+                        bits[(f.name.removePrefix("scn_end_").toIntOrNull() ?: 0).coerceIn(0, 3)] or (live ?: 0)
                     }
                     f.name == "costume_00" -> {
-                        var v = (Flow.game["costume_00"]?.toLong() ?: 0L) or cur.toLong()
+                        var v = (Flow.game["costume_00"]?.toLong() ?: 0L) or cur.toLong() or (live?.toLong() ?: 0L)
                         for ((k, x) in Flow.sys) if (k.startsWith("costume_") && x != 0.0) {
                             val n = k.removePrefix("costume_").toIntOrNull() ?: continue
                             if (n in 0..31) v = v or (1L shl n)
                         }
                         v
                     }
-                    f.name == "isla" -> maxOf(cur, (Flow.game["isla"] ?: 0.0).toInt())
-                    f.name == "route_end" -> Flow.routeEnd
+                    f.name == "isla" -> maxOf(cur, live ?: 0, (Flow.game["isla"] ?: 0.0).toInt())
+                    // Flow 里 -1 = 还没设过；PC 的 route_end 是 int8，未设时存 0（不是 0xFF）
+                    f.name == "route_end" -> if (Flow.routeEnd < 0) 0 else Flow.routeEnd
+                    live != null -> live
                     else -> cur
                 }
             } else if (f.name == "route_end") {
-                sf0[f.name] = Flow.routeEnd
+                sf0[f.name] = if (Flow.routeEnd < 0) 0 else Flow.routeEnd
             }
         }
         title0["sysflag"] = sf0

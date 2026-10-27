@@ -33,6 +33,8 @@ test/
 Android/src/**/build/
 Android/src/**/.cxx/
 Android/src/.gradle/
+# Kotlin 2 / AGP 9 的编译会话缓存（in-process 编译会生成）
+Android/src/.kotlin/
 .gradle/
 **/*.apk
 **/*.aab

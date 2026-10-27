@@ -787,7 +787,19 @@ class MainActivity : AppCompatActivity() {
             // 渲染器要这份表才能判 `isCgOpen`（StageRenderer.sceneReadedAt）。
             renderer.setSceneReaded(sceneReaded)
             val fl = j.optJSONObject("flags")
-            if (fl != null) for (k in fl.keys()) if (!Flow.sys.containsKey("sys_" + k)) Flow.sys["sys_" + k] = fl.getDouble(k)
+            if (fl != null) for (k in fl.keys()) {
+                val key = "sys_" + k
+                val v = fl.getDouble(k)
+                val cur = Flow.sys[key]
+                // 只补「值为 0、解锁表非 0」的全局位：旧版本的 flags JSON 里这些键存在但值是 0，
+                // 老写法 containsKey 会直接跳过 ⇒ 升级后 costume/album/movie/diary/scn_end/sc*
+                // 全变 0（写 systemdata 时丢解锁）。sc* 日程是 4 bit 状态，目前没有日程 UI 会改它，
+                // 所以也按补种处理；接日程玩法后要改成"按状态合并"。
+                val monotonic = k == "costume_00" || k == "isla" || k == "diary_00" || k == "movie_00" ||
+                        k.startsWith("album_") || k.startsWith("movie_") || k.startsWith("diary_") ||
+                        k.startsWith("scn_end_") || k.matches(Regex("sc[1-5]_[0-9]{2}"))
+                if (cur == null || (cur == 0.0 && v != 0.0 && monotonic)) Flow.sys[key] = v
+            }
             // 文字速度与自动间隔：引擎 envplayer.nut:3227/3228
             //   chStep   = (1 - textSpeed) * 50      → 每字毫秒
             //   autoWait = (1 - autoSpeed) * 2000    → 自动模式等待
