@@ -1063,6 +1063,11 @@ class MainActivity : AppCompatActivity() {
             log("boot/op movie: back → 忽略（不可跳过，等播放结束）")
             return
         }
+        // CONTINUE → LOAD 的 pm_saveload 面板：返回回标题菜单
+        if (renderer.saveLoadOpen()) {
+            closeLoadPanel()
+            return
+        }
         // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）
         if (renderer.titlePanelOpen()) {
             // CONFIG 的 B 语义（EX18）：光标在条目上时只回页签、不关闭
@@ -1073,18 +1078,12 @@ class MainActivity : AppCompatActivity() {
             }
             val closingPanel = renderer.titlePanelName()
             if (renderer.titlePanelBack()) {
-                if (closingPanel == "pm_help") {
-                    // HELP：只播自己的 `help_title/hide` 13 帧（t=0 满 → t=12 opa=0），
-                    // **不套整屏淡黑**；菜单一直垫在下面，HELP 自己渐隐。
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    view.requestRender()
-                    log("title: back → HELP 播 help_title/hide 13f（自身渐隐，不黑屏）")
-                    return
-                }
-                // CONFIG：同样不套整屏淡黑；`CONFIG/hide` 26 帧自己渐隐，完成后面板自动清空。
+                // 用户要的顺序：界面渐黑 →（hide 播完）→ 菜单从黑里逐渐出现。
+                // 下黑 32f（8/255 曲线），等 titlePanel 清空，再 32f 上黑 ⇒ 菜单逐渐显示。
+                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 32f, why = "title-exit")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: back → " + closingPanel + " 播 hide（自身渐隐，不黑屏）")
+                log("title: back → " + closingPanel + " 渐黑 32f + hide；之后菜单 32f 淡入")
                 return
             }
         }
@@ -1247,6 +1246,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
+        // 0) CONTINUE → LOAD 的 pm_saveload 面板：点 6 格读档
+        if (renderer.saveLoadOpen()) {
+            val p = renderer.screenToStage(vx, vy)
+            val slot = renderer.saveLoadHit(p[0], p[1])
+            log("load panel tap " + p[0].toInt() + "," + p[1].toInt() + " → " + (slot?.let { "slot" + (it + 1) } ?: "miss"))
+            if (slot != null) {
+                renderer.clearScreen()
+                loadSlot(slot + 1)
+            } else view.requestRender()
+            return
+        }
         // 1) EXTRA（GL 原版面板）：左侧四行 / 九宫格 / 翻页 / 看 CG 时点一下返回
         if (renderer.extraIsOpen()) {
             val p = renderer.screenToStage(vx, vy)
@@ -1768,7 +1778,7 @@ class MainActivity : AppCompatActivity() {
                 log("submenu: " + sub)
                 renderer.collapseSubMenu(); view.requestRender()
                 when (sub) {
-                    "load" -> showSlots()
+                    "load" -> openLoadPanel()
                     "quick load" -> loadQuick()
                 }
             }
@@ -1820,22 +1830,25 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                // CONFIG 是 MotionPanelLayer 叠在标题上的独立层（override.nut:6845-6848），
-                // 不套整屏淡黑：面板自己的 `CONFIG/show` 46 帧负责渐显，菜单一直垫在下面。
-                renderer.openTitlePanel("config")
+                // 用户要的顺序：菜单先渐黑 → CONFIG 从黑里逐渐出现。
+                // 时间照 `startFade` 的 8/255 曲线：下黑 32 帧、上黑 32 帧；
+                // CONFIG/show 46 帧在黑里播完，再 32 帧把黑罩淡掉 ⇒ 面板从黑中逐渐显示。
+                renderer.startFade(hold = { renderer.panelReady() }, upFrames = 32f, why = "config") {
+                    renderer.openTitlePanel("config")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                // HELP 是 `MotionPanelLayer` 叠在标题上的独立层（override.nut:6892-6907），
-                // **不套 CONFIG 那套"整屏淡黑"**：否则先把菜单渐黑、再在黑底上把 help 播完，
-                // 撤黑时就是"菜单淡掉 → HELP 突然出现"。
-                // 数据自己带渐显：`help_title/show` 16 帧，t=0 opa=0 → t=15 满。
-                renderer.openTitlePanel("pm_help")
+                // 与 CONFIG 同一条时间轴：菜单渐黑 32f → help_title/show 16f（黑里）→ 黑罩 32f 淡掉
+                // ⇒ HELP 从黑里逐渐显示；退出时反过来。
+                renderer.startFade(hold = { renderer.panelReady() }, upFrames = 32f, why = "help") {
+                    renderer.openTitlePanel("pm_help")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: help → help_title/show 16f（叠在菜单上，不黑屏）")
+                log("title: help → help_title/show 16f（黑里）→ 32f 淡入")
             }
             "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -2841,6 +2854,32 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("关闭", null).create()
         dlg.show()
+    }
+
+    /**
+     * CONTINUE → LOAD：直接开 PC 的 `motion/pm_saveload.psb` 的 **LOAD** 面板。
+     * 6 格 = `save/0001/savedata_00.bin` 的 slot 0..5；缩略图由 [refreshSlotThumbs] 贴进数据矩形。
+     * 这一步是**读档专用**（不显示"保存到此处"），保存仍走原工具条/存档页。
+     */
+    private fun openLoadPanel() {
+        renderer.setTitle(null)
+        renderer.clearScreen()
+        renderer.setScreen("pm_saveload", "LOAD")
+        renderer.setScreenParam(0)
+        refreshSlotThumbs()
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("load panel: pm_saveload/LOAD（6 格 = save/0001 第 0 页）")
+    }
+
+    /** 从 LOAD 面板返回标题菜单（不重建标题实例，播 show3） */
+    private fun closeLoadPanel() {
+        renderer.clearScreen()
+        renderer.setTitle("menu", fromExtra = true)
+        startTitleBgm()
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("load panel: back → title menu")
     }
 
     /** 菜单：自动 + 6 个手动槽（与 pm_saveload 的 6 格对应，缩略图读 PC 格式里的 178x100 RGB24） */

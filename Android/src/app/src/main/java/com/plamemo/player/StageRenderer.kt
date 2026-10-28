@@ -5307,6 +5307,34 @@ class StageRenderer(
         return res
     }
 
+    /** 存档/读档面板（pm_saveload）是否正开着 */
+    fun saveLoadOpen(): Boolean = screenMotion == "pm_saveload" && screenStateName != null
+
+    /** 读档页 6 格命中：矩形来自数据里的 `thumbnail_01..06` 面积层，返回 0..5 */
+    fun saveLoadHit(x: Float, y: Float): Int? {
+        if (!saveLoadOpen()) return null
+        val doc = motion("pm_saveload") ?: return null
+        val st = screenStateName ?: return null
+        val obj = when (st.uppercase()) {
+            "LOAD" -> "LOAD"
+            "QUICKLOAD" -> "QUICKLOAD"
+            "SAVE" -> "SAVE"
+            else -> "LOAD"
+        }
+        if (!doc.hasObject(obj)) return null
+        val boxes = runCatching {
+            doc.areaBoxes(obj, "normal", 0f, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+        }.getOrNull() ?: return null
+        for (b in boxes) {
+            if (b.area != "thumbnail") continue
+            if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+                val n = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
+                return n - 1
+            }
+        }
+        return null
+    }
+
     fun extraHit(x: Float, y: Float): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) return "cg"
