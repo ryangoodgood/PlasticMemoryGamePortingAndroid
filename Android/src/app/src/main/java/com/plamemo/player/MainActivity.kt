@@ -695,8 +695,19 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         renderer.setTitle("card")
         view.requestRender()
+        // PC：titleLoop 在 titleMenu 之前就 playTitleBgm()，也就是 **Press START 卡片** 阶段就起
+        // pm_bgm048（application.nut:601-617，TITLEBGM=pm_bgm048）。以前只在 enterMenu 起，晚了一拍。
+        startTitleBgm()
         log("title: card")
         scheduleOp()
+    }
+
+    /** PC playTitleBgm()：起 pm_bgm048，并 setFileReaded(TITLEBGM)；卡片/菜单共用，幂等 */
+    private fun startTitleBgm() {
+        pool.execute {
+            if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(TITLE_BGM)
+            Flow.readed.add(TITLE_BGM)
+        }
     }
 
     private fun legacyTitleOverlay() {
@@ -1835,10 +1846,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        // 原版 `playTitleBgm()`（application.nut:592-599）播完就 `setFileReaded(TITLEBGM)`，
-        // `TITLEBGM = "pm_bgm048"`（override.nut:6444）⇒ 进标题界面即把这条曲子记成"已听"。
-        // 不写这句，我们的全新存档会比原版**少**一条已读（MUSIC 第 44 号会一直空着）。
-        pool.execute { if (!AudioPlayer.isPlayingBgm()) decodeAndPlayBgm(TITLE_BGM); Flow.readed.add(TITLE_BGM) }
+        // 卡片阶段已 startTitleBgm()；这里再幂等补一次（从别的路径回菜单时也能保证）
+        startTitleBgm()
         log("title: menu (TITLEMENU/show 62f)")
     }
 
@@ -2439,6 +2448,7 @@ class MainActivity : AppCompatActivity() {
     /** sysSave 完成后的那一拍：才真正回标题菜单（EX44 的 TITLEMENU/show3 31f） */
     private fun finishExtraExitToTitle() {
         renderer.setTitle("menu", fromExtra = true)
+        startTitleBgm()
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("extra: exit → title menu（sysSave 完成后）")
