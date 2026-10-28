@@ -821,7 +821,7 @@ class StageRenderer(
      */
     private fun drawTextRun(
         codes: Map<String, IntArray>, fontName: String, s: String, x0: Float, yTop: Float,
-        r: Float, g: Float, b: Float
+        r: Float, g: Float, b: Float, a: Float = 1f
     ) {
         var pen = x0
         var i = 0
@@ -841,9 +841,28 @@ class StageRenderer(
             val adv = if (gl[4] > 0) gl[4].toFloat() else gw
             val page = if (gl.size > 7) gl[7] else 0
             val tex = fontTex(fontName, page)
-            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw, gh, r, g, b)
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw, gh, r, g, b, a)
             pen += adv
         }
+    }
+
+    /** textfont24 的实际行进宽度（dialog 文本居中用；缺字回退与 drawTextRun 同口径） */
+    private fun textWidth(s: String): Float {
+        var pen = 0f
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            val gl = fontCodes[key]
+            if (gl == null) {
+                pen += if (isBlank(key)) bodySize / 2f else bodySize.toFloat()
+                continue
+            }
+            pen += if (gl[4] > 0) gl[4].toFloat() else gl[2].toFloat()
+        }
+        return pen
     }
 
     private fun drawChar(c: CharSpec) {
@@ -1103,7 +1122,8 @@ class StageRenderer(
     }
 
     private fun drawGlyph(tex: Int, sx: Float, sy: Float, sw: Float, sh: Float,
-                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float) {
+                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float,
+                          a: Float = 1f) {
         val imgW = fontTexW[tex] ?: 1
         val imgH = fontTexH[tex] ?: 1
         GLES20.glUseProgram(program)
@@ -1113,7 +1133,7 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, sx / imgW, sy / imgH, sw / imgW, sh / imgH)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
-        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform1f(uAlpha, a)
         GLES20.glUniform4f(uColor, r, g, b, 1f)
         quad.position(0)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
@@ -1462,16 +1482,22 @@ class StageRenderer(
     private val dlgPageTex = HashMap<String, Int>()
     private val dlgPageSize = HashMap<String, Pair<Int, Int>>()
 
-    /** 显示一个对话框状态（NOTIFY_normal / OK_normal / YESNO_normal…）；text 为空就只画框 */
-    fun setDialog(state: String?, text: String = "") {
+    /**
+     * 显示一个对话框状态（NOTIFY_normal / OK_normal / YESNO_normal…）；text 为空就只画框。
+     *
+     * [replay] = false 时**不重播 show**：引擎同一次 dialog.show 里换文字（启动第二个弹窗
+     * DIALOG_SAVE_NOTICE → DIALOG_LOADING）是原地换文本，不是再弹一次。
+     */
+    fun setDialog(state: String?, text: String = "", replay: Boolean = true) {
         if (dlgDoc == null) dlgDoc = runCatching {
             org.json.JSONObject(assets.open("pm_dialog.json").bufferedReader().use { it.readText() })
         }.getOrNull()
         dlgState = state
         dlgText = text
-        dlgT0 = android.os.SystemClock.uptimeMillis()
+        if (replay || dlgHideAt > 0L) dlgT0 = android.os.SystemClock.uptimeMillis()
         dlgHideAt = 0L
-        android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null))
+        android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
+                " replay=" + replay)
     }
 
     /** 点掉弹窗：先播数据里的 `hide`（29 帧 / 483 ms），播完由 drawDialog 自己清掉 */
@@ -1488,7 +1514,11 @@ class StageRenderer(
         var t = sysText(key)
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
-        setDialog(state, t)
+        val oldObj = dlgState?.substringBeforeLast('_')
+        val newObj = state.substringBeforeLast('_')
+        // 同一个窗口对象、且没在退场 ⇒ 原地换文本，不重播 show
+        val same = dlgState != null && dlgHideAt == 0L && oldObj == newObj
+        setDialog(state, t, replay = !same)
     }
 
     private var sysTextTable: org.json.JSONObject? = null
@@ -1544,13 +1574,16 @@ class StageRenderer(
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
         val fadeIn = 1f
+        var textAlpha = 1f
         val mdoc = motion("pm_dialog")
+        val k = 960f / (mdoc?.w ?: 1280f)
+        val dyOff = (544f - (mdoc?.h ?: 720f) * k) / 2f
         if (mdoc != null && mdoc.hasObject(dobj)) {
             if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
-            val k = 960f / mdoc.w
-            val dyOff = (544f - mdoc.h * k) / 2f
             val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             lastDialogParts = parts
+            // 文字跟着 back（半透明底）一起淡入/淡出
+            textAlpha = parts.firstOrNull { it.label == "back" }?.opa ?: 1f
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
@@ -1571,20 +1604,30 @@ class StageRenderer(
                     1f, 1f, 1f, p.optDouble(9, 1.0).toFloat() * fadeIn)
             }
         }
-        // 文字：引擎用系统字体画在窗口里（pm_dialog 只给框，没有字符串）
+        // 文字：引擎用系统字体画在 textarea（type=1 面积层）里，pm_dialog 只给框。
+        // 数据：NOTIFY/OK/YESNO 的 textarea = coord(0,-36)、zx/zy = 47×9（1 单位=16 px），
+        // 换算到舞台 = 564×108 @ (198,191)；文字 24px / 行高 28（pm_dialog.json textBoxes）。
         if (dlgText.isNotEmpty()) {
             val c = 0xFF2B2B2B.toInt()
             val r = ((c shr 16) and 0xFF) / 255f
             val gg = ((c shr 8) and 0xFF) / 255f
             val b = (c and 0xFF) / 255f
-            // NOTIFY 窗口（缩放后 189,174 582×192）：文字按行居中，24px / 行高 30
+            val boxes = runCatching {
+                mdoc?.areaBoxes(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+            }.getOrNull()
+            val tb = boxes?.firstOrNull { it.area == "textarea" }
+            val bx = (tb?.x ?: 264f) * k
+            val by = (tb?.y ?: 252f) * k + dyOff
+            val bw = (tb?.w ?: 752f) * k
+            val bh = (tb?.h ?: 144f) * k
+            val tbCfg = dlgDoc?.optJSONObject("textBoxes")?.optJSONObject("text")
+            val lineH = (tbCfg?.optInt("lineHeight", 28) ?: 28).toFloat()
             val lines = dlgText.split("\n").filter { it.isNotEmpty() }
-            val lineH = 30f
-            var y = 174f + (192f - lines.size * lineH) / 2f + 4f
+            var y = by + (bh - lines.size * lineH) / 2f + 2f
             for (ln in lines) {
-                val w = ln.length * 24f
-                val x = 189f + (582f - w) / 2f
-                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b)
+                val w = textWidth(ln)
+                val x = bx + (bw - w) / 2f
+                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha)
                 y += lineH
             }
         }
