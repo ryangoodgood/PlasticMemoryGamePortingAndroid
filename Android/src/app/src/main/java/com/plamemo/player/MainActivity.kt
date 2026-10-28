@@ -679,13 +679,19 @@ class MainActivity : AppCompatActivity() {
         // 之前用的是 DIALOG_SAVING / DIALOG_READING：前者是**游戏内存档**的提示，后者是 PSP 专用分支，都不是启动路径。
         renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_NOTICE")
         ui.postDelayed({
-            renderer.setDialogKey("NOTIFY_normal", "DIALOG_LOADING")
+            // 第一条先播 29 帧 hide（483ms）收掉，再弹第二条；不要在同一窗口里直接换字。
+            renderer.clearDialog()
             ui.postDelayed({
-                renderer.clearDialog()
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                // EX44：启动影片不可跳过（用户第 5 条）
-                playBootMovie("PM_bootMV", skippable = false) { showTitleScreen() }
-            }, 600)
+                renderer.setDialogKey("NOTIFY_normal", "DIALOG_LOADING")
+                ui.postDelayed({
+                    renderer.clearDialog()
+                    ui.postDelayed({
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                        // EX44：启动影片不可跳过（用户第 5 条）
+                        playBootMovie("PM_bootMV", skippable = false) { showTitleScreen() }
+                    }, 550)
+                }, 800)
+            }, 550)
         }, 2000)
     }
 
@@ -1063,6 +1069,11 @@ class MainActivity : AppCompatActivity() {
             log("boot/op movie: back → 忽略（不可跳过，等播放结束）")
             return
         }
+        // OP（START 待机 30s 后播）允许点一下取消；启动影片仍不可跳过（上面那条）。
+        if (bootOnEnd != null) {
+            skipMovie()
+            return
+        }
         // アイラの部屋（skinship）：返回标题菜单
         if (renderer.skinshipOpen()) {
             closeSkinship()
@@ -1085,7 +1096,11 @@ class MainActivity : AppCompatActivity() {
             if (renderer.titlePanelBack()) {
                 // 用户要的顺序：界面渐黑 →（hide 播完）→ 菜单从黑里逐渐出现。
                 // 下黑 32f（8/255 曲线），等 titlePanel 清空，再 32f 上黑 ⇒ 菜单逐渐显示。
-                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 32f, why = "title-exit")
+                // 下黑帧数 = 面板自己的 hide 帧数（HELP 13 / CONFIG 26），
+                // 否则图片先消失、黑屏还继续，用户会看到“图没了菜单又黑一下”。
+                val down = if (closingPanel == "pm_help") 13f else 26f
+                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 32f,
+                    why = "title-exit", downFrames = down)
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: back → " + closingPanel + " 渐黑 32f + hide；之后菜单 32f 淡入")
@@ -1525,6 +1540,14 @@ class MainActivity : AppCompatActivity() {
                     view.requestRender()
                 }
             }
+            // ALBUM 顶部 L/R 按钮（胶囊是预渲染图，没有数据部件；命中区在 StageRenderer.extraHit 里）
+            hit == "album-prev" || hit == "album-next" -> {
+                val r = renderer.extraNav(if (hit == "album-prev") "prev" else "next", "button")
+                extraSe("ok", "ALBUM " + hit)
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("extra album button " + hit + " → " + r)
+            }
             // MUSIC 顶部三个 repeat 图标：点某个图标 = 选该模式；点当前图标 = 回 0（不循环）。
             // PC 的按键是 0→1→2→3→0 循环；手机用三个图标直选，0 由“再点当前图标”进入。
             hit.startsWith("music-repeat:") -> {
@@ -1897,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
                 // 原版 `titleMovie()`（override.nut:7285-7292）：`playMovie(OPMOVIE)` 后 `setFileReaded("pm_bgm046")`。
                 Flow.readed.add("pm_bgm046")
                 // EX44：OP 不可跳过（用户第 5 条）—— 只能等它自己播完
-                playBootMovie("op", skippable = false) {
+                playBootMovie("op", skippable = true) {
                     if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
                     view.requestRender()

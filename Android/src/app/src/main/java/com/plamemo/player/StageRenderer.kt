@@ -1631,7 +1631,7 @@ class StageRenderer(
         // 数据：NOTIFY/OK/YESNO 的 textarea = coord(0,-36)、zx/zy = 47×9（1 单位=16 px），
         // 换算到舞台 = 564×108 @ (198,191)；文字 24px / 行高 28（pm_dialog.json textBoxes）。
         if (dlgText.isNotEmpty()) {
-            val c = 0xFF2B2B2B.toInt()
+            val c = 0xFF000000.toInt()
             val r = ((c shr 16) and 0xFF) / 255f
             val gg = ((c shr 8) and 0xFF) / 255f
             val b = (c and 0xFF) / 255f
@@ -1730,8 +1730,10 @@ class StageRenderer(
      * @param then     到纯黑那一帧执行一次的切换（只这一次）
      */
     fun startFade(hold: (() -> Boolean)? = null, upFrames: Float = 0f,
-                  why: String = "", then: (() -> Unit)? = null) {
+                  why: String = "", downFrames: Float = 32f,
+                  then: (() -> Unit)? = null) {
         if (fadePhase != FADE_IDLE) return
+        fadeFrames = downFrames
         fadeT0 = android.os.SystemClock.uptimeMillis()
         fadePending = then
         fadeHold = hold
@@ -5397,6 +5399,14 @@ class StageRenderer(
                 if (x <= stripRight) return "diary-leftclose"
             }
             return null
+        }
+        // ALBUM 顶部「L ◀ 01/10 ▶ R」两侧按钮：面板是预渲染胶囊，没有可点的数据部件，
+        // 这里按胶囊的实际位置补两个命中区（和滑动/键盘走同一个 extraNav）。
+        if (extraTab == 0) {
+            if (y in 18f..72f) {
+                if (x in 55f..125f) return "album-prev"
+                if (x in 185f..265f) return "album-next"
+            }
         }
         // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。
         // **必须排在左侧四行之前**：repeat 图标在 `list_lay` 顶部，和左侧标签条的命中区有重叠，
