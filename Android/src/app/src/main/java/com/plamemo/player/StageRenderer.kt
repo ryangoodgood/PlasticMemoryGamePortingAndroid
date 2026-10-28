@@ -2086,7 +2086,12 @@ class StageRenderer(
         tpClosing = false
         tpCloseT0 = 0L
         titlePanelSettled = false        // EX24：`show` 还没播完，撤黑判据从 false 起算
-        if (pkg == "config") { cfgTab = 0; cfgTransName = null }
+        if (pkg == "config") {
+            cfgTab = 0
+            cfgTransName = null
+            cfgFocus = 0
+            cfgOnTab = true
+        }
         android.util.Log.i("Plamemo", "title panel open: " + pkg)
     }
 
@@ -2112,6 +2117,7 @@ class StageRenderer(
         cfgTransT0 = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + n + " (" + cfgTransName + ")")
         cfgTab = n
+        cfgFocus = 0
         cfgOnTab = true
         return true
     }
@@ -2124,6 +2130,7 @@ class StageRenderer(
         cfgTransT0 = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + to + " (" + cfgTransName + ")")
         cfgTab = to
+        cfgFocus = 0
         cfgOnTab = true                      // 切页签 ⇒ 光标回到页签栏（下一次 B 才是"关闭"）
         return true
     }
@@ -2256,6 +2263,19 @@ class StageRenderer(
         return true
     }
 
+    /** 开关行点击：直接取反（toggle 只有 2 档；不能用 configChange 的 d=+1，满档时会卡住） */
+    fun configToggle(row: Int): Boolean {
+        val r = configRowCfg().getOrNull(row) ?: return false
+        if (r.kind != 1) return false
+        val n = r.varName ?: return false
+        val next = if (configDisplayValue(r) >= 0.5f) 0f else 1f
+        val stored = if (n == "skipMode") 1f - next else next
+        cfgVal[n] = stored
+        Companion.cfgSink?.invoke(n, stored)
+        android.util.Log.i("Plamemo", "config toggle " + n + " → " + f1(stored) + "（" + (if (next >= 0.5f) "开" else "关") + "）")
+        return true
+    }
+
     /** Y 键恢复默认（`setDefaultValue()` override.nut:2737-2760） */
     fun configRestoreDefaults() {
         cfgVal.putAll(cfgBackup)
@@ -2278,7 +2298,7 @@ class StageRenderer(
         for ((i, r) in configRowCfg().withIndex()) {
             v[r.label + "::disable"] = 0f
             v[r.part + "::disable"] = 0f
-            v[r.label + "::select"] = if (i == cfgFocus) 2f else 3f
+            v[r.label + "::select"] = if (!cfgOnTab && i == cfgFocus) 2f else 3f
         }
         return v
     }
@@ -2354,7 +2374,13 @@ class StageRenderer(
         if (n <= 0) return false
         val old = cfgFocus
         cfgFocus = (cfgFocus + d).coerceIn(0, n - 1)
-        if (cfgFocus != old) cfgOnTab = false      // 焦点落到条目上 ⇒ 之后 B 先回页签
+        cfgOnTab = false                           // 焦点落到条目上 ⇒ 之后 B 先回页签
+        if (cfgFocus == old && d == 0) {
+            // 点第 0 行时 old 也是 0：以前这里直接 return false，导致第一次点行 0
+            // 不把焦点从页签移到行上（cfgOnTab 仍为 true，光标/选中框不出现）。
+            android.util.Log.i("Plamemo", "config focus 0（从页签落到行 0）")
+            return true
+        }
         if (cfgFocus == old) return false
         android.util.Log.i("Plamemo", "config focus " + old + " → " + cfgFocus)
         return true
@@ -2478,29 +2504,51 @@ class StageRenderer(
                 val g = groups.lastOrNull()
                 if (g != null && Math.abs(g[0].cy - p.cy) < 12f) g.add(p) else groups.add(mutableListOf(p))
             }
-            for ((i, g) in groups.withIndex()) {
-                if (i >= rows.size) break
-                val r = rows[i]
-                var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+            for ((gi, g) in groups.withIndex()) {
+                // 一行可能有两个条目（VOICE 页是 2 列）：按**部件 label** 反查真正的 row 下标；
+                // 以前用组序号 i，右侧那一列永远落到左侧 row 上（点右列改的是左列）。
+                fun rowOf(p: MotionDoc.Part): Int {
+                    val lab = p.label.trim()
+                    return rows.indexOfFirst { r ->
+                        val l = r.label.trim(); val pt = r.part.trim()
+                        lab == l || lab == pt || lab.startsWith(l) || lab.startsWith(pt)
+                    }
+                }
+                val idxs = g.mapNotNull { p -> rowOf(p).takeIf { it >= 0 } }.distinct()
+                if (idxs.isEmpty()) {
+                    if (gi >= rows.size) break
+                }
+                val chosen = if (idxs.isEmpty()) {
+                    if (gi >= rows.size) break else gi
+                } else if (idxs.size == 1) {
+                    idxs[0]
+                } else {
+                    // 两列：取离手指最近的部件所属 row
+                    val cand = g.mapNotNull { p -> rowOf(p).takeIf { it >= 0 }?.let { it to p.cx } }
+                        .distinctBy { it.first }
+                    cand.minByOrNull { Math.abs(it.second - sx) }?.first ?: idxs[0]
+                }
+                val r = rows[chosen]
+                val sel = g.filter { rowOf(it) == chosen }
                 var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-                for (p in g) {
+                for (p in sel) {
                     val sz = motionPartSize(pkg, p) ?: continue
-                    minX = minOf(minX, p.cx - sz.first / 2f); maxX = maxOf(maxX, p.cx + sz.first / 2f)
                     minY = minOf(minY, p.cy - sz.second / 2f); maxY = maxOf(maxY, p.cy + sz.second / 2f)
                 }
-                if (sy !in (minY - 14f)..(maxY + 14f)) continue
+                if (minY > maxY || sy !in (minY - 14f)..(maxY + 14f)) continue
                 // 只把**滑条子层**（label 以 slider 开头）当"改值区"，其余位置 = 聚焦该行
                 var px0 = Float.MAX_VALUE; var px1 = -Float.MAX_VALUE
-                for (p in g.filter { it.label.startsWith("slider") }) {
+                for (p in sel.filter { it.label.startsWith("slider") }) {
                     val sz = motionPartSize(pkg, p) ?: continue
                     px0 = minOf(px0, p.cx - sz.first / 2f); px1 = maxOf(px1, p.cx + sz.first / 2f)
                 }
                 val mid = (px0 + px1) / 2f
                 hit = when {
-                    px0 <= px1 && sx in px0..px1 && sx > mid -> "slider:" + i + ":+1"
-                    px0 <= px1 && sx in px0..px1 -> "slider:" + i + ":-1"
-                    r.kind == 0 && sx > 700f -> "slider:" + i + ":" + (if (sx > 820f) "+1" else "-1")
-                    else -> "row:" + i
+                    px0 <= px1 && sx in px0..px1 && sx > mid -> "slider:" + chosen + ":+1"
+                    px0 <= px1 && sx in px0..px1 -> "slider:" + chosen + ":-1"
+                    r.kind == 1 && sx > 700f -> "toggle:" + chosen
+                    r.kind == 0 && sx > 700f -> "slider:" + chosen + ":" + (if (sx > 820f) "+1" else "-1")
+                    else -> "row:" + chosen
                 }
                 break
             }

@@ -1071,16 +1071,20 @@ class MainActivity : AppCompatActivity() {
                 log("config B → 回页签（不关闭）")
                 view.requestRender(); return
             }
+            val closingPanel = renderer.titlePanelName()
             if (renderer.titlePanelBack()) {
-                // EX45（用户："进入是逐渐黑屏然后图片逐渐显示，退出也是图片逐渐黑屏然后主菜单显示，同样不重载"）：
-                // · 淡黑：hide（26/21 帧）与淡黑同时开始 —— 图片逐渐黑掉；
-                // · 黑到全黑后等面板关掉（titlePanel 变 null）；
-                // · 然后**一帧撤罩**（upFrames=0）⇒ 主菜单直接"出来"，不再渐显（渐显是进入时的 show 干的事）；
-                // · 标题不重建：EX44 的 setTitle(fromExtra=true) 只播 TITLEMENU/show3，hover/param 全部保留。
-                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 0f, why = "title-exit")
+                if (closingPanel == "pm_help") {
+                    // HELP：只播自己的 `help_title/hide` 13 帧（t=0 满 → t=12 opa=0），
+                    // **不套整屏淡黑**；菜单一直垫在下面，HELP 自己渐隐。
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                    log("title: back → HELP 播 help_title/hide 13f（自身渐隐，不黑屏）")
+                    return
+                }
+                // CONFIG：同样不套整屏淡黑；`CONFIG/hide` 26 帧自己渐隐，完成后面板自动清空。
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: back → " + renderer.titlePanelName() + " 播 hide + 淡黑（退出后渐显标题）")
+                log("title: back → " + closingPanel + " 播 hide（自身渐隐，不黑屏）")
                 return
             }
         }
@@ -1739,6 +1743,10 @@ class MainActivity : AppCompatActivity() {
                 val d = if (a[2] == "+1") 1 else -1
                 renderer.configFocusStep(i - renderer.configFocus())
                 renderer.configChange(i, d)
+            } else if (r.startsWith("toggle:")) {
+                val i = r.removePrefix("toggle:").toIntOrNull() ?: 0
+                renderer.configFocusStep(i - renderer.configFocus())
+                renderer.configToggle(i)
             } else if (r.startsWith("row:")) {
                 val i = r.removePrefix("row:").toIntOrNull() ?: 0
                 renderer.configFocusStep(i - renderer.configFocus())
@@ -1812,24 +1820,22 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                // EX23：淡出到黑再开 CONFIG；EX24：黑罩保持到 **`CONFIG/show` 播完**（46 帧）再说 ——
-                // 播到一半撤黑会重新露出标题（判据见 StageRenderer.panelReady 的注释）。
-                renderer.startFade(hold = { renderer.panelReady() }, why = "config") {
-                    renderer.openTitlePanel("config")
-                }
+                // CONFIG 是 MotionPanelLayer 叠在标题上的独立层（override.nut:6845-6848），
+                // 不套整屏淡黑：面板自己的 `CONFIG/show` 46 帧负责渐显，菜单一直垫在下面。
+                renderer.openTitlePanel("config")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                // EX23：和 CONFIG 同一条转场（先淡出到黑，再由 `help_title/show` 渐显）
-                // EX24：黑罩保持到 `help_title/show` 播完（31 帧，判据同 CONFIG）
-                renderer.startFade(hold = { renderer.panelReady() }, why = "help") {
-                    renderer.openTitlePanel("pm_help")
-                }
+                // HELP 是 `MotionPanelLayer` 叠在标题上的独立层（override.nut:6892-6907），
+                // **不套 CONFIG 那套"整屏淡黑"**：否则先把菜单渐黑、再在黑底上把 help 播完，
+                // 撤黑时就是"菜单淡掉 → HELP 突然出现"。
+                // 数据自己带渐显：`help_title/show` 16 帧，t=0 opa=0 → t=15 满。
+                renderer.openTitlePanel("pm_help")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: help → motion/pm_help help_title/show（GL）")
+                log("title: help → help_title/show 16f（叠在菜单上，不黑屏）")
             }
             "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()
         }
