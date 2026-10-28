@@ -506,7 +506,7 @@ class StageRenderer(
             // NOTIFY/OK 不属于标题层：如果启动弹窗的 hide 还没走完、或别的屏幕留下状态，
             // 这里直接丢掉，避免"EXTRA 退回主菜单闪一下弹窗"。
             if (dlgState != null) {
-                if (dlgState!!.startsWith("YESNO")) drawDialog() else cancelDialog()
+                if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
             }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             recordFrame(t0)
@@ -1414,6 +1414,8 @@ class StageRenderer(
     fun setTitle(state: String?, fromExtra: Boolean = false) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
+        // PC：title_extra( cancel ) → this.sysSave() → 写 save/0000（savesystem.nut:1424）
+        if (fromExtra && state == "menu") onExtraExit?.invoke()
         if (titleDoc == null) titleDoc = runCatching {
             org.json.JSONObject(assets.open("title.json").bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -1484,6 +1486,10 @@ class StageRenderer(
     @Volatile private var dlgT0 = 0L
     /** 退场动画的起点（>0 表示正在播 `hide`，播完自动清 dlgState） */
     @Volatile private var dlgHideAt = 0L
+    /** 允许在标题层画（EXTRA 退出时的 DIALOG_SAVING/SAVE_FAILED 要盖在主菜单上） */
+    @Volatile private var dlgOnTitle = false
+    /** EXTRA 退出到标题时的回调（PC 的 title_extra cancel → sysSave） */
+    @Volatile var onExtraExit: (() -> Unit)? = null
     private var dlgDoc: org.json.JSONObject? = null
     private val dlgPageTex = HashMap<String, Int>()
     private val dlgPageSize = HashMap<String, Pair<Int, Int>>()
@@ -1494,12 +1500,13 @@ class StageRenderer(
      * [replay] = false 时**不重播 show**：引擎同一次 dialog.show 里换文字（启动第二个弹窗
      * DIALOG_SAVE_NOTICE → DIALOG_LOADING）是原地换文本，不是再弹一次。
      */
-    fun setDialog(state: String?, text: String = "", replay: Boolean = true) {
+    fun setDialog(state: String?, text: String = "", replay: Boolean = true, onTitle: Boolean = false) {
         if (dlgDoc == null) dlgDoc = runCatching {
             org.json.JSONObject(assets.open("pm_dialog.json").bufferedReader().use { it.readText() })
         }.getOrNull()
         dlgState = state
         dlgText = text
+        dlgOnTitle = onTitle
         if (replay || dlgHideAt > 0L) dlgT0 = android.os.SystemClock.uptimeMillis()
         dlgHideAt = 0L
         android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
@@ -1512,6 +1519,7 @@ class StageRenderer(
         dlgState = null
         dlgHideAt = 0L
         dlgText = ""
+        dlgOnTitle = false
     }
 
     /** 点掉弹窗：先播数据里的 `hide`（29 帧 / 483 ms），播完由 drawDialog 自己清掉 */
@@ -1524,7 +1532,7 @@ class StageRenderer(
      * 按 PC 的系统文本键显示对话框（config/text.psb 的 DIALOG_SAVING / DIALOG_READING …）。
      * 文本里的 %C 是颜色前缀、$S 是存储名占位，这里都处理掉。
      */
-    fun setDialogKey(state: String, key: String, sub: String = "游戏数据") {
+    fun setDialogKey(state: String, key: String, sub: String = "游戏数据", onTitle: Boolean = false) {
         var t = sysText(key)
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
@@ -1532,7 +1540,7 @@ class StageRenderer(
         val newObj = state.substringBeforeLast('_')
         // 同一个窗口对象、且没在退场 ⇒ 原地换文本，不重播 show
         val same = dlgState != null && dlgHideAt == 0L && oldObj == newObj
-        setDialog(state, t, replay = !same)
+        setDialog(state, t, replay = !same, onTitle = onTitle)
     }
 
     private var sysTextTable: org.json.JSONObject? = null

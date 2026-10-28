@@ -203,6 +203,9 @@ class MainActivity : AppCompatActivity() {
         // （override.nut:3877-3884）。渲染器在拍A（旧图淡到黑）播完那一帧调这里，解码期间停在
         // cgview/show 的满黑上，解码完成后再由渲染器播拍B（新图淡入）。
         renderer.onCgSwap = { nm -> loadExtraCg(nm) }
+        // PC：title_extra 收到 cancel 后先 sysSave()（savesystem.nut:1424），写 save/0000，弹 DIALOG_SAVING。
+        // Renderer 的 setTitle("menu", fromExtra=true) 在两个退出路径都会调这个回调；回调可能在 GL 线程。
+        renderer.onExtraExit = { ui.post { sysSaveOnExtraExit() } }
         // EX44（用户第 1 条"MOVIE 播放时左侧没对齐，有像素漏出来"）：
         // 影片层（PlayerView）必须摆在**舞台自己的像素矩形**上 —— 这个矩形由 StageRenderer
         // 的 onSurfaceChanged 用与 glViewport 完全相同的整数算出（见 StageRenderer.stageRectPx）。
@@ -2316,6 +2319,33 @@ class MainActivity : AppCompatActivity() {
         (1f - setMsPerChar / 50f).coerceIn(0f, 1f).toDouble(),
         (1f - autoWaitMs / 2000f).coerceIn(0f, 1f).toDouble()
     )
+
+    private var sysSaveGen = 0
+
+    /**
+     * PC 的 sysSave(false)：EXTRA 退出到主菜单时只写 **save/0000**（systemdata），
+     * 把 rdfile / rdscene / sysflag0（含 album/movie/diary 的 NEW 位）与 playTime 落盘。
+     * 不写 save/0001 的槽位；弹 DIALOG_SAVING（PC 用 getSystemDataText），写完后立刻收起。
+     */
+    private fun sysSaveOnExtraExit() {
+        val gen = ++sysSaveGen
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", "系统数据", onTitle = true)
+        view.requestRender()
+        val ok = runCatching { writeSystemData() }.isSuccess
+        log("sysSave(EXTRA exit): write save/0000 ok=" + ok +
+                " readed=" + Flow.readed.size + " scenes=" + sceneReaded.size + " sys=" + Flow.sys.size)
+        if (!ok) {
+            renderer.setDialogKey("OK_normal", "DIALOG_SAVE_FAILED", "系统数据", onTitle = true)
+            android.widget.Toast.makeText(this, "系统数据保存失败", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        val delay = if (ok) 150L else 1200L
+        ui.postDelayed({
+            if (gen == sysSaveGen) {
+                renderer.cancelDialog()
+                view.requestRender()
+            }
+        }, delay)
+    }
 
     /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
     private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null) {
