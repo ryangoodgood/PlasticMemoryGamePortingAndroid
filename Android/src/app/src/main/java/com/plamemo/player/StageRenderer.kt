@@ -2844,7 +2844,7 @@ class StageRenderer(
             // `repeat` = MUSIC 顶部三态（`repeat/repeat` 的 parameter：1=REPEAT ALL 2=REPEAT
             // 3=RANDOM；0 时 cursor 层在 t=0 是终止帧 ⇒ 三态都不选，见 GEOM 的 cursor 帧）。
             val prm = mapOf(
-                "select" to 0f, "disable" to 0f, "repeat" to 1f,
+                "select" to 0f, "disable" to 0f, "repeat" to musicRepeat.toFloat(),
                 "param" to screenParam.toFloat(), "count" to screenParam.toFloat(),
                 "title" to screenParam.toFloat()
             )
@@ -3697,7 +3697,17 @@ class StageRenderer(
      * 播放走 `selectMusic(n)` + `playMusic()`。这里只记下标 + 高亮，播放由 MainActivity 调。
      */
     @Volatile private var musicSel = -1
+    /**
+     * MUSIC 播放模式（PC `MyMusicModeFunction.musicRepeat`）：0=不循环、1=全部循环、
+     * 2=单曲循环、3=随机。PC 每次打开 MUSIC 都是新对象、初值 0；这里由 MainActivity 在进页时重置。
+     */
+    @Volatile private var musicRepeat = 0
     fun extraMusicSel(): Int = musicSel
+    fun extraMusicRepeat(): Int = musicRepeat
+    fun extraMusicRepeatSet(mode: Int) {
+        musicRepeat = mode.coerceIn(0, 3)
+        android.util.Log.i("Plamemo", "extra: music repeat = " + musicRepeat + "（0=off 1=all 2=single 3=random）")
+    }
     /**
      * 停止播放并清掉 ♪ 标记（EX43）。出处：脚本 `playMusic()`（override.nut:4622-4636）——
      * 点的是**正在播的那一首**时走 `this.stopMusic()`，然后 `cleanUpIcon()`（4616-4619）。
@@ -3711,6 +3721,42 @@ class StageRenderer(
         // 上次停下的相位接着跳，而引擎是把那棵子播放器**重新创建**（t 从 0 起）。
         motion("pm_extra_music")?.resetInstancesUnder("playing")
         android.util.Log.i("Plamemo", "extra: music stop（同一首再点 → stopMusic + cleanUpIcon，脚本 4626-4629）")
+    }
+
+    /** 第 abs 首的 BGM 名（给 MainActivity 的自动接播用） */
+    fun extraMusicName(abs: Int): String? = configList("musicmode").getOrNull(abs)
+
+    /**
+     * PC 的 `nextMusic()` / `randomMusic()`（override.nut:4795/4823）：
+     * 1=全部循环 → 下一首未锁曲；3=随机 → 随一首未锁曲（避开当前）；只有 1 首可播时重播当前。
+     * 同时把页码/焦点滚到目标行（PC 的 `selectMusic(n)` + `m_update`）。
+     */
+    fun extraMusicAutoNext(random: Boolean): Int {
+        val list = configList("musicmode")
+        val n = list.size
+        if (n <= 0) return -1
+        val cur = if (musicSel in 0 until n) musicSel else 0
+        val open = (0 until n).filter { musicOpen(list[it]) }
+        if (open.isEmpty()) return -1
+        val candidates = open.filter { it != cur }
+        val next = when {
+            candidates.isEmpty() -> cur
+            random -> candidates[kotlin.random.Random.nextInt(candidates.size)]
+            else -> {
+                var hit = -1
+                for (d in 1..n) {
+                    val c = (cur + d) % n
+                    if (c != cur && musicOpen(list[c])) { hit = c; break }
+                }
+                if (hit >= 0) hit else cur
+            }
+        }
+        val cells = maxOf(1, extraCellRects().size)
+        screenParam = (next / cells) * cells
+        extraMusicSelect(next)
+        android.util.Log.i("Plamemo", "extra: music auto next " + (if (random) "random" else "all") +
+                " " + cur + " -> " + next + "（" + (list.getOrNull(next) ?: "?") + "）")
+        return next
     }
 
     fun extraMusicSelect(abs: Int) {
@@ -5182,6 +5228,30 @@ class StageRenderer(
      *   null       没命中
      * 注：**不再有 "prev"/"next"** —— 翻页只认甩动/键盘，见 [extraSwipe] / [extraNav]。
      */
+    /**
+     * MUSIC 顶部三个 repeat 图标（REPEAT ALL / REPEAT / RANDOM）的舞台矩形。
+     * 图标在数据里是嵌套对象 `music/repeat`：base1/base2/base3 的 icon 0004/0006/0008，
+     * label 不写死；这里按 **部件实际画出来的位置** 取，再各边扩 10px（用户要求"范围大一点"）。
+     */
+    private fun musicRepeatRects(): List<FloatArray> {
+        val doc = motion("pm_extra_music") ?: return emptyList()
+        val parts = runCatching {
+            doc.parts("music", "normal", 0f, mapOf<String, Float>("repeat" to musicRepeat.toFloat()))
+        }.getOrNull() ?: return emptyList()
+        val out = ArrayList<FloatArray>(3)
+        for (p in parts) {
+            if (p.icon != "0004" && p.icon != "0006" && p.icon != "0008") continue
+            val sz = doc.iconSize(p.tex, p.icon) ?: continue
+            if (sz.first <= 0f || sz.second <= 0f) continue
+            val pad = 10f
+            out.add(floatArrayOf(
+                p.cx - sz.first / 2f - pad, p.cy - sz.second / 2f - pad,
+                sz.first + pad * 2f, sz.second + pad * 2f
+            ))
+        }
+        return out.sortedBy { it[0] }
+    }
+
     fun extraHit(x: Float, y: Float): String? {
         if (!extraIsOpen()) return null
         if (extraCgTex > 0 || extraCgPending != null) return "cg"
@@ -5207,6 +5277,15 @@ class StageRenderer(
         for (i in rows.indices) {
             val r = rows[i]
             if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
+        }
+        // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。
+        if (extraTab == 1) {
+            val rr = musicRepeatRects()
+            for (i in rr.indices) {
+                val r = rr[i]
+                if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
+                    return "music-repeat:" + (i + 1)
+            }
         }
         // 页面开着时，**整条左列**（四行之外、行下方的空白也算）都是"收起"区：
         // 阈值取四行矩形的右边缘（数据），不是手写坐标。

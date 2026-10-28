@@ -1282,6 +1282,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var extraMenuBgm = ""
     // 每次起播请求 +1：解码要几百毫秒，这中间用户可能已经换页/点了别的曲子 ⇒ 过期的直接丢
     private val bgmSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private var extraMusicTimerGen = 0
+    private val musicLoopFrames: IntArray by lazy {
+        runCatching {
+            val a = JSONArray(assets.open("config/musicdata.json").bufferedReader().use { it.readText() })
+            IntArray(a.length()) { a.optInt(it, 0) }
+        }.getOrDefault(IntArray(0))
+    }
 
     /** 日志用的页名（顺序 = 左侧四行：album/music/movie/diary） */
     private val EXTRA_PAGE_LOG = arrayOf("ALBUM", "MUSIC", "MOVIE", "MEMORY")
@@ -1296,6 +1303,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 目标页需要静音（MUSIC/MOVIE）：500 ms 淡出（= 脚本 stopBGM() → bgm.stop(500)） */
     private fun extraPauseMenuBgm(where: String) {
+        cancelExtraMusicTimer()
         extraMenuBgmPaused = true
         bgmSeq.incrementAndGet()          // 在解码/在排队的菜单 BGM 一并作废
         if (extraMenuBgm.isNotEmpty()) {
@@ -1343,10 +1351,72 @@ class MainActivity : AppCompatActivity() {
      * **只掐曲子，不动菜单 BGM 的期望态** —— 期望态由目标页决定。
      */
     private fun leaveMusicPageBgm(where: String) {
+        cancelExtraMusicTimer()
         bgmSeq.incrementAndGet()          // 还在解码的曲子也作废，别在目标页突然响
         AudioPlayer.stopBgm(500)
         renderer.extraMusicStop()
         log("music: " + where + " → 停当前曲（musicObj.stop(500)）+ musicSel=-1")
+    }
+
+    private fun cancelExtraMusicTimer() {
+        extraMusicTimerGen++
+    }
+
+    /**
+     * PC `MyMusicModeFunction.MainLoop` 的 `m_loop_count`：每首曲的循环长度来自
+     * `config/musicdata.json`（52 个帧数，原 `musicdata.psb.m`），按 60fps 换算成毫秒。
+     * 到点才按当前 repeat 模式处理；切换模式本身不重启当前曲（PC `_updateMusicRepeat` 是空实现）。
+     */
+    private fun scheduleExtraMusicEnd(index: Int) {
+        cancelExtraMusicTimer()
+        if (index < 0) return
+        val frames = musicLoopFrames.getOrNull(index) ?: 0
+        val ms = if (frames > 0) frames * 1000L / 60L else 180_000L
+        val gen = extraMusicTimerGen
+        ui.postDelayed({
+            if (gen == extraMusicTimerGen && !isFinishing && !isDestroyed &&
+                    renderer.extraTabIndex() == 1) onExtraMusicEnd(gen)
+        }, ms)
+        log("music repeat: timer idx=" + index + " " + ms + "ms mode=" + renderer.extraMusicRepeat())
+    }
+
+    private fun onExtraMusicEnd(gen: Int) {
+        if (gen != extraMusicTimerGen || renderer.extraTabIndex() != 1) return
+        val mode = renderer.extraMusicRepeat()
+        val cur = renderer.extraMusicSel()
+        if (!AudioPlayer.isPlayingBgm()) {
+            log("music repeat: 到点但已无 BGM（mode=" + mode + "）→ 不再接")
+            return
+        }
+        when (mode) {
+            0 -> {
+                renderer.extraMusicStop()
+                AudioPlayer.stopBgm(200)
+                log("music repeat: 到点 → 0 不循环，停")
+            }
+            2 -> {
+                scheduleExtraMusicEnd(cur)
+                log("music repeat: 到点 → 2 单曲循环（AudioTrack 本身在 loop）")
+            }
+            else -> {
+                val next = renderer.extraMusicAutoNext(mode == 3)
+                val name = if (next >= 0) renderer.extraMusicName(next) else null
+                if (next < 0 || name == null) {
+                    renderer.extraMusicStop()
+                    AudioPlayer.stopBgm(200)
+                    log("music repeat: 到点 → 没有可接的曲，停")
+                    return
+                }
+                bgmSeq.incrementAndGet()
+                AudioPlayer.stopBgm(200)
+                poolBg("music auto next " + next) {
+                    decodeAndPlayBgm(name.lowercase()) { extraTabStopsBgm(renderer.extraTabIndex()) }
+                }
+                scheduleExtraMusicEnd(next)
+                log("music repeat: 到点 → " + (if (mode == 3) "3 随机" else "1 全部循环") +
+                        " 接 idx=" + next + " " + name)
+            }
+        }
     }
 
     private fun dispatchExtra(hit: String) {
@@ -1382,6 +1452,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     r == "open" -> {
                         extraSe("ok", "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
+                        // PC 每次进 MUSIC 都是新建 MyMusicModeFunction，musicRepeat 初值 0（不循环）
+                        if (i == 1) renderer.extraMusicRepeatSet(0)
                         // EX43/EX47/EX48：进门时按**目标页**设 BGM 期望态：
                         //   MUSIC/MOVIE 一进门 stopBGM（6715/6728）；ALBUM/DIARY 的入口没有这句（6679/6738）⇒ 保证在响。
                         extraApplyPageBgm(i, "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
@@ -1416,6 +1488,16 @@ class MainActivity : AppCompatActivity() {
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender()
                 }
+            }
+            // MUSIC 顶部三个 repeat 图标：点某个图标 = 选该模式；点当前图标 = 回 0（不循环）。
+            // PC 的按键是 0→1→2→3→0 循环；手机用三个图标直选，0 由“再点当前图标”进入。
+            hit.startsWith("music-repeat:") -> {
+                val icon = hit.removePrefix("music-repeat:").toIntOrNull() ?: return
+                val cur = renderer.extraMusicRepeat()
+                val next = if (cur == icon) 0 else icon
+                renderer.extraMusicRepeatSet(next)
+                log("music repeat: tap icon=" + icon + " " + cur + " → " + next)
+                view.requestRender()
             }
             hit.startsWith("cell:") -> {
                 val i = hit.removePrefix("cell:").toIntOrNull() ?: return
@@ -1501,6 +1583,7 @@ class MainActivity : AppCompatActivity() {
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             renderer.extraPressCell(i) {
                                 ui.post {
+                                    cancelExtraMusicTimer()
                                     bgmSeq.incrementAndGet()   // EX48-②：还在解码的那首也作废
                                     renderer.extraMusicStop()
                                     AudioPlayer.stopBgm(200)
@@ -1516,10 +1599,12 @@ class MainActivity : AppCompatActivity() {
                             ui.post {
                                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                                 view.requestRender()
+                                cancelExtraMusicTimer()
                                 poolBg("music play " + name) {
                                     // EX48-②：目标页是 MUSIC（paused=true）才允许响，换页走了就别再起播
                                     decodeAndPlayBgm(name.lowercase()) { extraTabStopsBgm(renderer.extraTabIndex()) }
                                 }
+                                scheduleExtraMusicEnd(idx)
                             }
                         }
                     }

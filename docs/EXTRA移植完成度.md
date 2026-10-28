@@ -27,6 +27,8 @@
 | M5 | 拖动只走 `*_scroll`、键盘只走 `up/down`；`dy=-240 → rows=4` | L4370-4421 | ✅ | `work/_ex8_shots/music3/m3_swiped.png` |
 | M6 | 滑块位置由连续参数 `slider`(=pos/max) | L4366-4367 | ✅ | 截图中滑块随滚动移动 |
 | M7 | 点行 → 播 BGM | L4602 / L4638 | ✅ | **全量包验收 21/21**：`bgm start pcm=15708160 sr=48000 ch=2` |
+| M8 | 4 态循环：off/all/single/random；PC Y(2048) 循环，手机三图标直选 + 点当前图标回 0 | L4424-4474 / L4678-4725 | ⚠️ EX60 构建通过，未实机 | `docs/EXTRA音乐播放模式.md` |
+| M9 | 播完切曲用 `musicdata` 的 52 个帧数（不是 AudioTrack 回调）；模式 2 同曲、1 下一首、3 随机、0 停 | L4531-4550 / L4727-4762 | ⚠️ EX60 构建通过，未实机 | 同上；`assets/config/musicdata.json` |
 
 ## 三、面板：MOVIE（`pm_extra_movie` / `movie`）
 
