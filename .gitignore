@@ -92,3 +92,9 @@ Android/assets/motion/pm_extra_memory/*
 !Android/assets/motion/pm_extra_panel/
 Android/assets/motion/pm_extra_panel/*
 !Android/assets/motion/pm_extra_panel/pm_extra_panel.json
+# pm_skinship（アイラの部屋）motion/纹理
+!Android/assets/motion/pm_skinship.json
+!Android/assets/motion/pm_skinship/
+!Android/assets/motion/pm_skinship/*
+!Android/assets/motion/pm_skinship_bg.json
+!Android/assets/motion/pm_skinship_bg_noon.json

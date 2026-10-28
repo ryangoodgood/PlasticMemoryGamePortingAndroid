@@ -1063,6 +1063,11 @@ class MainActivity : AppCompatActivity() {
             log("boot/op movie: back → 忽略（不可跳过，等播放结束）")
             return
         }
+        // アイラの部屋（skinship）：返回标题菜单
+        if (renderer.skinshipOpen()) {
+            closeSkinship()
+            return
+        }
         // CONTINUE → LOAD 的 pm_saveload 面板：返回回标题菜单
         if (renderer.saveLoadOpen()) {
             closeLoadPanel()
@@ -1249,11 +1254,17 @@ class MainActivity : AppCompatActivity() {
         // 0) CONTINUE → LOAD 的 pm_saveload 面板：点 6 格读档
         if (renderer.saveLoadOpen()) {
             val p = renderer.screenToStage(vx, vy)
+            val pageHit = renderer.saveLoadPageHit(p[0], p[1])
+            if (pageHit != 0) {
+                applyLoadPage(loadPage + pageHit)
+                return
+            }
             val slot = renderer.saveLoadHit(p[0], p[1])
-            log("load panel tap " + p[0].toInt() + "," + p[1].toInt() + " → " + (slot?.let { "slot" + (it + 1) } ?: "miss"))
+            log("load panel tap " + p[0].toInt() + "," + p[1].toInt() + " → " +
+                    (slot?.let { "slot" + (it + 1) } ?: "miss") + " page=" + loadPage)
             if (slot != null) {
                 renderer.clearScreen()
-                loadSlot(slot + 1)
+                loadSlotPage(loadPage, slot)
             } else view.requestRender()
             return
         }
@@ -1779,7 +1790,7 @@ class MainActivity : AppCompatActivity() {
                 renderer.collapseSubMenu(); view.requestRender()
                 when (sub) {
                     "load" -> openLoadPanel()
-                    "quick load" -> loadQuick()
+                    "quick load" -> openQuickLoadPanel()
                 }
             }
             return
@@ -1850,7 +1861,7 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender()
                 log("title: help → help_title/show 16f（黑里）→ 32f 淡入")
             }
-            "isla_room" -> android.widget.Toast.makeText(this, "アイラの部屋 还没做", android.widget.Toast.LENGTH_SHORT).show()
+            "isla_room" -> openSkinship()
         }
     }
 
@@ -2434,6 +2445,8 @@ class MainActivity : AppCompatActivity() {
     )
 
     private var sysSaveGen = 0
+    /** pm_saveload 当前绝对页：0..9 = 手动 LOAD，10..19 = QUICKLOAD */
+    private var loadPage = 0
 
     /**
      * PC 的 sysSave(false)：EXTRA 退出到主菜单时只写 **save/0000**（systemdata），
@@ -2496,8 +2509,8 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
     }
 
-    private fun refreshSlotThumbs() {
-        val page = runCatching { saveStore.readPage(0) }.getOrNull()
+    private fun refreshSlotThumbs(pageNo: Int = 0) {
+        val page = runCatching { saveStore.readPage(pageNo) }.getOrNull()
         for (i in 0 until 6) {
             val s = page?.getOrNull(i)
             renderer.setSlotThumb(i, if (s != null && !s.empty) saveStore.thumbnailBitmap(s) else null)
@@ -2728,6 +2741,26 @@ class MainActivity : AppCompatActivity() {
         loadScene(key)
     }
 
+    /** pm_saveload 的面板读档：page 0..9 = 手动、10..19 = QUICKLOAD；slot 0..5 */
+    private fun loadSlotPage(page: Int, slot: Int) {
+        val s = runCatching { saveStore.readSlot(page, slot) }.getOrNull()
+        if (s == null || s.empty) {
+            android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        exitTitleForGame()
+        applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
+        val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        renderer.setSceneReaded(sceneReaded)
+        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = ""
+        pendingLi = liForTx(tx)
+        log("PcSave load page=" + page + " slot=" + slot + " " + key + " point=" + s.point + " tx=" + tx)
+        loadScene(key)
+    }
+
     private fun loadAutoFromPc(): Boolean {
         val s = autoSlotOrNull() ?: return false
         if (s.empty) return false
@@ -2861,15 +2894,63 @@ class MainActivity : AppCompatActivity() {
      * 6 格 = `save/0001/savedata_00.bin` 的 slot 0..5；缩略图由 [refreshSlotThumbs] 贴进数据矩形。
      * 这一步是**读档专用**（不显示"保存到此处"），保存仍走原工具条/存档页。
      */
-    private fun openLoadPanel() {
+    private fun openLoadPanel(page: Int = 0) {
+        loadPage = page.coerceIn(0, 9)
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setScreen("pm_saveload", "LOAD")
-        renderer.setScreenParam(0)
-        refreshSlotThumbs()
+        renderer.setScreenParam(loadPage)
+        refreshSlotThumbs(loadPage)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        log("load panel: pm_saveload/LOAD（6 格 = save/0001 第 0 页）")
+        log("load panel: pm_saveload/LOAD page=" + (loadPage + 1) + "/10")
+    }
+
+    /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
+    private fun openQuickLoadPanel() {
+        loadPage = 10
+        renderer.setTitle(null)
+        renderer.clearScreen()
+        renderer.setScreen("pm_saveload", "QUICKLOAD")
+        renderer.setScreenParam(0)
+        refreshSlotThumbs(10)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("load panel: pm_saveload/QUICKLOAD page=1/10（savedata_10..19）")
+    }
+
+    private fun applyLoadPage(pageAbs: Int) {
+        val quick = loadPage >= 10
+        loadPage = if (quick) pageAbs.coerceIn(10, 19) else pageAbs.coerceIn(0, 9)
+        renderer.setScreenParam(if (quick) loadPage - 10 else loadPage)
+        refreshSlotThumbs(loadPage)
+        view.requestRender()
+        log("load panel: page=" + (if (quick) loadPage - 9 else loadPage + 1) + "/10")
+    }
+
+    /**
+     * アイラの部屋（skinship）：PC `openCosSkinUI`（override.nut:6874-6890）——
+     * stopBGM + `MotionPanelLayer` + `motion/pm_skinship.psb` 的 `skinship_mode`。
+     * 本移植先接面板本体与退出；触摸/好感度交互后续补。
+     */
+    private fun openSkinship() {
+        AudioPlayer.stopBgm(500)
+        renderer.setTitle(null)
+        renderer.clearScreen()
+        renderer.setScreen("pm_skinship", "normal")
+        renderer.setScreenParam(0)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("skinship: pm_skinship/skinship_mode（アイラの部屋）")
+    }
+
+    private fun closeSkinship() {
+        renderer.clearScreen()
+        renderer.setTitle("menu", fromExtra = true)
+        startTitleBgm()
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("skinship: back → title menu")
     }
 
     /** 从 LOAD 面板返回标题菜单（不重建标题实例，播 show3） */

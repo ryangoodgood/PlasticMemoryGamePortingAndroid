@@ -2807,6 +2807,32 @@ class StageRenderer(
         // ① EXTRA 内部的四个面板：一个包 = 一个面板 = 一个底板对象（见 EXTRA_PANEL_OBJ）。
         //    这里不写任何坐标：底板/格子/装饰都来自 JSON，`source.<page>.icon` 给 w/h/origin。
         val mdoc = motion(screenMotion)
+        // SKINSHIP（pm_skinship）：不是 EXTRA 的"单底板对象"，而是 MotionPanelLayer 的多对象叠加。
+        // 只画 skinship_mode 会只剩右上角按钮（实测）；按数据顺序把 Day/窗帘/模式/气泡/关闭按钮一起画。
+        if (mdoc != null && screenMotion == "pm_skinship") {
+            val k = 960f / mdoc.w
+            val dyOff = (544f - mdoc.h * k) / 2f
+            val prm = mapOf<String, Float>(
+                "select" to 0f, "disable" to 0f,
+                "param" to screenParam.toFloat(), "count" to screenParam.toFloat(),
+                "title" to screenParam.toFloat(), "page" to screenParam.toFloat(),
+                "value" to screenParam.toFloat()
+            )
+            val parts = ArrayList<MotionDoc.Part>()
+            for (o in listOf("Day", "week", "curtain", "mask", "skinship_mode", "fukidashi", "close_button", "bt_skinshipmode")) {
+                if (!mdoc.hasObject(o)) continue
+                val stt = when {
+                    mdoc.stateNames(o).contains("normal") -> "normal"
+                    mdoc.stateNames(o).contains("on") -> "on"
+                    else -> mdoc.stateNames(o).firstOrNull() ?: "normal"
+                }
+                parts.addAll(mdoc.parts(o, stt, 0f, prm))
+            }
+            if (parts.isNotEmpty()) {
+                drawMotionParts(screenMotion, parts, k, dyOff, 1f)
+                return
+            }
+        }
         val extraObj = EXTRA_PANEL_OBJ[screenMotion]
         if (mdoc != null && extraObj != null) {
             // screenSize 全部是 960×544（四个包都写了），所以 k=1、dyOff=0；
@@ -2895,7 +2921,8 @@ class StageRenderer(
             val prm = mapOf(
                 "select" to 0f, "disable" to 0f, "repeat" to musicRepeat.toFloat(),
                 "param" to screenParam.toFloat(), "count" to screenParam.toFloat(),
-                "title" to screenParam.toFloat()
+                "title" to screenParam.toFloat(), "page" to screenParam.toFloat(),
+                "value" to screenParam.toFloat()
             )
             // ── EXTRA 页面板：**唯一**采样入口，也是 transition（show/hide/left/right）走的那条 ──
             // 每个格子都是面板里的 type=3 实例层；脚本用 `setVariable("<层名>::<变量>", v)` 逐格绑参
@@ -3016,7 +3043,8 @@ class StageRenderer(
             // 面板对象只挑**一个**：pm_saveload 的 SAVE / LOAD / QUICKLOAD 是同一块屏幕的
             // 三个变体，位置完全重合；都画的话后一趟的整页底板会把前一趟的 caption 盖掉
             // （实测 caption 一直不可见）。按 mstate 挑对应的那个，取不到再退回 SAVE。
-            for (cand in listOf(st.uppercase(), "SAVE", "PANEL")) {
+            val forcedObj = if (screenMotion == "pm_skinship") "skinship_mode" else null
+            for (cand in listOfNotNull(forcedObj, st.uppercase(), "SAVE", "PANEL")) {
                 if (mdoc.hasObject(cand)) { picks.add(cand); break }
             }
             // 左侧标签板（BG）的进出场：进 EXTRA 播 `BG/show`、退出播 `BG/hide`（见 [bgTick]）
@@ -5333,6 +5361,22 @@ class StageRenderer(
             }
         }
         return null
+    }
+
+    /** SKINSHIP 面板是否开着（pm_skinship 的 skinship_mode 对象） */
+    fun skinshipOpen(): Boolean = screenMotion == "pm_skinship" && screenStateName != null
+
+    fun closeSkinship() { clearScreen() }
+
+    /** pm_saveload 顶部 L/R 翻页：返回 -1 / +1 / 0。坐标按面板数据顶部条 */
+    fun saveLoadPageHit(x: Float, y: Float): Int {
+        if (!saveLoadOpen()) return 0
+        if (y > 80f) return 0
+        return when {
+            x < 95f -> -1
+            x > 170f -> 1
+            else -> 0
+        }
     }
 
     fun extraHit(x: Float, y: Float): String? {

@@ -1,0 +1,116 @@
+{
+  "easing": [],
+  "id": "motion",
+  "label": "新規プロジェクト",
+  "metadata": null,
+  "object": {
+    "testBG": {
+      "metadata": null,
+      "motion": {
+        "stand": {
+          "bounds": {
+            "bottom": 0,
+            "left": 0,
+            "right": 0,
+            "top": 0
+          },
+          "lastTime": 1,
+          "layer": [{
+              "children": [],
+              "coordinate": 0,
+              "exportSelf": 1,
+              "frameList": [{
+                  "content": {
+                    "coord": [80,-156,0.0],
+                    "icon": "pmbg0107naforふれあい",
+                    "mask": 2,
+                    "src": "新規スクラップブック"
+                  },
+                  "time": 0,
+                  "type": 2
+                },{
+                  "time": 1,
+                  "type": 0
+                }],
+              "groundCorrection": 0,
+              "inheritMask": 33556476,
+              "joinTarget": 1,
+              "label": "main",
+              "meshCombine": 0,
+              "meshTransform": 0,
+              "metadata": null,
+              "objTriPriority": 2,
+              "parameterize": null,
+              "stencilType": 0,
+              "transformOrder": [0,3,2,1],
+              "type": 0
+            }],
+          "layerIndexMap": {
+            "main": 0
+          },
+          "loopTime": -1,
+          "metadata": null,
+          "parameter": [],
+          "parameterize": null,
+          "priority": [{
+              "content": [0],
+              "time": 0,
+              "type": 1
+            },{
+              "content": null,
+              "time": 1,
+              "type": 1
+            }],
+          "referenceModelFileList": [],
+          "referenceProjectFileList": [],
+          "tag": [],
+          "type": 0,
+          "variable": []
+        }
+      },
+      "type": 0
+    }
+  },
+  "screenSize": {
+    "height": 720,
+    "originX": 0,
+    "originY": 0,
+    "width": 1280
+  },
+  "source": {
+    "新規スクラップブック": {
+      "icon": {
+        "pmbg0107naforふれあい": {
+          "attr": 0,
+          "height": 1193,
+          "left": 1,
+          "metadata": null,
+          "originX": 840,
+          "originY": 597,
+          "top": 1,
+          "width": 1680
+        }
+      },
+      "metadata": null,
+      "texture": {
+        "height": 2048,
+        "pal": "#resource#0",
+        "palType": "RGBA8",
+        "pixel": "#resource#1",
+        "type": "RGBA8",
+        "width": 2048
+      },
+      "type": 0
+    }
+  },
+  "spec": "win",
+  "stereovisionProfile": {
+    "dist_e2d": 972.0,
+    "dist_eye": 65.0,
+    "eye_angle_ltd": 1.0,
+    "f_level": 700,
+    "fov": 0.6,
+    "len_disp": 324.0
+  },
+  "version": 3.03
+}
