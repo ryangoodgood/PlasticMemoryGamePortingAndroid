@@ -1414,8 +1414,9 @@ class StageRenderer(
     fun setTitle(state: String?, fromExtra: Boolean = false) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
-        // PC：title_extra( cancel ) → this.sysSave() → 写 save/0000（savesystem.nut:1424）
-        if (fromExtra && state == "menu") onExtraExit?.invoke()
+        // PC：title_extra( cancel ) → this.sysSave() → 写 save/0000（savesystem.nut:1424）。
+        // 注意：sysSave 由调用方（MainActivity）在 **切标题之前** 主动触发；这里不能再回调，
+        // 否则先出菜单、再弹保存框，顺序反了。
         if (titleDoc == null) titleDoc = runCatching {
             org.json.JSONObject(assets.open("title.json").bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -3244,8 +3245,10 @@ class StageRenderer(
                 // 日志里保留 "exit → title menu" 这个词（验收脚本 tools/accept_start.py:142 用它判定）
                 android.util.Log.i("Plamemo", "extra: BG/hide 播完 → exit → title menu")
                 clearScreen()
-                // EX44：返回标题菜单 = 复用原实例（TITLEMENU/show3 31 帧），不重播 62 帧的 show
-                setTitle("menu", fromExtra = true)
+                // PC：title_extra(cancel) 先 sysSave()，**存完再**回 main_menu。
+                // 所以这里只把"EXTRA 已收完"告诉宿主，由它弹 SAVING → 写 0000 → 再 setTitle。
+                if (onExtraExit != null) onExtraExit!!.invoke()
+                else setTitle("menu", fromExtra = true)
             }
             // **本帧仍按 `hide` 的末帧画**：若这里立刻返回 `normal`，标签列会"瞬移回来"闪一下
             // （实测 f=171 bg=normal@0.0 vert=272，正是刚才滑出去的位置）。下一帧走标题/稳态。

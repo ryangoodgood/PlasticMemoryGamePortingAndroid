@@ -203,9 +203,10 @@ class MainActivity : AppCompatActivity() {
         // （override.nut:3877-3884）。渲染器在拍A（旧图淡到黑）播完那一帧调这里，解码期间停在
         // cgview/show 的满黑上，解码完成后再由渲染器播拍B（新图淡入）。
         renderer.onCgSwap = { nm -> loadExtraCg(nm) }
-        // PC：title_extra 收到 cancel 后先 sysSave()（savesystem.nut:1424），写 save/0000，弹 DIALOG_SAVING。
-        // Renderer 的 setTitle("menu", fromExtra=true) 在两个退出路径都会调这个回调；回调可能在 GL 线程。
-        renderer.onExtraExit = { ui.post { sysSaveOnExtraExit() } }
+        // PC：title_extra 收到 cancel 后先 sysSave()（savesystem.nut:1424），写 save/0000，弹 DIALOG_SAVING；
+        // **存完才回 main_menu**。Render 在两条退出路径（"exit" / BG/hide 播完）调这个回调，
+        // 回调可能在 GL 线程；菜单由 sysSave 完成后的 after() 再切。
+        renderer.onExtraExit = { ui.post { sysSaveOnExtraExit { finishExtraExitToTitle() } } }
         // EX44（用户第 1 条"MOVIE 播放时左侧没对齐，有像素漏出来"）：
         // 影片层（PlayerView）必须摆在**舞台自己的像素矩形**上 —— 这个矩形由 StageRenderer
         // 的 onSurfaceChanged 用与 glViewport 完全相同的整数算出（见 StageRenderer.stageRectPx）。
@@ -1101,12 +1102,11 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             "exit" -> {
-                // EX44（用户第 3 条）：返回标题 = 复用原实例（脚本 6575 的 TITLEMENU/show3 31 帧），
-                // 不重播 62 帧的 show，也不把 hover/param 打回第一项
-                renderer.setTitle("menu", fromExtra = true)
+                // PC：title_extra(cancel) 先 sysSave()，**存完再**回 main_menu。
+                // 所以这里不立刻 setTitle；先弹 DIALOG_SAVING、写 0000，700ms 后再切菜单。
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                view.requestRender()
-                log("extra: exit → title menu")
+                sysSaveOnExtraExit { finishExtraExitToTitle() }
+                log("extra: exit → sysSave → 之后回 title menu")
                 return
             }
             // 菜单 → 标题：先播 `BG/hide`（31 帧，脚本 shutDown 重建 m_extraBg 用的就是这个状态），
@@ -2412,8 +2412,9 @@ class MainActivity : AppCompatActivity() {
      * 把 rdfile / rdscene / sysflag0（含 album/movie/diary 的 NEW 位）与 playTime 落盘。
      * 不写 save/0001 的槽位；弹 DIALOG_SAVING（PC 用 getSystemDataText），写完后立刻收起。
      */
-    private fun sysSaveOnExtraExit() {
+    private fun sysSaveOnExtraExit(after: () -> Unit = {}) {
         val gen = ++sysSaveGen
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", "系统数据", onTitle = true)
         view.requestRender()
         val ok = runCatching { writeSystemData() }.isSuccess
@@ -2429,8 +2430,18 @@ class MainActivity : AppCompatActivity() {
             if (gen == sysSaveGen) {
                 renderer.cancelDialog()
                 view.requestRender()
+                // 存完/弹窗完全展开之后才切主菜单（PC：sysSave 在 return main_menu 之前）
+                runCatching { after() }
             }
         }, delay)
+    }
+
+    /** sysSave 完成后的那一拍：才真正回标题菜单（EX44 的 TITLEMENU/show3 31f） */
+    private fun finishExtraExitToTitle() {
+        renderer.setTitle("menu", fromExtra = true)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("extra: exit → title menu（sysSave 完成后）")
     }
 
     /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
