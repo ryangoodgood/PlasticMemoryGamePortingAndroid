@@ -5249,7 +5249,11 @@ class StageRenderer(
                 sz.first + pad * 2f, sz.second + pad * 2f
             ))
         }
-        return out.sortedBy { it[0] }
+        val res = out.sortedBy { it[0] }
+        if (res.isNotEmpty()) android.util.Log.i("Plamemo", "music repeat rects: " +
+                res.joinToString(" | ") { "(" + it[0].toInt() + "," + it[1].toInt() + " " +
+                        it[2].toInt() + "x" + it[3].toInt() + ")" })
+        return res
     }
 
     fun extraHit(x: Float, y: Float): String? {
@@ -5271,14 +5275,9 @@ class StageRenderer(
             }
             return null
         }
-        // ② 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
-        //    （`mbase` 默认开），所以进了页面之后左列仍然在画面上、仍然是切页入口。
-        val rows = extraTabRowRects()
-        for (i in rows.indices) {
-            val r = rows[i]
-            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
-        }
         // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。
+        // **必须排在左侧四行之前**：repeat 图标在 `list_lay` 顶部，和左侧标签条的命中区有重叠，
+        // 以前排在 rows 后面，点图标会先被 `tab:N` 吃掉（用户反馈"完全点不到"）。
         if (extraTab == 1) {
             val rr = musicRepeatRects()
             for (i in rr.indices) {
@@ -5286,6 +5285,13 @@ class StageRenderer(
                 if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3])
                     return "music-repeat:" + (i + 1)
             }
+        }
+        // ② 左侧四行**两种状态下都要能点**：页面板是和标签板合成一帧画出来的
+        //    （`mbase` 默认开），所以进了页面之后左列仍然在画面上、仍然是切页入口。
+        val rows = extraTabRowRects()
+        for (i in rows.indices) {
+            val r = rows[i]
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return "tab:$i"
         }
         // 页面开着时，**整条左列**（四行之外、行下方的空白也算）都是"收起"区：
         // 阈值取四行矩形的右边缘（数据），不是手写坐标。

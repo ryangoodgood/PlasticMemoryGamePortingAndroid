@@ -2423,7 +2423,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setDialogKey("OK_normal", "DIALOG_SAVE_FAILED", "系统数据", onTitle = true)
             android.widget.Toast.makeText(this, "系统数据保存失败", android.widget.Toast.LENGTH_SHORT).show()
         }
-        val delay = if (ok) 150L else 1200L
+        // 留出可见时间：PC 的 ConfirmDialog 在同步存盘期间显示，这里存得太快，至少让“正在保存”能被看到
+        val delay = if (ok) 700L else 1200L
         ui.postDelayed({
             if (gen == sysSaveGen) {
                 renderer.cancelDialog()

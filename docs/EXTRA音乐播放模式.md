@@ -64,12 +64,17 @@ _panel.setVariable("repeat", this.musicRepeat);
 - 切模式只改状态和图标，**不立刻切歌**；到点才按新模式（与 PC 一致）。
 - 离开 MUSIC 页/收起/再点当前曲停止时取消 timer。
 
-## 三、边界 / 未验
+## 三、EX61 模拟器实测
 
-- **没有实机/模拟器验证**：本机模拟器仍在 WHPX 后退出；只过 `compileDebugKotlin` + 全量打包。
-- 图标命中位置是按 `MotionDoc.parts` 算的，未截图确认；如果点不到，先看日志 `music repeat: tap icon=…`。
-- 定时用 PC 的帧数；如果实际 BGM 解码长度与 PC 帧数不完全一致，切歌点会以 PC 帧数为准。
-- 模式 1/3 换曲时是 `stopBgm(200)` + 解码，真实听感会有一小段淡出/解码间隙；PC 是同步换，不会完全无缝。
+- **已实测**（默认 AVD `Medium_Phone_API_37.0`，2400×1080）：
+  - 点左/中/右三个图标分别得到 1/2/3；点当前图标回 0；截图见 `_ex53/music2.png`、`music3.png`、`music4.png`。
+  - 日志：`music repeat rects: (256,29 139x33) | (385,29 102x33) | (475,29 111x33)`，
+    `extra tap 288,41 → music-repeat:1`，`music repeat: tap icon=1 0 → 1`。
+  - 点第一首后 `bgm start`、`music repeat: timer idx=0 163616ms mode=0`。
+- **修的关键**：repeat 命中必须排在左侧四行 `tab:N` **之前**。以前排在后面，repeat 图标和左侧标签条命中区重叠，点击先被 `tab` 吃掉，所以“完全点不到”。EX61 把这段提前，并在每次命中时打 `music repeat rects`。
+- **没验到的**：163 s 的到点自动接播（1/3）没有真的等完；模式 0/2 的分支只按代码走。
+- 定时用 PC 的帧数；实际 BGM 解码长度与 PC 帧数不完全一致时，以 PC 帧数为准。
+- 模式 1/3 换曲是 `stopBgm(200)` + 解码，会有淡出/解码间隙；PC 同步换，不完全无缝。
 
 ## 四、怎么验
 
