@@ -645,6 +645,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun beginGame() {
         // 进游戏前把标题 BGM 停掉（场景里没有 bgm 事件时它会一直留着）
+        runCatching { renderer.cancelDialog() }
         AudioPlayer.stopBgm()
         // 顶部工具条（AUTO/跳过/回想/图鉴/存档）是调试用的，原版开始界面没有 —— 只在对局里显示
         if (::bar.isInitialized) bar.visibility = View.VISIBLE
@@ -2537,6 +2538,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun exitTitleForGame() {
         slotsDlg?.dismiss(); slotsDlg = null
+        runCatching { renderer.cancelDialog() }
         if (!titleMode) return
         titleMode = false
         runCatching { renderer.setTitle(null) }

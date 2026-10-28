@@ -503,7 +503,11 @@ class StageRenderer(
             // 所以先画标题、再把面板盖上去（EX15）
             if (titlePanel != null) drawTitlePanel()
             // CONFIG 的 `YESNO_INIT` 确认框盖在面板之上（EX19；此前对话框只在 ADV 分支画）
-            if (dlgState != null) drawDialog()
+            // NOTIFY/OK 不属于标题层：如果启动弹窗的 hide 还没走完、或别的屏幕留下状态，
+            // 这里直接丢掉，避免"EXTRA 退回主菜单闪一下弹窗"。
+            if (dlgState != null) {
+                if (dlgState!!.startsWith("YESNO")) drawDialog() else cancelDialog()
+            }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             recordFrame(t0)
             return
@@ -1408,6 +1412,8 @@ class StageRenderer(
      * 所以返回时只播 show3，并且**保留 hoverLabel / titleParam / titleDy**（同一个实例的状态）。
      */
     fun setTitle(state: String?, fromExtra: Boolean = false) {
+        // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
+        if (dlgState != null) cancelDialog()
         if (titleDoc == null) titleDoc = runCatching {
             org.json.JSONObject(assets.open("title.json").bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -1498,6 +1504,14 @@ class StageRenderer(
         dlgHideAt = 0L
         android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
                 " replay=" + replay)
+    }
+
+    /** 立刻取消弹窗（**不播 hide**）——切标题/EXTRA/读档时用，避免上一屏的弹窗残留一帧 */
+    fun cancelDialog() {
+        if (dlgState != null) android.util.Log.i("Plamemo", "cancelDialog " + dlgState)
+        dlgState = null
+        dlgHideAt = 0L
+        dlgText = ""
     }
 
     /** 点掉弹窗：先播数据里的 `hide`（29 帧 / 483 ms），播完由 drawDialog 自己清掉 */
