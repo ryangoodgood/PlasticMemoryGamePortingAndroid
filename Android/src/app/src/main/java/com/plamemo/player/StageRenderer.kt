@@ -1605,8 +1605,9 @@ class StageRenderer(
             if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
             val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             lastDialogParts = parts
-            // 文字跟着 back（半透明底）一起淡入/淡出
-            textAlpha = parts.firstOrNull { it.label == "back" }?.opa ?: 1f
+            // 文字不要乘 back 的 opa：pm_dialog 的 back 是**半透明黑底**（normal 帧 opa=64/255），
+            // 乘上去会让字只有 25% 不透明度，看起来发灰。文字始终 100%（对话框整体另有 show/hide）。
+            textAlpha = 1f
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
@@ -2098,6 +2099,14 @@ class StageRenderer(
     }
 
     /** 返回键：开始播 `hide`；已经在下落中则返回 false（让调用方自己处理） */
+    /** 关闭面板时的"到全黑才撤"：不播 hide，直接清 panel（黑罩已经全黑） */
+    fun dismissTitlePanelNow() {
+        titlePanel = null
+        tpClosing = false
+        tpCloseT0 = 0L
+        titlePanelSettled = false
+    }
+
     fun titlePanelBack(): Boolean {
         if (titlePanel == null) return false
         if (tpClosing) return true
@@ -5403,9 +5412,11 @@ class StageRenderer(
         // ALBUM 顶部「L ◀ 01/10 ▶ R」两侧按钮：面板是预渲染胶囊，没有可点的数据部件，
         // 这里按胶囊的实际位置补两个命中区（和滑动/键盘走同一个 extraNav）。
         if (extraTab == 0) {
-            if (y in 18f..72f) {
-                if (x in 55f..125f) return "album-prev"
-                if (x in 185f..265f) return "album-next"
+            // 平板实测（2000×1200）：胶囊 L 在 stage x≈216、R≈350，y≈36；
+            // 旧值 55..125 / 185..265 偏左，根本点不到。
+            if (y in 18f..68f) {
+                if (x in 175f..255f) return "album-prev"
+                if (x in 310f..395f) return "album-next"
             }
         }
         // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。

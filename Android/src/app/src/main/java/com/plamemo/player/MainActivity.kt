@@ -1093,19 +1093,16 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
-            if (renderer.titlePanelBack()) {
-                // 用户要的顺序：界面渐黑 →（hide 播完）→ 菜单从黑里逐渐出现。
-                // 下黑 32f（8/255 曲线），等 titlePanel 清空，再 32f 上黑 ⇒ 菜单逐渐显示。
-                // 下黑帧数 = 面板自己的 hide 帧数（HELP 13 / CONFIG 26），
-                // 否则图片先消失、黑屏还继续，用户会看到“图没了菜单又黑一下”。
-                val down = if (closingPanel == "pm_help") 13f else 26f
-                renderer.startFade(hold = { !renderer.titlePanelOpen() }, upFrames = 32f,
-                    why = "title-exit", downFrames = down)
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                view.requestRender()
-                log("title: back → " + closingPanel + " 渐黑 32f + hide；之后菜单 32f 淡入")
-                return
+            // **不要先播 hide**：否则图 13/26 帧就淡没了，黑罩还在继续，看起来就是"图先消失、菜单又黑一下"。
+            // 正确顺序：面板保持 normal，黑罩 32f 压黑 → 到全黑撤面板 → 黑罩 32f 淡掉，菜单从黑里出来。
+            renderer.startFade(hold = { true }, upFrames = 32f,
+                why = "title-exit", downFrames = 32f) {
+                renderer.dismissTitlePanelNow()
             }
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
+            log("title: back → " + closingPanel + " 32f 压黑；撤面板后菜单 32f 淡入")
+            return
         }
         when (renderer.extraBack()) {
             // 过渡（页面 hide / 标签板 show|hide）期间：吞掉这次返回键（EX12-A，见 StageRenderer.extraBusy）
