@@ -129,6 +129,86 @@ struct Vtx {
     c: [f32; 4],
 }
 
+/// 四角颜色按 (u,v) 双线性插值（与上游 bilerp_color 同口径）。
+fn bilerp_color(corners: [[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        let top = corners[0][i] + (corners[1][i] - corners[0][i]) * u;
+        let bottom = corners[2][i] + (corners[3][i] - corners[2][i]) * u;
+        out[i] = top + (bottom - top) * v;
+    }
+    out
+}
+
+/// 画一个 sprite：有 mesh 就按贝塞尔网格细分，没有就当矩形画。
+/// 版式与上游 player 的 sprite_vertices / mesh_sprite_vertices 一致。
+fn draw_sprite(
+    img: &mut Rgba,
+    tex: &Rgba,
+    s: &EmoteStaticSprite,
+    attach: Option<[f32; 6]>,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+) {
+    let clip = s.draw_frame_info.clip_rect;
+    let colors = [
+        corner_color(s, s.corner_colors[0]),
+        corner_color(s, s.corner_colors[1]),
+        corner_color(s, s.corner_colors[2]),
+        corner_color(s, s.corner_colors[3]),
+    ];
+
+    let Some(mesh) = s.mesh.as_ref() else {
+        let corners = [
+            (s.left(), s.top(), s.uv_left, s.uv_top, colors[0]),
+            (s.right(), s.top(), s.uv_right, s.uv_top, colors[1]),
+            (s.left(), s.bottom(), s.uv_left, s.uv_bottom, colors[2]),
+            (s.right(), s.bottom(), s.uv_right, s.uv_bottom, colors[3]),
+        ];
+        let v: Vec<Vtx> = corners
+            .iter()
+            .map(|&(x, y, u, vv, c)| {
+                let p = transform_point_extra(s, [x, y], attach);
+                Vtx { x: p[0], y: p[1], u, v: vv, c }
+            })
+            .collect();
+        tri(img, tex, &v[0], &v[2], &v[1], ox, oy, scale, clip);
+        tri(img, tex, &v[1], &v[2], &v[3], ox, oy, scale, clip);
+        return;
+    };
+
+    // mesh：division 网格，每格两三角
+    let dx = mesh.division_x.max(1) as usize;
+    let dy = mesh.division_y.max(1) as usize;
+    let left = s.left();
+    let top = s.top();
+    let vertex_at = |ix: usize, iy: usize| -> Vtx {
+        let u = ix as f32 / dx as f32;
+        let v = iy as f32 / dy as f32;
+        let p = mesh.sample(u, v);
+        let pos = [left + p[0] * s.width, top + p[1] * s.height];
+        let tp = transform_point_extra(s, pos, attach);
+        Vtx {
+            x: tp[0],
+            y: tp[1],
+            u: s.uv_left + (s.uv_right - s.uv_left) * u,
+            v: s.uv_top + (s.uv_bottom - s.uv_top) * v,
+            c: bilerp_color(colors, u, v),
+        }
+    };
+    for y in 0..dy {
+        for x in 0..dx {
+            let tl = vertex_at(x, y);
+            let bl = vertex_at(x, y + 1);
+            let tr = vertex_at(x + 1, y);
+            let br = vertex_at(x + 1, y + 1);
+            tri(img, tex, &tl, &bl, &tr, ox, oy, scale, clip);
+            tri(img, tex, &tr, &bl, &br, ox, oy, scale, clip);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tri(
     img: &mut Rgba,
@@ -479,13 +559,24 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
     let mut attach_matrix: Option<[f32; 6]> = None;
     let mut attach_dbg = String::new();
     if let Some(suffix) = parts.iter().find_map(|p| p.attach.clone()) {
-        let anchor = built[0]
+        // 先找「路径恰好以该名字结尾」的最浅节点；再退回「包含」的最浅节点。
+        // 之前用 max_by(路径长度) 会落到最深叶子（错），这里改成 min。
+        let exact = built[0]
             .0
             .scene
             .layer_states
             .iter()
-            .filter(|st| st.path.ends_with(&suffix) || st.path.contains(&suffix))
-            .max_by(|a, b| a.path.len().cmp(&b.path.len()));
+            .filter(|st| st.path == suffix || st.path.ends_with(&format!("/{suffix}")))
+            .min_by_key(|st| st.path.len());
+        let anchor = exact.or_else(|| {
+            built[0]
+                .0
+                .scene
+                .layer_states
+                .iter()
+                .filter(|st| st.path.contains(&suffix))
+                .min_by_key(|st| st.path.len())
+        });
         match anchor {
             Some(st) => {
                 let m = [
@@ -536,22 +627,7 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
             if s.mesh.is_some() {
                 meshed += 1;
             }
-            let corners = [
-                (s.left(), s.top(), s.corner_colors[0], s.uv_left, s.uv_top),
-                (s.right(), s.top(), s.corner_colors[1], s.uv_right, s.uv_top),
-                (s.left(), s.bottom(), s.corner_colors[2], s.uv_left, s.uv_bottom),
-                (s.right(), s.bottom(), s.corner_colors[3], s.uv_right, s.uv_bottom),
-            ];
-            let v: Vec<Vtx> = corners
-                .iter()
-                .map(|&(x, y, c, u, vv)| {
-                    let p = transform_point_extra(s, [x, y], attach);
-                    Vtx { x: p[0], y: p[1], u, v: vv, c: corner_color(s, c) }
-                })
-                .collect();
-            let clip = s.draw_frame_info.clip_rect;
-            tri(&mut img, tex, &v[0], &v[2], &v[1], union[0], union[1], scale, clip);
-            tri(&mut img, tex, &v[1], &v[2], &v[3], union[0], union[1], scale, clip);
+            draw_sprite(&mut img, tex, s, attach, union[0], union[1], scale);
         }
     }
 
