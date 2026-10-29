@@ -99,7 +99,39 @@ PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` …）+ 好感度是一整套系�
 
 > 注意：反应幅度本身很小（`びっくり（小）`），截图对比时差异只有几千像素，不是没生效。
 
-## 七、还没做（下一步）
+## 七、好感度分档姿势（2026-10-30 第四轮）
+
+PC 的 `skinship_param.psb` 里写着 `StandbyTimeline`：
+
+```text
+bad    : [好感度C待機ポーズ00..04, 待機ループ02]
+normal : [好感度B待機ポーズ00..04, 待機ループ02]
+good   : [好感度A待機ポーズ00..04, 待機ループ02]
+```
+
+这些姿势**不在** body/head 包里（那两个包只有 `待機ループ00/01/02`），而在**主时间线包**：
+
+| 包 | 大小 | 时间线数 | 含 `好感度X待機ポーズ` |
+|---|---|---|---|
+| `pm_emt_isl_aa_タイムラインのみ` | 376 KB | 187 | ❌ |
+| **`pm_emt_isl_timeline_タイムラインのみ`** | **468 KB** | **239** | ✅ A/B/C 各 00..04 |
+
+**做法**：把它当**驱动包**（`driver.psb`，随 APK 走）：
+
+```rust
+let mut rt = EmoteRuntime::from_path(driver)?;
+rt.play_timeline("好感度B待機ポーズ00", LOOP)?;
+rt.progress_ticks(t)?;
+let vars = rt.variable_names().map(|n| (n, rt.variable_value(n)));  // 60 个
+// 再把 vars 灌给 body/head 的 schema 建场景
+```
+
+**实测**：`driver vars=60 (timeline=好感度B待機ポーズ00)`；sprites 从 `29/45` 变成 **`27/42`**（姿势切换会隐藏/显示部件）⇒ 姿势真的换了。
+证据：`docs/img/skinship/skinship_poseB.png`。
+
+> 注意：PC 是「先播姿势、再叠 `待機ループ02` 循环」，我们目前只播姿势本身（LOOP），**没有叠循环层**。
+
+## 八、还没做（下一步）
 
 1. **好感度分档的待机姿势**：PC 按好感度选 `好感度A/B/C待機ポーズ00..04` 再叠 `待機ループ02`；我们只播了后者（基础待机）。
 2. **触摸交互**：PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` 等）+ 好感度。目前只有 R 换装、L 返回、关闭。

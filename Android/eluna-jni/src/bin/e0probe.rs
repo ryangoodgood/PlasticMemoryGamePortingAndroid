@@ -43,7 +43,7 @@ fn render_parts_cli(args: &[String]) -> i32 {
         parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach, fit, timeline: None });
         i += 2;
     }
-    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0);
+    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0, None);
     println!("{log}");
     if log.contains("RENDER=OK") { println!("RESULT=PASS"); 0 } else { println!("RESULT=FAIL"); 1 }
 }

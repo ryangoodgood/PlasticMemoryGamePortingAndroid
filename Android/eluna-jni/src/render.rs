@@ -453,7 +453,7 @@ struct PartScene {
     scene: eluna::EmoteStaticScene,
 }
 
-fn build_part_scene(spec: &PartSpec, ticks: f32) -> Result<PartScene, String> {
+fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::collections::BTreeMap<String, f32>>) -> Result<PartScene, String> {
     if let Some(tl) = spec.timeline.as_ref() {
         let mut rt = EmoteRuntime::from_path(&spec.psb, EmoteLoadOptions::default())
             .map_err(|e| format!("runtime load {}: {e}", spec.psb))?;
@@ -492,7 +492,10 @@ fn build_part_scene(spec: &PartSpec, ticks: f32) -> Result<PartScene, String> {
     // 注意：这里**故意**传空变量表。试过与上游一样灌 default_value，
     // 结果是头被 head_slant/head_LR 之类拉到倾斜（上游 dump 是建场景后
     // 又跑 30 帧播放器，静态一帧和它对不齐）。空表 = 中性姿势，更接近参考帧。
-    let vars = std::collections::BTreeMap::new();
+    let mut vars = std::collections::BTreeMap::new();
+    if let Some(v) = driver_vars {
+        vars = v.clone();
+    }
     let scene = schema
         .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, ticks, &vars)
         .map_err(|e| format!("build scene ({motion}): {e}"))?;
@@ -523,12 +526,48 @@ fn scene_bbox(scene: &eluna::EmoteStaticScene) -> Option<[f32; 4]> {
 }
 
 /// 多部件渲染到一张 PNG。返回摘要。
-pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32, ticks: f32) -> String {
+pub fn render_parts(
+    parts: &[PartSpec],
+    out_png: &str,
+    scale: f32,
+    ticks: f32,
+    driver: Option<(&str, &str)>,
+) -> String {
     let mut log = String::new();
     if parts.is_empty() {
         return "ERROR no parts".to_string();
     }
     let scale = if scale > 0.0 { scale } else { 1.0 };
+
+    // 驱动包（master 时间线包）先算出变量表：PC 就是靠它把「好感度X待機ポーズ」摆到身体/头上
+    let mut driver_vars: Option<std::collections::BTreeMap<String, f32>> = None;
+    if let Some((drv_psb, drv_tl)) = driver {
+        match EmoteRuntime::from_path(drv_psb, EmoteLoadOptions::default()) {
+            Ok(mut rt) => {
+                if !drv_tl.is_empty() {
+                    if let Err(e) = rt.play_timeline(drv_tl, eluna::TimelinePlayMode::LOOP) {
+                        let _ = writeln!(log, "driver play_timeline({drv_tl}) failed: {e}");
+                    }
+                }
+                if ticks > 0.0 {
+                    if let Err(e) = rt.progress_ticks(ticks) {
+                        let _ = writeln!(log, "driver progress failed: {e}");
+                    }
+                }
+                let mut m = std::collections::BTreeMap::new();
+                for n in rt.variable_names() {
+                    if let Some(v) = rt.variable_value(n) {
+                        m.insert(n.to_string(), v);
+                    }
+                }
+                let _ = writeln!(log, "driver vars={} (timeline={drv_tl})", m.len());
+                driver_vars = Some(m);
+            }
+            Err(e) => {
+                let _ = writeln!(log, "driver load failed: {e}");
+            }
+        }
+    }
 
     let mut built: Vec<(PartScene, Rgba)> = Vec::new();
     let mut union = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -537,7 +576,7 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32, ticks: f32) -
             Ok(t) => t,
             Err(e) => return format!("{log}ERROR texture[{}]: {e}", i),
         };
-        let part = match build_part_scene(spec, ticks) {
+        let part = match build_part_scene(spec, ticks, driver_vars.as_ref()) {
             Ok(p) => p,
             Err(e) => return format!("{log}ERROR part[{}] {}: {e}", i, spec.psb),
         };
@@ -726,9 +765,18 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32, ticks: f32) -
 }
 
 /// 大栈包装。
-pub fn render_parts_here(parts: Vec<PartSpec>, out_png: &str, scale: f32, ticks: f32) -> String {
+pub fn render_parts_here(
+    parts: Vec<PartSpec>,
+    out_png: &str,
+    scale: f32,
+    ticks: f32,
+    driver: Option<(String, String)>,
+) -> String {
     let out = out_png.to_string();
-    match crate::model::on_big_stack(move || render_parts(&parts, &out, scale, ticks)) {
+    match crate::model::on_big_stack(move || {
+        let d = driver.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+        render_parts(&parts, &out, scale, ticks, d)
+    }) {
         Ok(s) => s,
         Err(e) => format!("ERROR big stack: {e}"),
     }

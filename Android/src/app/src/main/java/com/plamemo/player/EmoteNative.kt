@@ -48,5 +48,7 @@ object EmoteNative {
         ticks: Float,
         timeline: String,
         timelineHead: String,
+        driverPsb: String,
+        driverTimeline: String,
     ): String
 }

@@ -3056,6 +3056,7 @@ class MainActivity : AppCompatActivity() {
                     "eluna/head.psb" to "head.psb",
                     "eluna/body_tex.png" to "body_tex.png",
                     "eluna/head_tex.png" to "head_tex.png",
+                    "eluna/driver.psb" to "driver.psb",
                 )
                 for ((assetName, fileName) in items) {
                     val f = java.io.File(dir, fileName)
@@ -3074,7 +3075,8 @@ class MainActivity : AppCompatActivity() {
                 val reactBody = "びっくり（小）"; val reactHead = "表情_びっくり"
                 val t0 = SystemClock.elapsedRealtime()
                 var first = true
-                fun renderSet(prefix: String, n: Int, tlBody: String, tlHead: String) {
+                val driverPath = java.io.File(dir, "driver.psb").absolutePath
+                fun renderSet(prefix: String, n: Int, tlBody: String, tlHead: String, drvTl: String) {
                     for (f in 0 until n) {
                         val out = java.io.File(dir, prefix + "_" + f + ".png")
                         val logText = EmoteNative.renderCharacter(
@@ -3087,6 +3089,8 @@ class MainActivity : AppCompatActivity() {
                             f * 6.1f,
                             tlBody,
                             tlHead,
+                            if (drvTl.isEmpty()) "" else driverPath,
+                            drvTl,
                         )
                         if (f == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(300))
                         val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
@@ -3101,8 +3105,9 @@ class MainActivity : AppCompatActivity() {
                         first = false
                     }
                 }
-                renderSet("idle", 10, idleBody, idleHead)
-                renderSet("react", 8, reactBody, reactHead)
+                // 好感度 B（normal）档的待机姿势：PC StandbyTimeline 的 normal 档
+                renderSet("idle", 10, "", "", "好感度B待機ポーズ00")
+                renderSet("react", 8, reactBody, reactHead, "")
                 android.util.Log.i(tag, "skinship char frames=idle10+react8 用时 " + (SystemClock.elapsedRealtime() - t0) + " ms")
                 ui.post { view.requestRender() }
             } catch (t2: Throwable) {
