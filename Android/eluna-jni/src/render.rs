@@ -1,0 +1,489 @@
+//! 最小软件光栅器：eluna 的 scene -> RGBA 像素 -> PNG。
+//!
+//! 目的不是性能，而是**零 GPU 依赖**地证明「模型+纹理+变换」这条链是对的：
+//! 桌面、模拟器、平板跑出来的像素应当一致。实时版（GLES）在 E2b 再接。
+//!
+//! 支持的语义（够画 skinship 的静态帧）：
+//! - 每层 quad 的 center/size/scale/rotation + 世界变换矩阵（与上游 player 的
+//!   sprite_vertices 同口径）；
+//! - 四角颜色 x 层透明度，src-over 混合；
+//! - 按 z 升序画家算法；
+//! - 单张纹理（本作模型只有 1 张 2048x1024）。
+//!
+//! 明确不支持（会在返回串里列出来）：mesh 贝塞尔变形、遮罩/模板(stencil)、
+//! 粒子、feedback 历史帧、多纹理、混合模式细分。
+
+use eluna::{EmoteLoadOptions, EmoteRuntime, EmoteStaticSprite};
+use std::fmt::Write as _;
+
+pub struct Rgba {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u8>,
+}
+
+impl Rgba {
+    fn new(w: usize, h: usize) -> Self {
+        Self { w, h, px: vec![0u8; w * h * 4] }
+    }
+}
+
+/// 载入 PNG（灰度/调色板/RGB/RGBA 都转成 RGBA8）。
+pub fn load_png(path: &str) -> Result<Rgba, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
+    let dec = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = dec.read_info().map_err(|e| format!("png header: {e}"))?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("png decode: {e}"))?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let mut px = vec![0u8; w * h * 4];
+    match info.color_type {
+        png::ColorType::Rgba => px.copy_from_slice(&buf[..w * h * 4]),
+        png::ColorType::Rgb => {
+            for i in 0..w * h {
+                px[i * 4] = buf[i * 3];
+                px[i * 4 + 1] = buf[i * 3 + 1];
+                px[i * 4 + 2] = buf[i * 3 + 2];
+                px[i * 4 + 3] = 255;
+            }
+        }
+        other => return Err(format!("unsupported png color type {other:?}")),
+    }
+    Ok(Rgba { w, h, px })
+}
+
+pub fn save_png(path: &str, img: &Rgba) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("create {path}: {e}"))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.w as u32, img.h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(|e| format!("png header: {e}"))?;
+    writer.write_image_data(&img.px).map_err(|e| format!("png write: {e}"))?;
+    Ok(())
+}
+
+/// 与上游 transform_sprite_point 同口径：先按 center 缩放入、再旋转，最后过世界矩阵。
+fn transform_point(s: &EmoteStaticSprite, p: [f32; 2]) -> [f32; 2] {
+    let sx = if s.scale_x.is_finite() { s.scale_x } else { 1.0 };
+    let sy = if s.scale_y.is_finite() { s.scale_y } else { 1.0 };
+    let ang = if s.rotation_degrees.is_finite() {
+        s.rotation_degrees.to_radians()
+    } else {
+        0.0
+    };
+    let (cos, sin) = (ang.cos(), ang.sin());
+    let dx = (p[0] - s.center_x) * sx;
+    let dy = (p[1] - s.center_y) * sy;
+    let local = [
+        s.center_x + dx * cos - dy * sin,
+        s.center_y + dx * sin + dy * cos,
+    ];
+    let m = s.world_transform;
+    [
+        m[0] * local[0] + m[1] * local[1] + m[4],
+        m[2] * local[0] + m[3] * local[1] + m[5],
+    ]
+}
+
+fn corner_color(s: &EmoteStaticSprite, packed: u32) -> [f32; 4] {
+    let r = ((packed >> 24) & 0xFF) as f32 / 255.0;
+    let g = ((packed >> 16) & 0xFF) as f32 / 255.0;
+    let b = ((packed >> 8) & 0xFF) as f32 / 255.0;
+    let a = (packed & 0xFF) as f32 / 255.0;
+    [r, g, b, (a * s.opacity).clamp(0.0, 1.0)]
+}
+
+fn blend(dst: &mut [u8], src: [f32; 4]) {
+    let sa = src[3].clamp(0.0, 1.0);
+    if sa <= 0.0 {
+        return;
+    }
+    let inv = 1.0 - sa;
+    for i in 0..3 {
+        let d = dst[i] as f32 / 255.0;
+        let val = src[i].clamp(0.0, 1.0) * sa + d * inv;
+        dst[i] = (val * 255.0 + 0.5) as u8;
+    }
+    let da = dst[3] as f32 / 255.0;
+    dst[3] = ((sa + da * inv) * 255.0 + 0.5) as u8;
+}
+
+struct Vtx {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    c: [f32; 4],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tri(
+    img: &mut Rgba,
+    tex: &Rgba,
+    a: &Vtx,
+    b: &Vtx,
+    c: &Vtx,
+    ox: f32,
+    oy: f32,
+    scale: f32,
+    clip: Option<[f32; 4]>,
+) {
+    let p = |v: &Vtx| [(v.x - ox) * scale, (v.y - oy) * scale];
+    let (pa, pb, pc) = (p(a), p(b), p(c));
+    let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+    if area.abs() < 1e-6 {
+        return;
+    }
+    let minx = pa[0].min(pb[0]).min(pc[0]).floor().max(0.0) as usize;
+    let maxx = pa[0].max(pb[0]).max(pc[0]).ceil().max(0.0) as usize;
+    let miny = pa[1].min(pb[1]).min(pc[1]).floor().max(0.0) as usize;
+    let maxy = pa[1].max(pb[1]).max(pc[1]).ceil().max(0.0) as usize;
+    let maxx = maxx.min(img.w.saturating_sub(1));
+    let maxy = maxy.min(img.h.saturating_sub(1));
+    if minx > maxx || miny > maxy {
+        return;
+    }
+    let inv_area = 1.0 / area;
+    for y in miny..=maxy {
+        for x in minx..=maxx {
+            let px_ = x as f32 + 0.5;
+            let py_ = y as f32 + 0.5;
+            let w0 = ((pb[0] - px_) * (pc[1] - py_) - (pb[1] - py_) * (pc[0] - px_)) * inv_area;
+            let w1 = ((pc[0] - px_) * (pa[1] - py_) - (pc[1] - py_) * (pa[0] - px_)) * inv_area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < -0.001 || w1 < -0.001 || w2 < -0.001 {
+                continue;
+            }
+            if let Some(rc) = clip {
+                let mx = x as f32 / scale + ox;
+                let my = y as f32 / scale + oy;
+                if mx < rc[0] || my < rc[1] || mx > rc[2] || my > rc[3] {
+                    continue;
+                }
+            }
+            let u = w0 * a.u + w1 * b.u + w2 * c.u;
+            let vv = w0 * a.v + w1 * b.v + w2 * c.v;
+            let tx = ((u.clamp(0.0, 0.999_999) * tex.w as f32) as usize).min(tex.w - 1);
+            let ty = ((vv.clamp(0.0, 0.999_999) * tex.h as f32) as usize).min(tex.h - 1);
+            let ti = (ty * tex.w + tx) * 4;
+            let ta = tex.px[ti + 3] as f32 / 255.0;
+            if ta <= 0.0 {
+                continue;
+            }
+            let cr = w0 * a.c[0] + w1 * b.c[0] + w2 * c.c[0];
+            let cg = w0 * a.c[1] + w1 * b.c[1] + w2 * c.c[1];
+            let cb = w0 * a.c[2] + w1 * b.c[2] + w2 * c.c[2];
+            let ca = w0 * a.c[3] + w1 * b.c[3] + w2 * c.c[3];
+            let src = [
+                cr * tex.px[ti] as f32 / 255.0,
+                cg * tex.px[ti + 1] as f32 / 255.0,
+                cb * tex.px[ti + 2] as f32 / 255.0,
+                ca * ta,
+            ];
+            let di = (y * img.w + x) * 4;
+            blend(&mut img.px[di..di + 4], src);
+        }
+    }
+}
+
+/// 渲染一帧到 PNG。返回多行摘要（含计数与不支持项）。
+pub fn render_frame(
+    psb_path: &str,
+    motion: &str,
+    ticks: f32,
+    tex_png: &str,
+    out_png: &str,
+    scale: f32,
+) -> String {
+    let mut log = String::new();
+    let tex = match load_png(tex_png) {
+        Ok(t) => t,
+        Err(e) => return format!("ERROR texture: {e}"),
+    };
+    let _ = writeln!(log, "texture={}x{}", tex.w, tex.h);
+
+    let mut rt = match EmoteRuntime::from_path(psb_path, EmoteLoadOptions::default()) {
+        Ok(r) => r,
+        Err(e) => return format!("ERROR load: {e}"),
+    };
+    if !motion.is_empty() {
+        if let Err(e) = rt.set_motion(motion) {
+            return format!("ERROR set_motion({motion}): {e}");
+        }
+    }
+    if let Err(e) = rt.progress_ticks(ticks) {
+        return format!("ERROR progress_ticks({ticks}): {e}");
+    }
+
+    let scene = rt.scene();
+    // 单部件模型（頭のみ / 頭部差分）没有 scene bounds，用可见 sprite 的包围盒兜底。
+    let bounds = match scene.bounds {
+        Some(b) if b.width() > 1.0 && b.height() > 1.0 => b,
+        _ => {
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut max_y = f32::MIN;
+            for s in scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.001) {
+                let (l, t, r, b) = s.bounds_rect();
+                min_x = min_x.min(l);
+                min_y = min_y.min(t);
+                max_x = max_x.max(r);
+                max_y = max_y.max(b);
+            }
+            if !(min_x < max_x && min_y < max_y) {
+                return "ERROR scene has no drawable bounds".to_string();
+            }
+            eluna::EmoteSceneBounds { min_x, min_y, max_x, max_y }
+        }
+    };
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let w = ((bounds.width() * scale).ceil().max(1.0) as usize).min(4096);
+    let h = ((bounds.height() * scale).ceil().max(1.0) as usize).min(4096);
+    let _ = writeln!(
+        log,
+        "scene bounds=({:.1},{:.1})-({:.1},{:.1}) canvas={}x{} scale={scale}",
+        bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y, w, h
+    );
+
+    let mut sprites: Vec<&EmoteStaticSprite> = scene
+        .sprites
+        .iter()
+        .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history)
+        .collect();
+    sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+    let _ = writeln!(log, "sprites drawn={} (total {})", sprites.len(), scene.sprites.len());
+
+    let mut img = Rgba::new(w, h);
+    let mut meshed = 0usize;
+    let mut masked = 0usize;
+    for s in &sprites {
+        if s.mesh.is_some() {
+            meshed += 1;
+        }
+        if s.draw_frame_info.stencil_type != 0 {
+            masked += 1;
+        }
+        let corners = [
+            (s.left(), s.top(), s.corner_colors[0], s.uv_left, s.uv_top),
+            (s.right(), s.top(), s.corner_colors[1], s.uv_right, s.uv_top),
+            (s.left(), s.bottom(), s.corner_colors[2], s.uv_left, s.uv_bottom),
+            (s.right(), s.bottom(), s.corner_colors[3], s.uv_right, s.uv_bottom),
+        ];
+        let v: Vec<Vtx> = corners
+            .iter()
+            .map(|&(x, y, c, u, vv)| {
+                let p = transform_point(s, [x, y]);
+                Vtx { x: p[0], y: p[1], u, v: vv, c: corner_color(s, c) }
+            })
+            .collect();
+        let clip = s.draw_frame_info.clip_rect;
+        tri(&mut img, &tex, &v[0], &v[2], &v[1], bounds.min_x, bounds.min_y, scale, clip);
+        tri(&mut img, &tex, &v[1], &v[2], &v[3], bounds.min_x, bounds.min_y, scale, clip);
+    }
+
+    if let Err(e) = save_png(out_png, &img) {
+        return format!("{log}ERROR save: {e}");
+    }
+    let _ = writeln!(log, "saved={out_png}");
+    let _ = writeln!(log, "mesh_sprites_skipped={meshed} masked_sprites={masked}");
+    let _ = writeln!(log, "RENDER=OK");
+    log
+}
+
+/// 大栈包装（与 model::summarize_here 同理）。
+pub fn render_frame_here(
+    psb_path: &str,
+    motion: &str,
+    ticks: f32,
+    tex_png: &str,
+    out_png: &str,
+    scale: f32,
+) -> String {
+    let a = psb_path.to_string();
+    let b = motion.to_string();
+    let c = tex_png.to_string();
+    let d = out_png.to_string();
+    match crate::model::on_big_stack(move || render_frame(&a, &b, ticks, &c, &d, scale)) {
+        Ok(s) => s,
+        Err(e) => format!("ERROR big stack: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 多部件合成：体のみ + 頭のみ + 顔パーツ 各自一个 PSB、各自一张纹理，
+// 共享同一模型坐标系，按顺序叠画（E-mote 的角色就是这么拼的）。
+// ---------------------------------------------------------------------------
+
+pub struct PartSpec {
+    pub psb: String,
+    pub motion: String,
+    pub tex: String,
+}
+
+struct PartScene {
+    scene: eluna::EmoteStaticScene,
+}
+
+fn build_part_scene(spec: &PartSpec) -> Result<PartScene, String> {
+    let data = std::fs::read(&spec.psb).map_err(|e| format!("read {}: {e}", spec.psb))?;
+    let (norm, psb) = eluna::PsbFile::parse_normalized(&data, &eluna::PsbNormalizeOptions::default())
+        .map_err(|e| format!("parse {}: {e}", spec.psb))?;
+    let schema = eluna::EmoteModelSchema::from_psb(&psb).map_err(|e| format!("schema: {e}"))?;
+    let motion = if spec.motion.is_empty() {
+        let infos = schema.motion_infos(&psb).map_err(|e| format!("motion_infos: {e}"))?;
+        match infos.first() {
+            Some(info) => info.name.clone(),
+            None => {
+                let names: Vec<String> = infos.iter().map(|i| i.name.clone()).collect();
+                return Err(format!(
+                    "no motion (base_object={} motions={:?})",
+                    schema.base_object, names
+                ));
+            }
+        }
+    } else {
+        spec.motion.clone()
+    };
+    let vars = std::collections::BTreeMap::new();
+    let scene = schema
+        .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, 0.0, &vars)
+        .map_err(|e| format!("build scene ({motion}): {e}"))?;
+    Ok(PartScene { scene })
+}
+
+fn scene_bbox(scene: &eluna::EmoteStaticScene) -> Option<[f32; 4]> {
+    if let Some(b) = scene.bounds {
+        if b.width() > 1.0 && b.height() > 1.0 {
+            return Some([b.min_x, b.min_y, b.max_x, b.max_y]);
+        }
+    }
+    let mut bb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut any = false;
+    for s in scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.001) {
+        let (l, t, r, b) = s.bounds_rect();
+        bb[0] = bb[0].min(l);
+        bb[1] = bb[1].min(t);
+        bb[2] = bb[2].max(r);
+        bb[3] = bb[3].max(b);
+        any = true;
+    }
+    if any {
+        Some(bb)
+    } else {
+        None
+    }
+}
+
+/// 多部件渲染到一张 PNG。返回摘要。
+pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
+    let mut log = String::new();
+    if parts.is_empty() {
+        return "ERROR no parts".to_string();
+    }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+
+    let mut built: Vec<(PartScene, Rgba)> = Vec::new();
+    let mut union = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (i, spec) in parts.iter().enumerate() {
+        let tex = match load_png(&spec.tex) {
+            Ok(t) => t,
+            Err(e) => return format!("{log}ERROR texture[{}]: {e}", i),
+        };
+        let part = match build_part_scene(spec) {
+            Ok(p) => p,
+            Err(e) => return format!("{log}ERROR part[{}] {}: {e}", i, spec.psb),
+        };
+        let bb = match scene_bbox(&part.scene) {
+            Some(b) => b,
+            None => {
+                let _ = writeln!(log, "part[{i}] no bounds, skipped");
+                continue;
+            }
+        };
+        union[0] = union[0].min(bb[0]);
+        union[1] = union[1].min(bb[1]);
+        union[2] = union[2].max(bb[2]);
+        union[3] = union[3].max(bb[3]);
+        let _ = writeln!(
+            log,
+            "part[{i}] {} motions sprites={} tex={}x{} bbox=({:.1},{:.1})-({:.1},{:.1})",
+            spec.psb.rsplit('\\').next().unwrap_or(&spec.psb),
+            part.scene.sprites.len(),
+            tex.w,
+            tex.h,
+            bb[0],
+            bb[1],
+            bb[2],
+            bb[3]
+        );
+        built.push((part, tex));
+    }
+    if built.is_empty() {
+        return format!("{log}ERROR nothing to draw");
+    }
+
+    let w = ((union[2] - union[0]) * scale).ceil().max(1.0) as usize;
+    let h = ((union[3] - union[1]) * scale).ceil().max(1.0) as usize;
+    let w = w.min(4096);
+    let h = h.min(4096);
+    let _ = writeln!(
+        log,
+        "canvas={}x{} origin=({:.1},{:.1}) scale={scale}",
+        w, h, union[0], union[1]
+    );
+
+    let mut img = Rgba::new(w, h);
+    let mut total = 0usize;
+    let mut meshed = 0usize;
+    for (part, tex) in &built {
+        let mut sprites: Vec<&EmoteStaticSprite> = part
+            .scene
+            .sprites
+            .iter()
+            .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history)
+            .collect();
+        sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+        total += sprites.len();
+        for s in sprites {
+            if s.mesh.is_some() {
+                meshed += 1;
+            }
+            let corners = [
+                (s.left(), s.top(), s.corner_colors[0], s.uv_left, s.uv_top),
+                (s.right(), s.top(), s.corner_colors[1], s.uv_right, s.uv_top),
+                (s.left(), s.bottom(), s.corner_colors[2], s.uv_left, s.uv_bottom),
+                (s.right(), s.bottom(), s.corner_colors[3], s.uv_right, s.uv_bottom),
+            ];
+            let v: Vec<Vtx> = corners
+                .iter()
+                .map(|&(x, y, c, u, vv)| {
+                    let p = transform_point(s, [x, y]);
+                    Vtx { x: p[0], y: p[1], u, v: vv, c: corner_color(s, c) }
+                })
+                .collect();
+            let clip = s.draw_frame_info.clip_rect;
+            tri(&mut img, tex, &v[0], &v[2], &v[1], union[0], union[1], scale, clip);
+            tri(&mut img, tex, &v[1], &v[2], &v[3], union[0], union[1], scale, clip);
+        }
+    }
+
+    if let Err(e) = save_png(out_png, &img) {
+        return format!("{log}ERROR save: {e}");
+    }
+    let _ = writeln!(log, "sprites drawn={total} mesh_skipped={meshed}");
+    let _ = writeln!(log, "saved={out_png}");
+    let _ = writeln!(log, "RENDER=OK");
+    log
+}
+
+/// 大栈包装。
+pub fn render_parts_here(parts: Vec<PartSpec>, out_png: &str, scale: f32) -> String {
+    let out = out_png.to_string();
+    match crate::model::on_big_stack(move || render_parts(&parts, &out, scale)) {
+        Ok(s) => s,
+        Err(e) => format!("ERROR big stack: {e}"),
+    }
+}

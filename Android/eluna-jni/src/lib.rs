@@ -6,6 +6,7 @@
 //! Kotlin 侧对应 com.plamemo.player.EmoteNative。
 
 pub mod model;
+pub mod render;
 
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
@@ -32,6 +33,31 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_parseModel<'local>(
     // catch_unwind：panic 不能带崩整个 App
     let result = std::panic::catch_unwind(|| model::summarize_here(&path))
         .unwrap_or_else(|_| "ERROR panic while parsing".to_string());
+    to_jstring(&mut env, result)
+}
+
+/// EmoteNative.renderFrame(psb, motion, ticks, texPng, outPng, scale): String
+///
+/// 软件光栅一帧到 PNG（E2a：先把「模型+纹理+变换」验对，再谈实时）。
+#[no_mangle]
+pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderFrame<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    psb: JString<'local>,
+    motion: JString<'local>,
+    ticks: jni::sys::jfloat,
+    tex_png: JString<'local>,
+    out_png: JString<'local>,
+    scale: jni::sys::jfloat,
+) -> jstring {
+    let psb: String = match env.get_string(&psb) { Ok(s) => s.into(), Err(e) => return to_jstring(&mut env, format!("ERROR psb arg: {e}")) };
+    let motion: String = match env.get_string(&motion) { Ok(s) => s.into(), Err(e) => return to_jstring(&mut env, format!("ERROR motion arg: {e}")) };
+    let tex: String = match env.get_string(&tex_png) { Ok(s) => s.into(), Err(e) => return to_jstring(&mut env, format!("ERROR tex arg: {e}")) };
+    let out: String = match env.get_string(&out_png) { Ok(s) => s.into(), Err(e) => return to_jstring(&mut env, format!("ERROR out arg: {e}")) };
+    let result = std::panic::catch_unwind(|| {
+        render::render_frame_here(&psb, &motion, ticks, &tex, &out, scale)
+    })
+    .unwrap_or_else(|_| "ERROR panic while rendering".to_string());
     to_jstring(&mut env, result)
 }
 

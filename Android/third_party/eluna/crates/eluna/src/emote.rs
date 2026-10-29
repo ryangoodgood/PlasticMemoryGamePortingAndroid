@@ -1572,17 +1572,50 @@ pub fn load_emote_static_scene(
 }
 
 fn find_base_object(root: &PsbValue, object_table: &PsbValue) -> Result<String, EmoteSchemaError> {
+    // 2026-10-30 本地补丁（见 Android/patches/eluna-base-object.patch）：
+    // 本作把角色拆成多个 PSB：身体在 all_parts/body_parts，头在 head_parts，
+    // 脸在 face_parts。而「頭のみ」「頭部差分」等部件包的 metadata.base.chara
+    // 仍写着模板值 all_parts —— 那个对象存在但 motion 是空的。
+    // 上游逻辑（信任 chara，或退回 object 表第一项）因此会拿到 0 个 motion。
+    // 这里改成：只有当对象「真的含非空 motion」时才采用。
+    let has_motions = |name: &str| -> bool {
+        object_table
+            .field(name)
+            .and_then(|obj| obj.field("motion"))
+            .and_then(PsbValue::as_object)
+            .map(|motions| !motions.is_empty())
+            .unwrap_or(false)
+    };
+
     if let Some(chara) = root
         .field("metadata")
         .and_then(|metadata| metadata.field("base"))
         .and_then(|base| base.field_str("chara"))
         .filter(|s| !s.is_empty())
     {
-        return Ok(chara.to_owned());
+        if has_motions(chara) {
+            return Ok(chara.to_owned());
+        }
     }
 
-    if object_table.field("all_parts").is_some() {
-        return Ok("all_parts".to_owned());
+    for candidate in ["all_parts", "body_parts", "head_parts", "face_parts"] {
+        if has_motions(candidate) {
+            return Ok(candidate.to_owned());
+        }
+    }
+
+    // 兜底：任取第一个带非空 motion 的对象。
+    if let Some(fields) = object_table.as_object() {
+        for (key, obj) in fields {
+            if obj
+                .field("motion")
+                .and_then(PsbValue::as_object)
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+            {
+                return Ok(key.clone());
+            }
+        }
     }
 
     let first = object_table

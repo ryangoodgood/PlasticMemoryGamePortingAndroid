@@ -31,3 +31,12 @@
 
 升级上游时：重新取 tarball 覆盖本目录 → 重新打上面的补丁 → 跑 Android/eluna-jni 的 cargo ndk 构建与设备验证
 （判据见 [E-mote路线定案与E0](../../../docs/E-mote路线定案与E0.md) §7.3）。
+
+## 第二个补丁（2026-10-30）
+
+**Android/patches/eluna-base-object.patch** —— 基对象选择改成按「对象是否真有非空 motion」判定。
+原因：本作把身体/头/脸拆成不同 PSB，头与脸的对象名是 head_parts / face_parts，
+而它们的 metadata.base.chara 还写着模板值 all_parts（空 motion），上游因此拿到 0 条 motion，
+画不出头。细节与实测见 [docs/E2_软件光栅与拼装.md](../../../docs/E2_软件光栅与拼装.md) §三。
+
+（补丁 1 = eluna-psb-size0-array.patch，见上。）
