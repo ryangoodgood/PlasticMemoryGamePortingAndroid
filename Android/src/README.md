@@ -51,4 +51,4 @@ node Android\tools\verify_bake.js    :: 缺图 / 音频索引 / 缺字 / 口型�
 | 路径含中文报错 | `gradle.properties` 里已有 `android.overridePathCheck=true`，别删 |
 | 改了 `bake_script.js` 但画面没变 | 只改了烘焙器，没跑 `bake_script.js`；或没重新 Build APK |
 | 改了代码但装上去还是旧行为 | ① 先看构建输出里有没有 `BUILD SUCCESSFUL`——**只看 tail 会漏掉 FAILED**；② 确认 APK 时间戳变了；③ 想知道某段代码有没有进包，解压 APK 后在**所有** `classes*.dex` 里搜字符串（项目代码常在 `classes3.dex`，不是 `classes.dex`） |
-| `am start` 传场景没生效 | 热启动只把 intent 投给已有实例；用 `am start -S`，或依赖 `onNewIntent`。场景键里的 `|` 会被 device shell 当管道 ⇒ 用 `--es scn pm01_07.txt --es lbl start` 分两段传 |
+| `am start` 传场景没生效 | 热启动只把 intent 投给已有实例；用 `am start -S`，或依赖 `onNewIntent`。场景键里的 `\|` 会被 device shell 当管道 ⇒ 用 `--es scn pm01_07.txt --es lbl start` 分两段传 |

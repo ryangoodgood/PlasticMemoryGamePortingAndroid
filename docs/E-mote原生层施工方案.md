@@ -7,6 +7,7 @@
 > 真实资产已确认：`motion_body.bin` 24,674,645 B；`GUI/资源/motion/pm_emt_isl_*` 166 条 / 122 JSON / 15 变体；Android 侧只有 44 个 `tex-texture.webp`。  
 > 当前未装 Rust/cargo-ndk，eluna 未克隆；先做 E0，不要先写 JNI。  
 > 现行状态与验收见 **[E-mote路线定案与E0.md](E-mote路线定案与E0.md)**。
+> **2026-10-29**：本方案进入执行阶段（**运行时实现 = 当前唯一主线**）；环境实测（Rust 缺 / NDK 30.0.16248370 已在）与第一步 E0 见该文 §七。
 
 ---
 

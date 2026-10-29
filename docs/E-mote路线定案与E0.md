@@ -1,6 +1,6 @@
 # E-mote 路线定案与 E0（2026-10-29）
 
-> 状态：**路线已定，运行时未接**。  
+> 状态：**路线已定；2026-10-29 起运行时实现 = 唯一主线**（本节 §七 是开工顺序，E0 未过）。  
 > 结论：运行期用 **eluna**；FreeMote 只做离线解包/PSB 校验。  
 > 本文替代此前"用 `StageRenderer` 的 2D MotionDoc 播 skinship"的误解。
 
@@ -112,7 +112,7 @@ rustc/cargo/cargo-ndk : 未安装
 eluna                 : 未克隆
 ```
 
-需要先装 Rust + cargo-ndk，再拉 eluna；FreeMote 工具已在本机。
+需要先装 Rust + cargo-ndk，再拉 eluna；FreeMote 工具已在本机。**环境实测与逐步开工顺序见 §七**（NDK 30.0.16248370 已在，只缺 Rust 这一件）。
 
 ## 六、相关文档
 
@@ -121,3 +121,34 @@ eluna                 : 未克隆
 - [Android交接.md](Android交接.md)：`motion_body.bin` 24 MB、服装在 E-mote 里
 - [Android资产清单.md](Android资产清单.md)：motion 294 文件 / 168 json / 126 png
 - [eluna审计报告.md](eluna审计报告.md)：网格变形风险、许可证缺口
+
+---
+
+## 七、当前主线：运行时实现（2026-10-29 起）
+
+> 2026-10-29 定：**EXTRA 右侧滚动条不做**（[进度总览.md](进度总览.md) §二 第 14 行），主线程转到 **E-mote 运行时实现**。
+> 本节只写「先做什么、拿什么判通过」；架构、11 个接口、E0–E7 工期仍看 [E-mote原生层施工方案.md](E-mote原生层施工方案.md)。
+
+### 7.1 环境实测（2026-10-29，本机）
+
+| 项 | 实测 | 影响 |
+|---|---|---|
+| `rustc` / `cargo` / `cargo-ndk` | **均未安装** | E0 / E1 的直接阻塞，第一步就是装 |
+| Android NDK | `<用户目录>\AppData\Local\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
+| `git` | `D:\Git\cmd\git.exe` | 可 clone |
+| `cmake` | 不在 PATH | 只影响既有 ATRAC9 原生库：Gradle 自 EX53 起**跳过 CMake 任务、复用现成 `.so`**，不是新故障 |
+
+### 7.2 开工顺序（E0 → E1，先窄后宽）
+
+1. **装工具链**：rustup → `rustup target add aarch64-linux-android` → `cargo install cargo-ndk`；`ANDROID_NDK_HOME` 指向上表那个 NDK。
+2. **取代码**：`git clone` `xmoezzz/eluna`（来源见 [eluna审计报告.md](eluna审计报告.md) §一；作者未补 LICENSE —— 记为风险，不阻塞 E0）。
+3. **E0 数据闸门**（即 §四 那张表）：`motion_body.bin` → 解出 1 个 `pm_emt_isl_aa_体のみ` → pure PSB → eluna `psb::parse` → `emote_runtime_parity_report`。
+4. **对比对象**：`GUI/资源/motion/pm_emt_isl_aa_体のみ.psb.m.json` 的 `all_parts` / `body_parts`。
+5. **判通过**：层数对得上、`タイムラインのみ` 标签可枚举、10 个控制器可列出、网格能解析顶点/三角带、`tex-texture.webp` 能绑定。
+6. **判不通过**：把**缺哪一项**写回本文（不写「大概不支持」），再按 §五 退路选 B 形态或自研网格；**结论出来之前不写 JNI**。
+
+### 7.3 这一轮明确不做
+
+- 不往 EX83 的 skinship UI 壳里再加交互（换装生效、好感度、触摸）—— 等运行时接上再回填，否则等于给假角色加假按钮。
+- 不动 `StageRenderer` 的 2D 面板体系；`MotionDoc` 继续只做 UI。
+- 不把 FreeMote 放进运行期（理由见 §二）。

@@ -299,11 +299,11 @@ function openHelp( fromTitle = false )
 |---|---|---|
 | B（取消） | 按钮 `pushB`：`bind:"B"`, `exp:"pushB()"`, `layer:"pushB"`, `motion:"hide"`, `result:""` | `config.json` → `motioninfo` 末项 |
 | B 的两段行为 | `pushB()`（`override.nut:2244-2281`）：在页签栏上 → `return true`（**关闭**）；在某一项上 → 先 `moveCursorMotionFocus(dir_parts.B)` 回页签并 `m_on_tab=true`，再 `return false`（**不关闭**） | `override.nut:2248-2280` |
-| 关闭判定 | `onMotionButton`：`ret == null || ret` 才继续 → `ret == false` 直接中止，不播 motion、不提交 result | `motionpanel.nut:4403`、`4447-4450` |
+| 关闭判定 | `onMotionButton`：`ret == null \|\| ret` 才继续 → `ret == false` 直接中止，不播 motion、不提交 result | `motionpanel.nut:4403`、`4447-4450` |
 | 关闭结果 | `result: ""`（空字符串），**不是** `"cancel"` | `config.json` → `pushB.result` |
 | 触摸返回 | 同 B（按钮层 `pushB`） | 同上 |
 | 恢复默认 | **Y 键**：`bindfunc.Y = "setDefaultValue()"`（页签 toggle 与每项部件都绑了） | `config.json` `pageSelect.bindfunc.Y`；`override.nut:2490`、`2551` |
-| 恢复默认实现 | `setDefaultValue()`（`override.nut:2737-2760`）→ `::Application.askInitConfig()`（`:2739`）→ `SaveSystem.askInitConfig()`（`savesystem.nut:735-742`）→ `confirm("YESNO_INIT","no")` → `initConfig()`（`savesystem.nut:712-733`）→ `redraw()`（`:2740`） |
+| 恢复默认实现 | `setDefaultValue()` → `::Application.askInitConfig()` → `SaveSystem.askInitConfig()` → `confirm("YESNO_INIT","no")` → `initConfig()` → `redraw()` | `override.nut:2737-2760`、`:2739`、`:2740`；`savesystem.nut:735-742`、`:712-733` |
 | 确认文案 | `systemtext.json` → `YESNO_INIT` = `%C設定を初期化しますか？` | `Android/assets/systemtext.json` |
 | 重置范围 | **全部配置项**（遍历 `configInit` 覆盖所有 key），不是当前页签或当前项 | `savesystem.nut:727-730` |
 | 另有硬件复位 | `resetConfig()`（`savesystem.nut:2769-2777`）会 `systemStruct.clear()`+`gstruct.clear()`，**CONFIG 面板不用它** | `savesystem.nut:2769` |

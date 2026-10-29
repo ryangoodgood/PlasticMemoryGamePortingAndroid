@@ -190,7 +190,7 @@
 
 | 机制 | 数值 / 行为 | 依据 |
 |---|---|---|
-| `FlickControl`（ALBUM） | `s_flick_limit=60`：按住 >60 帧不算 flick；松手位移 `|Δx| ≥ m_scale(=120px)` 才算翻页；`playCg` 在 `checkFlick()≠0` 或 `checkFlickRunning()` 时直接 return | override.nut:6251-6348、3171、3552-3560 |
+| `FlickControl`（ALBUM） | `s_flick_limit=60`：按住 >60 帧不算 flick；松手位移 `\|Δx\| ≥ m_scale(=120px)` 才算翻页；`playCg` 在 `checkFlick()≠0` 或 `checkFlickRunning()` 时直接 return | override.nut:6251-6348、3171、3552-3560 |
 | `SwipeControl`（MUSIC） | `s_swipe_limit=10`：按住 >10 帧才置 `m_swipe=true`；`playPlayMusic` 在 `checkSwipe()` 为真时 return（滑动中点击无效） | override.nut:6017-6097、4587-4593 |
 | 滑动区限制 | 起点或当前点 `x > 432` 直接放弃（右侧滑块区） | override.nut:6104 |
 | 拖动防点击 | `dragdiff=5`：按键/触摸移动 >5px 即进入 drag，`onMouseUp` 走 `onMotionDrag` 而**不**执行按钮 `exp` | motionpanel.nut:1111、1181-1204 |
@@ -299,7 +299,7 @@ music/<label>/list_lay/bt_lay/clip/scroll/bt_0N
 |---|---|---|
 | `list_lay` | `[108, -16, 0]`（`show` 为 `[880, -16, 0]`） | `music.<label>.list_lay` |
 | `bt_lay` | `[-12, 0, 0]`（`show` 为 `[-16, 0, 0]`） | `music.<label>.bt_lay` |
-| `clip`（type 7 裁剪层） | `[0, 20, 0]` —— **只在 `up`/`down`/`up_scroll`/`down_scroll` 里存在** | `music.down|up|*_scroll` |
+| `clip`（type 7 裁剪层） | `[0, 20, 0]` —— **只在 `up`/`down`/`up_scroll`/`down_scroll` 里存在** | `music.down\|up\|*_scroll` |
 | `scroll` | 无 coord（=0），动画改的是它：`up` +80、`down` −80（20 帧）；`up_scroll` +80、`down_scroll` −80（30 帧） | `music.*.scroll.frameList` |
 | `bt_0N`（N=1..5，间距固定 80） | `normal/hide/show`: `-140, -60, 20, 100, 180`<br>`down/down_scroll`: `-60, 20, 100, 180, 260`，另有 `bt_06=-140`<br>`up/up_scroll`: `-220, -140, -60, 20, 100`，另有 `bt_06=180` | `music.<label>.bt_0N` |
 | `name` | `[-280, 0, 0]`（所有状态 label 一致） | 见上表 |
@@ -371,11 +371,11 @@ y(N)  = list_lay.y + bt_lay.y + (clip.y) + (scroll.y) + bt_0N.y(N) + name.y(0)
 | `pm_extra_music` `bt_panel/bt` | `disable` 0..1 | （脚本未用） | 同上 |
 | `pm_extra_music` `bt_panel/playing` | `playing` 0..1 | 播放中图标 | 同上 |
 | `pm_extra_music` `bt_panel/select` | `select` 0..4 | 行状态 | 同上 |
-| `pm_extra_music` `music/up_scroll|down_scroll` | `scroll` 0..1（连续，division 30） | 拖动滚动进度 | 同上 |
+| `pm_extra_music` `music/up_scroll\|down_scroll` | `scroll` 0..1（连续，division 30） | 拖动滚动进度 | 同上 |
 | `pm_extra_music` `base_slider/slider` | `slider` 0..1（连续） | 滚动条位置 | 同上 |
 | `pm_extra_music` `repeat/repeat` | `repeat` 0..3 | 循环模式图标 | 同上 |
 | `pm_extra_panel` `BG/comment` | `comment` 0..3 | 当前行说明文字 | pm_extra_panel.json |
-| `pm_extra_panel` `bt_album|bt_music|bt_movie|bt_diary` `select` | `select` 0..4 | 左四行状态 | 同上 |
+| `pm_extra_panel` `bt_album\|bt_music\|bt_movie\|bt_diary` `select` | `select` 0..4 | 左四行状态 | 同上 |
 
 ## 附录 B：关键行号索引
 
