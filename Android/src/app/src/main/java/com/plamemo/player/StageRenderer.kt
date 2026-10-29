@@ -2847,9 +2847,12 @@ class StageRenderer(
         // ① EXTRA 内部的四个面板：一个包 = 一个面板 = 一个底板对象（见 EXTRA_PANEL_OBJ）。
         //    这里不写任何坐标：底板/格子/装饰都来自 JSON，`source.<page>.icon` 给 w/h/origin。
         val mdoc = motion(screenMotion)
-        // SKINSHIP（pm_skinship）：不是 EXTRA 的"单底板对象"，而是 MotionPanelLayer 的多对象叠加。
-        // 只画 skinship_mode 会只剩右上角按钮（实测）；按数据顺序把 Day/窗帘/模式/气泡/关闭按钮一起画。
+        // SKINSHIP（pm_skinship）：背景 + 模式 overlay；角色本体是 PC 引擎的 3D，资源包没有。
         if (mdoc != null && screenMotion == "pm_skinship") {
+            drawSkinship()
+            return
+        }
+        if (mdoc != null && false) {
             val k = 960f / mdoc.w
             val dyOff = (544f - mdoc.h * k) / 2f
             val prm = mapOf<String, Float>(
@@ -5406,7 +5409,78 @@ class StageRenderer(
     /** SKINSHIP 面板是否开着（pm_skinship 的 skinship_mode 对象） */
     fun skinshipOpen(): Boolean = screenMotion == "pm_skinship" && screenStateName != null
 
+    /** false = skinship_mode（摸头/好感度 overlay），true = costume_select_mode（换装） */
+    @Volatile private var skinCostume = false
+    fun skinshipIsCostume(): Boolean = skinCostume
+    fun setSkinshipCostume(b: Boolean) { skinCostume = b }
+
     fun closeSkinship() { clearScreen() }
+
+    private fun skinIcon(i: Int): String = "icon_uniform" + i.toString().padStart(2, '0')
+
+    /**
+     * SKINSHIP：PC openCosSkinUI 只开 pm_skinship，角色本体由引擎 3D 画；
+     * 资源包里没有角色模型，所以这里画 背景 + 模式 overlay + 关闭/换装按钮。
+     */
+    private fun drawSkinship() {
+        val bg = motion("pm_skinship_bg")
+        if (bg != null) {
+            val k = 960f / bg.w
+            val dy = (544f - bg.h * k) / 2f
+            val bp = bg.parts("testBG", "stand", 0f, emptyMap())
+            if (bp.isNotEmpty()) drawMotionParts("pm_skinship_bg", bp, k, dy, 1f)
+        }
+        val d = motion("pm_skinship") ?: return
+        val parts = ArrayList<MotionDoc.Part>()
+        fun add(obj: String, state: String) {
+            if (!d.hasObject(obj)) return
+            val st = if (d.stateNames(obj).contains(state)) state
+                     else d.stateNames(obj).firstOrNull() ?: "normal"
+            parts.addAll(d.parts(obj, st, 0f, emptyMap()))
+        }
+        if (skinCostume) {
+            // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
+            // 再画 icon_uniformNN 会多出一个居中的大图标。
+            add("costume_select_mode", "normal")
+        } else {
+            // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
+            add("curtain", "normal")
+            add("skinship_mode", "normal")
+        }
+        add("close_button", "on")
+        if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+    }
+
+    private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
+        if (!d.hasObject(obj)) return false
+        val st = if (d.stateNames(obj).contains(state)) state else d.stateNames(obj).firstOrNull() ?: "normal"
+        return d.areaBoxes(obj, st, 0f, emptyMap()).any { x in it.x..(it.x + it.w) && y in it.y..(it.y + it.h) }
+    }
+
+    /** 返回 "close" / "costume" / "skinship" / "uniform:N" / null */
+    fun skinshipHit(x: Float, y: Float): String? {
+        val d = motion("pm_skinship") ?: return null
+        if (hitObj(d, "close_button", "on", x, y)) return "close"
+        if (skinCostume) {
+            if (hitObj(d, "bt_skinshipmode", "on", x, y)) return "skinship"
+            // 平板实测 costume 页左侧 L 在 stage x≈34
+            if (x < 150f && y in 120f..330f) return "skinship"
+            for (i in 1..15) {
+                if (hitObj(d, skinIcon(i), "icon", x, y)) return "uniform:" + i
+            }
+            // 平板实测 grid：stage x≈505..765、y≈120..360，5 列 ×3 行
+            if (x in 500f..770f && y in 120f..365f) {
+                val col = ((x - 500f) / 54f).toInt().coerceIn(0, 4)
+                val row = ((y - 120f) / 82f).toInt().coerceIn(0, 2)
+                return "uniform:" + (row * 5 + col + 1)
+            }
+        } else {
+            if (hitObj(d, "bt_costumeselectmode", "on", x, y)) return "costume"
+            // 数据里的 bt 是预渲染胶囊，area 不稳；平板实测右侧 R 在 stage x≈744、y≈214。
+            if (x in 650f..820f && y in 120f..330f) return "costume"
+        }
+        return null
+    }
 
     /** pm_saveload 顶部 L/R 翻页：返回 -1 / +1 / 0。坐标按面板数据顶部条 */
     fun saveLoadPageHit(x: Float, y: Float): Int {

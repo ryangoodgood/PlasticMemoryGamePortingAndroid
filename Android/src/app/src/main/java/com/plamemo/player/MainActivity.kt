@@ -1275,6 +1275,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
+        // 0) アイラの部屋（skinship）：退出 / 换装 / 选 uniform
+        if (renderer.skinshipOpen()) {
+            val p = renderer.screenToStage(vx, vy)
+            val hit = renderer.skinshipHit(p[0], p[1])
+            log("skinship tap " + p[0].toInt() + "," + p[1].toInt() + " → " + (hit ?: "miss"))
+            when {
+                hit == "close" -> closeSkinship()
+                hit == "costume" -> {
+                    renderer.setSkinshipCostume(true)
+                    extraSe("ok", "skinship costume")
+                    view.requestRender()
+                }
+                hit == "skinship" -> {
+                    renderer.setSkinshipCostume(false)
+                    extraSe("ok", "skinship mode")
+                    view.requestRender()
+                }
+                hit != null && hit.startsWith("uniform:") -> {
+                    extraSe("ok", "uniform " + hit.substringAfter(':'))
+                    log("skinship: uniform " + hit.substringAfter(':'))
+                }
+            }
+            return
+        }
         // 0) CONTINUE → LOAD 的 pm_saveload 面板：点 6 格读档
         if (renderer.saveLoadOpen()) {
             val p = renderer.screenToStage(vx, vy)
@@ -2965,6 +2989,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(500)
         renderer.setTitle(null)
         renderer.clearScreen()
+        renderer.setSkinshipCostume(false)
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY

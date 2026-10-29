@@ -98,3 +98,8 @@ Android/assets/motion/pm_extra_panel/*
 !Android/assets/motion/pm_skinship/*
 !Android/assets/motion/pm_skinship_bg.json
 !Android/assets/motion/pm_skinship_bg_noon.json
+
+!Android/assets/motion/pm_skinship_bg/
+!Android/assets/motion/pm_skinship_bg/*
+!Android/assets/motion/pm_skinship_bg_noon/
+!Android/assets/motion/pm_skinship_bg_noon/*
