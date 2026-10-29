@@ -1632,7 +1632,8 @@ class StageRenderer(
         // 数据：NOTIFY/OK/YESNO 的 textarea = coord(0,-36)、zx/zy = 47×9（1 单位=16 px），
         // 换算到舞台 = 564×108 @ (198,191)；文字 24px / 行高 28（pm_dialog.json textBoxes）。
         if (dlgText.isNotEmpty()) {
-            val c = 0xFF000000.toInt()
+            // PC pm_dialog 的 textDefault.color = -13619152 = 0x2B2B2B（不是纯黑）。
+            val c = 0xFF2B2B2B.toInt()
             val r = ((c shr 16) and 0xFF) / 255f
             val gg = ((c shr 8) and 0xFF) / 255f
             val b = (c and 0xFF) / 255f
@@ -5416,7 +5417,8 @@ class StageRenderer(
             // 旧值 55..125 / 185..265 偏左，根本点不到。
             if (y in 18f..68f) {
                 if (x in 175f..255f) return "album-prev"
-                if (x in 310f..395f) return "album-next"
+                // 右按钮实测 stage x≈429（旧 310..395 偏左，用户反馈"左对、右不对"）
+                if (x in 390f..465f) return "album-next"
             }
         }
         // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。

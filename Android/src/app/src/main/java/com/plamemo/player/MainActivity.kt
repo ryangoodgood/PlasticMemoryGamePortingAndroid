@@ -1093,16 +1093,14 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
-            // **不要先播 hide**：否则图 13/26 帧就淡没了，黑罩还在继续，看起来就是"图先消失、菜单又黑一下"。
-            // 正确顺序：面板保持 normal，黑罩 32f 压黑 → 到全黑撤面板 → 黑罩 32f 淡掉，菜单从黑里出来。
-            renderer.startFade(hold = { true }, upFrames = 32f,
-                why = "title-exit", downFrames = 32f) {
-                renderer.dismissTitlePanelNow()
+            // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
+            // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
+            if (renderer.titlePanelBack()) {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: back → " + closingPanel + " hide（PC 13/26f，菜单在下面）")
+                return
             }
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            view.requestRender()
-            log("title: back → " + closingPanel + " 32f 压黑；撤面板后菜单 32f 淡入")
-            return
         }
         when (renderer.extraBack()) {
             // 过渡（页面 hide / 标签板 show|hide）期间：吞掉这次返回键（EX12-A，见 StageRenderer.extraBusy）
@@ -1861,25 +1859,19 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                // 用户要的顺序：菜单先渐黑 → CONFIG 从黑里逐渐出现。
-                // 时间照 `startFade` 的 8/255 曲线：下黑 32 帧、上黑 32 帧；
-                // CONFIG/show 46 帧在黑里播完，再 32 帧把黑罩淡掉 ⇒ 面板从黑中逐渐显示。
-                renderer.startFade(hold = { renderer.panelReady() }, upFrames = 32f, why = "config") {
-                    renderer.openTitlePanel("config")
-                }
+                // PC openConfig / openMenuPanel 没有整屏淡黑：CONFIG/show 46f 直接叠在菜单上。
+                // 之前"菜单黑 → 还要黑一段"是移植版额外加的 32f 下黑 + 加载阻塞，全部去掉。
+                renderer.openTitlePanel("config")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                // 与 CONFIG 同一条时间轴：菜单渐黑 32f → help_title/show 16f（黑里）→ 黑罩 32f 淡掉
-                // ⇒ HELP 从黑里逐渐显示；退出时反过来。
-                renderer.startFade(hold = { renderer.panelReady() }, upFrames = 32f, why = "help") {
-                    renderer.openTitlePanel("pm_help")
-                }
+                // PC openHelp 没有整屏淡黑：help_title/show 16f 直接叠在菜单上渐显。
+                renderer.openTitlePanel("pm_help")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
-                log("title: help → help_title/show 16f（黑里）→ 32f 淡入")
+                log("title: help → help_title/show 16f（PC：直接叠菜单）")
             }
             "isla_room" -> openSkinship()
         }
