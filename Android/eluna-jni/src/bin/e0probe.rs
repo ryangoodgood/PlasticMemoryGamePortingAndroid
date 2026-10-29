@@ -20,6 +20,18 @@ fn render_parts_cli(args: &[String]) -> i32 {
     let mut i = 4;
     while i + 1 < args.len() {
         let raw = args[i].clone();
+        // psb[@motion][#anchor][%sx,sy,dx,dy]
+        let (raw, fit) = match raw.split_once('%') {
+            Some((r, spec)) => {
+                let v: Vec<f32> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if v.len() == 4 {
+                    (r.to_string(), Some([v[0], v[1], v[2], v[3]]))
+                } else {
+                    (r.to_string(), None)
+                }
+            }
+            None => (raw, None),
+        };
         let (raw, attach) = match raw.split_once('#') {
             Some((r, a)) => (r.to_string(), Some(a.to_string())),
             None => (raw, None),
@@ -28,7 +40,7 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach, fit });
         i += 2;
     }
     let log = eluna_jni::render::render_parts_here(parts, &out, scale);
@@ -42,6 +54,17 @@ fn layers_cli(args: &[String]) -> i32 {
         eprintln!("usage: e0probe layers <psb>");
         return 2;
     };
+    // 深递归（层树 380 层）必须在大栈线程上跑，否则 0xC00000FD 直接崩。
+    let path = psb.clone();
+    let joined = eluna_jni::model::on_big_stack(move || layers_body(&path));
+    match joined {
+        Ok(0) => 0,
+        Ok(code) => code,
+        Err(e) => { eprintln!("{e}"); 1 }
+    }
+}
+
+fn layers_body(psb: &str) -> i32 {
     let data = match std::fs::read(psb) {
         Ok(d) => d,
         Err(e) => { eprintln!("read: {e}"); return 1 }
@@ -71,8 +94,59 @@ fn layers_cli(args: &[String]) -> i32 {
     }
 }
 
+/// 列出 scene 里的 sprite（label / src / 位置 / 尺寸 / uv），找占位槽用。
+fn sprites_cli(args: &[String]) -> i32 {
+    let Some(psb) = args.get(2) else {
+        eprintln!("usage: e0probe sprites <psb>");
+        return 2;
+    };
+    let path = psb.clone();
+    match eluna_jni::model::on_big_stack(move || sprites_body(&path)) {
+        Ok(code) => code,
+        Err(e) => { eprintln!("{e}"); 1 }
+    }
+}
+
+fn sprites_body(psb: &str) -> i32 {
+    let data = match std::fs::read(psb) {
+        Ok(d) => d,
+        Err(e) => { eprintln!("read: {e}"); return 1 }
+    };
+    let (norm, file) = match eluna_jni::parse_psb(&data) {
+        Ok(v) => v,
+        Err(e) => { eprintln!("parse: {e}"); return 1 }
+    };
+    let schema = match eluna::EmoteModelSchema::from_psb(&file) {
+        Ok(s) => s,
+        Err(e) => { eprintln!("schema: {e}"); return 1 }
+    };
+    let motion = match schema.default_motion_name(&file) {
+        Ok(Some(m)) => m,
+        _ => { eprintln!("no default motion"); return 1 }
+    };
+    let vars = std::collections::BTreeMap::new();
+    match schema.build_motion_scene_at_with_resources_and_variables(&file, &norm, &motion, 0.0, &vars) {
+        Ok(scene) => {
+            println!("motion={motion} sprites={}", scene.sprites.len());
+            for (i, s) in scene.sprites.iter().enumerate() {
+                println!(
+                    "[{i}] z={:.1} label={:?} src={:?} tex={} icon={:?} c=({:.1},{:.1}) size={:.1}x{:.1} wt=({:.1},{:.1}) opa={:.2} vis={}",
+                    s.z, s.label, s.motion_name, s.texture_resource_index, s.icon_name,
+                    s.center_x, s.center_y, s.width, s.height,
+                    s.world_transform[4], s.world_transform[5], s.opacity, s.visible
+                );
+            }
+            0
+        }
+        Err(e) => { eprintln!("scene: {e}"); 1 }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "sprites" {
+        std::process::exit(sprites_cli(&args));
+    }
     if args.len() >= 2 && args[1] == "layers" {
         std::process::exit(layers_cli(&args));
     }

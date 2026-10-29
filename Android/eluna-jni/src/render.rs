@@ -335,6 +335,9 @@ pub struct PartSpec {
     /// 可选：挂在 part[0] 的哪个层上（按路径后缀匹配，如 頭部変形基礎）。
     /// 本作把角色拆成多个 PSB，头必须挂到身体骨架的锚点层才对得上位姿。
     pub attach: Option<String>,
+    /// 可选：显式仿射 [sx, sy, dx, dy]（先绕原点缩放再平移）。
+    /// 用于在没有父骨架数据时把部件摆到正确位置；这是**推理值**，需与 PC 对照校准。
+    pub fit: Option<[f32; 4]>,
 }
 
 /// [a,b,c,d,e,f]：x' = a*x + b*y + e; y' = c*x + d*y + f
@@ -423,12 +426,22 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
             Ok(p) => p,
             Err(e) => return format!("{log}ERROR part[{}] {}: {e}", i, spec.psb),
         };
-        let bb = match scene_bbox(&part.scene) {
+        let bb0 = match scene_bbox(&part.scene) {
             Some(b) => b,
             None => {
                 let _ = writeln!(log, "part[{i}] no bounds, skipped");
                 continue;
             }
+        };
+        // fit 也要计入画布范围（否则摆好的头会被裁掉）
+        let bb = match spec.fit {
+            Some([sx, sy, dx, dy]) => [
+                bb0[0] * sx + dx,
+                bb0[1] * sy + dy,
+                bb0[2] * sx + dx,
+                bb0[3] * sy + dy,
+            ],
+            None => bb0,
         };
         union[0] = union[0].min(bb[0]);
         union[1] = union[1].min(bb[1]);
@@ -501,7 +514,16 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
     let mut total = 0usize;
     let mut meshed = 0usize;
     for (pi, (part, tex)) in built.iter().enumerate() {
-        let attach = if pi > 0 { attach_matrix } else { None };
+        let mut attach = if pi > 0 { attach_matrix } else { None };
+        if pi > 0 {
+            if let Some([sx, sy, dx, dy]) = parts.get(pi).and_then(|p| p.fit) {
+                let fit = [sx, 0.0, 0.0, sy, dx, dy];
+                attach = Some(match attach {
+                    Some(m) => compose(fit, m),
+                    None => fit,
+                });
+            }
+        }
         let mut sprites: Vec<&EmoteStaticSprite> = part
             .scene
             .sprites
