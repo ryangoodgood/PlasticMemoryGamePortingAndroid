@@ -673,7 +673,10 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
             .iter()
             .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history)
             .collect();
-        sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+        // 顺序实验：E0_ORDER=scene 用引擎原生发射顺序；默认按 z 升序。
+        if std::env::var("E0_ORDER").map(|v| v != "scene").unwrap_or(true) {
+            sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+        }
         total += sprites.len();
         for s in sprites {
             if let Some(lbl) = &s.label {
