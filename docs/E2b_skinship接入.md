@@ -64,9 +64,28 @@ val cy = 272f + 224f * 0.70f * charScale - 160f   // -160 是上移校准
 | `drawQuad` 签名 | 编译报 `No value passed` | 它是 `(tex, texW, texH, sx, sy, sw, sh, x, y, w, h, r, g, b, a)`，要先给源矩形 |
 | 角色被剪影盖住 | 只看到背景，看不到人 | `curtain` 必须在角色**之前**画 |
 
-## 五、还没做（下一步）
+## 五、待机动画（2026-10-30 第二轮）
 
-1. **待机动画**：PC 走 `StandbyTimeline`（`好感度A/B/C待機ポーズ00..04` + `待機ループ02`）。我们只渲染了**一张静态帧**。
+**问题**：第一版渲染 10 帧，帧帧字节相同 —— 因为模型的 motion `全体構造` 是 **HOLD**（t=0 与 t=61 同姿态），光改 `time_ticks` 不会动。
+
+**做法**：改走 `EmoteRuntime` 播时间线（PC 的 `StandbyTimeline`，名字 **待機ループ02**，body/head 两个包里都有）：
+
+```rust
+let mut rt = EmoteRuntime::from_path(psb, EmoteLoadOptions::default())?;
+rt.play_timeline("待機ループ02", TimelinePlayMode::LOOP)?;
+rt.progress_ticks(t)?;            // t = 帧序号 × 6.1
+let scene = rt.scene().clone();   // 再交给光栅器
+```
+
+JNI 的 `renderCharacter` 加了 `ticks` 与 `timeline` 两个参数；Kotlin 侧一次预渲染 **10 帧**（每帧 ~166 ms，合计 **1659 ms**），按 **120 ms/帧** 轮播。
+
+**还必须自驱重绘**：skinship 打开后渲染模式常被切回 `WHEN_DIRTY`，画面会冻住（两张截图 diff = 0）。加了 90 ms 的 `requestRender` 循环（`skinTick`），退出时停。
+
+**验证**：相隔 350 ms 两张截图 diff bbox `(339,231)-(870,1167)`、变化像素 **3886** ⇒ 角色确实在动。证据：`docs/img/skinship/skinship_anim_a.png` / `_b.png`。
+
+## 六、还没做（下一步）
+
+1. **好感度分档的待机姿势**：PC 按好感度选 `好感度A/B/C待機ポーズ00..04` 再叠 `待機ループ02`；我们只播了后者（基础待机）。
 2. **触摸交互**：PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` 等）+ 好感度。目前只有 R 换装、L 返回、关闭。
 3. **PC 逐像素对照**：`charScale`/`-160` 需要真值校准（ExaGear 或 PC 版）。
 4. 换装选中后**换衣服**：现在点 15 格只播 SE + 日志，角色不变（PC 是 `costume` 变量驱动模型）。

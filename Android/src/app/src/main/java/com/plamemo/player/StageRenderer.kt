@@ -1958,7 +1958,7 @@ class StageRenderer(
     /**
      * 按下那一帧的**已渲染帧号**（[frameCount]）。-1 = 还没被采样过。
      *
-     * ⚠️ EX25 修正：这里以前用 `SystemClock.uptimeMillis()` 配 `framesSince()`（= 毫秒/16.7），
+     * ⚠️ EX25 修正：这里以前用 `android.os.SystemClock.uptimeMillis()` 配 `framesSince()`（= 毫秒/16.7），
      * 也就是"13 帧"其实是 **217 ms 的墙钟**。而 `press` 的动画由**实例时钟（帧数）**推进：
      * 渲染只要掉到 45 fps，217 ms 里只画得出 ~9 帧 ⇒ 数据里第 3 段（t=8..11 的第二次闪）
      * 被截掉（实测日志 `add` 序列 = 1111 0000 1，只有 9 帧）。引擎口径是帧（脚本
@@ -5422,38 +5422,41 @@ class StageRenderer(
      * SKINSHIP：PC openCosSkinUI 只开 pm_skinship，角色本体由引擎 3D 画；
      * 资源包里没有角色模型，所以这里画 背景 + 模式 overlay + 关闭/换装按钮。
      */
-    // ---- skinship 角色位图（eluna CPU 光栅 → PNG → GL 纹理）----
-    @Volatile private var skinCharBmp: android.graphics.Bitmap? = null
-    @Volatile private var skinCharTex = 0
-    @Volatile private var skinCharOriginX = 0f
-    @Volatile private var skinCharOriginY = 0f
-    @Volatile private var skinCharModelW = 0f
-    @Volatile private var skinCharModelH = 0f
+    // ---- skinship 角色：多帧位图（eluna CPU 光栅预渲染 → GL 纹理轮播）----
+    private val skinPending = java.util.ArrayList<android.graphics.Bitmap>()
+    private val skinTexs = java.util.ArrayList<Int>()
+    @Volatile private var skinOriginX = 0f
+    @Volatile private var skinOriginY = 0f
+    @Volatile private var skinModelW = 0f
+    @Volatile private var skinModelH = 0f
+    @Volatile private var skinAnimStartMs = 0L
+    private var skinFrameMs = 120L
 
-    /** 交给 GL 线程上传（不能在工作线程 texImage2D）。
-     *  originX/Y、modelW/H 是画布在模型坐标系里的位置与大小，用来按 PC 的 zoom/coord 摆放。 */
-    fun setSkinshipCharacter(
+    /** 后台线程逐帧调用；origin/modelW/H 每帧都一样，重复写无妨。 */
+    fun addSkinshipFrame(
         bmp: android.graphics.Bitmap,
         originX: Float,
         originY: Float,
         modelW: Float,
         modelH: Float,
     ) {
-        skinCharBmp = bmp
-        skinCharOriginX = originX
-        skinCharOriginY = originY
-        skinCharModelW = modelW
-        skinCharModelH = modelH
+        skinOriginX = originX
+        skinOriginY = originY
+        skinModelW = modelW
+        skinModelH = modelH
+        synchronized(skinPending) { skinPending.add(bmp) }
     }
 
-    fun hasSkinshipCharacter(): Boolean = skinCharTex > 0 || skinCharBmp != null
+    fun skinshipFrameCount(): Int = skinTexs.size
+    fun hasSkinshipCharacter(): Boolean = skinTexs.isNotEmpty()
 
+    /** GL 线程：每帧最多上传一张，避免一次 texImage2D 卡住 */
     private fun uploadSkinshipCharacterIfNeeded() {
-        val bmp = skinCharBmp ?: return
-        if (skinCharTex > 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(skinCharTex), 0)
-            skinCharTex = 0
+        val next: android.graphics.Bitmap?
+        synchronized(skinPending) {
+            next = if (skinPending.size > skinTexs.size) skinPending[skinTexs.size] else null
         }
+        val bmp = next ?: return
         val id = IntArray(1)
         GLES20.glGenTextures(1, id, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
@@ -5462,28 +5465,25 @@ class StageRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        skinCharTex = id[0]
-        skinCharBmp = null
+        skinTexs.add(id[0])
+        if (skinTexs.size == 1) skinAnimStartMs = android.os.SystemClock.uptimeMillis()
     }
 
-    /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224 → coord=(x, y*zoom) */
+    /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224，再乘投影 544/1280 */
     private fun drawSkinshipCharacter() {
-        if (skinCharTex <= 0 || skinCharModelW <= 0f) return
-        // PC 把 1280 高的模型空间投到 544 高的屏幕（override.nut:9250 screenProj.setZoom(544/1280)），
-        // 再乘 skinship_param 的 ZoomDef[0]=0.70。
-        // 模型 1280 高投到 544 屏（proj），再乘 skinship_param 的 ZoomDef[0]=0.70；
-        // 实测上屏偏小，PC 的实际观感接近满屏高度，这里按 charScale 校准（可调）。
+        if (skinTexs.isEmpty() || skinModelW <= 0f) return
         val proj = 544f / 1280f
         val charScale = 1.10f
         val zoom = 0.70f * proj * charScale
         val cx = 480f + (-130f)
-        // 上移一点，让全身（含头顶长发）进画
         val cy = 272f + 224f * 0.70f * charScale - 160f
+        val idx = if (skinTexs.size <= 1) 0
+                  else (((android.os.SystemClock.uptimeMillis() - skinAnimStartMs) / skinFrameMs) % skinTexs.size).toInt()
         drawQuad(
-            skinCharTex, skinCharModelW, skinCharModelH,
-            0f, 0f, skinCharModelW, skinCharModelH,
-            cx + skinCharOriginX * zoom, cy + skinCharOriginY * zoom,
-            skinCharModelW * zoom, skinCharModelH * zoom,
+            skinTexs[idx], skinModelW, skinModelH,
+            0f, 0f, skinModelW, skinModelH,
+            cx + skinOriginX * zoom, cy + skinOriginY * zoom,
+            skinModelW * zoom, skinModelH * zoom,
             1f, 1f, 1f, 1f
         )
     }

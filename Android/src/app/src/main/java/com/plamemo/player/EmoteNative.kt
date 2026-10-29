@@ -45,5 +45,7 @@ object EmoteNative {
         headTex: String,
         outPng: String,
         scale: Float,
+        ticks: Float,
+        timeline: String,
     ): String
 }

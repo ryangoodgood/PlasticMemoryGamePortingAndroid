@@ -431,6 +431,9 @@ pub struct PartSpec {
     /// 可选：显式仿射 [sx, sy, dx, dy]（先绕原点缩放再平移）。
     /// 用于在没有父骨架数据时把部件摆到正确位置；这是**推理值**，需与 PC 对照校准。
     pub fit: Option<[f32; 4]>,
+    /// 可选：待机时间线名（如"待機ループ02"）。给了就走 EmoteRuntime 播时间线，
+    /// 否则退回 schema 静态建场景（t=0）。
+    pub timeline: Option<String>,
 }
 
 /// [a,b,c,d,e,f]：x' = a*x + b*y + e; y' = c*x + d*y + f
@@ -450,7 +453,20 @@ struct PartScene {
     scene: eluna::EmoteStaticScene,
 }
 
-fn build_part_scene(spec: &PartSpec) -> Result<PartScene, String> {
+fn build_part_scene(spec: &PartSpec, ticks: f32) -> Result<PartScene, String> {
+    if let Some(tl) = spec.timeline.as_ref() {
+        let mut rt = EmoteRuntime::from_path(&spec.psb, EmoteLoadOptions::default())
+            .map_err(|e| format!("runtime load {}: {e}", spec.psb))?;
+        if !spec.motion.is_empty() {
+            rt.set_motion(spec.motion.clone()).map_err(|e| format!("set_motion: {e}"))?;
+        }
+        rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP)
+            .map_err(|e| format!("play_timeline({tl}): {e}"))?;
+        if ticks > 0.0 {
+            rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
+        }
+        return Ok(PartScene { scene: rt.scene().clone() });
+    }
     let data = std::fs::read(&spec.psb).map_err(|e| format!("read {}: {e}", spec.psb))?;
     let (norm, psb) = eluna::PsbFile::parse_normalized(&data, &eluna::PsbNormalizeOptions::default())
         .map_err(|e| format!("parse {}: {e}", spec.psb))?;
@@ -475,7 +491,7 @@ fn build_part_scene(spec: &PartSpec) -> Result<PartScene, String> {
     // 又跑 30 帧播放器，静态一帧和它对不齐）。空表 = 中性姿势，更接近参考帧。
     let vars = std::collections::BTreeMap::new();
     let scene = schema
-        .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, 0.0, &vars)
+        .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, ticks, &vars)
         .map_err(|e| format!("build scene ({motion}): {e}"))?;
     Ok(PartScene { scene })
 }
@@ -504,7 +520,7 @@ fn scene_bbox(scene: &eluna::EmoteStaticScene) -> Option<[f32; 4]> {
 }
 
 /// 多部件渲染到一张 PNG。返回摘要。
-pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
+pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32, ticks: f32) -> String {
     let mut log = String::new();
     if parts.is_empty() {
         return "ERROR no parts".to_string();
@@ -518,7 +534,7 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
             Ok(t) => t,
             Err(e) => return format!("{log}ERROR texture[{}]: {e}", i),
         };
-        let part = match build_part_scene(spec) {
+        let part = match build_part_scene(spec, ticks) {
             Ok(p) => p,
             Err(e) => return format!("{log}ERROR part[{}] {}: {e}", i, spec.psb),
         };
@@ -707,9 +723,9 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
 }
 
 /// 大栈包装。
-pub fn render_parts_here(parts: Vec<PartSpec>, out_png: &str, scale: f32) -> String {
+pub fn render_parts_here(parts: Vec<PartSpec>, out_png: &str, scale: f32, ticks: f32) -> String {
     let out = out_png.to_string();
-    match crate::model::on_big_stack(move || render_parts(&parts, &out, scale)) {
+    match crate::model::on_big_stack(move || render_parts(&parts, &out, scale, ticks)) {
         Ok(s) => s,
         Err(e) => format!("ERROR big stack: {e}"),
     }

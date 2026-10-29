@@ -80,6 +80,8 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     head_tex: JString<'local>,
     out_png: JString<'local>,
     scale: jni::sys::jfloat,
+    ticks: jni::sys::jfloat,
+    timeline: JString<'local>,
 ) -> jstring {
     let get = |env: &mut JNIEnv<'local>, s: &JString<'local>, tag: &str| -> Result<String, String> {
         env.get_string(s).map(|v| v.into()).map_err(|e| format!("ERROR {tag}: {e}"))
@@ -89,18 +91,21 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     let btex = match get(&mut env, &body_tex, "bodyTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let htex = match get(&mut env, &head_tex, "headTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let out = match get(&mut env, &out_png, "out") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let timeline_s = match get(&mut env, &timeline, "timeline") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let timeline: Option<String> = if timeline_s.is_empty() { None } else { Some(timeline_s) };
     let result = std::panic::catch_unwind(|| {
         let parts = vec![
-            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None },
+            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None, timeline: timeline.clone() },
             render::PartSpec {
                 psb: head,
                 motion: String::new(),
                 tex: htex,
                 attach: None,
                 fit: Some([1.0, 1.0, -130.0, -800.0]),
+                timeline: timeline.clone(),
             },
         ];
-        render::render_parts_here(parts, &out, scale)
+        render::render_parts_here(parts, &out, scale, ticks)
     })
     .unwrap_or_else(|_| "ERROR panic while rendering character".to_string());
     to_jstring(&mut env, result)

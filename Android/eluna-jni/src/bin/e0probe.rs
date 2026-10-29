@@ -40,10 +40,10 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach, fit });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach, fit, timeline: None });
         i += 2;
     }
-    let log = eluna_jni::render::render_parts_here(parts, &out, scale);
+    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0);
     println!("{log}");
     if log.contains("RENDER=OK") { println!("RESULT=PASS"); 0 } else { println!("RESULT=FAIL"); 1 }
 }

@@ -3015,6 +3015,9 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("skinship: pm_skinship/skinship_mode（アイラの部屋）")
+        inSkinship = true
+        ui.removeCallbacks(skinTick)
+        ui.postDelayed(skinTick, 90)
         loadSkinshipCharacter()
     }
 
@@ -3024,6 +3027,15 @@ class MainActivity : AppCompatActivity() {
      * 位置/缩放按 PC 的 config/skinship_param.psb：ZoomDef[0]=0.70、StartOffsetY[0]=224。
      */
     private var skinCharLoading = false
+    @Volatile private var inSkinship = false
+    /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
+    private val skinTick = object : Runnable {
+        override fun run() {
+            if (!inSkinship) return
+            view.requestRender()
+            ui.postDelayed(this, 90)
+        }
+    }
     private fun loadSkinshipCharacter() {
         if (skinCharLoading || renderer.hasSkinshipCharacter()) return
         skinCharLoading = true
@@ -3048,33 +3060,39 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
                     return@Thread
                 }
-                val out = java.io.File(dir, "char.png")
-                val t0 = SystemClock.elapsedRealtime()
                 val renderScale = 0.5f
-                val logText = EmoteNative.renderCharacter(
-                    java.io.File(dir, "body.psb").absolutePath,
-                    java.io.File(dir, "head.psb").absolutePath,
-                    java.io.File(dir, "body_tex.png").absolutePath,
-                    java.io.File(dir, "head_tex.png").absolutePath,
-                    out.absolutePath,
-                    renderScale,
-                )
-                logText.lineSequence().forEach { android.util.Log.i(tag, it) }
-                val ms = SystemClock.elapsedRealtime() - t0
-                val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
-                if (bmp == null) {
-                    android.util.Log.e(tag, "skinship char: decode 失败")
-                    return@Thread
+                val frames = 10
+                val ticksStep = 6.1f
+                var first = true
+                val t0 = SystemClock.elapsedRealtime()
+                for (f in 0 until frames) {
+                    val out = java.io.File(dir, "char_" + f + ".png")
+                    val logText = EmoteNative.renderCharacter(
+                        java.io.File(dir, "body.psb").absolutePath,
+                        java.io.File(dir, "head.psb").absolutePath,
+                        java.io.File(dir, "body_tex.png").absolutePath,
+                        java.io.File(dir, "head_tex.png").absolutePath,
+                        out.absolutePath,
+                        renderScale,
+                        f * ticksStep,
+                        "待機ループ02",
+                    )
+                    if (f == 0) logText.lineSequence().forEach { android.util.Log.i(tag, it) }
+                    val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
+                    if (bmp == null) {
+                        android.util.Log.e(tag, "skinship char: 第 " + f + " 帧解码失败")
+                        continue
+                    }
+                    val m = Regex("canvas=(\\d+)x(\\d+) origin=\\(([-0-9.]+),([-0-9.]+)\\)").find(logText)
+                    if (m == null) {
+                        android.util.Log.e(tag, "skinship char: 第 " + f + " 帧日志缺 canvas/origin")
+                        continue
+                    }
+                    renderer.addSkinshipFrame(bmp, m.groupValues[3].toFloat(), m.groupValues[4].toFloat(), bmp.width / renderScale, bmp.height / renderScale)
+                    if (first) ui.post { view.requestRender() }
+                    first = false
                 }
-                val m = Regex("canvas=(\\d+)x(\\d+) origin=\\(([-0-9.]+),([-0-9.]+)\\)").find(logText)
-                if (m == null) {
-                    android.util.Log.e(tag, "skinship char: 日志里没找到 canvas/origin")
-                    return@Thread
-                }
-                val ox = m.groupValues[3].toFloat()
-                val oy = m.groupValues[4].toFloat()
-                renderer.setSkinshipCharacter(bmp, ox, oy, bmp.width / renderScale, bmp.height / renderScale)
-                android.util.Log.i(tag, "skinship char ok: " + bmp.width + "x" + bmp.height + " origin=(" + ox + "," + oy + ") 用时 " + ms + " ms")
+                android.util.Log.i(tag, "skinship char frames=" + frames + " 用时 " + (SystemClock.elapsedRealtime() - t0) + " ms")
                 ui.post { view.requestRender() }
             } catch (t2: Throwable) {
                 android.util.Log.e(tag, "skinship char 失败: " + t2, t2)
@@ -3085,6 +3103,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSkinship() {
+        inSkinship = false
+        ui.removeCallbacks(skinTick)
         renderer.clearScreen()
         renderer.setTitle("menu", fromExtra = true)
         startTitleBgm()
