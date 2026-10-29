@@ -216,7 +216,8 @@ powershell -ExecutionPolicy Bypass -File Android\tools\soak_adb.ps1 -Taps 40
 1. ~~文字速度 / 自动模式~~ ✅ 已完成（`chStep`/`autoWait` 按引擎公式从 `config` 取，实测 20 ms/字 / 1200 ms）；
 2. **图鉴小完善**：BGM 正在播放高亮、换装 15 套列表（数据已解出，只有名字没有立绘）；
 3. **`zoomx` 颤动**：需要先从 exe 或编辑器取证 SinAction 的振幅公式；
-4. **E-mote 网格渲染**：`motion_body.bin` 24 MB 已在 `game/Plastic Memories/windata/`，是最大的一块未完项（也是授权风险最高的一块）。
+4. **E-mote 网格渲染**：`motion_body.bin` 24 MB 已在 `game/Plastic Memories/windata/`，是最大的一块未完项（也是授权风险最高的一块）。  
+   2026-10-29 已定案：运行期 eluna，FreeMote 只做离线；先跑 E0，见 [E-mote路线定案与E0.md](E-mote路线定案与E0.md)。
 
 ## 代码备份（git）
 

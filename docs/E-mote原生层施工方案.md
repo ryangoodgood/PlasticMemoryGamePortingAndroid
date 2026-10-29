@@ -3,6 +3,11 @@
 > 2026-10-16。前置结论见 `docs/eluna审计报告.md`、`docs/E-mote与授权分析.md`。
 > 本方案替代原 `Android移植计划.md` 中的 M6/M7 两节。
 
+> **2026-10-29 定案**：运行期 eluna，FreeMote 只做离线解包/PSB 校验。  
+> 真实资产已确认：`motion_body.bin` 24,674,645 B；`GUI/资源/motion/pm_emt_isl_*` 166 条 / 122 JSON / 15 变体；Android 侧只有 44 个 `tex-texture.webp`。  
+> 当前未装 Rust/cargo-ndk，eluna 未克隆；先做 E0，不要先写 JNI。  
+> 现行状态与验收见 **[E-mote路线定案与E0.md](E-mote路线定案与E0.md)**。
+
 ---
 
 ## 一、决定与代价
