@@ -1,0 +1,71 @@
+eluna: 接受 PSB 数组的「尺寸 0」编码（0x0C）
+
+本作（E-mote 3.8 / PSB v3）的模型里存在 len_ty / item_ty == 0x0C 的数组，
+即「长度 0 字节 / 元素 0 字节」。原实现把合法范围写成 0x0D..0x14（1..8 字节），
+遇到 0x0C 直接返回 InvalidArrayType(12)，导致 pm_emt_isl_aa_体のみ 等全部模型
+无法解析（实测 5 个不同 PSB 全部失败在同一处）。
+
+复现：e0probe 解析 work/_e0/info/motion/pm_emt_isl_aa_体のみ.psb.m
+  psb parse: InvalidArrayType(12) at offset 28260
+成因：解析到 offset 28260 时遇到 `0d 00 0c`（长度类型 0x0D、长度 0、元素类型 0x0C）。
+
+改法（4 处 + 1 处读取器）：
+  1. parse_uint_array_prefix 的 len_ty / item_ty 下界 0x0C（原 0x0D）
+  2. read_uint_array 的 len_ty / item_ty 下界 0x0C（原 0x0D）
+  3. Reader::read_partial_u64：size == 0 时直接返回 0（原先判 > 8 才报错，
+     且 0 字节在 `bytes[..0]` 上是合法的）
+
+语义依据：0x0C = PSB_TYPE_INTEGER_ARRAY_N = 「0 字节」，与 int 的
+0x04..0x0C（0..8 字节）同一套「类型码 = 基址 + 字节数」编码；数组的
+长度/元素类型码同样应允许 +0。
+
+副作用：0 字节元素数组读出的每个元素都是 0；只有长度为 0 时才会出现该编码
+（本作实测全部如此），因此不影响语义。
+
+上游状态：未提交（本仓库只保存补丁，见 docs/E0_基线.md §六）。
+
+--- a/crates/eluna/src/psb/mod.rs
++++ b/crates/eluna/src/psb/mod.rs
+@@ -835,14 +835,14 @@ fn parse_uint_array_prefix(
+     max_total_size: usize,
+ ) -> Option<UintArrayPrefix> {
+     let len_ty = *sample.get(offset)?;
+-    if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&len_ty) {
++    if !(PSB_TYPE_INTEGER_ARRAY_N..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&len_ty) {
+         return None;
+     }
+     let len_size = (len_ty - PSB_TYPE_INTEGER_ARRAY_N) as usize;
+     let len_start = offset.checked_add(1)?;
+     let item_ty_offset = len_start.checked_add(len_size)?;
+     let item_ty = *sample.get(item_ty_offset)?;
+-    if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
++    if !(PSB_TYPE_INTEGER_ARRAY_N..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
+         return None;
+     }
+     let item_size = item_ty - PSB_TYPE_INTEGER_ARRAY_N;
+@@ -1216,13 +1216,13 @@ fn read_object_value(
+ 
+ fn read_uint_array(r: &mut Reader<'_>) -> Result<Vec<u64>, PsbError> {
+     let len_ty = r.read_u8()?;
+-    if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&len_ty) {
++    if !(PSB_TYPE_INTEGER_ARRAY_N..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&len_ty) {
+         return Err(PsbError::InvalidArrayType(len_ty));
+     }
+     let len = r.read_partial_u64(len_ty - PSB_TYPE_INTEGER_ARRAY_N)?;
+ 
+     let item_ty = r.read_u8()?;
+-    if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
++    if !(PSB_TYPE_INTEGER_ARRAY_N..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
+         return Err(PsbError::InvalidArrayType(item_ty));
+     }
+     let item_size = item_ty - PSB_TYPE_INTEGER_ARRAY_N;
+@@ -1285,6 +1285,9 @@ impl<'a> Reader<'a> {
+     }
+ 
+     fn read_partial_u64(&mut self, size: u8) -> Result<u64, PsbError> {
++        if size == 0 {
++            return Ok(0);
++        }
+         if size > 8 {
+             return Err(PsbError::InvalidArrayType(size));
+         }
