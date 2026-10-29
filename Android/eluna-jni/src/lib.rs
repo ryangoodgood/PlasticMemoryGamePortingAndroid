@@ -8,6 +8,12 @@
 pub mod model;
 pub mod render;
 
+/// 解析 PSB（normalize + parse），命令行与后续 API 共用。
+pub fn parse_psb(data: &[u8]) -> Result<(Vec<u8>, eluna::PsbFile), String> {
+    eluna::PsbFile::parse_normalized(data, &eluna::PsbNormalizeOptions::default())
+        .map_err(|e| format!("{e}"))
+}
+
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;

@@ -65,6 +65,17 @@ pub fn save_png(path: &str, img: &Rgba) -> Result<(), String> {
 }
 
 /// 与上游 transform_sprite_point 同口径：先按 center 缩放入、再旋转，最后过世界矩阵。
+fn transform_point_extra(s: &EmoteStaticSprite, p: [f32; 2], extra: Option<[f32; 6]>) -> [f32; 2] {
+    let base = transform_point(s, p);
+    match extra {
+        None => base,
+        Some(m) => [
+            m[0] * base[0] + m[1] * base[1] + m[4],
+            m[2] * base[0] + m[3] * base[1] + m[5],
+        ],
+    }
+}
+
 fn transform_point(s: &EmoteStaticSprite, p: [f32; 2]) -> [f32; 2] {
     let sx = if s.scale_x.is_finite() { s.scale_x } else { 1.0 };
     let sy = if s.scale_y.is_finite() { s.scale_y } else { 1.0 };
@@ -321,6 +332,22 @@ pub struct PartSpec {
     pub psb: String,
     pub motion: String,
     pub tex: String,
+    /// 可选：挂在 part[0] 的哪个层上（按路径后缀匹配，如 頭部変形基礎）。
+    /// 本作把角色拆成多个 PSB，头必须挂到身体骨架的锚点层才对得上位姿。
+    pub attach: Option<String>,
+}
+
+/// [a,b,c,d,e,f]：x' = a*x + b*y + e; y' = c*x + d*y + f
+#[allow(dead_code)]
+fn compose(m1: [f32; 6], m2: [f32; 6]) -> [f32; 6] {
+    [
+        m1[0] * m2[0] + m1[1] * m2[2],
+        m1[0] * m2[1] + m1[1] * m2[3],
+        m1[2] * m2[0] + m1[3] * m2[2],
+        m1[2] * m2[1] + m1[3] * m2[3],
+        m1[0] * m2[4] + m1[1] * m2[5] + m1[4],
+        m1[2] * m2[4] + m1[3] * m2[5] + m1[5],
+    ]
 }
 
 struct PartScene {
@@ -435,10 +462,46 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
         w, h, union[0], union[1]
     );
 
+    // part[0] 上找锚点层：把它的变换乘到后续部件上（头的位姿）
+    let mut attach_matrix: Option<[f32; 6]> = None;
+    let mut attach_dbg = String::new();
+    if let Some(suffix) = parts.iter().find_map(|p| p.attach.clone()) {
+        let anchor = built[0]
+            .0
+            .scene
+            .layer_states
+            .iter()
+            .filter(|st| st.path.ends_with(&suffix) || st.path.contains(&suffix))
+            .max_by(|a, b| a.path.len().cmp(&b.path.len()));
+        match anchor {
+            Some(st) => {
+                let m = [
+                    st.transform[0],
+                    st.transform[1],
+                    st.transform[2],
+                    st.transform[3],
+                    st.position[0],
+                    st.position[1],
+                ];
+                let _ = writeln!(
+                    attach_dbg,
+                    "attach '{suffix}' -> path={} pos=({:.1},{:.1}) xf=[{:.3},{:.3},{:.3},{:.3}]",
+                    st.path, st.position[0], st.position[1], st.transform[0], st.transform[1], st.transform[2], st.transform[3]
+                );
+                attach_matrix = Some(m);
+            }
+            None => {
+                let _ = writeln!(attach_dbg, "attach '{suffix}' -> NOT FOUND");
+            }
+        }
+    }
+    log.push_str(&attach_dbg);
+
     let mut img = Rgba::new(w, h);
     let mut total = 0usize;
     let mut meshed = 0usize;
-    for (part, tex) in &built {
+    for (pi, (part, tex)) in built.iter().enumerate() {
+        let attach = if pi > 0 { attach_matrix } else { None };
         let mut sprites: Vec<&EmoteStaticSprite> = part
             .scene
             .sprites
@@ -460,7 +523,7 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
             let v: Vec<Vtx> = corners
                 .iter()
                 .map(|&(x, y, c, u, vv)| {
-                    let p = transform_point(s, [x, y]);
+                    let p = transform_point_extra(s, [x, y], attach);
                     Vtx { x: p[0], y: p[1], u, v: vv, c: corner_color(s, c) }
                 })
                 .collect();

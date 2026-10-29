@@ -19,11 +19,16 @@ fn render_parts_cli(args: &[String]) -> i32 {
     let mut parts = Vec::new();
     let mut i = 4;
     while i + 1 < args.len() {
-        let (psb, motion) = match args[i].split_once('@') {
-            Some((p, m)) => (p.to_string(), m.to_string()),
-            None => (args[i].clone(), String::new()),
+        let raw = args[i].clone();
+        let (raw, attach) = match raw.split_once('#') {
+            Some((r, a)) => (r.to_string(), Some(a.to_string())),
+            None => (raw, None),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone() });
+        let (psb, motion) = match raw.split_once('@') {
+            Some((p, m)) => (p.to_string(), m.to_string()),
+            None => (raw, String::new()),
+        };
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach });
         i += 2;
     }
     let log = eluna_jni::render::render_parts_here(parts, &out, scale);
@@ -31,8 +36,46 @@ fn render_parts_cli(args: &[String]) -> i32 {
     if log.contains("RENDER=OK") { println!("RESULT=PASS"); 0 } else { println!("RESULT=FAIL"); 1 }
 }
 
+/// 列出 scene 里所有层的路径（找锚点用）。
+fn layers_cli(args: &[String]) -> i32 {
+    let Some(psb) = args.get(2) else {
+        eprintln!("usage: e0probe layers <psb>");
+        return 2;
+    };
+    let data = match std::fs::read(psb) {
+        Ok(d) => d,
+        Err(e) => { eprintln!("read: {e}"); return 1 }
+    };
+    let (norm, file) = match eluna_jni::parse_psb(&data) {
+        Ok(v) => v,
+        Err(e) => { eprintln!("parse: {e}"); return 1 }
+    };
+    let schema = match eluna::EmoteModelSchema::from_psb(&file) {
+        Ok(s) => s,
+        Err(e) => { eprintln!("schema: {e}"); return 1 }
+    };
+    let motion = match schema.default_motion_name(&file) {
+        Ok(Some(m)) => m,
+        _ => { eprintln!("no default motion"); return 1 }
+    };
+    let vars = std::collections::BTreeMap::new();
+    match schema.build_motion_scene_at_with_resources_and_variables(&file, &norm, &motion, 0.0, &vars) {
+        Ok(scene) => {
+            println!("motion={motion} layers={}", scene.layer_states.len());
+            for st in &scene.layer_states {
+                println!("{} pos=({:.1},{:.1}) opa={:.2}", st.path, st.position[0], st.position[1], st.opacity);
+            }
+            0
+        }
+        Err(e) => { eprintln!("scene: {e}"); 1 }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "layers" {
+        std::process::exit(layers_cli(&args));
+    }
     if args.len() >= 2 && args[1] == "parts" {
         std::process::exit(render_parts_cli(&args));
     }
