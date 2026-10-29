@@ -112,7 +112,18 @@ rustc/cargo/cargo-ndk : 未安装
 eluna                 : 未克隆
 ```
 
-需要先装 Rust + cargo-ndk，再拉 eluna；FreeMote 工具已在本机。**环境实测与逐步开工顺序见 §七**（NDK 30.0.16248370 已在，只缺 Rust 这一件）。
+需要先装 Rust + cargo-ndk，再拉 eluna。**环境实测与逐步开工顺序见 §七**。
+
+**2026-10-29 实测补正**：「FreeMote 工具已在本机」成立，但**位置不是** `Android/FreeMote-SDK-3.8-beta.1`（那里面只有 Windows-DX9 示例，**没有** exe）。真正的 CLI 在 **`test\FreeMote\`**：
+
+```text
+test\FreeMote\PsbDecompile.exe   ← psb.m → json（解包/校验）
+test\FreeMote\EmtConvert.exe     ← E-mote 模型转换
+test\FreeMote\PsBuild.exe        ← json → psb
+test\FreeMote\lib\FreeMote*.dll  ← 库本体
+```
+
+⇒ **E0 的「解出模型 / 转 pure PSB / 读层数」这一段，工具链已经齐了；唯一缺的是 Rust（`rustc`/`cargo`/`cargo-ndk`）。**
 
 ## 六、相关文档
 
@@ -137,11 +148,14 @@ eluna                 : 未克隆
 | Android NDK | `<用户目录>\AppData\Local\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
 | `git` | `D:\Git\cmd\git.exe` | 可 clone |
 | `cmake` | 不在 PATH | 只影响既有 ATRAC9 原生库：Gradle 自 EX53 起**跳过 CMake 任务、复用现成 `.so`**，不是新故障 |
+| FreeMote CLI | **在位**：`test\FreeMote\PsbDecompile.exe` / `EmtConvert.exe` / `PsBuild.exe` | E0 的「解 PSB / 校验」不用另装工具 |
+| 模型数据 | `GUI\资源\motion` 共 166 条：**44 个 `.psb.m` + 61 个 `.psb.m.json` + 61 个 `.resx.json`**；`pm_emt_isl_aa_体のみ.psb.m.json` **存在**（可作 E0 的比对基准） | §四 的对比对象成立，无需先跑解包 |
 
 ### 7.2 开工顺序（E0 → E1，先窄后宽）
 
 1. **装工具链**：rustup → `rustup target add aarch64-linux-android` → `cargo install cargo-ndk`；`ANDROID_NDK_HOME` 指向上表那个 NDK。
 2. **取代码**：`git clone` `xmoezzz/eluna`（来源见 [eluna审计报告.md](eluna审计报告.md) §一；作者未补 LICENSE —— 记为风险，不阻塞 E0）。
+2b. **FreeMote 已齐**，不用装：直接用 `test\FreeMote\PsbDecompile.exe` 把 `pm_emt_isl_aa_体のみ.psb.m` 解成 json 做比对，或 `EmtConvert.exe` 转 pure PSB。
 3. **E0 数据闸门**（即 §四 那张表）：`motion_body.bin` → 解出 1 个 `pm_emt_isl_aa_体のみ` → pure PSB → eluna `psb::parse` → `emote_runtime_parity_report`。
 4. **对比对象**：`GUI/资源/motion/pm_emt_isl_aa_体のみ.psb.m.json` 的 `all_parts` / `body_parts`。
 5. **判通过**：层数对得上、`タイムラインのみ` 标签可枚举、10 个控制器可列出、网格能解析顶点/三角带、`tex-texture.webp` 能绑定。
