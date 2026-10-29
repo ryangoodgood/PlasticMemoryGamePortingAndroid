@@ -158,7 +158,34 @@ react play: zone=head set=8 (idle=10 body=8 head=8)
 预渲染成本涨到 **26 帧 ≈ 5.9 s**（idle 10 + body 8 + head 8，进页面一次性）。
 证据：`docs/img/skinship/skinship_touch_head.png`。
 
-## 九、还没做（下一步）
+## 九、端到端验收（2026-10-30 第六轮）
+
+平板 `BAH3-W59` 上从冷启动走完整条链，logcat 逐条核对：
+
+| 步骤 | 操作 | 结果 |
+|---|---|---|
+| 1 | 启动 → 点 START → 点「アイラの部屋」徽章 | 进 skinship；`idle: driver vars=60 (timeline=好感度B待機ポーズ00)`；26 帧预渲染 **5880 ms** |
+| 2 | 点角色头部 (735,300) | `skinship: touch character → head` |
+| 3 | 点手臂 (735,560) | `→ arm` |
+| 4 | 点身体 (735,800) | `→ body` |
+| 5 | 点 R | `skinship tap 772,320 → costume` + `se: ok @skinship costume` |
+| 6 | 点左侧 L | `skinship tap 43,320 → skinship` |
+| 7 | 系统返回键 | `skinship: back → title menu`，回到标题菜单（BGM 恢复） |
+
+截图：`e2e_1_room.png`（房间+角色）、`e2e_2_costume.png`（15 格 COSTUME）、`e2e_3_back_to_title.png`（回到标题）。
+
+### 与 PC 的差异（诚实清单）
+
+| 项 | PC | 本移植 |
+|---|---|---|
+| 角色渲染 | E-mote 引擎实时 | eluna CPU 光栅**预渲染 26 帧**后轮播（进页面 ~5.9 s） |
+| 待机动作 | 姿势 + `待機ループ02` 叠加循环 | 只播姿势（LOOP），**没叠循环层** |
+| 触摸命中 | `emt.contains("hit_*")` 精确到部件 | 按角色矩形**分三段**近似 |
+| 换装 | 15 套各自独立 PSB（`aa..ao`），选中即换 | 面板可开可关，**选中不换衣**（缺各套 PSB，15×25 MB） |
+| 角色尺寸/站位 | `ZoomDef 0.70` × 投影 `544/1280` | 同公式 **+ 经验校准 `charScale 1.10`、`cy-160`**（无 PC 真值可对） |
+| 好感度 | 影响姿势档位与台词 | 固定 B 档 |
+
+## 十、还没做（下一步）
 
 1. **好感度分档的待机姿势**：PC 按好感度选 `好感度A/B/C待機ポーズ00..04` 再叠 `待機ループ02`；我们只播了后者（基础待机）。
 2. **触摸交互**：PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` 等）+ 好感度。目前只有 R 换装、L 返回、关闭。
