@@ -156,7 +156,7 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 | 项 | 实测 | 影响 |
 |---|---|---|
 | `rustc` / `cargo` | **已装**：1.99.1，`D:\rust\{rustup,cargo}`（用户要求装 D 盘）；源用 **USTC 镜像**（官方站 45 KB/s，清华 GET 403） | E0 用上了；E1 直接复用 |
-| `cargo-ndk` | **未装完**（安装被停掉，让出 `CARGO_HOME` 锁给 E0 编译） | **E1 第一件事** |
+| `cargo-ndk` | **已装 4.1.2**（`cargo ndk --version` 可用；注意它只能经 `cargo ndk` 调用，直接跑 exe 会提示） | E1 可直接开跑 |
 | Android NDK | `<用户目录>\AppData\Local\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
 | `git` | `D:\Git\cmd\git.exe` | 可 clone |
 | eluna 源码 | `D:\dev\eluna`（`main` tarball 解出，**无 .git**）；包名 `eluna_rs`、lib `eluna`、**MPL-2.0**；需打 `Android/patches/eluna-psb-size0-array.patch` | E0 已用它跑通 |
@@ -182,7 +182,7 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 
 | # | 事项 | 判据 |
 |---|---|---|
-| 1 | 装 `cargo-ndk`（**一次只跑一个 cargo**，避免抢 pack 锁） | `cargo ndk --version` 有输出 |
+| 1 | ~~装 `cargo-ndk`~~ **✅ 已装 4.1.2**（2026-10-29；一次只跑一个 cargo，否则抢 pack 锁） | `cargo ndk --version` → `cargo-ndk 4.1.2` |
 | 2 | eluna 加 `crate-type = ["cdylib"]` 的薄壳 crate（不是改 eluna 本体），`cargo ndk -t arm64-v8a build` | 产出 `lib*.so`，`llvm-nm` 能看到 JNI 符号 |
 | 3 | JNI 最小面：`nativeParse(path) -> String`（返回层数/时间线/控制器摘要） | 平板 `BAH3-W59` 上调一次，日志与 E0 数字一致（364/795/187） |
 | 4 | **大栈**：JNI 侧自建 `pthread`（栈 ≥ 64 MB）或专用大栈工作线程 | 不崩、不 overflow；否则必踩 §六 6.3 |
