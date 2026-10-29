@@ -2076,6 +2076,9 @@ class StageRenderer(
     private var tpOpenT0 = 0L
     private var tpCloseT0 = 0L
     @Volatile private var tpClosing = false
+    /** 面板 hide 播完、titlePanel=null 后回调（MainActivity 在这里重新 show 标题菜单） */
+    @Volatile var onTitlePanelClosed: (() -> Unit)? = null
+
     /** PC MotionPanelLayer.onProcess 的 playMotion("hide", 8)：关闭是**8 帧**，不是数据里的 13/26 帧 */
     private var tpCloseFrames = 0f
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
@@ -2425,6 +2428,7 @@ class StageRenderer(
                 titlePanel = null
                 tpClosing = false
                 tpCloseFrames = 0f
+                onTitlePanelClosed?.invoke()
                 return
             }
             // 把数据里的 13/26 帧 hide 压缩到 PC 的 8 帧
@@ -5422,10 +5426,10 @@ class StageRenderer(
         if (extraTab == 0) {
             // 平板实测（2000×1200）：胶囊 L 在 stage x≈216、R≈350，y≈36；
             // 旧值 55..125 / 185..265 偏左，根本点不到。
-            if (y in 18f..68f) {
-                if (x in 175f..255f) return "album-prev"
-                // 右按钮实测 stage x≈429（旧 310..395 偏左，用户反馈"左对、右不对"）
-                if (x in 390f..465f) return "album-next"
+            // 用户要求命中区再放大一点；视觉胶囊仍是原图
+            if (y in 8f..82f) {
+                if (x in 145f..290f) return "album-prev"
+                if (x in 360f..505f) return "album-next"
             }
         }
         // MUSIC 顶部三个 repeat 图标：分别选 1/2/3；点当前图标 = 回 0（不循环）。

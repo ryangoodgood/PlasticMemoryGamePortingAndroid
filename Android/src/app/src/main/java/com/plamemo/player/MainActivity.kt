@@ -180,6 +180,20 @@ class MainActivity : AppCompatActivity() {
 
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
+        // PC 的 title_help/title_config 会先让 title menu 退出（temp.open 返回），
+        // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
+        renderer.onTitlePanelClosed = {
+            ui.post {
+                if (titleMode && renderer.titlePanelName() == null &&
+                    !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
+                    renderer.setTitle("menu", fromExtra = true)
+                    startTitleBgm()
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                    log("title: panel closed → title menu show")
+                }
+            }
+        }
         // EX25-③：右侧容器**关闭转场播完** → 暂停 BGM（用户要求"关闭动画结束之后"）。
         // 脚本依据：`MyMusicModeFunction.shutDown()`（override.nut:4865-4878）
         //   `this.stopMusic();` → `_panel.onProcess("cancel")` → `this.setMotion("hide")`；
@@ -1859,15 +1873,17 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                // PC openConfig / openMenuPanel 没有整屏淡黑：CONFIG/show 46f 直接叠在菜单上。
-                // 之前"菜单黑 → 还要黑一段"是移植版额外加的 32f 下黑 + 加载阻塞，全部去掉。
+                // PC title_config：先退出 title menu（temp.open 返回），面板开在**黑屏**上；
+                // CONFIG/show 46f 从黑里出来，没有额外 32f 淡黑/中间等待。
+                renderer.setTitle(null)
                 renderer.openTitlePanel("config")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                // PC openHelp 没有整屏淡黑：help_title/show 16f 直接叠在菜单上渐显。
+                // PC title_help：菜单先退出（黑屏），help_title/show 16f 从黑里出来。
+                renderer.setTitle(null)
                 renderer.openTitlePanel("pm_help")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
