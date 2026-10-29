@@ -67,6 +67,45 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderFrame<'local>(
     to_jstring(&mut env, result)
 }
 
+/// EmoteNative.renderCharacter(bodyPsb, headPsb, bodyTex, headTex, outPng, scale): String
+///
+/// 把「体のみ + 頭のみ」合成成一张 PNG（skinship 用）。Kotlin 侧用 BitmapFactory 读。
+#[no_mangle]
+pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    body_psb: JString<'local>,
+    head_psb: JString<'local>,
+    body_tex: JString<'local>,
+    head_tex: JString<'local>,
+    out_png: JString<'local>,
+    scale: jni::sys::jfloat,
+) -> jstring {
+    let get = |env: &mut JNIEnv<'local>, s: &JString<'local>, tag: &str| -> Result<String, String> {
+        env.get_string(s).map(|v| v.into()).map_err(|e| format!("ERROR {tag}: {e}"))
+    };
+    let body = match get(&mut env, &body_psb, "body") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let head = match get(&mut env, &head_psb, "head") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let btex = match get(&mut env, &body_tex, "bodyTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let htex = match get(&mut env, &head_tex, "headTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let out = match get(&mut env, &out_png, "out") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let result = std::panic::catch_unwind(|| {
+        let parts = vec![
+            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None },
+            render::PartSpec {
+                psb: head,
+                motion: String::new(),
+                tex: htex,
+                attach: None,
+                fit: Some([1.0, 1.0, -130.0, -800.0]),
+            },
+        ];
+        render::render_parts_here(parts, &out, scale)
+    })
+    .unwrap_or_else(|_| "ERROR panic while rendering character".to_string());
+    to_jstring(&mut env, result)
+}
+
 /// EmoteNative.abi(): String —— 确认加载到的是哪个架构的 so（排查用）。
 #[no_mangle]
 pub extern "system" fn Java_com_plamemo_player_EmoteNative_abi<'local>(

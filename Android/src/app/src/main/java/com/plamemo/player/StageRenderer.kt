@@ -5422,7 +5422,74 @@ class StageRenderer(
      * SKINSHIP：PC openCosSkinUI 只开 pm_skinship，角色本体由引擎 3D 画；
      * 资源包里没有角色模型，所以这里画 背景 + 模式 overlay + 关闭/换装按钮。
      */
+    // ---- skinship 角色位图（eluna CPU 光栅 → PNG → GL 纹理）----
+    @Volatile private var skinCharBmp: android.graphics.Bitmap? = null
+    @Volatile private var skinCharTex = 0
+    @Volatile private var skinCharOriginX = 0f
+    @Volatile private var skinCharOriginY = 0f
+    @Volatile private var skinCharModelW = 0f
+    @Volatile private var skinCharModelH = 0f
+
+    /** 交给 GL 线程上传（不能在工作线程 texImage2D）。
+     *  originX/Y、modelW/H 是画布在模型坐标系里的位置与大小，用来按 PC 的 zoom/coord 摆放。 */
+    fun setSkinshipCharacter(
+        bmp: android.graphics.Bitmap,
+        originX: Float,
+        originY: Float,
+        modelW: Float,
+        modelH: Float,
+    ) {
+        skinCharBmp = bmp
+        skinCharOriginX = originX
+        skinCharOriginY = originY
+        skinCharModelW = modelW
+        skinCharModelH = modelH
+    }
+
+    fun hasSkinshipCharacter(): Boolean = skinCharTex > 0 || skinCharBmp != null
+
+    private fun uploadSkinshipCharacterIfNeeded() {
+        val bmp = skinCharBmp ?: return
+        if (skinCharTex > 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(skinCharTex), 0)
+            skinCharTex = 0
+        }
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        skinCharTex = id[0]
+        skinCharBmp = null
+    }
+
+    /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224 → coord=(x, y*zoom) */
+    private fun drawSkinshipCharacter() {
+        if (skinCharTex <= 0 || skinCharModelW <= 0f) return
+        // PC 把 1280 高的模型空间投到 544 高的屏幕（override.nut:9250 screenProj.setZoom(544/1280)），
+        // 再乘 skinship_param 的 ZoomDef[0]=0.70。
+        // 模型 1280 高投到 544 屏（proj），再乘 skinship_param 的 ZoomDef[0]=0.70；
+        // 实测上屏偏小，PC 的实际观感接近满屏高度，这里按 charScale 校准（可调）。
+        val proj = 544f / 1280f
+        val charScale = 1.10f
+        val zoom = 0.70f * proj * charScale
+        val cx = 480f + (-130f)
+        // 上移一点，让全身（含头顶长发）进画
+        val cy = 272f + 224f * 0.70f * charScale - 160f
+        drawQuad(
+            skinCharTex, skinCharModelW, skinCharModelH,
+            0f, 0f, skinCharModelW, skinCharModelH,
+            cx + skinCharOriginX * zoom, cy + skinCharOriginY * zoom,
+            skinCharModelW * zoom, skinCharModelH * zoom,
+            1f, 1f, 1f, 1f
+        )
+    }
+
     private fun drawSkinship() {
+        uploadSkinshipCharacterIfNeeded()
         val bg = motion("pm_skinship_bg")
         if (bg != null) {
             val k = 960f / bg.w
@@ -5438,13 +5505,21 @@ class StageRenderer(
                      else d.stateNames(obj).firstOrNull() ?: "normal"
             parts.addAll(d.parts(obj, st, 0f, emptyMap()))
         }
+        // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
+        if (!skinCostume) {
+            add("curtain", "normal")
+            if (parts.isNotEmpty()) {
+                drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+                parts.clear()
+            }
+        }
+        drawSkinshipCharacter()
         if (skinCostume) {
             // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
             // 再画 icon_uniformNN 会多出一个居中的大图标。
             add("costume_select_mode", "normal")
         } else {
             // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
-            add("curtain", "normal")
             add("skinship_mode", "normal")
         }
         add("close_button", "on")

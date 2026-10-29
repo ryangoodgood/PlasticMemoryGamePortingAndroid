@@ -33,4 +33,17 @@ object EmoteNative {
     external fun abi(): String
 
     external fun parseModel(path: String): String
+
+    /**
+     * 把「体のみ + 頭のみ」合成成一张 PNG，返回渲染日志。
+     * 日志里有 `canvas=WxH origin=(x,y)`，用来把画布摆到模型坐标系里。
+     */
+    external fun renderCharacter(
+        bodyPsb: String,
+        headPsb: String,
+        bodyTex: String,
+        headTex: String,
+        outPng: String,
+        scale: Float,
+    ): String
 }

@@ -34,8 +34,9 @@ android {
     // `-Plite=1`：打"只带界面资源"的瘦包（motion/config/webp，不含 604 MB movie 与 431 MB psv 音频），
     // 方便真机快速跑一遍 UI；默认仍是全量包。
     val lite = (project.findProperty("lite") as String?) == "1"
-    if (lite) sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets_lite")
-    else sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv")
+    // assets_eluna 单独一棵树：E-mote 角色模型（26 MB）瘦包/全量包都要带。
+    if (lite) sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets_lite", "../../assets_eluna")
+    else sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv", "../../assets_eluna")
 
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
