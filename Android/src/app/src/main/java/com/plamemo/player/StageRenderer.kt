@@ -496,6 +496,17 @@ class StageRenderer(
             recordFrame(t0)
             return
         }
+        // PC 的 title_help/title_config 会先退出 title menu（titleState=null），
+        // 面板是开在**黑屏**上的。此时也必须画 titlePanel，否则就是整屏纯黑。
+        if (titleState == null && titlePanel != null) {
+            drawTitlePanel()
+            if (dlgState != null) {
+                if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
+            }
+            drawFadeOverlay()
+            recordFrame(t0)
+            return
+        }
         // 标题模式：只画标题，不画剧本舞台
         if (titleState != null) {
             drawTitle()
@@ -1605,9 +1616,15 @@ class StageRenderer(
             if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
             val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             lastDialogParts = parts
-            // 文字不要乘 back 的 opa：pm_dialog 的 back 是**半透明黑底**（normal 帧 opa=64/255），
-            // 乘上去会让字只有 25% 不透明度，看起来发灰。文字始终 100%（对话框整体另有 show/hide）。
-            textAlpha = 1f
+            // 文字必须跟 **window 的 show/hide 时间轴**绑定（不是 back 的 64/255）：
+            //   show 0..5f 窗口 opa=0（文字不能先浮出来），6f 起窗口弹出；
+            //   hide 0..18f 窗口还在，18..28f 缩小/淡出，28f 后文字必须消失。
+            // 只看 parts 的 opa 不够：窗口在 t=0 可能还没有任何 part。
+            textAlpha = when (dstate2) {
+                "show" -> if (dt < 6f) 0f else 1f
+                "hide" -> if (dt >= 28f) 0f else 1f
+                else -> 1f
+            }
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
