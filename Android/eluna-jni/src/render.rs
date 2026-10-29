@@ -14,6 +14,7 @@
 //! 粒子、feedback 历史帧、多纹理、混合模式细分。
 
 use eluna::{EmoteLoadOptions, EmoteRuntime, EmoteStaticSprite};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 pub struct Rgba {
@@ -142,6 +143,7 @@ fn bilerp_color(corners: [[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
 
 /// 画一个 sprite：有 mesh 就按贝塞尔网格细分，没有就当矩形画。
 /// 版式与上游 player 的 sprite_vertices / mesh_sprite_vertices 一致。
+#[allow(clippy::too_many_arguments)]
 fn draw_sprite(
     img: &mut Rgba,
     tex: &Rgba,
@@ -150,6 +152,7 @@ fn draw_sprite(
     ox: f32,
     oy: f32,
     scale: f32,
+    mask: Option<&[u8]>,
 ) {
     let clip = s.draw_frame_info.clip_rect;
     let colors = [
@@ -173,8 +176,8 @@ fn draw_sprite(
                 Vtx { x: p[0], y: p[1], u, v: vv, c }
             })
             .collect();
-        tri(img, tex, &v[0], &v[2], &v[1], ox, oy, scale, clip);
-        tri(img, tex, &v[1], &v[2], &v[3], ox, oy, scale, clip);
+        tri(img, tex, &v[0], &v[2], &v[1], ox, oy, scale, clip, mask);
+        tri(img, tex, &v[1], &v[2], &v[3], ox, oy, scale, clip, mask);
         return;
     };
 
@@ -203,8 +206,8 @@ fn draw_sprite(
             let bl = vertex_at(x, y + 1);
             let tr = vertex_at(x + 1, y);
             let br = vertex_at(x + 1, y + 1);
-            tri(img, tex, &tl, &bl, &tr, ox, oy, scale, clip);
-            tri(img, tex, &tr, &bl, &br, ox, oy, scale, clip);
+            tri(img, tex, &tl, &bl, &tr, ox, oy, scale, clip, mask);
+            tri(img, tex, &tr, &bl, &br, ox, oy, scale, clip, mask);
         }
     }
 }
@@ -220,6 +223,7 @@ fn tri(
     oy: f32,
     scale: f32,
     clip: Option<[f32; 4]>,
+    mask: Option<&[u8]>,
 ) {
     let p = |v: &Vtx| [(v.x - ox) * scale, (v.y - oy) * scale];
     let (pa, pb, pc) = (p(a), p(b), p(c));
@@ -274,7 +278,17 @@ fn tri(
                 ca * ta,
             ];
             let di = (y * img.w + x) * 4;
-            blend(&mut img.px[di..di + 4], src);
+            if let Some(m) = mask {
+                let k = m[y * img.w + x] as f32 / 255.0;
+                if k <= 0.0 {
+                    continue;
+                }
+                let mut s2 = src;
+                s2[3] *= k;
+                blend(&mut img.px[di..di + 4], s2);
+            } else {
+                blend(&mut img.px[di..di + 4], src);
+            }
         }
     }
 }
@@ -370,9 +384,8 @@ pub fn render_frame(
                 Vtx { x: p[0], y: p[1], u, v: vv, c: corner_color(s, c) }
             })
             .collect();
-        let clip = s.draw_frame_info.clip_rect;
-        tri(&mut img, &tex, &v[0], &v[2], &v[1], bounds.min_x, bounds.min_y, scale, clip);
-        tri(&mut img, &tex, &v[1], &v[2], &v[3], bounds.min_x, bounds.min_y, scale, clip);
+        let _ = v;
+        draw_sprite(&mut img, &tex, s, None, bounds.min_x, bounds.min_y, scale, None);
     }
 
     if let Err(e) = save_png(out_png, &img) {
@@ -457,6 +470,9 @@ fn build_part_scene(spec: &PartSpec) -> Result<PartScene, String> {
     } else {
         spec.motion.clone()
     };
+    // 注意：这里**故意**传空变量表。试过与上游一样灌 default_value，
+    // 结果是头被 head_slant/head_LR 之类拉到倾斜（上游 dump 是建场景后
+    // 又跑 30 帧播放器，静态一帧和它对不齐）。空表 = 中性姿势，更接近参考帧。
     let vars = std::collections::BTreeMap::new();
     let scene = schema
         .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, 0.0, &vars)
@@ -604,6 +620,14 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
     let mut img = Rgba::new(w, h);
     let mut total = 0usize;
     let mut meshed = 0usize;
+    // 调试：E0_SKIP="label1,label2" 跳过这些 sprite（定位图层用）
+    let skip: Vec<String> = std::env::var("E0_SKIP")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .collect();
+
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = if pi > 0 { attach_matrix } else { None };
         if pi > 0 {
@@ -615,6 +639,34 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
                 });
             }
         }
+        // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
+        // （如 ■輪郭 + ■耳L/R）的 alpha 渲染成一张覆盖图，后面给被遮罩的层裁剪用。
+        let mut masks: HashMap<String, Vec<u8>> = HashMap::new();
+        for s in &part.scene.sprites {
+            let Some(owner) = s.draw_frame_info.parent_mask_path.clone() else { continue };
+            if masks.contains_key(&owner) {
+                continue;
+            }
+            let sources = part.scene.composite_mask_owners.get(&owner);
+            let mut buf = Rgba::new(w, h);
+            if let Some(list) = sources {
+                for src in part.scene.sprites.iter() {
+                    if !src.visible || src.opacity <= 0.001 {
+                        continue;
+                    }
+                    let hit = list.iter().any(|path| {
+                        src.draw_frame_info.path == *path
+                            || src.draw_frame_info.path.starts_with(&format!("{path}/"))
+                    });
+                    if hit {
+                        draw_sprite(&mut buf, tex, src, attach, union[0], union[1], scale, None);
+                    }
+                }
+            }
+            let alpha: Vec<u8> = buf.px.chunks(4).map(|p| p[3]).collect();
+            masks.insert(owner, alpha);
+        }
+
         let mut sprites: Vec<&EmoteStaticSprite> = part
             .scene
             .sprites
@@ -624,10 +676,21 @@ pub fn render_parts(parts: &[PartSpec], out_png: &str, scale: f32) -> String {
         sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
         total += sprites.len();
         for s in sprites {
+            if let Some(lbl) = &s.label {
+                if skip.iter().any(|k| lbl.contains(k.as_str())) {
+                    continue;
+                }
+            }
             if s.mesh.is_some() {
                 meshed += 1;
             }
-            draw_sprite(&mut img, tex, s, attach, union[0], union[1], scale);
+            let m = s
+                .draw_frame_info
+                .parent_mask_path
+                .as_ref()
+                .and_then(|k| masks.get(k))
+                .map(|v| v.as_slice());
+            draw_sprite(&mut img, tex, s, attach, union[0], union[1], scale, m);
         }
     }
 

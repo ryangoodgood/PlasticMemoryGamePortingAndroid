@@ -128,12 +128,18 @@ fn sprites_body(psb: &str) -> i32 {
     match schema.build_motion_scene_at_with_resources_and_variables(&file, &norm, &motion, 0.0, &vars) {
         Ok(scene) => {
             println!("motion={motion} sprites={}", scene.sprites.len());
+            if std::env::var("E0_MASKS").is_ok() {
+                for (owner, sources) in &scene.composite_mask_owners {
+                    println!("MASK owner={owner} sources={sources:?}");
+                }
+            }
             for (i, s) in scene.sprites.iter().enumerate() {
+                let dfi = &s.draw_frame_info;
                 println!(
-                    "[{i}] z={:.1} label={:?} src={:?} tex={} icon={:?} c=({:.1},{:.1}) size={:.1}x{:.1} wt=({:.1},{:.1}) opa={:.2} vis={}",
-                    s.z, s.label, s.motion_name, s.texture_resource_index, s.icon_name,
-                    s.center_x, s.center_y, s.width, s.height,
-                    s.world_transform[4], s.world_transform[5], s.opacity, s.visible
+                    "[{i}] z={:.1} label={:?} icon={:?} uv=({:.4},{:.4},{:.4},{:.4}) bm=0x{:x} opa={:.2} pass={:?} mask={:?}",
+                    s.z, s.label, s.icon_name,
+                    s.uv_left, s.uv_top, s.uv_right, s.uv_bottom,
+                    s.blend_mode, s.opacity, dfi.pass, dfi.parent_mask_path.is_some()
                 );
             }
             0
