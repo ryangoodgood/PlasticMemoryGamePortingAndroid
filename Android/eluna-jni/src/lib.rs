@@ -82,6 +82,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     scale: jni::sys::jfloat,
     ticks: jni::sys::jfloat,
     timeline: JString<'local>,
+    timeline_head: JString<'local>,
 ) -> jstring {
     let get = |env: &mut JNIEnv<'local>, s: &JString<'local>, tag: &str| -> Result<String, String> {
         env.get_string(s).map(|v| v.into()).map_err(|e| format!("ERROR {tag}: {e}"))
@@ -93,6 +94,8 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     let out = match get(&mut env, &out_png, "out") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let timeline_s = match get(&mut env, &timeline, "timeline") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let timeline: Option<String> = if timeline_s.is_empty() { None } else { Some(timeline_s) };
+    let timeline_head_s = match get(&mut env, &timeline_head, "timelineHead") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let timeline_head: Option<String> = if timeline_head_s.is_empty() { None } else { Some(timeline_head_s) };
     let result = std::panic::catch_unwind(|| {
         let parts = vec![
             render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None, timeline: timeline.clone() },
@@ -102,7 +105,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 tex: htex,
                 attach: None,
                 fit: Some([1.0, 1.0, -130.0, -800.0]),
-                timeline: timeline.clone(),
+                timeline: timeline_head.clone(),
             },
         ];
         render::render_parts_here(parts, &out, scale, ticks)

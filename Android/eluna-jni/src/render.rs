@@ -460,8 +460,11 @@ fn build_part_scene(spec: &PartSpec, ticks: f32) -> Result<PartScene, String> {
         if !spec.motion.is_empty() {
             rt.set_motion(spec.motion.clone()).map_err(|e| format!("set_motion: {e}"))?;
         }
-        rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP)
-            .map_err(|e| format!("play_timeline({tl}): {e}"))?;
+        // 时间线在某些部件包里可能不存在（如头部没有仕草）；不存在就退回静态，
+        // 不要整帧失败 —— 反应动作允许只有身体动。
+        if rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP).is_err() {
+            let _ = rt.rebuild_scene();
+        }
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
         }

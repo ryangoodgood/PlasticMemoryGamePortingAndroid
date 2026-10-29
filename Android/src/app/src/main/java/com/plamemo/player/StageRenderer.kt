@@ -5422,41 +5422,55 @@ class StageRenderer(
      * SKINSHIP：PC openCosSkinUI 只开 pm_skinship，角色本体由引擎 3D 画；
      * 资源包里没有角色模型，所以这里画 背景 + 模式 overlay + 关闭/换装按钮。
      */
-    // ---- skinship 角色：多帧位图（eluna CPU 光栅预渲染 → GL 纹理轮播）----
-    private val skinPending = java.util.ArrayList<android.graphics.Bitmap>()
-    private val skinTexs = java.util.ArrayList<Int>()
+    // ---- skinship 角色：两套预渲染帧（idle / react），GL 纹理轮播 ----
+    private class SkinPending(val set: String, val bmp: android.graphics.Bitmap)
+    private val skinPending = java.util.ArrayList<SkinPending>()
+    private var skinPendingCount = 0
+    private val skinIdle = java.util.ArrayList<Int>()
+    private val skinReact = java.util.ArrayList<Int>()
+    // 每套帧的画布元数据（idle / react 画布尺寸不同，不能共用）
+    private val skinMeta = HashMap<String, FloatArray>()
     @Volatile private var skinOriginX = 0f
     @Volatile private var skinOriginY = 0f
     @Volatile private var skinModelW = 0f
     @Volatile private var skinModelH = 0f
     @Volatile private var skinAnimStartMs = 0L
+    @Volatile private var skinReactStartMs = 0L
     private var skinFrameMs = 120L
 
-    /** 后台线程逐帧调用；origin/modelW/H 每帧都一样，重复写无妨。 */
     fun addSkinshipFrame(
+        set: String,
         bmp: android.graphics.Bitmap,
         originX: Float,
         originY: Float,
         modelW: Float,
         modelH: Float,
     ) {
-        skinOriginX = originX
-        skinOriginY = originY
-        skinModelW = modelW
-        skinModelH = modelH
-        synchronized(skinPending) { skinPending.add(bmp) }
+        if (!skinMeta.containsKey(set)) skinMeta[set] = floatArrayOf(originX, originY, modelW, modelH)
+        synchronized(skinPending) {
+            skinPending.add(SkinPending(set, bmp))
+            skinPendingCount++
+        }
     }
 
-    fun skinshipFrameCount(): Int = skinTexs.size
-    fun hasSkinshipCharacter(): Boolean = skinTexs.isNotEmpty()
+    fun hasSkinshipCharacter(): Boolean = skinIdle.isNotEmpty()
 
-    /** GL 线程：每帧最多上传一张，避免一次 texImage2D 卡住 */
+    /** 触摸角色：播一次反应帧（播完自动回待机） */
+    fun playSkinshipReaction() {
+        android.util.Log.i("PMEmote", "react play: idle=" + skinIdle.size + " react=" + skinReact.size + " meta=" + skinMeta.keys)
+        if (skinReact.isNotEmpty()) skinReactStartMs = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** GL 线程：每帧最多上传一张 */
     private fun uploadSkinshipCharacterIfNeeded() {
-        val next: android.graphics.Bitmap?
+        val next: SkinPending?
         synchronized(skinPending) {
-            next = if (skinPending.size > skinTexs.size) skinPending[skinTexs.size] else null
+            next = skinPending.firstOrNull { p ->
+                (p.set == "idle" && skinIdle.size < countSet("idle")) ||
+                    (p.set == "react" && skinReact.size < countSet("react"))
+            }
         }
-        val bmp = next ?: return
+        val item = next ?: return
         val id = IntArray(1)
         GLES20.glGenTextures(1, id, 0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
@@ -5464,26 +5478,76 @@ class StageRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        skinTexs.add(id[0])
-        if (skinTexs.size == 1) skinAnimStartMs = android.os.SystemClock.uptimeMillis()
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, item.bmp, 0)
+        if (item.set == "idle") {
+            skinIdle.add(id[0])
+            if (skinIdle.size == 1) skinAnimStartMs = android.os.SystemClock.uptimeMillis()
+        } else {
+            skinReact.add(id[0])
+        }
+        synchronized(skinPending) { skinPending.remove(item) }
     }
 
-    /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224，再乘投影 544/1280 */
-    private fun drawSkinshipCharacter() {
-        if (skinTexs.isEmpty() || skinModelW <= 0f) return
+    private fun countSet(set: String): Int {
+        var n = 0
+        synchronized(skinPending) { for (p in skinPending) if (p.set == set) n++ }
+        return when (set) {
+            "idle" -> skinIdle.size + n
+            else -> skinReact.size + n
+        }
+    }
+
+    private fun metaOf(set: String): FloatArray? = skinMeta[set]
+
+    /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
+    private fun skinshipCharRect(): FloatArray? {
+        if (skinIdle.isEmpty()) return null
         val proj = 544f / 1280f
         val charScale = 1.10f
         val zoom = 0.70f * proj * charScale
         val cx = 480f + (-130f)
         val cy = 272f + 224f * 0.70f * charScale - 160f
-        val idx = if (skinTexs.size <= 1) 0
-                  else (((android.os.SystemClock.uptimeMillis() - skinAnimStartMs) / skinFrameMs) % skinTexs.size).toInt()
+        val meta = metaOf("idle") ?: return null
+        val dx = cx + meta[0] * zoom
+        val dy = cy + meta[1] * zoom
+        return floatArrayOf(dx, dy, meta[2] * zoom, meta[3] * zoom)
+    }
+
+    fun skinshipCharacterHit(x: Float, y: Float): Boolean {
+        val r = skinshipCharRect() ?: return false
+        // 只认人所在的中段（避免点到头顶长发/背景边缘）
+        // 画布含长发，实际身体只占中间一段；给宽一点，别让人点空
+        val l = r[0] + r[2] * 0.10f
+        val rr = r[0] + r[2] * 0.90f
+        val tp = r[1] + r[3] * 0.03f
+        val bt = r[1] + r[3] * 0.97f
+        return x in l..rr && y in tp..bt
+    }
+
+    /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224，再乘投影 544/1280 */
+    private fun drawSkinshipCharacter() {
+        if (skinIdle.isEmpty()) return
+        val proj = 544f / 1280f
+        val charScale = 1.10f
+        val zoom = 0.70f * proj * charScale
+        val cx = 480f + (-130f)
+        val cy = 272f + 224f * 0.70f * charScale - 160f
+        val now = android.os.SystemClock.uptimeMillis()
+        val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
+        val reactMs = skinFrameMs * skinReact.size
+        val useReact = skinReact.isNotEmpty() && reactElapsed < reactMs
+        if (!useReact && skinReactStartMs > 0L && reactElapsed >= reactMs) skinReactStartMs = 0L
+        val tex = if (useReact) skinReact[((reactElapsed / skinFrameMs) % skinReact.size).toInt()]
+                  else if (skinIdle.size <= 1) skinIdle[0]
+                  else skinIdle[(((now - skinAnimStartMs) / skinFrameMs) % skinIdle.size).toInt()]
+        val meta = metaOf(if (useReact) "react" else "idle") ?: metaOf("idle") ?: return
+        val mw = meta[2]
+        val mh = meta[3]
         drawQuad(
-            skinTexs[idx], skinModelW, skinModelH,
-            0f, 0f, skinModelW, skinModelH,
-            cx + skinOriginX * zoom, cy + skinOriginY * zoom,
-            skinModelW * zoom, skinModelH * zoom,
+            tex, mw, mh,
+            0f, 0f, mw, mh,
+            cx + meta[0] * zoom, cy + meta[1] * zoom,
+            mw * zoom, mh * zoom,
             1f, 1f, 1f, 1f
         )
     }

@@ -83,7 +83,23 @@ JNI 的 `renderCharacter` 加了 `ticks` 与 `timeline` 两个参数；Kotlin �
 
 **验证**：相隔 350 ms 两张截图 diff bbox `(339,231)-(870,1167)`、变化像素 **3886** ⇒ 角色确实在动。证据：`docs/img/skinship/skinship_anim_a.png` / `_b.png`。
 
-## 六、还没做（下一步）
+## 六、触摸反应（2026-10-30 第三轮）
+
+PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` …）+ 好感度是一整套系统；这里先做**最小可感知的一步**：
+
+| 项 | 实现 |
+|---|---|
+| 命中 | `skinshipCharacterHit(stageX, stageY)`：按角色在舞台上的矩形（含 10%/90% 收敛，避免点到长发边缘） |
+| 反应 | 点中 → `playSkinshipReaction()` → 播 **8 帧**反应帧（身体 `びっくり（小）`、头 `表情_びっくり`），960 ms 后自动回待机 |
+| 数据 | 反应帧与待机帧**分开两套**，各自记画布原点/尺寸（反应画布 494×848、待机 681×839，混用会错位） |
+| 音效 | 触摸时播 `skinship touch` 的 cursor SE |
+
+验证（平板）：`logcat` 有 `react play: idle=10 react=8 meta=[idle, react]` → `skinship: touch character → react`；
+抽 `react_0` / `react_4` 两帧对比可见**头发与头部姿态变化**（`docs/img/skinship/skinship_react.png`）。
+
+> 注意：反应幅度本身很小（`びっくり（小）`），截图对比时差异只有几千像素，不是没生效。
+
+## 七、还没做（下一步）
 
 1. **好感度分档的待机姿势**：PC 按好感度选 `好感度A/B/C待機ポーズ00..04` 再叠 `待機ループ02`；我们只播了后者（基础待机）。
 2. **触摸交互**：PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` 等）+ 好感度。目前只有 R 换装、L 返回、关闭。
