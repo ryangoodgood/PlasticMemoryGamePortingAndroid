@@ -493,6 +493,26 @@ class MainActivity : AppCompatActivity() {
             val n = intent.getIntExtra("loadslot", 0)
             if (n in 0..6) ui.postDelayed({ loadSlot(n) }, 6000)     // 0 = 自动存档（调试验收）
         }
+        // 调试：`--es emoteparse <psb 绝对路径>` → 走 eluna JNI 解析并打日志（E1 验证入口）
+        //   adb shell am start -n com.plamemo.player/.MainActivity --es emoteparse /sdcard/Android/data/com.plamemo.player/files/e0/model.psb
+        intent?.getStringExtra("emoteparse")?.let { p ->
+            Thread {
+                val tag = "PMEmote"
+                try {
+                    if (!EmoteNative.isLoaded()) {
+                        android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
+                        return@Thread
+                    }
+                    android.util.Log.i(tag, "abi=" + EmoteNative.abi())
+                    val t0 = SystemClock.elapsedRealtime()
+                    val out = EmoteNative.parseModel(p)
+                    out.lineSequence().forEach { android.util.Log.i(tag, it) }
+                    android.util.Log.i(tag, "parse done in " + (SystemClock.elapsedRealtime() - t0) + " ms")
+                } catch (t: Throwable) {
+                    android.util.Log.e(tag, "emoteparse 抛异常: " + t, t)
+                }
+            }.start()
+        }
         // 调试：--ei backlog 1 推进 N 句后直接打开回想（截图用）
         if (intent?.getIntExtra("backlog", 0) == 1) {
             ui.postDelayed({

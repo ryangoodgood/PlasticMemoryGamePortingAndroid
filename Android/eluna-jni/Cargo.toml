@@ -1,0 +1,17 @@
+[package]
+name = "eluna_jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "eluna_jni"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "e0probe"
+path = "src/bin/e0probe.rs"
+
+[dependencies]
+eluna_rs = { path = "../third_party/eluna/crates/eluna" }
+jni = "0.21"

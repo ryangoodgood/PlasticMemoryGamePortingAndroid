@@ -103,3 +103,11 @@ Android/assets/motion/pm_extra_panel/*
 !Android/assets/motion/pm_skinship_bg/*
 !Android/assets/motion/pm_skinship_bg_noon/
 !Android/assets/motion/pm_skinship_bg_noon/*
+
+# ---- E1：eluna JNI 构建产物 ----
+# Rust 构建目录（.so 本体在 Android/src/app/src/main/jniLibs，已入库）
+Android/eluna-jni/target/
+Android/eluna-jni/jniLibs/
+# gradle 临时目录（重定向到这里：本机 %TEMP% 对 Kotlin 编译器 AccessDenied）
+.tmp-gradle/
+
