@@ -153,6 +153,18 @@ fn main() {
     if args.len() >= 2 && args[1] == "sprites" {
         std::process::exit(sprites_cli(&args));
     }
+    if args.len() >= 2 && args[1] == "hits" {
+        if args.len() < 3 {
+            eprintln!("usage: e0probe hits <psb>");
+            std::process::exit(2);
+        }
+        let path = args[2].clone();
+        match eluna_jni::model::on_big_stack(move || eluna_jni::render::hit_zones(&path)) {
+            Ok(s) => println!("{s}"),
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "layers" {
         std::process::exit(layers_cli(&args));
     }

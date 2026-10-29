@@ -1316,11 +1316,12 @@ class MainActivity : AppCompatActivity() {
                     extraSe("ok", "uniform " + hit.substringAfter(':'))
                     log("skinship: uniform " + hit.substringAfter(':'))
                 }
-                hit == null && renderer.skinshipCharacterHit(p[0], p[1]) -> {
-                    // 摸角色：播一次反应（PC 的 touchList 简化版）
-                    renderer.playSkinshipReaction()
-                    extraSe("cursor", "skinship touch")
-                    log("skinship: touch character → react")
+                hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
+                    // 摸角色：按部位播反应（PC touchList 的简化：头 / 手臂 / 身体）
+                    val zone = renderer.skinshipCharacterZone(p[0], p[1]) ?: "body"
+                    renderer.playSkinshipReaction(zone)
+                    extraSe(if (zone == "head") "kime" else "cursor", "skinship touch " + zone)
+                    log("skinship: touch character → " + zone)
                     view.requestRender()
                 }
             }
@@ -3108,6 +3109,7 @@ class MainActivity : AppCompatActivity() {
                 // 好感度 B（normal）档的待机姿势：PC StandbyTimeline 的 normal 档
                 renderSet("idle", 10, "", "", "好感度B待機ポーズ00")
                 renderSet("react", 8, reactBody, reactHead, "")
+                renderSet("react_head", 8, "はじらい", "表情_照れ", "")
                 android.util.Log.i(tag, "skinship char frames=idle10+react8 用时 " + (SystemClock.elapsedRealtime() - t0) + " ms")
                 ui.post { view.requestRender() }
             } catch (t2: Throwable) {

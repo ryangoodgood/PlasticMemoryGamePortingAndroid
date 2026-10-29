@@ -131,7 +131,34 @@ let vars = rt.variable_names().map(|n| (n, rt.variable_value(n)));  // 60 个
 
 > 注意：PC 是「先播姿势、再叠 `待機ループ02` 循环」，我们目前只播姿势本身（LOOP），**没有叠循环层**。
 
-## 八、还没做（下一步）
+## 八、按部位反应 + 命中区调研（2026-10-30 第五轮）
+
+**先说没走通的一条**：PC 用 `emt.contains("hit_head", x, y)` 判定（`override.nut:12285`），
+模型里确实有这些隐藏层 —— body：`hit_body` / `hit_arm_la/lb` / `hit_arm_ra/rb` / `hit_legs_l/r`，head：`hit_head`。
+但用 eluna 建场景后，**这些层不会作为 sprite 输出**（`hit_zones <psb>` 返回 `NONE`），拿不到它们的几何。
+⇒ 这条路暂搁置（要拿几何得改 eluna 的 schema 层，代价大）。
+
+**改用的近似**：按角色在舞台上的矩形分三段（`skinshipCharacterZone`）：
+
+| 相对 Y | 区域 | 反应（预渲染两套之外再加一套） |
+|---|---|---|
+| < 0.26 | `head` | body `はじらい` + head `表情_照れ` |
+| 0.26–0.55 | `arm` | body `びっくり（小）` + head `表情_びっくり` |
+| ≥ 0.55 | `body` | 同上（身体那套） |
+
+**实测**（平板 logcat）：
+
+```text
+react play: zone=arm  set=8 (idle=10 body=8 head=8)
+skinship: touch character → arm
+react play: zone=body set=8 (idle=10 body=8 head=8)
+react play: zone=head set=8 (idle=10 body=8 head=8)
+```
+
+预渲染成本涨到 **26 帧 ≈ 5.9 s**（idle 10 + body 8 + head 8，进页面一次性）。
+证据：`docs/img/skinship/skinship_touch_head.png`。
+
+## 九、还没做（下一步）
 
 1. **好感度分档的待机姿势**：PC 按好感度选 `好感度A/B/C待機ポーズ00..04` 再叠 `待機ループ02`；我们只播了后者（基础待机）。
 2. **触摸交互**：PC 的 `touchList`（`hit_arm_l` / `hit_arm_r` 等）+ 好感度。目前只有 R 换装、L 返回、关闭。

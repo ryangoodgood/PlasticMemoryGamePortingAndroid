@@ -502,6 +502,40 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
     Ok(PartScene { scene })
 }
 
+/// 导出模型里的触摸命中区（PC 用 emt.contains("hit_xxx", x, y) 判定的那批隐藏图层）。
+/// 返回 "name:x0,y0,x1,y1;..."（模型坐标，未乘 zoom）。
+pub fn hit_zones(psb: &str) -> String {
+    let mut out = String::new();
+    let scene = match build_part_scene(
+        &PartSpec {
+            psb: psb.to_string(),
+            motion: String::new(),
+            tex: String::new(),
+            attach: None,
+            fit: None,
+            timeline: None,
+        },
+        0.0,
+        None,
+    ) {
+        Ok(s) => s,
+        Err(e) => return format!("ERROR {e}"),
+    };
+    for s in &scene.scene.sprites {
+        let Some(label) = s.draw_frame_info.layer_label.as_ref() else { continue };
+        if !label.starts_with("hit_") {
+            continue;
+        }
+        let (l, tp, r, b) = s.bounds_rect();
+        let _ = write!(out, "{label}:{l:.1},{tp:.1},{r:.1},{b:.1};");
+    }
+    if out.is_empty() {
+        "NONE".to_string()
+    } else {
+        out
+    }
+}
+
 fn scene_bbox(scene: &eluna::EmoteStaticScene) -> Option<[f32; 4]> {
     if let Some(b) = scene.bounds {
         if b.width() > 1.0 && b.height() > 1.0 {

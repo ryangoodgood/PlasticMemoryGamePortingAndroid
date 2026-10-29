@@ -5428,6 +5428,7 @@ class StageRenderer(
     private var skinPendingCount = 0
     private val skinIdle = java.util.ArrayList<Int>()
     private val skinReact = java.util.ArrayList<Int>()
+    private val skinReactHead = java.util.ArrayList<Int>()
     // 每套帧的画布元数据（idle / react 画布尺寸不同，不能共用）
     private val skinMeta = HashMap<String, FloatArray>()
     @Volatile private var skinOriginX = 0f
@@ -5436,6 +5437,8 @@ class StageRenderer(
     @Volatile private var skinModelH = 0f
     @Volatile private var skinAnimStartMs = 0L
     @Volatile private var skinReactStartMs = 0L
+    @Volatile private var skinReactActiveName = "react"
+    private var skinReactActive: java.util.ArrayList<Int> = skinReact
     private var skinFrameMs = 120L
 
     fun addSkinshipFrame(
@@ -5455,10 +5458,18 @@ class StageRenderer(
 
     fun hasSkinshipCharacter(): Boolean = skinIdle.isNotEmpty()
 
-    /** 触摸角色：播一次反应帧（播完自动回待机） */
-    fun playSkinshipReaction() {
-        android.util.Log.i("PMEmote", "react play: idle=" + skinIdle.size + " react=" + skinReact.size + " meta=" + skinMeta.keys)
-        if (skinReact.isNotEmpty()) skinReactStartMs = android.os.SystemClock.uptimeMillis()
+    /**
+     * 触摸角色：按部位播一次反应帧（播完自动回待机）。
+     * 头 → head 那套（照れ），手臂/身体 → body 那套（びっくり）。
+     */
+    fun playSkinshipReaction(zone: String) {
+        val set = if (zone == "head") skinReactHead else skinReact
+        android.util.Log.i("PMEmote", "react play: zone=" + zone + " set=" + set.size + " (idle=" + skinIdle.size + " body=" + skinReact.size + " head=" + skinReactHead.size + ")")
+        if (set.isNotEmpty()) {
+            skinReactActiveName = if (zone == "head") "react_head" else "react"
+            skinReactActive = set
+            skinReactStartMs = android.os.SystemClock.uptimeMillis()
+        }
     }
 
     /** GL 线程：每帧最多上传一张 */
@@ -5467,7 +5478,8 @@ class StageRenderer(
         synchronized(skinPending) {
             next = skinPending.firstOrNull { p ->
                 (p.set == "idle" && skinIdle.size < countSet("idle")) ||
-                    (p.set == "react" && skinReact.size < countSet("react"))
+                    (p.set == "react" && skinReact.size < countSet("react")) ||
+                    (p.set == "react_head" && skinReactHead.size < countSet("react_head"))
             }
         }
         val item = next ?: return
@@ -5479,11 +5491,13 @@ class StageRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, item.bmp, 0)
-        if (item.set == "idle") {
-            skinIdle.add(id[0])
-            if (skinIdle.size == 1) skinAnimStartMs = android.os.SystemClock.uptimeMillis()
-        } else {
-            skinReact.add(id[0])
+        when (item.set) {
+            "idle" -> {
+                skinIdle.add(id[0])
+                if (skinIdle.size == 1) skinAnimStartMs = android.os.SystemClock.uptimeMillis()
+            }
+            "react_head" -> skinReactHead.add(id[0])
+            else -> skinReact.add(id[0])
         }
         synchronized(skinPending) { skinPending.remove(item) }
     }
@@ -5493,6 +5507,7 @@ class StageRenderer(
         synchronized(skinPending) { for (p in skinPending) if (p.set == set) n++ }
         return when (set) {
             "idle" -> skinIdle.size + n
+            "react_head" -> skinReactHead.size + n
             else -> skinReact.size + n
         }
     }
@@ -5511,6 +5526,19 @@ class StageRenderer(
         val dx = cx + meta[0] * zoom
         val dy = cy + meta[1] * zoom
         return floatArrayOf(dx, dy, meta[2] * zoom, meta[3] * zoom)
+    }
+
+    /** 返回 "head" / "arm" / "body" / null（PC 的 touchList 简化：按角色矩形分带） */
+    fun skinshipCharacterZone(x: Float, y: Float): String? {
+        val r = skinshipCharRect() ?: return null
+        val relX = (x - r[0]) / r[2]
+        val relY = (y - r[1]) / r[3]
+        if (relX < 0.10f || relX > 0.90f || relY < 0.03f || relY > 0.97f) return null
+        return when {
+            relY < 0.26f -> "head"
+            relY < 0.55f -> "arm"
+            else -> "body"
+        }
     }
 
     fun skinshipCharacterHit(x: Float, y: Float): Boolean {
@@ -5534,13 +5562,15 @@ class StageRenderer(
         val cy = 272f + 224f * 0.70f * charScale - 160f
         val now = android.os.SystemClock.uptimeMillis()
         val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
-        val reactMs = skinFrameMs * skinReact.size
-        val useReact = skinReact.isNotEmpty() && reactElapsed < reactMs
+        val activeSet = if (skinReactStartMs > 0L) skinReactActive else skinIdle
+        val activeName = if (skinReactStartMs > 0L) skinReactActiveName else "idle"
+        val reactMs = skinFrameMs * activeSet.size
+        val useReact = activeSet !== skinIdle && activeSet.isNotEmpty() && reactElapsed < reactMs
         if (!useReact && skinReactStartMs > 0L && reactElapsed >= reactMs) skinReactStartMs = 0L
-        val tex = if (useReact) skinReact[((reactElapsed / skinFrameMs) % skinReact.size).toInt()]
+        val tex = if (useReact) activeSet[((reactElapsed / skinFrameMs) % activeSet.size).toInt()]
                   else if (skinIdle.size <= 1) skinIdle[0]
                   else skinIdle[(((now - skinAnimStartMs) / skinFrameMs) % skinIdle.size).toInt()]
-        val meta = metaOf(if (useReact) "react" else "idle") ?: metaOf("idle") ?: return
+        val meta = metaOf(if (useReact) activeName else "idle") ?: metaOf("idle") ?: return
         val mw = meta[2]
         val mh = meta[3]
         drawQuad(
