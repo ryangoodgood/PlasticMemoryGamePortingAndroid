@@ -1095,7 +1095,7 @@ class MainActivity : AppCompatActivity() {
             val closingPanel = renderer.titlePanelName()
             // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
             // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
-            if (renderer.titlePanelBack()) {
+            if (renderer.titlePanelBack(8f)) {
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: back → " + closingPanel + " hide（PC 13/26f，菜单在下面）")

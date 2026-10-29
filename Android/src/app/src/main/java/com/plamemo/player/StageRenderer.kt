@@ -2076,6 +2076,8 @@ class StageRenderer(
     private var tpOpenT0 = 0L
     private var tpCloseT0 = 0L
     @Volatile private var tpClosing = false
+    /** PC MotionPanelLayer.onProcess 的 playMotion("hide", 8)：关闭是**8 帧**，不是数据里的 13/26 帧 */
+    private var tpCloseFrames = 0f
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
@@ -2108,10 +2110,11 @@ class StageRenderer(
         titlePanelSettled = false
     }
 
-    fun titlePanelBack(): Boolean {
+    fun titlePanelBack(frames: Float = 0f): Boolean {
         if (titlePanel == null) return false
         if (tpClosing) return true
         tpClosing = true
+        tpCloseFrames = frames
         tpCloseT0 = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("Plamemo", "title panel close: " + titlePanel)
         return true
@@ -2414,14 +2417,18 @@ class StageRenderer(
         var st = "normal"
         var t = 0f
         if (tpClosing) {
-            val len = doc.stateLastTime(obj, "hide")
-            t = frames(tpCloseT0)
-            if (len > 0f && t >= len) {
+            val dataLen = doc.stateLastTime(obj, "hide")
+            val len = if (tpCloseFrames > 0f) tpCloseFrames else dataLen
+            val elapsed = frames(tpCloseT0)
+            if (len > 0f && elapsed >= len) {
                 android.util.Log.i("Plamemo", "title panel closed: " + pkg)
                 titlePanel = null
                 tpClosing = false
+                tpCloseFrames = 0f
                 return
             }
+            // 把数据里的 13/26 帧 hide 压缩到 PC 的 8 帧
+            t = if (tpCloseFrames > 0f && dataLen > 0f) (elapsed / tpCloseFrames) * dataLen else elapsed
             st = "hide"
         } else {
             val sl = doc.stateLastTime(obj, "show")
