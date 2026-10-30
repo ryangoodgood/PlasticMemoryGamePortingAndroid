@@ -113,9 +113,9 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 motion: String::new(),
                 tex: htex,
                 // 数据挂点：头挂在 body 的 頭部全体変形（pos -183.6,-796.6 + -6°），不再手填常数
-                attach: None,
-                // 数据里 頭部全体変形 的世界变换：位移(-183.6,-796.6) + 旋转 -6°
-                attach_xf: Some([0.99452, 0.10453, -0.10453, 0.99452, -183.6, -796.6]),
+                // 挂到身体的实时骨架（世界变换由 eluna 算好），姿态变了头会跟着变
+                attach: Some("頭部全体変形".to_string()),
+                attach_xf: None,
                 fit: None,
                 timeline: timeline_head.clone(),
             },
@@ -126,8 +126,8 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 psb: diff_psb_s.clone(),
                 motion: String::new(),
                 tex: diff_tex_s.clone(),
-                attach: None,
-                attach_xf: Some([0.99452, 0.10453, -0.10453, 0.99452, -183.6, -796.6]),
+                attach: Some("頭部全体変形".to_string()),
+                attach_xf: None,
                 // diff 挂在 head 空间的「首傾き設定」= (0, 348)
                 fit: Some([1.0, 1.0, 0.0, 348.0]),
                 timeline: None,

@@ -679,43 +679,16 @@ pub fn render_parts(
         });
         match anchor {
             Some(st) => {
-                // layer_states 里的 position/transform 是**局部**的，必须沿路径把祖先累乘，
-                // 才是挂点真正的世界变换（子代父：p_parent = R·p_child + t）。
-                let target_path = st.path.clone();
-                let segs: Vec<&str> = target_path.split('/').collect();
-                let mut acc: Option<[f32; 6]> = None;
-                for i in 1..=segs.len() {
-                    let prefix = segs[..i].join("/");
-                    let Some(s2) = built[0]
-                        .0
-                        .scene
-                        .layer_states
-                        .iter()
-                        .find(|s| s.path == prefix)
-                    else {
-                        break;
-                    };
-                    let local = [
-                        s2.transform[0],
-                        s2.transform[1],
-                        s2.transform[2],
-                        s2.transform[3],
-                        s2.position[0],
-                        s2.position[1],
-                    ];
-                    acc = Some(match acc {
-                        Some(a) => compose(a, local),
-                        None => local,
-                    });
-                }
-                let m = acc.unwrap_or([
+                // layer_states 的 position/transform 已经是**世界值**（eluna 累乘好的），
+                // 直接用即可 —— 这样头会跟着身体的实时骨架（姿态变量一动就一起动）。
+                let m = [
                     st.transform[0],
                     st.transform[1],
                     st.transform[2],
                     st.transform[3],
                     st.position[0],
                     st.position[1],
-                ]);
+                ];
                 let _ = writeln!(
                     attach_dbg,
                     "attach '{suffix}' -> path={} world_pos=({:.1},{:.1}) world_xf=[{:.3},{:.3},{:.3},{:.3}]",

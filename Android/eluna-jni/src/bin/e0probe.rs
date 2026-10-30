@@ -99,7 +99,7 @@ fn layers_body(psb: &str) -> i32 {
         Ok(scene) => {
             println!("motion={motion} layers={}", scene.layer_states.len());
             for st in &scene.layer_states {
-                println!("{} pos=({:.1},{:.1}) opa={:.2}", st.path, st.position[0], st.position[1], st.opacity);
+                println!("{} pos=({:.1},{:.1}) opa={:.2} xf=[{:.3},{:.3},{:.3},{:.3}]", st.path, st.position[0], st.position[1], st.opacity, st.transform[0], st.transform[1], st.transform[2], st.transform[3]);
             }
             0
         }
