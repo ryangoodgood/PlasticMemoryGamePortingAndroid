@@ -172,6 +172,39 @@ fn main() {
     if args.len() >= 2 && args[1] == "sprites" {
         std::process::exit(sprites_cli(&args));
     }
+    if args.len() >= 2 && args[1] == "icons" {
+        if args.len() < 4 {
+            eprintln!("usage: e0probe icons <psb> <icon,icon,...>");
+            std::process::exit(2);
+        }
+        let path = args[2].clone();
+        let want: Vec<String> = args[3].split(',').map(|s| s.trim().to_string()).collect();
+        let r = eluna_jni::model::on_big_stack(move || {
+            match eluna::EmoteRuntime::from_path(&path, eluna::EmoteLoadOptions::default()) {
+                Ok(rt) => {
+                    let mut out = String::new();
+                    for (name, src) in rt.texture_sources().iter() {
+                        for (iname, icon) in src.icons.iter() {
+                            if want.iter().any(|w| w == iname) {
+                                out.push_str(&format!(
+                                    "{} tex={} icon={} l={} t={} w={} h={} ox={} oy={} res={}\n",
+                                    name, src.name, iname, icon.left, icon.top, icon.width, icon.height,
+                                    icon.origin_x, icon.origin_y, icon.resolution
+                                ));
+                            }
+                        }
+                    }
+                    out
+                }
+                Err(e) => format!("ERROR {e}"),
+            }
+        });
+        match r {
+            Ok(s) => println!("{s}"),
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "hits" {
         if args.len() < 3 {
             eprintln!("usage: e0probe hits <psb>");

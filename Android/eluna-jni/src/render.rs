@@ -792,6 +792,11 @@ pub fn render_parts(
             .map(|s| s.trim().to_string()),
     );
 
+    // 调试：E0_ICON="label:old:new" 把某层的图标换成另一个（UV 重映射）
+    let icon_override: Option<(String, String, String)> = std::env::var("E0_ICON").ok().and_then(|s| {
+        let mut it = s.split(':');
+        Some((it.next()?.to_string(), it.next()?.to_string(), it.next()?.to_string()))
+    });
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = part_matrix.get(pi).and_then(|x| *x);
         // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
@@ -890,7 +895,33 @@ pub fn render_parts(
                     .and_then(|k| masks.get(k))
                     .map(|v| v.as_slice())
             };
-            draw_sprite(&mut img, tex, s, attach, union[0], union[1], scale, m);
+            let mut owned: Option<eluna::EmoteStaticSprite> = None;
+            if let Some((lab, old, new)) = &icon_override {
+                if s.label.as_deref() == Some(lab.as_str()) && s.icon_name == *old {
+                    let pscn = &part.scene;
+                    let _ = pscn;
+                    if let Ok(rt) = eluna::EmoteRuntime::from_path(
+                        &parts[pi].psb,
+                        eluna::EmoteLoadOptions::default(),
+                    ) {
+                        if let Some((_n, src)) = rt.texture_sources().iter().next() {
+                            if let Some(icon) = src.icons.get(new) {
+                                let mut c = s.clone();
+                                let tw = tex.w as f32;
+                                let th = tex.h as f32;
+                                c.uv_left = icon.left / tw;
+                                c.uv_right = (icon.left + icon.width) / tw;
+                                c.uv_top = icon.top / th;
+                                c.uv_bottom = (icon.top + icon.height) / th;
+                                c.icon_name = new.clone();
+                                owned = Some(c);
+                            }
+                        }
+                    }
+                }
+            }
+            let sprite_ref: &eluna::EmoteStaticSprite = owned.as_ref().unwrap_or(s);
+            draw_sprite(&mut img, tex, sprite_ref, attach, union[0], union[1], scale, m);
         }
     }
 
