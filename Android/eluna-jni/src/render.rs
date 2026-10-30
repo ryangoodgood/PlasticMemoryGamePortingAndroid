@@ -430,6 +430,19 @@ pub fn render_frame_here(
 // 共享同一模型坐标系，按顺序叠画（E-mote 的角色就是这么拼的）。
 // ---------------------------------------------------------------------------
 
+/// 解析 "face_eye_open=36;face_mouth=0" 形式的变量表（JNI / 调试用）。
+pub fn parse_part_vars(spec: &str) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    for kv in spec.split(|c| c == ';' || c == ',').filter(|s| !s.trim().is_empty()) {
+        if let Some((k, v)) = kv.split_once('=') {
+            if let Ok(val) = v.trim().parse::<f32>() {
+                out.push((k.trim().to_string(), val));
+            }
+        }
+    }
+    out
+}
+
 pub struct PartSpec {
     pub psb: String,
     pub motion: String,
@@ -445,6 +458,9 @@ pub struct PartSpec {
     /// 可选：待机时间线名（如"待機ループ02"）。给了就走 EmoteRuntime 播时间线，
     /// 否则退回 schema 静态建场景（t=0）。
     pub timeline: Option<String>,
+    /// 可选：本部件要显式设置的变量（表情等），如 [("face_eye_open", 36.0)]。
+    /// PC 是四件套共享同一套变量驱动表情/眼控，这里给每个部件单独一条通路。
+    pub vars: Vec<(String, f32)>,
 }
 
 /// [a,b,c,d,e,f]：x' = a*x + b*y + e; y' = c*x + d*y + f
@@ -485,6 +501,9 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
                 rt.set_variable_immediate(k, *v);
             }
         }
+        for (k, v) in spec.vars.iter() {
+            rt.set_variable_immediate(k, *v);
+        }
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
         }
@@ -516,6 +535,9 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
     if let Some(v) = driver_vars {
         vars = v.clone();
     }
+    for (k, v) in spec.vars.iter() {
+        vars.insert(k.clone(), *v);
+    }
     let scene = schema
         .build_motion_scene_at_with_resources_and_variables(&psb, &norm, &motion, ticks, &vars)
         .map_err(|e| format!("build scene ({motion}): {e}"))?;
@@ -532,6 +554,7 @@ pub fn hit_zones(psb: &str) -> String {
             motion: String::new(),
             tex: String::new(),
             attach: None,
+            vars: Vec::new(),
             attach_xf: None,
             fit: None,
             timeline: None,

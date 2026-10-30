@@ -3104,6 +3104,8 @@ class MainActivity : AppCompatActivity() {
                             drvTl,
                             java.io.File(dir, "diff.psb").absolutePath,
                             java.io.File(dir, "diff_tex.png").absolutePath,
+                            // 表情/眼控变量：先给中性“睁眼”值，后续可由剧情/触摸驱动
+                            "face_eye_open=36",
                         )
                         if (f == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(300))
                         val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)

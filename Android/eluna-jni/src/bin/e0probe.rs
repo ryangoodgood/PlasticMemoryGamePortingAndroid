@@ -45,6 +45,21 @@ fn render_parts_cli(args: &[String]) -> i32 {
             }
             None => (raw, None),
         };
+        // psb~k=v;k=v：给该部件单独设变量（表情调试用）
+        let (raw, vars) = match raw.split_once('~') {
+            Some((r, vs)) => {
+                let mut m = Vec::new();
+                for kv in vs.split(';').filter(|s| !s.trim().is_empty()) {
+                    if let Some((k, v)) = kv.split_once('=') {
+                        if let Ok(val) = v.trim().parse::<f32>() {
+                            m.push((k.trim().to_string(), val));
+                        }
+                    }
+                }
+                (r.to_string(), m)
+            }
+            None => (raw, Vec::new()),
+        };
         let (raw, attach) = match raw.split_once('#') {
             Some((r, a)) => (r.to_string(), Some(a.to_string())),
             None => (raw, None),
@@ -58,7 +73,7 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, attach_xf: None, fit, timeline });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, attach_xf: None, fit, timeline, vars });
         i += 2;
     }
     let ticks: f32 = std::env::var("E0_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);

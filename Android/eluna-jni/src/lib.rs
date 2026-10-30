@@ -87,6 +87,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     driver_timeline: JString<'local>,
     diff_psb: JString<'local>,
     diff_tex: JString<'local>,
+    vars_spec: JString<'local>,
 ) -> jstring {
     let get = |env: &mut JNIEnv<'local>, s: &JString<'local>, tag: &str| -> Result<String, String> {
         env.get_string(s).map(|v| v.into()).map_err(|e| format!("ERROR {tag}: {e}"))
@@ -105,9 +106,11 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     let driver: Option<String> = if driver_psb_s.is_empty() { None } else { Some(driver_psb_s) };
     let diff_psb_s = match get(&mut env, &diff_psb, "diffPsb") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let diff_tex_s = match get(&mut env, &diff_tex, "diffTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let vars_s = match get(&mut env, &vars_spec, "vars") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let vars_vec = render::parse_part_vars(&vars_s);
     let result = std::panic::catch_unwind(|| {
         let mut parts = vec![
-            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, attach_xf: None, fit: None, timeline: timeline.clone() },
+            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, attach_xf: None, fit: None, timeline: timeline.clone(), vars: vars_vec.clone() },
             render::PartSpec {
                 psb: head,
                 motion: String::new(),
@@ -118,6 +121,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 attach_xf: None,
                 fit: None,
                 timeline: timeline_head.clone(),
+                vars: vars_vec.clone(),
             },
         ];
         // 頭部差分：脸部皮肤/腮红等，缺了它脸上会有一道暗带（用官方驱动验证过）
@@ -131,6 +135,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 // diff 挂在 head 空间的「首傾き設定」= (0, 348)
                 fit: Some([1.0, 1.0, 0.0, 348.0]),
                 timeline: None,
+                vars: vars_vec.clone(),
             });
         }
         render::render_parts_here(parts, &out, scale, ticks, driver.map(|d| (d, driver_tl_s)))

@@ -52,5 +52,10 @@ object EmoteNative {
         driverTimeline: String,
         diffPsb: String,
         diffTex: String,
+        /**
+         * 表情变量表，形如 "face_eye_open=36;face_mouth=0"。
+         * PC 是四件套共享同一套变量来驱动表情/眼控，这里透传给原生层。
+         */
+        varsSpec: String,
     ): String
 }
