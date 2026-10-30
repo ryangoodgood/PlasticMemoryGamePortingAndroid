@@ -3059,6 +3059,9 @@ class MainActivity : AppCompatActivity() {
                     "eluna/head_tex.png" to "head_tex.png",
                     "eluna/driver.psb" to "driver.psb",
                     "eluna/skinship_bg.png" to "skinship_bg.png",
+                // PC 原版 1680x1193 ふれあい 背景（图集裁出）与正午差分，之前完全没用上
+                "eluna/skinship_bg_full.png" to "skinship_bg_full.png",
+                "eluna/skinship_bg_noon.png" to "skinship_bg_noon.png",
                     "eluna/diff.psb" to "diff.psb",
                     "eluna/diff_tex.png" to "diff_tex.png",
                 )
@@ -3072,7 +3075,14 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
                     return@Thread
                 }
-                val bgFile = java.io.File(dir, "skinship_bg.png")
+                // 优先用「白天」高分辨率原图（PC 默认就是这个），没有才退回夜间版/旧替身
+                val bgNoon = java.io.File(dir, "skinship_bg_noon.png")
+                val bgFull = java.io.File(dir, "skinship_bg_full.png")
+                val bgFile = when {
+                    bgNoon.exists() -> bgNoon
+                    bgFull.exists() -> bgFull
+                    else -> java.io.File(dir, "skinship_bg.png")
+                }
                 if (bgFile.exists()) {
                     android.graphics.BitmapFactory.decodeFile(bgFile.absolutePath)?.let {
                         renderer.setSkinshipBackground(it)
