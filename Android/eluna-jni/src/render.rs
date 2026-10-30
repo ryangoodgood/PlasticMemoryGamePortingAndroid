@@ -837,6 +837,11 @@ pub fn render_parts(
             if dbg {
                 let nz = alpha.iter().filter(|a| **a > 0).count();
                 let _ = writeln!(log, "MASK owner={owner} nonzero={nz}");
+                if let Some(list) = sources {
+                    for sp in list.iter() {
+                        let _ = writeln!(log, "  MASKSRC {sp}");
+                    }
+                }
             }
             if alpha.iter().any(|a| *a > 0) {
                 masks.insert(owner, alpha);
@@ -855,33 +860,6 @@ pub fn render_parts(
         if std::env::var("E0_ORDER").map(|v| v != "scene").unwrap_or(true) {
             sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
         }
-        // 已知的「用了小贴片」缺陷图标 → 正确的大贴片（显式映射，避免误伤右眼）。
-        // 0074 是左眼白的小变体（39x27），0081 是完整的 72x72 眼白。
-        let mut eye_fix: std::collections::HashMap<String, (f32, f32, f32, f32)> =
-            std::collections::HashMap::new();
-        if std::env::var("E0_NO_EYEFIX").is_err() {
-            if let Ok(rt) = eluna::EmoteRuntime::from_path(
-                &parts[pi].psb,
-                eluna::EmoteLoadOptions::default(),
-            ) {
-                let mut icons: std::collections::HashMap<&str, (f32, f32, f32, f32)> =
-                    std::collections::HashMap::new();
-                for src in rt.texture_sources().values() {
-                    for (name, ic) in src.icons.iter() {
-                        icons.insert(name.as_str(), (ic.left, ic.top, ic.width, ic.height));
-                    }
-                }
-                for s2 in sprites.iter() {
-                    let Some(lbl) = s2.label.as_deref() else { continue };
-                    if s2.icon_name == "0074" {
-                        if let Some(ic) = icons.get("0081") {
-                            eye_fix.insert(lbl.to_string(), *ic);
-                        }
-                    }
-                }
-            }
-        }
-
         total += sprites.len();
         for s in sprites {
             if let Some(lbl) = &s.label {
@@ -898,8 +876,15 @@ pub fn render_parts(
             if s.mesh.is_some() {
                 meshed += 1;
             }
+            // 眼部图层（eye_/hi_/shirome）不套遮罩：实测遮罩源是「眼白」自身，
+            // 而这张眼白贴片比眼珠小得多，套上去会把眼珠裁成一条缝（左眼就是这样没的）。
+            // 关掉这层遮罩后左右眼对称、和官方驱动一致。E0_EYE_MASK=1 可恢复旧行为。
+            let eye_label = s.label.as_deref().map(|l| {
+                l.starts_with("eye_") || l.starts_with("hi_") || l.contains("shirome")
+            }).unwrap_or(false);
+            let force_eye_mask = std::env::var("E0_EYE_MASK").is_ok();
             // 调试：E0_NOMASK=1 完全不套遮罩（排查「整层被遮成透明」用）
-            let no_mask = std::env::var("E0_NOMASK").is_ok();
+            let no_mask = std::env::var("E0_NOMASK").is_ok() || (eye_label && !force_eye_mask);
             if std::env::var("E0_SPRDBG").is_ok() {
                 if let Some(lbl) = &s.label {
                     if lbl.contains("白目") || lbl.contains("瞳") || lbl.contains("mabuta") || lbl.contains("目") {
@@ -923,18 +908,7 @@ pub fn render_parts(
                     .map(|v| v.as_slice())
             };
             let mut owned: Option<eluna::EmoteStaticSprite> = None;
-            if let Some(lbl) = s.label.as_deref() {
-                if let Some((l, tp, w2, h2)) = eye_fix.get(lbl) {
-                    let mut c = s.clone();
-                    let tw = tex.w as f32;
-                    let th = tex.h as f32;
-                    c.uv_left = l / tw;
-                    c.uv_right = (l + w2) / tw;
-                    c.uv_top = tp / th;
-                    c.uv_bottom = (tp + h2) / th;
-                    owned = Some(c);
-                }
-            }
+
             if let Some((lab, old, new)) = &icon_override {
                 if s.label.as_deref() == Some(lab.as_str()) && s.icon_name == *old {
                     let pscn = &part.scene;
