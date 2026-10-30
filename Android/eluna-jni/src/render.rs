@@ -162,7 +162,9 @@ fn draw_sprite(
         corner_color(s, s.corner_colors[3]),
     ];
 
-    let Some(mesh) = s.mesh.as_ref() else {
+    // E0_NOMESH=1：忽略网格变形，按四边形画（判定网格是否是画面错乱的来源）
+    let mesh_opt = if std::env::var("E0_NOMESH").is_ok() { None } else { s.mesh.as_ref() };
+    let Some(mesh) = mesh_opt else {
         let corners = [
             (s.left(), s.top(), s.uv_left, s.uv_top, colors[0]),
             (s.right(), s.top(), s.uv_right, s.uv_top, colors[1]),
