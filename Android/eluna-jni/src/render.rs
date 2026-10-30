@@ -462,7 +462,8 @@ struct PartScene {
 }
 
 fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::collections::BTreeMap<String, f32>>) -> Result<PartScene, String> {
-    if let Some(tl) = spec.timeline.as_ref() {
+    let force_runtime = std::env::var("E0_RUNTIME").is_ok();
+    if spec.timeline.is_some() || force_runtime {
         let mut rt = EmoteRuntime::from_path(&spec.psb, EmoteLoadOptions::default())
             .map_err(|e| format!("runtime load {}: {e}", spec.psb))?;
         if !spec.motion.is_empty() {
@@ -470,8 +471,16 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
         }
         // 时间线在某些部件包里可能不存在（如头部没有仕草）；不存在就退回静态，
         // 不要整帧失败 —— 反应动作允许只有身体动。
-        if rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP).is_err() {
-            let _ = rt.rebuild_scene();
+        if let Some(tl) = spec.timeline.as_ref() {
+            if rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP).is_err() {
+                let _ = rt.rebuild_scene();
+            }
+        }
+        // 把驱动包的变量同步给这个部件的 runtime（PC 的多镜像合成就是靠共享变量）
+        if let Some(vars) = driver_vars {
+            for (k, v) in vars.iter() {
+                rt.set_variable_immediate(k, *v);
+            }
         }
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
