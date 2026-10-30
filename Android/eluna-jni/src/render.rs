@@ -163,7 +163,8 @@ fn draw_sprite(
     ];
 
     // E0_NOMESH=1：忽略网格变形，按四边形画（判定网格是否是画面错乱的来源）
-    let mesh_opt = if std::env::var("E0_NOMESH").is_ok() { None } else { s.mesh.as_ref() };
+    // 默认不套 mesh（见上），E0_MESH=1 才启用
+    let mesh_opt = if std::env::var("E0_MESH").is_ok() { s.mesh.as_ref() } else { None };
     let Some(mesh) = mesh_opt else {
         let corners = [
             (s.left(), s.top(), s.uv_left, s.uv_top, colors[0]),
@@ -188,15 +189,15 @@ fn draw_sprite(
     let dy = mesh.division_y.max(1) as usize;
     let left = s.left();
     let top = s.top();
-    // 注意：mesh 的 domain 语义还没吃透（body 的 domain 是整张画布 [-344,-456,688,912]，
-    // 控制点也按它归一化）。强行按 domain 映射会把整个身体放大走形，所以这里仍按
-    // sprite 自身四边形采样（identity 假设），domain 支持留待后续实现。
+    // 网格：目前按「sprite 四边形归一化」解释（identity 假设）。
+    // domain 映射试过两版都不对（一版整体放大、一版身体散架），说明 patch 的坐标系还差一层换算，
+    // 留待后续；默认**不使用** mesh 变形（E0_MESH=1 可打开），先保证静态一套渲染正确。
     let vertex_at = |ix: usize, iy: usize| -> Vtx {
         let u = ix as f32 / dx as f32;
         let v = iy as f32 / dy as f32;
         let q = mesh.sample(u, v);
-        let pos = [left + q[0] * s.width, top + q[1] * s.height];
-        let tp = transform_point_extra(s, pos, attach);
+        let local = [left + q[0] * s.width, top + q[1] * s.height];
+        let tp = transform_point_extra(s, local, attach);
         Vtx {
             x: tp[0],
             y: tp[1],
