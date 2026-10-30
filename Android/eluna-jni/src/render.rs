@@ -612,6 +612,19 @@ pub fn render_parts(
         }
     }
 
+    // 调试：E0_VARS="k=v;k2=v2" 直接覆盖变量（排查表情/眼睛开合等参数）
+    if let Ok(spec) = std::env::var("E0_VARS") {
+        let map = driver_vars.get_or_insert_with(std::collections::BTreeMap::new);
+        for kv in spec.split(';').filter(|s| !s.trim().is_empty()) {
+            if let Some((k, v)) = kv.split_once('=') {
+                if let Ok(val) = v.trim().parse::<f32>() {
+                    map.insert(k.trim().to_string(), val);
+                }
+            }
+        }
+        let _ = writeln!(log, "var overrides={} total={}", spec, map.len());
+    }
+
     let mut built: Vec<(PartScene, Rgba)> = Vec::new();
     // 先收原始 bbox，等 attach 解析完再算并集（attach 必须计入画布，否则头会被裁）
     let mut raw_bbox: Vec<[f32; 4]> = Vec::new();
@@ -833,6 +846,12 @@ pub fn render_parts(
             if let Some(lbl) = &s.label {
                 if skip.iter().any(|k| lbl.contains(k.as_str())) {
                     continue;
+                }
+                // 调试：E0_ONLY=xxx 只保留 label 包含 xxx 的层
+                if let Ok(only) = std::env::var("E0_ONLY") {
+                    if !only.is_empty() && !lbl.contains(&only) {
+                        continue;
+                    }
                 }
             }
             if s.mesh.is_some() {

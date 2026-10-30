@@ -49,14 +49,20 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((r, a)) => (r.to_string(), Some(a.to_string())),
             None => (raw, None),
         };
+        // psb^timeline：给该部件播时间线（表情等）
+        let (raw, timeline) = match raw.split_once('^') {
+            Some((r, t)) => (r.to_string(), Some(t.to_string())),
+            None => (raw, None),
+        };
         let (psb, motion) = match raw.split_once('@') {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, attach_xf: None, fit, timeline: None });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, attach_xf: None, fit, timeline });
         i += 2;
     }
-    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0, driver);
+    let ticks: f32 = std::env::var("E0_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let log = eluna_jni::render::render_parts_here(parts, &out, scale, ticks, driver);
     println!("{log}");
     if log.contains("RENDER=OK") { println!("RESULT=PASS"); 0 } else { println!("RESULT=FAIL"); 1 }
 }
