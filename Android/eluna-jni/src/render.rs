@@ -659,8 +659,9 @@ pub fn render_parts(
     }
     if attach_matrix.is_none() {
     if let Some(suffix) = parts.iter().find_map(|p| p.attach.clone()) {
-        // 先找「路径恰好以该名字结尾」的最浅节点；再退回「包含」的最浅节点。
-        // 之前用 max_by(路径长度) 会落到最深叶子（错），这里改成 min。
+        // 只认「路径恰好以该名字结尾」的节点，且取**最浅**的那个（祖先优先）。
+        // 不能再退回 contains：同名的层在树里有多处，contains 会命中孙辈，导致挂到错的节点
+        // （实测会拿到 pos=(0,-1303) 这种值，头和脸整体错位）。
         let exact = built[0]
             .0
             .scene
@@ -668,15 +669,7 @@ pub fn render_parts(
             .iter()
             .filter(|st| st.path == suffix || st.path.ends_with(&format!("/{suffix}")))
             .min_by_key(|st| st.path.len());
-        let anchor = exact.or_else(|| {
-            built[0]
-                .0
-                .scene
-                .layer_states
-                .iter()
-                .filter(|st| st.path.contains(&suffix))
-                .min_by_key(|st| st.path.len())
-        });
+        let anchor = exact;
         match anchor {
             Some(st) => {
                 // layer_states 的 position/transform 已经是**世界值**（eluna 累乘好的），
@@ -760,12 +753,16 @@ pub fn render_parts(
     let mut total = 0usize;
     let mut meshed = 0usize;
     // 调试：E0_SKIP="label1,label2" 跳过这些 sprite（定位图层用）
-    let skip: Vec<String> = std::env::var("E0_SKIP")
-        .unwrap_or_default()
-        .split(',')
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
-        .collect();
+    // 默认跳过 ■追加パーツ 子树：它是引擎 "Filtered" pass 的渐变/影层，
+    // 我们没有实现该 pass，硬画会在额头压出一条硬边深色带（并盖掉左眼）。
+    let mut skip: Vec<String> = vec!["■追加パーツ".to_string()];
+    skip.extend(
+        std::env::var("E0_SKIP")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string()),
+    );
 
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = part_matrix.get(pi).and_then(|x| *x);
@@ -794,7 +791,13 @@ pub fn render_parts(
                 }
             }
             let alpha: Vec<u8> = buf.px.chunks(4).map(|p| p[3]).collect();
-            masks.insert(owner, alpha);
+            // 兜底：遮罩缓冲全空（owner 的 sources 一个都没匹配上）时**不要**插入，
+            // 否则查询命中的是全 0 遮罩，整层会被裁成透明（实测表现为左眼消失）。
+            if alpha.iter().any(|a| *a > 0) {
+                masks.insert(owner, alpha);
+            } else {
+                let _ = writeln!(log, "mask '{owner}' empty -> no mask");
+            }
         }
 
         let mut sprites: Vec<&EmoteStaticSprite> = part
@@ -817,12 +820,17 @@ pub fn render_parts(
             if s.mesh.is_some() {
                 meshed += 1;
             }
-            let m = s
-                .draw_frame_info
-                .parent_mask_path
-                .as_ref()
-                .and_then(|k| masks.get(k))
-                .map(|v| v.as_slice());
+            // 调试：E0_NOMASK=1 完全不套遮罩（排查「整层被遮成透明」用）
+            let no_mask = std::env::var("E0_NOMASK").is_ok();
+            let m = if no_mask {
+                None
+            } else {
+                s.draw_frame_info
+                    .parent_mask_path
+                    .as_ref()
+                    .and_then(|k| masks.get(k))
+                    .map(|v| v.as_slice())
+            };
             draw_sprite(&mut img, tex, s, attach, union[0], union[1], scale, m);
         }
     }
