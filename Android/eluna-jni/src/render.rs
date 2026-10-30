@@ -279,13 +279,19 @@ fn tri(
             ];
             let di = (y * img.w + x) * 4;
             if let Some(m) = mask {
-                let k = m[y * img.w + x] as f32 / 255.0;
-                if k <= 0.0 {
+                // stencil 语义是**二值裁剪**（覆盖即保留、否则丢弃），不是乘 alpha。
+                // 之前按 alpha 相乘，会把半透明遮罩处乘暗/乘没（左眼就因此变淡/消失）。
+                let mv = m[y * img.w + x];
+                if mv == 0 {
                     continue;
                 }
-                let mut s2 = src;
-                s2[3] *= k;
-                blend(&mut img.px[di..di + 4], s2);
+                if std::env::var("E0_MASKSOFT").is_ok() {
+                    let mut s2 = src;
+                    s2[3] *= mv as f32 / 255.0;
+                    blend(&mut img.px[di..di + 4], s2);
+                } else {
+                    blend(&mut img.px[di..di + 4], src);
+                }
             } else {
                 blend(&mut img.px[di..di + 4], src);
             }
@@ -775,6 +781,14 @@ pub fn render_parts(
                 continue;
             }
             let sources = part.scene.composite_mask_owners.get(&owner);
+            let dbg = std::env::var("E0_MASKDBG").is_ok();
+            if dbg {
+                let _ = writeln!(
+                    log,
+                    "MASK owner={owner} sources={}",
+                    sources.map(|s| s.len()).unwrap_or(0)
+                );
+            }
             let mut buf = Rgba::new(w, h);
             if let Some(list) = sources {
                 for src in part.scene.sprites.iter() {
@@ -793,6 +807,10 @@ pub fn render_parts(
             let alpha: Vec<u8> = buf.px.chunks(4).map(|p| p[3]).collect();
             // 兜底：遮罩缓冲全空（owner 的 sources 一个都没匹配上）时**不要**插入，
             // 否则查询命中的是全 0 遮罩，整层会被裁成透明（实测表现为左眼消失）。
+            if dbg {
+                let nz = alpha.iter().filter(|a| **a > 0).count();
+                let _ = writeln!(log, "MASK owner={owner} nonzero={nz}");
+            }
             if alpha.iter().any(|a| *a > 0) {
                 masks.insert(owner, alpha);
             } else {
@@ -822,6 +840,19 @@ pub fn render_parts(
             }
             // 调试：E0_NOMASK=1 完全不套遮罩（排查「整层被遮成透明」用）
             let no_mask = std::env::var("E0_NOMASK").is_ok();
+            if std::env::var("E0_SPRDBG").is_ok() {
+                if let Some(lbl) = &s.label {
+                    if lbl.contains("白目") || lbl.contains("瞳") || lbl.contains("mabuta") || lbl.contains("目") {
+                        let _ = writeln!(
+                            log,
+                            "SPR {lbl} z={:.1} opa={:.2} vis={} mask={} pass={:?}",
+                            s.z, s.opacity, s.visible,
+                            s.draw_frame_info.parent_mask_path.is_some(),
+                            s.draw_frame_info.pass
+                        );
+                    }
+                }
+            }
             let m = if no_mask {
                 None
             } else {
