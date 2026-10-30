@@ -85,6 +85,8 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     timeline_head: JString<'local>,
     driver_psb: JString<'local>,
     driver_timeline: JString<'local>,
+    diff_psb: JString<'local>,
+    diff_tex: JString<'local>,
 ) -> jstring {
     let get = |env: &mut JNIEnv<'local>, s: &JString<'local>, tag: &str| -> Result<String, String> {
         env.get_string(s).map(|v| v.into()).map_err(|e| format!("ERROR {tag}: {e}"))
@@ -101,8 +103,10 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     let driver_psb_s = match get(&mut env, &driver_psb, "driverPsb") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let driver_tl_s = match get(&mut env, &driver_timeline, "driverTimeline") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let driver: Option<String> = if driver_psb_s.is_empty() { None } else { Some(driver_psb_s) };
+    let diff_psb_s = match get(&mut env, &diff_psb, "diffPsb") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
+    let diff_tex_s = match get(&mut env, &diff_tex, "diffTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let result = std::panic::catch_unwind(|| {
-        let parts = vec![
+        let mut parts = vec![
             render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None, timeline: timeline.clone() },
             render::PartSpec {
                 psb: head,
@@ -113,6 +117,17 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 timeline: timeline_head.clone(),
             },
         ];
+        // 頭部差分：脸部皮肤/腮红等，缺了它脸上会有一道暗带（用官方驱动验证过）
+        if !diff_psb_s.is_empty() && !diff_tex_s.is_empty() {
+            parts.push(render::PartSpec {
+                psb: diff_psb_s.clone(),
+                motion: String::new(),
+                tex: diff_tex_s.clone(),
+                attach: None,
+                fit: Some([1.0, 1.0, -130.0, -800.0]),
+                timeline: None,
+            });
+        }
         render::render_parts_here(parts, &out, scale, ticks, driver.map(|d| (d, driver_tl_s)))
     })
     .unwrap_or_else(|_| "ERROR panic while rendering character".to_string());

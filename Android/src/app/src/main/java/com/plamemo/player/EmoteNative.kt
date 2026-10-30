@@ -50,5 +50,7 @@ object EmoteNative {
         timelineHead: String,
         driverPsb: String,
         driverTimeline: String,
+        diffPsb: String,
+        diffTex: String,
     ): String
 }

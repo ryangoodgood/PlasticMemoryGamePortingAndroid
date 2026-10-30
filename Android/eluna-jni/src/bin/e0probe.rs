@@ -16,10 +16,23 @@ fn render_parts_cli(args: &[String]) -> i32 {
     }
     let out = args[2].clone();
     let scale: f32 = args[3].parse().unwrap_or(1.0);
+    // 可选：--driver=<master.psb>|<timeline>，给部件灌变量（PC 的做法）
+    let mut driver: Option<(String, String)> = None;
+    let mut filtered: Vec<String> = Vec::new();
+    for a in &args[4..] {
+        if let Some(rest) = a.strip_prefix("--driver=") {
+            match rest.split_once('|') {
+                Some((p, t)) => driver = Some((p.to_string(), t.to_string())),
+                None => driver = Some((rest.to_string(), String::new())),
+            }
+            continue;
+        }
+        filtered.push(a.clone());
+    }
     let mut parts = Vec::new();
-    let mut i = 4;
-    while i + 1 < args.len() {
-        let raw = args[i].clone();
+    let mut i = 0;
+    while i + 1 < filtered.len() {
+        let raw = filtered[i].clone();
         // psb[@motion][#anchor][%sx,sy,dx,dy]
         let (raw, fit) = match raw.split_once('%') {
             Some((r, spec)) => {
@@ -40,10 +53,10 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: args[i + 1].clone(), attach, fit, timeline: None });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, fit, timeline: None });
         i += 2;
     }
-    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0, None);
+    let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0, driver);
     println!("{log}");
     if log.contains("RENDER=OK") { println!("RESULT=PASS"); 0 } else { println!("RESULT=FAIL"); 1 }
 }

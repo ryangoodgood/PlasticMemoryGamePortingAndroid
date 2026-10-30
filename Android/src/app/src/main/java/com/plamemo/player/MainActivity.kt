@@ -3058,6 +3058,9 @@ class MainActivity : AppCompatActivity() {
                     "eluna/body_tex.png" to "body_tex.png",
                     "eluna/head_tex.png" to "head_tex.png",
                     "eluna/driver.psb" to "driver.psb",
+                    "eluna/skinship_bg.png" to "skinship_bg.png",
+                    "eluna/diff.psb" to "diff.psb",
+                    "eluna/diff_tex.png" to "diff_tex.png",
                 )
                 for ((assetName, fileName) in items) {
                     val f = java.io.File(dir, fileName)
@@ -3068,6 +3071,13 @@ class MainActivity : AppCompatActivity() {
                 if (!EmoteNative.isLoaded()) {
                     android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
                     return@Thread
+                }
+                val bgFile = java.io.File(dir, "skinship_bg.png")
+                if (bgFile.exists()) {
+                    android.graphics.BitmapFactory.decodeFile(bgFile.absolutePath)?.let {
+                        renderer.setSkinshipBackground(it)
+                        ui.post { view.requestRender() }
+                    }
                 }
                 val renderScale = 0.5f
                 // 两套：待机（待機ループ02）+ 触摸反应（身体 びっくり（小） / 头 表情_びっくり）
@@ -3092,6 +3102,8 @@ class MainActivity : AppCompatActivity() {
                             tlHead,
                             if (drvTl.isEmpty()) "" else driverPath,
                             drvTl,
+                            java.io.File(dir, "diff.psb").absolutePath,
+                            java.io.File(dir, "diff_tex.png").absolutePath,
                         )
                         if (f == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(300))
                         val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)

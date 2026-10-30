@@ -5422,6 +5422,26 @@ class StageRenderer(
      * SKINSHIP：PC openCosSkinUI 只开 pm_skinship，角色本体由引擎 3D 画；
      * 资源包里没有角色模型，所以这里画 背景 + 模式 overlay + 关闭/换装按钮。
      */
+    // ---- skinship 背景：直接用白天版房间贴图（PC 同款 pmbg0107aa），不走 motion ----
+    @Volatile private var skinBgBmp: android.graphics.Bitmap? = null
+    @Volatile private var skinBgTex = 0
+
+    fun setSkinshipBackground(bmp: android.graphics.Bitmap) { skinBgBmp = bmp }
+
+    private fun uploadSkinshipBackgroundIfNeeded() {
+        val bmp = skinBgBmp ?: return
+        if (skinBgTex > 0) return
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+        skinBgTex = id[0]
+    }
+
     // ---- skinship 角色：两套预渲染帧（idle / react），GL 纹理轮播 ----
     private class SkinPending(val set: String, val bmp: android.graphics.Bitmap)
     private val skinPending = java.util.ArrayList<SkinPending>()
@@ -5517,11 +5537,14 @@ class StageRenderer(
     /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
     private fun skinshipCharRect(): FloatArray? {
         if (skinIdle.isEmpty()) return null
-        val proj = 544f / 1280f
-        val charScale = 1.10f
-        val zoom = 0.70f * proj * charScale
-        val cx = 480f + (-130f)
-        val cy = 272f + 224f * 0.70f * charScale - 160f
+        // PC 截图校准：zoom 直接用 skinship_param 的 0.70（模型单位→像素 1:1，不乘投影），
+        // 原点让「头发顶端」落在舞台 y≈30、身体中心落在舞台 x≈468。
+        // 对 PC 截图（アイラの部屋）校准：角色内容 bbox 宽 958 单位对到屏上 ~450 px ⇒ zoom 0.47；
+        // 再按"内容盒左上角"对齐：内容顶 y=25、水平中心 x=400（960 舞台坐标）。
+        // 由 PC 截图做「人脸模板多尺度互相关」自动拟合：scale 0.50，脸对齐后整体再左移 40、下移 10
+        val zoom = 0.50f
+        val cx = 416f
+        val cy = 323f
         val meta = metaOf("idle") ?: return null
         val dx = cx + meta[0] * zoom
         val dy = cy + meta[1] * zoom
@@ -5555,11 +5578,10 @@ class StageRenderer(
     /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224，再乘投影 544/1280 */
     private fun drawSkinshipCharacter() {
         if (skinIdle.isEmpty()) return
-        val proj = 544f / 1280f
-        val charScale = 1.10f
-        val zoom = 0.70f * proj * charScale
-        val cx = 480f + (-130f)
-        val cy = 272f + 224f * 0.70f * charScale - 160f
+        // 与 skinshipCharRect() 用同一组拟合常数（PC 截图人脸模板互相关得到）
+        val zoom = 0.50f
+        val cx = 416f
+        val cy = 323f
         val now = android.os.SystemClock.uptimeMillis()
         val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
         val activeSet = if (skinReactStartMs > 0L) skinReactActive else skinIdle
@@ -5584,12 +5606,22 @@ class StageRenderer(
 
     private fun drawSkinship() {
         uploadSkinshipCharacterIfNeeded()
+        uploadSkinshipBackgroundIfNeeded()
+        if (skinBgTex > 0) {
+            // PC 的房间比整张贴图更"近"：放大 1.09 并略微左移（按 PC 截图里窗框位置反推）
+            val bs = 1.09f
+            val bw = 960f * bs
+            val bh = 544f * bs
+            drawQuad(skinBgTex, 960f, 544f, 0f, 0f, 960f, 544f,
+                (960f - bw) / 2f - 3f, (544f - bh) / 2f, bw, bh, 1f, 1f, 1f, 1f)
+        } else {
         val bg = motion("pm_skinship_bg")
         if (bg != null) {
             val k = 960f / bg.w
             val dy = (544f - bg.h * k) / 2f
             val bp = bg.parts("testBG", "stand", 0f, emptyMap())
             if (bp.isNotEmpty()) drawMotionParts("pm_skinship_bg", bp, k, dy, 1f)
+        }
         }
         val d = motion("pm_skinship") ?: return
         val parts = ArrayList<MotionDoc.Part>()
@@ -5600,13 +5632,7 @@ class StageRenderer(
             parts.addAll(d.parts(obj, st, 0f, emptyMap()))
         }
         // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
-        if (!skinCostume) {
-            add("curtain", "normal")
-            if (parts.isNotEmpty()) {
-                drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
-                parts.clear()
-            }
-        }
+        // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         drawSkinshipCharacter()
         if (skinCostume) {
             // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
