@@ -186,11 +186,14 @@ fn draw_sprite(
     let dy = mesh.division_y.max(1) as usize;
     let left = s.left();
     let top = s.top();
+    // 注意：mesh 的 domain 语义还没吃透（body 的 domain 是整张画布 [-344,-456,688,912]，
+    // 控制点也按它归一化）。强行按 domain 映射会把整个身体放大走形，所以这里仍按
+    // sprite 自身四边形采样（identity 假设），domain 支持留待后续实现。
     let vertex_at = |ix: usize, iy: usize| -> Vtx {
         let u = ix as f32 / dx as f32;
         let v = iy as f32 / dy as f32;
-        let p = mesh.sample(u, v);
-        let pos = [left + p[0] * s.width, top + p[1] * s.height];
+        let q = mesh.sample(u, v);
+        let pos = [left + q[0] * s.width, top + q[1] * s.height];
         let tp = transform_point_extra(s, pos, attach);
         Vtx {
             x: tp[0],
@@ -799,7 +802,8 @@ pub fn render_parts(
     });
     // 部件之间必须**按 z 全局交错**：头部的后发 z=1..9 要排在身体（躯干/脖子 z=17..19）**之前**，
     // 否则后发会盖住肩颈和衣领。这里分两遍画：第一遍 z<11（各部件），第二遍其余。
-    for pass in 0..2usize {
+    let pass_count = if std::env::var("E0_NO_ZSPLIT").is_ok() { 1 } else { 2 };
+    for pass in 0..pass_count {
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = part_matrix.get(pi).and_then(|x| *x);
         // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
@@ -869,7 +873,13 @@ pub fn render_parts(
             .sprites
             .iter()
             .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history)
-            .filter(|s| (s.z < 11.0) == (pass == 0))
+            .filter(|s| {
+                // E0_NO_ZSPLIT=1 退回「整包按序画」（排查用）
+                if std::env::var("E0_NO_ZSPLIT").is_ok() {
+                    return true;
+                }
+                (s.z < 11.0) == (pass == 0)
+            })
             .collect();
         // 顺序实验：E0_ORDER=scene 用引擎原生发射顺序；默认按 z 升序。
         if std::env::var("E0_ORDER").map(|v| v != "scene").unwrap_or(true) {

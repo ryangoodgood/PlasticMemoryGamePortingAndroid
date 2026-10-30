@@ -160,6 +160,13 @@ fn sprites_body(psb: &str) -> i32 {
                     s.bounds_rect().0, s.bounds_rect().1, s.bounds_rect().2, s.bounds_rect().3,
                     s.blend_mode, s.opacity, dfi.pass, dfi.parent_mask_path.is_some()
                 );
+                if let Some(m) = s.mesh.as_ref() {
+                    println!(
+                        "    mesh {}x{} domain={:?} cp0={:?} quad={:?}",
+                        m.division_x, m.division_y, m.domain, m.control_points[0],
+                        (s.width, s.height)
+                    );
+                }
             }
             0
         }
