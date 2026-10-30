@@ -2,7 +2,7 @@
 
 > **基准**：HEAD `21d099f`（2026-10-31）　E-mote 管线：aa 套已能完整出图，网格默认关闭
 > **本页是索引的唯一入口**（旧的「§七 文档索引」在各文里已作废）。
-> **最后更新：2026-10-31（第三次整理）** —— 新增 [skinship渲染现状.md](skinship渲染现状.md)（现行状态页）与 4 份审计报告索引；旧条目保留并标 ⚠️。
+> **最后更新：2026-10-31（第四次整理）** —— 新增 [skinship渲染现状.md](skinship渲染现状.md) 与 §七 审计索引；**存档三份合并为 [存档系统.md](存档系统.md)、EXTRA 三份合并为 [EXTRA系统.md](EXTRA系统.md)**（原文件变跳转页）；[现状总览.md](现状总览.md) §九 的 10-18 快照已移除。
 > 日期 = 该文件最后一次实质改动。
 
 ## 零、先看这三份
@@ -31,9 +31,8 @@
 | **[E1_JNI接入.md](E1_JNI接入.md)** | **E1 落地**：eluna 编进 Android（arm64 + x86_64）、JNI 薄壳、64 MB 栈、设备验证 A/B 两条脚本与实测日志 | 10-30 | 🟡 模拟器 ✅；平板待插 |
 | **[E0_基线.md](E0_基线.md)** | **E0 对照基准 + eluna 实测对账**：解包命令、364 层 / 795 mesh 帧 / 187 时间线，eluna 逐项一致；§六 是补丁（`Android/patches/eluna-psb-size0-array.patch`）与 64 MB 栈要求 | 10-29 | ✅ **E0 已通过**（两侧） |
 | **[开始流程现状.md](开始流程现状.md)** | 启动弹窗 → PM_boot → 标题卡 → 主菜单 → CONFIG/HELP → EXTRA 的权威现状：界面↔数据对照、源码依据、关键常量 | 10-27 | ✅ 本轮更正 §二 存档页、§三 弹窗出处、§六 胶囊 |
-| **[属性与存档现状与方向.md](属性与存档现状与方向.md)** | 属性全量账（全局/槽位/设备三层）、数据流、8 条已证实断点、目标架构（单一真相源 + 属性注册表）、P0–P5 分期 | 10-27 | ✅ |
-| **[存档PC格式与Android落地.md](存档PC格式与Android落地.md)** | Android 侧 PC 格式落地：目录/字段映射/flags 打包/实测证据/未做清单 | 10-27 | ✅ 本轮改头（原写 EX48） |
-| **[EXTRA移植完成度.md](EXTRA移植完成度.md)** | EXTRA 逐项可判定清单（A/M/V/D/G 共 35 项）+ 已知差异 + 不知道 | 10-23 | ✅ 口径仍是"逐项对照脚本"，最新条目到 G11（EX27） |
+| **[存档系统.md](存档系统.md)** | **存档唯一入口**：PC 二进制格式（A）+ Android 落地与证据（B）+ 属性现状与目标架构（C），由原三份文档合并 | 10-31 | ✅ |
+| **[EXTRA系统.md](EXTRA系统.md)** | **EXTRA 唯一入口**：四面板移植配方（A）+ 35 项完成度（B）+ 未完成任务与约定（C），由原三份文档合并 | 10-31 | ✅ 合并后 §A 保留 10-21 的 §八 未完成清单（节首已标明哪 5 条已结） |
 | **[EXTRA音乐播放模式.md](EXTRA音乐播放模式.md)** | MUSIC 的 PC 4 态（off/all/single/random）、三图标点击、musicdata 帧定时、换曲 | 10-28 | ⚠️ EX60 只过编译/打包，未实机 |
 | **[开始界面验收.md](开始界面验收.md)** | 开始界面**可复跑验收**：21 项行为逐条日志证据 + 1:1 MAE + 脚本踩过的坑 | 10-27 | ⚠️ 正文数字停在 10-21（2.384/0.772/1.867）；§零/§五 的"未做"本轮已改标 ✅ |
 | **[Android交接.md](Android交接.md)** | 工程交接：目录地图、构建、数据管线、静默失败清单、解释器逐条语义（§三点五） | 10-27 | ⚠️ 生成于 10-18；§一 概览本轮已更正音频/存档两处，别处未逐条重写 |
@@ -41,7 +40,6 @@
 | **[Android渲染与剧本执行内核.md](Android渲染与剧本执行内核.md)** | 绘制顺序、立绘公式、消息窗排版、执行内核（写渲染代码最常用） | 10-18 | ✅ 未受后续提交影响 |
 | **[源码结论.md](源码结论.md)** | 用源码（脚本 + FreeMote + 反汇编）定死 mask/bm/loopTime/帧类型；§6.4 是胶囊 ×2 的**根因与修法** | 10-21 | ✅ 结论仍成立（§二/§三 的"不知道"部分已被 §6.4 部分推翻，见 §五 若冲突以 §6.4 为准） |
 | **[解锁系统.md](解锁系统.md)** | 已读 / 鉴赏 / 日程解锁的语义与位布局 | 10-13 | ✅ 数据侧；§六 勋章是 PSV 残留的结论仍成立 |
-| **[PC存档格式.md](PC存档格式.md)** | 存档二进制格式实测定版（偏移/宽度/§四 日程 4 bit 与 8 bit 解码） | 10-19 | ✅ 与 `Android/tools/pcsave.js`、`flags0_decode.js` 同口径 |
 | **[弹窗系统.md](弹窗系统.md)** | `pm_dialog` 弹窗：对象/状态/时长、textarea 数据、按钮命中、已接与未接流程 | 10-28 | ⚠️ EX57 只过编译/打包，未实机截图 |
 
 ## 二、施工规格（写代码时查）
@@ -49,10 +47,8 @@
 | 文档 | 作用 | 最后更新 | 状态 |
 |---|---|---|---|
 | **[剩余三项施工计划.md](剩余三项施工计划.md)** | 胶囊 / 存档页 / 粒子三项的**执行规格**（数据依据、已定位缺陷、分包与验收） | 10-27 | ⚠️ **三项已全部结案**，本轮在文首写了结案结论，正文只作历史规格 |
-| **[EXTRA面板移植.md](EXTRA面板移植.md)** | EXTRA 四页改成原版 motion 面板：数据来源、每页渲染配方、左侧标签列合成、页码逐位算法 | 10-27 | ⚠️ §八（未完成清单）写于 10-21，本轮已在节首列出"哪 5 条已被后续提交结掉" |
-| **[EXTRA_未完成任务与进度.md](EXTRA_未完成任务与进度.md)** | EXTRA/CONFIG/HELP 的"还没做 / 做到哪"，含 4 项收尾的逐条结果与两条大坑 | 10-27 | ⚠️ 主体是 **EX26–EX27 口径**（"没有已知未完成项"只指面板本体）；本轮补了 EX28–EX52 的边界 |
 | **[spec/CONFIG_HELP_规格.md](spec/CONFIG_HELP_规格.md)** | CONFIG 四页 20 键 / HELP 单图：变量表、motion 通道、转场、数据缺口 | 10-27 | ⚠️ §7 两条"最严重缺口"本轮已就地更正（backup 真值表、取消音） |
-| **[spec/EXTRA_ALBUM_MUSIC_规格.md](spec/EXTRA_ALBUM_MUSIC_规格.md)** | ALBUM/MUSIC 的逐行脚本规格（含 DLC 判定、页码、按1~2s 换变体） | 10-21 | ✅ 规格；实现完成度看 [EXTRA移植完成度.md](EXTRA移植完成度.md) |
+| **[spec/EXTRA_ALBUM_MUSIC_规格.md](spec/EXTRA_ALBUM_MUSIC_规格.md)** | ALBUM/MUSIC 的逐行脚本规格（含 DLC 判定、页码、按1~2s 换变体） | 10-21 | ✅ 规格；实现完成度看 [EXTRA系统.md](EXTRA系统.md) |
 | **[spec/EXTRA_MOVIE_MEMORY_规格.md](spec/EXTRA_MOVIE_MEMORY_规格.md)** | MOVIE/MEMORY 的逐行脚本规格（含解锁判据、黑名单跳过） | 10-21 | ✅ 同上 |
 | **[Android流程清单.md](Android流程清单.md)** | 剧本指令集、条件表达式、函数白名单 | 10-18 | ✅ |
 | **[Android宿主接口清单.md](Android宿主接口清单.md)** | 249 个宿主接口清单 | 10-18 | ✅ |
@@ -93,7 +89,7 @@
 |---|---|---|
 | 早期轮次笔记 | `work/_ex2_notes.md` … `work/_ex25_notes.md` | EX2–EX25 逐轮草稿（几何、几何探针、音乐/日记/相册的实测数字） |
 | EX26 之后单轮笔记 | `work/_r26_spec_cgclose.md`、`_r26_press_bgm.md`、`_r26_cgclose.md`、`_r27_new_badge.md`、`_r28`…`_r46_four.md` | 每轮一份（press 闪烁、退 CG 两拍、NEW 角标、mesh 卷页、EX44/EX46 的五项/四项） |
-| 存档实施笔记 | `work/save_impl_notes.md`（EX49）、`work/pc_save_format.md`、`work/pc_side_report.md`、`work/flags0_bits.md` | 已并入 [存档PC格式与Android落地.md](存档PC格式与Android落地.md) 与 [PC存档格式.md](PC存档格式.md) |
+| 存档实施笔记 | `work/save_impl_notes.md`（EX49）、`work/pc_save_format.md`、`work/pc_side_report.md`、`work/flags0_bits.md` | 已并入 [存档系统.md](存档系统.md) 与 [存档系统.md](存档系统.md) |
 | 逆向报告 | `work/_rt_emote.md`、`work/_rt3_host.md`、`work/_ext_motion.md`、`work/_pc_re.md`、`work/_pc_pill.md`、`work/_pc_particle.md` | 已并入 [源码结论.md](源码结论.md) §四–§六 |
 | 规格草稿 | `work/_spec_album_music.md`、`_spec_movie_memory.md`、`_spec_config_help.md`、`work/_sc_extra.md` | 已迁入 `docs/spec/` |
 | 旧版整份拷贝 | `work/现状总览.md`、`work/工作记录.md`、`work/待处理数据问题.md`、`work/解锁系统.md`、`work/lines元素格式与枚举.md` 等 | **10-09 的旧副本**，与 docs/ 同名文件**不是**同一版本，勿引用 |
