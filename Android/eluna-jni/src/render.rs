@@ -855,6 +855,61 @@ pub fn render_parts(
         if std::env::var("E0_ORDER").map(|v| v != "scene").unwrap_or(true) {
             sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
         }
+        // 左右同名层（如 shirome L/R）若一边贴图明显小于另一边，说明那侧用的是
+        // 「闭合/局部」变体。这里自动取该 label 下最大的那张 icon 的 UV（实测 0074→0081 能开左眼）。
+        let mut eye_fix: std::collections::HashMap<String, (f32, f32, f32, f32)> =
+            std::collections::HashMap::new();
+        if std::env::var("E0_NO_EYEFIX").is_err() {
+            if let Ok(rt) = eluna::EmoteRuntime::from_path(
+                &parts[pi].psb,
+                eluna::EmoteLoadOptions::default(),
+            ) {
+                let sources = rt.texture_sources();
+                let mut icons: std::collections::HashMap<&str, (f32, f32, f32, f32)> =
+                    std::collections::HashMap::new();
+                for src in sources.values() {
+                    for (name, ic) in src.icons.iter() {
+                        icons.insert(
+                            name.as_str(),
+                            (ic.left, ic.top, ic.width, ic.height),
+                        );
+                    }
+                }
+                // 每个 label：最大 icon 面积
+                let mut best: std::collections::HashMap<&str, (f32, &str)> =
+                    std::collections::HashMap::new();
+                for s2 in sprites.iter() {
+                    let Some(lbl) = s2.label.as_deref() else { continue };
+                    let Some(ic) = icons.get(s2.icon_name.as_str()) else { continue };
+                    let area = ic.2 * ic.3;
+                    let e = best.entry(lbl).or_insert((area, s2.icon_name.as_str()));
+                    if area > e.0 {
+                        *e = (area, s2.icon_name.as_str());
+                    }
+                }
+                for s2 in sprites.iter() {
+                    let Some(lbl) = s2.label.as_deref() else { continue };
+                    // 只修眼部图层，避免误伤其它左右成对的装饰层
+                    let eye_like = lbl.contains("shirome")
+                        || lbl.contains("白目")
+                        || lbl.starts_with("eye_")
+                        || lbl.starts_with("hi_");
+                    if !eye_like {
+                        continue;
+                    }
+                    let Some(ic) = icons.get(s2.icon_name.as_str()) else { continue };
+                    let area = ic.2 * ic.3;
+                    if let Some((best_area, best_icon)) = best.get(lbl) {
+                        if area > 0.0 && area * 2.0 < *best_area {
+                            if let Some(bic) = icons.get(best_icon) {
+                                eye_fix.insert(lbl.to_string(), *bic);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         total += sprites.len();
         for s in sprites {
             if let Some(lbl) = &s.label {
@@ -896,6 +951,18 @@ pub fn render_parts(
                     .map(|v| v.as_slice())
             };
             let mut owned: Option<eluna::EmoteStaticSprite> = None;
+            if let Some(lbl) = s.label.as_deref() {
+                if let Some((l, tp, w2, h2)) = eye_fix.get(lbl) {
+                    let mut c = s.clone();
+                    let tw = tex.w as f32;
+                    let th = tex.h as f32;
+                    c.uv_left = l / tw;
+                    c.uv_right = (l + w2) / tw;
+                    c.uv_top = tp / th;
+                    c.uv_bottom = (tp + h2) / th;
+                    owned = Some(c);
+                }
+            }
             if let Some((lab, old, new)) = &icon_override {
                 if s.label.as_deref() == Some(lab.as_str()) && s.icon_name == *old {
                     let pscn = &part.scene;
