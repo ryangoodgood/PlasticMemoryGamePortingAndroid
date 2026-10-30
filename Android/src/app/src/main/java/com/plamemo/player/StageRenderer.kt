@@ -5542,9 +5542,9 @@ class StageRenderer(
         // 对 PC 截图（アイラの部屋）校准：角色内容 bbox 宽 958 单位对到屏上 ~450 px ⇒ zoom 0.47；
         // 再按"内容盒左上角"对齐：内容顶 y=25、水平中心 x=400（960 舞台坐标）。
         // 由 PC 截图做「人脸模板多尺度互相关」自动拟合：scale 0.50，脸对齐后整体再左移 40、下移 10
-        val zoom = 0.50f
-        val cx = 416f
-        val cy = 323f
+        val zoom = 0.44f
+        val cx = 480f
+        val cy = 336f
         val meta = metaOf("idle") ?: return null
         val dx = cx + meta[0] * zoom
         val dy = cy + meta[1] * zoom
@@ -5579,9 +5579,9 @@ class StageRenderer(
     private fun drawSkinshipCharacter() {
         if (skinIdle.isEmpty()) return
         // 与 skinshipCharRect() 用同一组拟合常数（PC 截图人脸模板互相关得到）
-        val zoom = 0.50f
-        val cx = 416f
-        val cy = 323f
+        val zoom = 0.44f
+        val cx = 480f
+        val cy = 336f
         val now = android.os.SystemClock.uptimeMillis()
         val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
         val activeSet = if (skinReactStartMs > 0L) skinReactActive else skinIdle

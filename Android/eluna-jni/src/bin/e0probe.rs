@@ -149,9 +149,9 @@ fn sprites_body(psb: &str) -> i32 {
             for (i, s) in scene.sprites.iter().enumerate() {
                 let dfi = &s.draw_frame_info;
                 println!(
-                    "[{i}] z={:.1} label={:?} icon={:?} uv=({:.4},{:.4},{:.4},{:.4}) bm=0x{:x} opa={:.2} pass={:?} mask={:?}",
+                    "[{i}] z={:.1} label={:?} icon={:?} bb=({:.1},{:.1},{:.1},{:.1}) bm=0x{:x} opa={:.2} pass={:?} mask={:?}",
                     s.z, s.label, s.icon_name,
-                    s.uv_left, s.uv_top, s.uv_right, s.uv_bottom,
+                    s.bounds_rect().0, s.bounds_rect().1, s.bounds_rect().2, s.bounds_rect().3,
                     s.blend_mode, s.opacity, dfi.pass, dfi.parent_mask_path.is_some()
                 );
             }
