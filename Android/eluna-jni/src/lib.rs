@@ -107,13 +107,16 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
     let diff_tex_s = match get(&mut env, &diff_tex, "diffTex") { Ok(v) => v, Err(e) => return to_jstring(&mut env, e) };
     let result = std::panic::catch_unwind(|| {
         let mut parts = vec![
-            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, fit: None, timeline: timeline.clone() },
+            render::PartSpec { psb: body, motion: String::new(), tex: btex, attach: None, attach_xf: None, fit: None, timeline: timeline.clone() },
             render::PartSpec {
                 psb: head,
                 motion: String::new(),
                 tex: htex,
+                // 数据挂点：头挂在 body 的 頭部全体変形（pos -183.6,-796.6 + -6°），不再手填常数
                 attach: None,
-                fit: Some([1.0, 1.0, -130.0, -800.0]),
+                // 数据里 頭部全体変形 的世界变换：位移(-183.6,-796.6) + 旋转 -6°
+                attach_xf: Some([0.99452, 0.10453, -0.10453, 0.99452, -183.6, -796.6]),
+                fit: None,
                 timeline: timeline_head.clone(),
             },
         ];
@@ -124,7 +127,9 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_renderCharacter<'loca
                 motion: String::new(),
                 tex: diff_tex_s.clone(),
                 attach: None,
-                fit: Some([1.0, 1.0, -130.0, -800.0]),
+                attach_xf: Some([0.99452, 0.10453, -0.10453, 0.99452, -183.6, -796.6]),
+                // diff 挂在 head 空间的「首傾き設定」= (0, 348)
+                fit: Some([1.0, 1.0, 0.0, 348.0]),
                 timeline: None,
             });
         }

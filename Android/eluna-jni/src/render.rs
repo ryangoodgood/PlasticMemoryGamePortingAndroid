@@ -428,6 +428,8 @@ pub struct PartSpec {
     /// 可选：挂在 part[0] 的哪个层上（按路径后缀匹配，如 頭部変形基礎）。
     /// 本作把角色拆成多个 PSB，头必须挂到身体骨架的锚点层才对得上位姿。
     pub attach: Option<String>,
+    /// 可选：直接给定挂点矩阵 [a,b,c,d,tx,ty]（数据里量出来的世界变换），优先于 attach 名字。
+    pub attach_xf: Option<[f32; 6]>,
     /// 可选：显式仿射 [sx, sy, dx, dy]（先绕原点缩放再平移）。
     /// 用于在没有父骨架数据时把部件摆到正确位置；这是**推理值**，需与 PC 对照校准。
     pub fit: Option<[f32; 4]>,
@@ -512,6 +514,7 @@ pub fn hit_zones(psb: &str) -> String {
             motion: String::new(),
             tex: String::new(),
             attach: None,
+            attach_xf: None,
             fit: None,
             timeline: None,
         },
@@ -604,6 +607,8 @@ pub fn render_parts(
     }
 
     let mut built: Vec<(PartScene, Rgba)> = Vec::new();
+    // 先收原始 bbox，等 attach 解析完再算并集（attach 必须计入画布，否则头会被裁）
+    let mut raw_bbox: Vec<[f32; 4]> = Vec::new();
     let mut union = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for (i, spec) in parts.iter().enumerate() {
         let tex = match load_png(&spec.tex) {
@@ -621,20 +626,7 @@ pub fn render_parts(
                 continue;
             }
         };
-        // fit 也要计入画布范围（否则摆好的头会被裁掉）
-        let bb = match spec.fit {
-            Some([sx, sy, dx, dy]) => [
-                bb0[0] * sx + dx,
-                bb0[1] * sy + dy,
-                bb0[2] * sx + dx,
-                bb0[3] * sy + dy,
-            ],
-            None => bb0,
-        };
-        union[0] = union[0].min(bb[0]);
-        union[1] = union[1].min(bb[1]);
-        union[2] = union[2].max(bb[2]);
-        union[3] = union[3].max(bb[3]);
+        raw_bbox.push(bb0);
         let _ = writeln!(
             log,
             "part[{i}] {} motions sprites={} tex={}x{} bbox=({:.1},{:.1})-({:.1},{:.1})",
@@ -642,10 +634,10 @@ pub fn render_parts(
             part.scene.sprites.len(),
             tex.w,
             tex.h,
-            bb[0],
-            bb[1],
-            bb[2],
-            bb[3]
+            bb0[0],
+            bb0[1],
+            bb0[2],
+            bb0[3]
         );
         built.push((part, tex));
     }
@@ -653,19 +645,19 @@ pub fn render_parts(
         return format!("{log}ERROR nothing to draw");
     }
 
-    let w = ((union[2] - union[0]) * scale).ceil().max(1.0) as usize;
-    let h = ((union[3] - union[1]) * scale).ceil().max(1.0) as usize;
-    let w = w.min(4096);
-    let h = h.min(4096);
-    let _ = writeln!(
-        log,
-        "canvas={}x{} origin=({:.1},{:.1}) scale={scale}",
-        w, h, union[0], union[1]
-    );
 
     // part[0] 上找锚点层：把它的变换乘到后续部件上（头的位姿）
     let mut attach_matrix: Option<[f32; 6]> = None;
     let mut attach_dbg = String::new();
+    if let Some(m) = parts.iter().find_map(|p| p.attach_xf) {
+        let _ = writeln!(
+            attach_dbg,
+            "attach_xf -> pos=({:.1},{:.1}) xf=[{:.3},{:.3},{:.3},{:.3}]",
+            m[4], m[5], m[0], m[1], m[2], m[3]
+        );
+        attach_matrix = Some(m);
+    }
+    if attach_matrix.is_none() {
     if let Some(suffix) = parts.iter().find_map(|p| p.attach.clone()) {
         // 先找「路径恰好以该名字结尾」的最浅节点；再退回「包含」的最浅节点。
         // 之前用 max_by(路径长度) 会落到最深叶子（错），这里改成 min。
@@ -687,18 +679,47 @@ pub fn render_parts(
         });
         match anchor {
             Some(st) => {
-                let m = [
+                // layer_states 里的 position/transform 是**局部**的，必须沿路径把祖先累乘，
+                // 才是挂点真正的世界变换（子代父：p_parent = R·p_child + t）。
+                let target_path = st.path.clone();
+                let segs: Vec<&str> = target_path.split('/').collect();
+                let mut acc: Option<[f32; 6]> = None;
+                for i in 1..=segs.len() {
+                    let prefix = segs[..i].join("/");
+                    let Some(s2) = built[0]
+                        .0
+                        .scene
+                        .layer_states
+                        .iter()
+                        .find(|s| s.path == prefix)
+                    else {
+                        break;
+                    };
+                    let local = [
+                        s2.transform[0],
+                        s2.transform[1],
+                        s2.transform[2],
+                        s2.transform[3],
+                        s2.position[0],
+                        s2.position[1],
+                    ];
+                    acc = Some(match acc {
+                        Some(a) => compose(a, local),
+                        None => local,
+                    });
+                }
+                let m = acc.unwrap_or([
                     st.transform[0],
                     st.transform[1],
                     st.transform[2],
                     st.transform[3],
                     st.position[0],
                     st.position[1],
-                ];
+                ]);
                 let _ = writeln!(
                     attach_dbg,
-                    "attach '{suffix}' -> path={} pos=({:.1},{:.1}) xf=[{:.3},{:.3},{:.3},{:.3}]",
-                    st.path, st.position[0], st.position[1], st.transform[0], st.transform[1], st.transform[2], st.transform[3]
+                    "attach '{suffix}' -> path={} world_pos=({:.1},{:.1}) world_xf=[{:.3},{:.3},{:.3},{:.3}]",
+                    st.path, m[4], m[5], m[0], m[1], m[2], m[3]
                 );
                 attach_matrix = Some(m);
             }
@@ -707,7 +728,60 @@ pub fn render_parts(
             }
         }
     }
+    }
     log.push_str(&attach_dbg);
+
+    // 每部件的最终矩阵：part0 恒等；其余 = attach ∘ fit（fit 是部件自身空间的预位移）
+    let mut part_matrix: Vec<Option<[f32; 6]>> = Vec::with_capacity(parts.len());
+    for (pi, spec) in parts.iter().enumerate() {
+        if pi == 0 {
+            part_matrix.push(None);
+            continue;
+        }
+        let mut m = attach_matrix;
+        if let Some([sx, sy, dx, dy]) = spec.fit {
+            let fit = [sx, 0.0, 0.0, sy, dx, dy];
+            m = Some(match m {
+                Some(a) => compose(a, fit),
+                None => fit,
+            });
+        }
+        part_matrix.push(m);
+    }
+
+    // 并集：把每个部件的 bbox 四角过一遍矩阵（这样 attach 的位移/旋转不会把内容切掉）
+    for (pi, bb) in raw_bbox.iter().enumerate() {
+        let m = part_matrix.get(pi).and_then(|x| *x);
+        let corners = [
+            (bb[0], bb[1]),
+            (bb[2], bb[1]),
+            (bb[0], bb[3]),
+            (bb[2], bb[3]),
+        ];
+        for (x, y) in corners {
+            let (tx, ty) = match m {
+                Some(mm) => (
+                    mm[0] * x + mm[1] * y + mm[4],
+                    mm[2] * x + mm[3] * y + mm[5],
+                ),
+                None => (x, y),
+            };
+            union[0] = union[0].min(tx);
+            union[1] = union[1].min(ty);
+            union[2] = union[2].max(tx);
+            union[3] = union[3].max(ty);
+        }
+    }
+
+    let w = ((union[2] - union[0]) * scale).ceil().max(1.0) as usize;
+    let h = ((union[3] - union[1]) * scale).ceil().max(1.0) as usize;
+    let w = w.min(4096);
+    let h = h.min(4096);
+    let _ = writeln!(
+        log,
+        "canvas={}x{} origin=({:.1},{:.1}) scale={scale}",
+        w, h, union[0], union[1]
+    );
 
     let mut img = Rgba::new(w, h);
     let mut total = 0usize;
@@ -721,16 +795,7 @@ pub fn render_parts(
         .collect();
 
     for (pi, (part, tex)) in built.iter().enumerate() {
-        let mut attach = if pi > 0 { attach_matrix } else { None };
-        if pi > 0 {
-            if let Some([sx, sy, dx, dy]) = parts.get(pi).and_then(|p| p.fit) {
-                let fit = [sx, 0.0, 0.0, sy, dx, dy];
-                attach = Some(match attach {
-                    Some(m) => compose(fit, m),
-                    None => fit,
-                });
-            }
-        }
+        let mut attach = part_matrix.get(pi).and_then(|x| *x);
         // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
         // （如 ■輪郭 + ■耳L/R）的 alpha 渲染成一张覆盖图，后面给被遮罩的层裁剪用。
         let mut masks: HashMap<String, Vec<u8>> = HashMap::new();

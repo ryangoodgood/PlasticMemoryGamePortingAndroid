@@ -53,7 +53,7 @@ fn render_parts_cli(args: &[String]) -> i32 {
             Some((p, m)) => (p.to_string(), m.to_string()),
             None => (raw, String::new()),
         };
-        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, fit, timeline: None });
+        parts.push(eluna_jni::render::PartSpec { psb, motion, tex: filtered[i + 1].clone(), attach, attach_xf: None, fit, timeline: None });
         i += 2;
     }
     let log = eluna_jni::render::render_parts_here(parts, &out, scale, 0.0, driver);
