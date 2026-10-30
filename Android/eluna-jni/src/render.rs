@@ -797,11 +797,14 @@ pub fn render_parts(
         let mut it = s.split(':');
         Some((it.next()?.to_string(), it.next()?.to_string(), it.next()?.to_string()))
     });
+    // 部件之间必须**按 z 全局交错**：头部的后发 z=1..9 要排在身体（躯干/脖子 z=17..19）**之前**，
+    // 否则后发会盖住肩颈和衣领。这里分两遍画：第一遍 z<11（各部件），第二遍其余。
+    for pass in 0..2usize {
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = part_matrix.get(pi).and_then(|x| *x);
         // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
         // （如 ■輪郭 + ■耳L/R）的 alpha 渲染成一张覆盖图，后面给被遮罩的层裁剪用。
-        let mut masks: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut masks: HashMap<String, (Vec<u8>, [f32; 4])> = HashMap::new();
         for s in &part.scene.sprites {
             let Some(owner) = s.draw_frame_info.parent_mask_path.clone() else { continue };
             if masks.contains_key(&owner) {
@@ -844,7 +847,18 @@ pub fn render_parts(
                 }
             }
             if alpha.iter().any(|a| *a > 0) {
-                masks.insert(owner, alpha);
+                let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                for (i, a) in alpha.iter().enumerate() {
+                    if *a > 0 {
+                        let x = (i % w) as f32;
+                        let y = (i / w) as f32;
+                        b[0] = b[0].min(x);
+                        b[1] = b[1].min(y);
+                        b[2] = b[2].max(x + 1.0);
+                        b[3] = b[3].max(y + 1.0);
+                    }
+                }
+                masks.insert(owner, (alpha, b));
             } else {
                 let _ = writeln!(log, "mask '{owner}' empty -> no mask");
             }
@@ -855,6 +869,7 @@ pub fn render_parts(
             .sprites
             .iter()
             .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history)
+            .filter(|s| (s.z < 11.0) == (pass == 0))
             .collect();
         // 顺序实验：E0_ORDER=scene 用引擎原生发射顺序；默认按 z 升序。
         if std::env::var("E0_ORDER").map(|v| v != "scene").unwrap_or(true) {
@@ -883,8 +898,13 @@ pub fn render_parts(
                 l.starts_with("eye_") || l.starts_with("hi_") || l.contains("shirome")
             }).unwrap_or(false);
             let force_eye_mask = std::env::var("E0_EYE_MASK").is_ok();
+            // 默认：眼部图层**保留**遮罩但按眼睛大小拉伸（见下方 stretched 逻辑）
+            // 现状：眼部遮罩先关掉（左眼才看得见）；E0_EYE_MASK=1 恢复原遮罩，
+            // E0_EYE_DILATE=1 用「膨胀后的遮罩」（实验，会溢白）。
+            let eye_mask_off = std::env::var("E0_EYE_MASK").is_err();
             // 调试：E0_NOMASK=1 完全不套遮罩（排查「整层被遮成透明」用）
-            let no_mask = std::env::var("E0_NOMASK").is_ok() || (eye_label && !force_eye_mask);
+            let no_mask = std::env::var("E0_NOMASK").is_ok()
+                || (eye_label && eye_mask_off && !force_eye_mask);
             if std::env::var("E0_SPRDBG").is_ok() {
                 if let Some(lbl) = &s.label {
                     if lbl.contains("白目") || lbl.contains("瞳") || lbl.contains("mabuta") || lbl.contains("目") {
@@ -905,7 +925,7 @@ pub fn render_parts(
                     .parent_mask_path
                     .as_ref()
                     .and_then(|k| masks.get(k))
-                    .map(|v| v.as_slice())
+                    .map(|(v, _)| v.as_slice())
             };
             let mut owned: Option<eluna::EmoteStaticSprite> = None;
 
@@ -934,8 +954,55 @@ pub fn render_parts(
                 }
             }
             let sprite_ref: &eluna::EmoteStaticSprite = owned.as_ref().unwrap_or(s);
-            draw_sprite(&mut img, tex, sprite_ref, attach, union[0], union[1], scale, m);
+            // 眼部图层的遮罩来自「眼白」，比眼珠小一圈；直接套会裁掉眼珠，
+            // 完全不套又会让眼白外溢。这里把遮罩**原地膨胀**一圈（不改坐标，最稳）。
+            let mut dilated: Option<Vec<u8>> = None;
+            let mut mm = m;
+            if eye_label && std::env::var("E0_EYE_DILATE").is_ok() {
+                // E0_EYE_DILATE=N 表示用半径 N 像素膨胀遮罩（数值越小越贴合眼白）
+                if let Some((buf, mb)) = masks.get(
+                    s.draw_frame_info
+                        .parent_mask_path
+                        .as_ref()
+                        .map(|x| x.as_str())
+                        .unwrap_or(""),
+                ) {
+                    let r = std::env::var("E0_EYE_DILATE")
+                        .ok()
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .filter(|v| *v > 0)
+                        .unwrap_or_else(|| (((mb[2] - mb[0]).max(mb[3] - mb[1])) * 0.22).round() as i32);
+                    if r > 0 {
+                        let mut out = vec![0u8; w * h];
+                        for y in 0..h {
+                            for x in 0..w {
+                                if buf[y * w + x] == 0 {
+                                    continue;
+                                }
+                                for dy in -r..=r {
+                                    for dx in -r..=r {
+                                        if dx * dx + dy * dy > r * r {
+                                            continue;
+                                        }
+                                        let nx = x as i32 + dx;
+                                        let ny = y as i32 + dy;
+                                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                                            out[ny as usize * w + nx as usize] = 255;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        dilated = Some(out);
+                    }
+                }
+            }
+            if let Some(buf) = dilated.as_ref() {
+                mm = Some(buf.as_slice());
+            }
+            draw_sprite(&mut img, tex, sprite_ref, attach, union[0], union[1], scale, mm);
         }
+    }
     }
 
     if let Err(e) = save_png(out_png, &img) {
