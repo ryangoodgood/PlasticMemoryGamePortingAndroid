@@ -1322,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
                     val n = hit.substringAfter(':').toIntOrNull() ?: 0
                     extraSe("ok", "uniform " + n)
                     // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
-                    renderer.showSkinshipUniformName(n)
+                    renderer.showSkinshipUniformName(n, p[0], p[1])
                     log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
                 }
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
@@ -3220,7 +3220,13 @@ class MainActivity : AppCompatActivity() {
                 // 触摸时若反应帧还没好，playSkinshipReaction 会自动退回待机（不会崩）。
                 // 先只渲第 0 帧（带时间线的建场很贵，9 帧要 9 s）；其余帧后台补。
                 // 只导第 0 帧几何：GL 立刻有东西可画，PNG 抽帧整个跳过
-                exportGeoFrame(0, "待機ループ02", "待機ループ02", "好感度B待機ポーズ00")?.let {
+                // 待机姿势按好感度档位选（skinship_param.psb 的 StandbyTimeline：
+                //   bad → 好感度C待機ポーズ0N、normal → 好感度B…、good → 好感度A…）
+                val posePrefix = when (renderer.skinshipAffectionTier()) {
+                    0 -> "好感度C"; 1 -> "好感度B"; else -> "好感度A"
+                }
+                val pose0 = posePrefix + "待機ポーズ00"
+                exportGeoFrame(0, "待機ループ02", "待機ループ02", pose0)?.let {
                     renderer.setSkinshipGeometry(listOf(it), geoTextures)
                     ui.post { view.requestRender() }
                 }
@@ -3235,32 +3241,48 @@ class MainActivity : AppCompatActivity() {
                                     // 逐帧导出 + 变量扫相位（设备上这条路径实测有 9~11 px 的真形变；
                     // 序列+runtime 在 Android 上不动，见第 324/332 轮）
                     val geoCount = 16
-                    val slots = arrayOfNulls<EmoteGeometry.Frame>(geoCount)
-                    val workers = 3
-                    val per = (geoCount + workers - 1) / workers
-                    val ths = ArrayList<Thread>(workers)
-                    for (w in 0 until workers) {
-                        val from = w * per
-                        val to = minOf(geoCount, from + per)
-                        if (from >= to) continue
-                        val th = Thread {
-                            for (gi in from until to) {
-                                val ph = gi / 16.0 * Math.PI * 2.0
-                                val hud = (8.0 * Math.sin(ph)).toFloat()
-                                val hlr = (3.5 * Math.sin(2.0 * ph)).toFloat()
-                                val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
-                                val hairLr = (6.0 * Math.sin(ph - 0.9)).toFloat()
-                                val hairUd = (3.0 * Math.sin(ph - 1.2)).toFloat()
-                                val vs = "head_UD=" + hud + ";head_LR=" + hlr +
-                                    ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd
-                                slots[gi] = exportGeoFrame(gi, "待機ループ02", "待機ループ02", "好感度B待機ポーズ00", "", vs)
+                    // 变量扫相位（PC 的待机动力来自 physics/眨眼/参数，自带时间线几乎不动，见第 325 轮）
+                    fun varSpec(gi: Int): String {
+                        val ph = gi / 16.0 * Math.PI * 2.0
+                        val hud = (8.0 * Math.sin(ph)).toFloat()
+                        val hlr = (2.0 * Math.sin(2.0 * ph)).toFloat()   // 头左右摆的幅度收小：它会带着下巴一起动
+                        val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
+                        val hairLr = (6.0 * Math.sin(ph - 0.9)).toFloat()
+                        val hairUd = (3.0 * Math.sin(ph - 1.2)).toFloat()
+                        return "head_UD=" + hud + ";head_LR=" + hlr +
+                            ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd
+                    }
+                    // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
+                    val cacheDir = java.io.File(dir, "geo_cache")
+                    cacheDir.mkdirs()
+                    val cacheKey = "idle_" + posePrefix + "_" +
+                        java.io.File(dir, "body.psb").length() + "_" +
+                        java.io.File(dir, "head.psb").length()
+                    fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
+                    var geoFrames: List<EmoteGeometry.Frame> = emptyList()
+                    val hit = (0 until geoCount).all { cacheFile(it).length() > 0 }
+                    if (hit) {
+                        geoFrames = (0 until geoCount).mapNotNull { EmoteGeometry.load(cacheFile(it).absolutePath) }
+                        android.util.Log.i(tag, "geometry cache hit: frames=" + geoFrames.size)
+                        renderer.setSkinshipGeometry(geoFrames, geoTextures)
+                    } else {
+                    // 逐帧导出、**每帧就发布**：几何帧数一多播放就动起来，不用等 16 帧全好
+                    val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
+                    for (gi in 0 until geoCount) {
+                        val f = exportGeoFrame(gi, "待機ループ02", "待機ループ02", pose0, "", varSpec(gi))
+                        if (f != null) {
+                            grow.add(f)
+                            if (gi < 4 || gi % 4 == 3) {
+                                renderer.setSkinshipGeometry(ArrayList(grow), geoTextures)
+                                ui.post { view.requestRender() }
+                            }
+                            runCatching {
+                                java.io.File(dir, "geo_" + gi + ".bin").copyTo(cacheFile(gi), overwrite = true)
                             }
                         }
-                        ths.add(th)
-                        th.start()
                     }
-                    for (th in ths) th.join()
-                    val geoFrames = slots.filterNotNull()
+                    geoFrames = grow
+                    }
                     if (geoFrames.isNotEmpty()) {
                         renderer.setSkinshipGeometry(
                             geoFrames,

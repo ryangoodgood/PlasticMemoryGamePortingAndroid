@@ -5508,8 +5508,14 @@ class StageRenderer(
     @Volatile private var skinNameStart = 0L
     private val SKIN_NAME_MS = 2600L
 
-    fun showSkinshipUniformName(idx1: Int) {
+    /** 触点（舞台坐标）：名字窗口按数据偏移出现在它的左上方 */
+    private var skinNameX = 480f
+    private var skinNameY = 272f
+
+    fun showSkinshipUniformName(idx1: Int, x: Float, y: Float) {
         skinNameIdx = (idx1 - 1).coerceIn(0, 14)
+        skinNameX = x
+        skinNameY = y
         skinNameStart = android.os.SystemClock.uptimeMillis()
     }
 
@@ -5666,16 +5672,38 @@ class StageRenderer(
         setBlend(0)
     }
 
-    /** 换装名（点格子后出现在面板下沿；数据用参数 costume=0..14 选层） */
+    /**
+     * 换装名的气泡：**整块都从数据来** —— `cursor/normal` 这一状态本身由三层组成：
+     *   `1`（tex#001/0051，光标）、`popup`（tex#001/0016，气泡外壳）、以及 popup 下面
+     *   把 `uniform_name` 实例化到 (−109,+12) 的那条实例层（名字文字）。
+     * 所以只画一个状态就能同时得到「外壳 + 名字」，位置也由数据里的相对偏移决定；
+     * 参数 `costume`（0..14）会顺着实例的 vars 传下去，选第几套制服的名字。
+     * 锚点：数据只给了组内相对偏移（popup 在光标 −101/+53），整组摆哪儿是脚本算的
+     * （override.nut:9878 `setTop/setLeft` ← 按钮矩形）。这里按「工具提示」的语义锚：
+     * 把**气泡外壳**的右下角放在触点左上方（气泡本来就在光标左侧），光标画在触点。
+     */
     private fun drawSkinshipUniformName(d: MotionDoc) {
         if (!skinCostume || skinNameIdx !in 0..14) return
         val age = android.os.SystemClock.uptimeMillis() - skinNameStart
         if (age < 0 || age > SKIN_NAME_MS) return
-        if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("uniform_name")) return
-        val parts = d.parts("cursor", "uniform_name", (age / 16.7f).coerceAtMost(15f),
-            mapOf("costume" to skinNameIdx.toFloat()))
+        if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("normal")) return
+        // 只画气泡（popup + 里面的名字）；`1`..`7` 是光标那套图层，它的坐标是给鼠标位置用的，
+        // 跟着气泡一起平移会在屏幕顶上留下一个虚线框（实测）。
+        val all = d.parts("cursor", "normal", 0f, mapOf("costume" to skinNameIdx.toFloat()))
+        val parts = all.filter { it.label != "1" && it.label != "2" && it.label != "3" &&
+            it.label != "4" && it.label != "5" && it.label != "6" && it.label != "7" }
         if (parts.isEmpty()) return
-        placeSkinParts(d, parts, 637f, 440f, 150f)
+        val pb = skinPartsRect(d, parts)
+        if (pb != null) {
+            // 顶排格子放在下方，其余放上方 —— 别把角色的脸占掉
+            if (skinNameY < 200f) {
+                shiftSkinParts(parts, skinNameX - (pb[0] + pb[2] / 2f), skinNameY + 60f - pb[1])
+            } else {
+                shiftSkinParts(parts, skinNameX - (pb[0] + pb[2] / 2f), skinNameY - 24f - (pb[1] + pb[3]))
+            }
+        } else {
+            placeSkinParts(d, parts, skinNameX, skinNameY, 0f)
+        }
         val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
         drawSkinParts(parts, a.coerceIn(0f, 1f))
     }
