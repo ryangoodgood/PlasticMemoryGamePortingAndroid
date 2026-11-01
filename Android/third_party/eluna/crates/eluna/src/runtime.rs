@@ -4394,6 +4394,21 @@ fn evaluate_eye_control(
     delta_ticks: f32,
     variables: &mut BTreeMap<String, EmoteVariableState>,
 ) {
+    // 调试（E0_BLINKDGB=1）：观察自动眨眼的计时器是否真的在走。
+    if std::env::var("E0_BLINKDGB").is_ok() {
+        let st = match state.blink_state {
+            EyeBlinkState::Idle => "idle",
+            EyeBlinkState::Closing => "closing",
+            EyeBlinkState::ClosedHold => "hold",
+            EyeBlinkState::Opening => "opening",
+        };
+        eprintln!(
+            "eyectl enabled={} blink_enabled={} state={} frame={:.2} timer={:.2} delta={:.2} begin={} end={} count={:.2} interval=({:.1},{:.1})",
+            control.enabled, control.blink_enabled, st, state.blink_frame, state.blink_timer,
+            delta_ticks, control.begin_frame, control.end_frame, control.blink_frame_count,
+            control.blink_interval_min, control.blink_interval_max
+        );
+    }
     if !control.enabled {
         return;
     }

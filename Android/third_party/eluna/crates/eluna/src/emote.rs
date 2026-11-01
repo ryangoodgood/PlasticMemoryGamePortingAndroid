@@ -104,9 +104,9 @@ pub struct EmoteMeshPatch {
 
 /// A mesh deformation and the coordinate frame in which its domain is authored.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct MeshChainEntry {
-    patch: EmoteMeshPatch,
-    transform: [f32; 6],
+pub struct MeshChainEntry {
+    pub patch: EmoteMeshPatch,
+    pub transform: [f32; 6],
 }
 
 impl MeshChainEntry {
@@ -376,6 +376,14 @@ pub struct EmoteStaticSprite {
     pub uv_right: f32,
     pub uv_bottom: f32,
     pub mesh: Option<EmoteMeshPatch>,
+    /// 只有形状、没有贴图的层（native `src="blank"`，例如 stencil 用的 `add_mask`）。
+    /// 这类层不参与绘制，但**要作为模板区域**填进 stencil —— 缺了它，眼部模板会缩成
+    /// 眼白大小（左眼 39×27），把虹膜裁成一条横带。
+    pub stencil_only: bool,
+    /// 祖先链上**尚未折叠**的 mesh 变换条目（patch + 该层世界矩阵），顺序 root→leaf。
+    /// 引擎（MMotionPlayer::StepFrameMeshChain）是按条目在世界空间逐层 warp 的，
+    /// 而不是把 patch 折成一个再套；渲染器可据此做正确的形变。
+    pub mesh_chain: Vec<MeshChainEntry>,
     pub draw_frame_info: EmoteDrawFrameInfo,
 }
 
@@ -3018,23 +3026,44 @@ fn build_sprite(
     corner_colors: [u32; 4],
     ctx: TravelContext,
 ) -> Option<EmoteStaticSprite> {
-    let texture = textures.get(texture_name)?;
-    let icon = texture.icons.get(icon_name)?;
-    let width = icon.resolved_width();
-    let height = icon.resolved_height();
+    // [patch:blank-stencil] `src="blank"` 的层没有贴图（例如眼部模板的 add_mask，icon 写成
+    // "72:72:36:36"）。上游这里直接 `?` 返回 None，于是模板区域里少了这一块 ——
+    // 引擎的模板是「眼白 ∪ add_mask」，少了 add_mask 就只剩 39×27 的眼白，虹膜被裁成横条。
+    // 这里给它造一个「只有形状」的 sprite：不绘制，只用于 stencil 填充。
+    let blank_domain = if textures.get(texture_name).is_none() {
+        parse_mesh_domain_icon(icon_name)
+    } else {
+        None
+    };
+    let texture = textures.get(texture_name);
+    let icon = texture.and_then(|t| t.icons.get(icon_name));
+    if texture.is_some() && icon.is_none() {
+        return None;
+    }
+    let (width, height, origin_x, origin_y) = match (icon, blank_domain) {
+        (Some(ic), _) => (ic.resolved_width(), ic.resolved_height(), ic.origin_x, ic.origin_y),
+        (None, Some([l, tp, w, h])) => (w, h, -l, -tp),
+        (None, None) => return None,
+    };
+    let stencil_only = icon.is_none();
 
     // FreeMote's win-path static painter applies this subtraction only for
     // MeshTransform.None. Keep that static behavior here. Dynamic traversal
     // evaluates recovered mesh deformation and child-mesh-sync semantics; this
     // static preview path does not re-evaluate parameterized mesh state.
     let subtract_icon_origin = ctx.mesh_transform == 0;
+    // [patch:icon-pivot] icon 的 (origin_x, origin_y) 是**pivot**：图标里那个像素对齐到层坐标
+    // (ox, oy)，所以四边形中心 = (ox - origin + w/2, oy - origin + h/2)。
+    // 之前少加了 w/2/h/2，等于把 quad 整体左移/上移半个尺寸。
+    // 本作只有 2 个 sprite 走这条分支（meshTransform==0）：左眼白 shirome(0074) 与 目影L，
+    // 症状正是「左眼白比左虹膜偏 (-19,-10)」，开遮罩后虹膜被裁成一条缝；右眼(0080)不走这条分支所以正常。
     let center_x = if subtract_icon_origin {
-        ox - icon.origin_x
+        ox - origin_x + width * 0.5
     } else {
         ox
     };
     let center_y = if subtract_icon_origin {
-        oy - icon.origin_y
+        oy - origin_y + height * 0.5
     } else {
         oy
     };
@@ -3043,10 +3072,10 @@ fn build_sprite(
         label: label.clone(),
         motion_name: motion_name.to_owned(),
         texture_name: texture_name.to_owned(),
-        texture_resource_index: texture.resource_index,
-        texture_width: texture.width,
-        texture_height: texture.height,
-        texture_format: texture.format.clone(),
+        texture_resource_index: texture.map(|t| t.resource_index).unwrap_or(u32::MAX),
+        texture_width: texture.map(|t| t.width).unwrap_or(1).max(1),
+        texture_height: texture.map(|t| t.height).unwrap_or(1).max(1),
+        texture_format: texture.and_then(|t| t.format.clone()),
         icon_name: icon_name.to_owned(),
         feedback_history: false,
         z: base[2],
@@ -3063,11 +3092,14 @@ fn build_sprite(
         scale_y,
         rotation_degrees,
         world_transform: ctx.transform.as_array(),
-        uv_left: icon.left / texture.width as f32,
-        uv_top: icon.top / texture.height as f32,
-        uv_right: (icon.left + width) / texture.width as f32,
-        uv_bottom: (icon.top + height) / texture.height as f32,
+        // stencil_only（blank 层）没有贴图，UV 全给 0；绘制时会被跳过，只在 stencil 里填形状。
+        uv_left: icon.map(|i| i.left / texture.unwrap().width as f32).unwrap_or(0.0),
+        uv_top: icon.map(|i| i.top / texture.unwrap().height as f32).unwrap_or(0.0),
+        uv_right: icon.map(|i| (i.left + width) / texture.unwrap().width as f32).unwrap_or(0.0),
+        uv_bottom: icon.map(|i| (i.top + height) / texture.unwrap().height as f32).unwrap_or(0.0),
         mesh: ctx.mesh_patch,
+        stencil_only,
+        mesh_chain: ctx.mesh_chain.as_ref().clone(),
         draw_frame_info: draw_frame_info(label, &ctx),
     })
 }
@@ -3116,6 +3148,8 @@ fn build_feedback_history_sprite(
         uv_right: if width < 0.0 { 0.0 } else { 1.0 },
         uv_bottom: if height < 0.0 { 0.0 } else { 1.0 },
         mesh: None,
+            stencil_only: false,
+            mesh_chain: Vec::new(),
         draw_frame_info: state.draw_frame_info.clone(),
     })
 }
@@ -4903,6 +4937,7 @@ fn travel_layer_at(
         child_ctx.next_frame_index = state.next_frame_index;
         child_ctx.frame_offset = [state.ox, state.oy];
         child_ctx.interpolation_t = state.interpolation_t;
+        let own_state_mesh = state.mesh_patch;
         if let Some(mesh) = state.mesh_patch.take() {
             let mesh = EmoteMeshPatch {
                 division_x: ctx.mesh_division_x.max(mesh.division_x),
@@ -4913,9 +4948,38 @@ fn travel_layer_at(
             local_mesh_patch = combine_patch(local_mesh_patch, mesh);
             draw_ctx.mesh_patch = combine_patch(draw_ctx.mesh_patch.take(), mesh);
             if sync_child_shape {
-                child_ctx.mesh_patch = combine_patch(child_ctx.mesh_patch.take(), mesh);
+                // [patch:meshnearest] E0_MESH_NEAREST=1：子层只继承**最近**一层的 mesh（覆盖而非累加），
+                // 用来判定「累加」是否把同一处形变算了两遍（腕LA 实测 act_sp 与 ARM_L 各 +0.28）。
+                if std::env::var("E0_MESH_NEAREST").is_ok() {
+                    child_ctx.mesh_patch = Some(mesh);
+                } else {
+                    child_ctx.mesh_patch = combine_patch(child_ctx.mesh_patch.take(), mesh);
+                }
+                let _ = own_state_mesh;
                 if let Some(id) = &layer_mesh_parameter {
                     Arc::make_mut(&mut child_ctx.mesh_parameters).insert(id.clone());
+                }
+            }
+        }
+        // [patch:meshdbg] 打印每层的自身/累积 patch（E0_MESHDBG=1 且路径含 E0_MESHDBG_PATH）
+        if std::env::var("E0_MESHDBG").is_ok() {
+            if let Ok(pat) = std::env::var("E0_MESHDBG_PATH") {
+                if ctx.path.contains(&pat) {
+                    let fmt = |p: &Option<EmoteMeshPatch>| -> String {
+                        match p {
+                            Some(m) => format!(
+                                "r3x=[{:.3},{:.3},{:.3},{:.3}] dom={:?}",
+                                m.control_points[12][0], m.control_points[13][0],
+                                m.control_points[14][0], m.control_points[15][0], m.domain
+                            ),
+                            None => "-".to_string(),
+                        }
+                    };
+                    eprintln!(
+                        "MESHDBG {} combine={} sync={} own={} acc={}",
+                        ctx.path, ctx.mesh_combine, sync_child_shape,
+                        fmt(&local_mesh_patch), fmt(&draw_ctx.mesh_patch)
+                    );
                 }
             }
         }
@@ -5027,7 +5091,12 @@ fn travel_layer_at(
                 }
             } else if native_color_drawable_layer_type(draw_ctx.layer_type) {
                 if let Some(icon_name) = state.icon.as_deref() {
-                    if textures.contains_key(src) {
+                    // [patch:blank-stencil] blank 层（如 add_mask）没有贴图，但有 icon 域，要造 stencil 形状。
+                    if textures.contains_key(src)
+                        || (src == "blank"
+                            && label.as_deref().map(|l| l.contains("mask")).unwrap_or(false)
+                            && parse_mesh_domain_icon(icon_name).is_some())
+                    {
                         if let Some(base) = draw_ctx.base_location {
                             if let Some(sprite) = build_sprite(
                                 textures,
@@ -7301,6 +7370,8 @@ mod tests {
             uv_right: 1.0,
             uv_bottom: 1.0,
             mesh: None,
+            stencil_only: false,
+            mesh_chain: Vec::new(),
             draw_frame_info: draw_frame_info(Some(label.to_owned()), &ctx),
         }
     }
@@ -8389,6 +8460,8 @@ mod tests {
             uv_right: 1.0,
             uv_bottom: 1.0,
             mesh: None,
+            stencil_only: false,
+            mesh_chain: Vec::new(),
             draw_frame_info: draw_frame_info(None, &TravelContext::default()),
         };
         let b = compute_bounds(&[sprite]).unwrap();

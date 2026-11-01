@@ -175,12 +175,26 @@ fn sprites_body(psb: &str) -> i32 {
                     s.bounds_rect().0, s.bounds_rect().1, s.bounds_rect().2, s.bounds_rect().3,
                     s.blend_mode, s.opacity, dfi.pass, dfi.parent_mask_path.is_some()
                 );
+                println!("    color0=0x{:08X} color1=0x{:08X} bm=0x{:X} bp={:.3} clip={:?}", s.corner_colors[0], s.corner_colors[1], s.blend_mode, s.blend_parameter, dfi.clip_rect);
                 if let Some(m) = s.mesh.as_ref() {
                     println!(
                         "    mesh {}x{} domain={:?} cp0={:?} quad={:?}",
                         m.division_x, m.division_y, m.domain, m.control_points[0],
                         (s.width, s.height)
                     );
+                    println!(
+                        "    geom left={:.2} top={:.2} w={:.2} h={:.2} center=({:.2},{:.2}) scl=({:.3},{:.3}) rot={:.3} wm=[{:.3},{:.3},{:.3},{:.3},{:.1},{:.1}]",
+                        s.left(), s.top(), s.width, s.height, s.center_x, s.center_y,
+                        s.scale_x, s.scale_y, s.rotation_degrees,
+                        s.world_transform[0], s.world_transform[1], s.world_transform[2],
+                        s.world_transform[3], s.world_transform[4], s.world_transform[5]
+                    );
+                    let mut cps = String::new();
+                    for (i, p) in m.control_points.iter().enumerate() {
+                        cps.push_str(&format!("({:.3},{:.3})", p[0], p[1]));
+                        if i % 4 == 3 { cps.push(' '); }
+                    }
+                    println!("    cp {cps}");
                 }
             }
             0
@@ -189,6 +203,59 @@ fn sprites_body(psb: &str) -> i32 {
     }
 }
 
+/// geom <out.bin> <scale> <psb>[@motion] <tex> [<psb>[@motion] <tex> ...]
+fn geom_cli(args: &[String]) -> i32 {
+    if args.len() < 6 {
+        eprintln!("usage: e0probe geom <out.bin> <scale> <psb>[@motion] <tex> [...]");
+        return 2;
+    }
+    let out = args[2].clone();
+    let scale: f32 = args[3].parse().unwrap_or(1.0);
+    let _ = scale;
+    let filtered: Vec<String> = args[4..].to_vec();
+    let mut parts = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < filtered.len() {
+        let raw = filtered[i].clone();
+        let (raw, fit) = match raw.split_once('%') {
+            Some((a, b)) => {
+                let v: Vec<f32> = b.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                let fit = if v.len() == 4 { Some([v[0], v[1], v[2], v[3]]) } else { None };
+                (a.to_string(), fit)
+            }
+            None => (raw, None),
+        };
+        let (raw, attach) = match raw.split_once('#') {
+            Some((a, b)) => (a.to_string(), Some(b.to_string())),
+            None => (raw, None),
+        };
+        let (raw, timeline) = match raw.split_once('^') {
+            Some((a, b)) => (a.to_string(), Some(b.to_string())),
+            None => (raw, None),
+        };
+        let (psb, motion) = match raw.split_once('@') {
+            Some((a, b)) => (a.to_string(), b.to_string()),
+            None => (raw, String::new()),
+        };
+        let ticks: f32 = std::env::var("E0_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        parts.push(eluna_jni::render::PartSpec {
+            psb,
+            motion,
+            tex: filtered[i + 1].clone(),
+            attach,
+            attach_xf: None,
+            fit,
+            timeline,
+            vars: Vec::new(),
+        });
+        let _ = ticks;
+        i += 2;
+    }
+    let ticks: f32 = std::env::var("E0_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let log = eluna_jni::render::export_geometry_here(parts, &out, ticks, None);
+    println!("{log}");
+    if log.contains("GEOM=OK") { 0 } else { 1 }
+}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 && args[1] == "sprites" {
@@ -227,6 +294,29 @@ fn main() {
         }
         return;
     }
+    // vars <psb> [timeline]：打印运行时变量（找眨眼/表情的变量名）
+    if args.len() >= 3 && args[1] == "vars" {
+        let psb = &args[2];
+        match eluna::EmoteRuntime::from_path(psb, eluna::EmoteLoadOptions::default()) {
+            Ok(mut rt) => {
+                if args.len() >= 4 {
+                    let _ = rt.play_timeline(&args[3], eluna::TimelinePlayMode::LOOP);
+                    if let Some(ticks) = args.get(4).and_then(|s| s.parse::<f32>().ok()) {
+                        let _ = rt.progress_ticks(ticks);
+                    }
+                }
+                let mut names: Vec<&str> = rt.variable_names().to_vec();
+                names.sort();
+                println!("vars={}", names.len());
+                for n in names {
+                    let v = rt.variable_value(n).unwrap_or(f32::NAN);
+                    println!("  {n} = {v:.3}");
+                }
+            }
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "hits" {
         if args.len() < 3 {
             eprintln!("usage: e0probe hits <psb>");
@@ -241,6 +331,57 @@ fn main() {
     }
     if args.len() >= 2 && args[1] == "layers" {
         std::process::exit(layers_cli(&args));
+    }
+    if args.len() >= 2 && args[1] == "geom" {
+        std::process::exit(geom_cli(&args));
+    }
+    // geomseq <prefix> <count> <step> <scale> <psb>^timeline <tex> [psb^tl tex ...] --driver=psb|tl
+    if args.len() >= 2 && args[1] == "geomseq" {
+        let out_prefix = args[2].clone();
+        let count: usize = args[3].parse().unwrap_or(12);
+        let step: f32 = args[4].parse().unwrap_or(2.0);
+        let mut parts: Vec<eluna_jni::render::PartSpec> = Vec::new();
+        let mut driver: Option<(String, String)> = None;
+        let mut i = 6;
+        while i + 1 < args.len() {
+            let raw = &args[i];
+            let tex = args[i + 1].clone();
+            i += 2;
+            if raw.starts_with("--driver=") {
+                if let Some((p, tl)) = raw["--driver=".len()..].split_once('|') {
+                    driver = Some((p.to_string(), tl.to_string()));
+                }
+                continue;
+            }
+            let (raw2, timeline) = match raw.split_once('^') {
+                Some((a, b)) => (a.to_string(), Some(b.to_string())),
+                None => (raw.clone(), None),
+            };
+            let (psb, motion) = match raw2.split_once('#') {
+                Some((a, b)) => (a.to_string(), b.to_string()),
+                None => (raw2.clone(), String::new()),
+            };
+            parts.push(eluna_jni::render::PartSpec {
+                psb, motion, tex, attach: None, attach_xf: None, fit: None, timeline, vars: Vec::new(),
+            });
+        }
+        let log = eluna_jni::render::export_geometry_sequence_here(parts, &out_prefix, count, step, driver);
+        println!("{log}");
+        return;
+    }
+    if args.len() >= 2 && args[1] == "geomcheck" {
+        // geomcheck <bin> <out.png> <tex0> [tex1 ...]
+        let bin = args[2].clone();
+        let out = args[3].clone();
+        let texs: Vec<String> = args[4..].to_vec();
+        let r = eluna_jni::model::on_big_stack(move || {
+            eluna_jni::render::rasterize_geometry(&bin, &texs, &out)
+        });
+        match r {
+            Ok(s) => println!("{s}"),
+            Err(e) => println!("ERROR {e}"),
+        }
+        return;
     }
     if args.len() >= 2 && args[1] == "parts" {
         std::process::exit(render_parts_cli(&args));

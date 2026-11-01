@@ -3089,52 +3089,217 @@ class MainActivity : AppCompatActivity() {
                         ui.post { view.requestRender() }
                     }
                 }
-                val renderScale = 0.5f
+                // 0.5 时角色在 2000px 宽的屏幕上被放大 ~2.06 倍（位图 494px → 屏幕 ~1017px），
+                // 明显比 PC 的实时渲染糊。改 0.75：位图 741px → 屏幕 ~1017px，放大降到 ~1.37 倍；
+                // 配合 Rust 侧网格细分上限 8（三角形数 1/6，单帧 377→134 ms），预渲染反而更快。
+                val renderScale = 0.75f
                 // 两套：待机（待機ループ02）+ 触摸反应（身体 びっくり（小） / 头 表情_びっくり）
-                // 每帧 ~166 ms，只在进页面时付一次；反应播完回待机。
+                // 每帧 ~170 ms，只在进页面时付一次；反应播完回待机。
                 val idleBody = "待機ループ02"; val idleHead = "待機ループ02"
                 val reactBody = "びっくり（小）"; val reactHead = "表情_びっくり"
                 val t0 = SystemClock.elapsedRealtime()
-                var first = true
+                // 帧级并行：26 帧彼此独立（每帧一次 JNI 调用、各写各的 PNG），
+                // 单线程跑 0.75 倍要 9.4 s，4 路并行可以压到 ~3 s。
+                // 上限取 min(4, 核数-1)，避免把 UI/GL 线程挤掉。
+                val cores = Runtime.getRuntime().availableProcessors()
+                val skinParallel = (cores - 1).coerceAtLeast(1).coerceAtMost(3)
+                val firstDone = java.util.concurrent.atomic.AtomicBoolean(false)
                 val driverPath = java.io.File(dir, "driver.psb").absolutePath
-                fun renderSet(prefix: String, n: Int, tlBody: String, tlHead: String, drvTl: String) {
-                    for (f in 0 until n) {
-                        val out = java.io.File(dir, prefix + "_" + f + ".png")
-                        val logText = EmoteNative.renderCharacter(
+                // 导一帧几何（A 方案主路径；PNG 只作历史兜底）
+                fun exportGeoFrame(gi: Int, tlBody: String, tlHead: String, drvTl: String, tagName: String = "", varsSpec: String = ""): EmoteGeometry.Frame? {
+                    return try {
+                        val p = java.io.File(dir, "geo_" + tagName + gi + ".bin").absolutePath
+                        EmoteNative.exportGeometry(
                             java.io.File(dir, "body.psb").absolutePath,
                             java.io.File(dir, "head.psb").absolutePath,
                             java.io.File(dir, "body_tex.png").absolutePath,
                             java.io.File(dir, "head_tex.png").absolutePath,
-                            out.absolutePath,
-                            renderScale,
-                            f * 6.1f,
-                            tlBody,
-                            tlHead,
-                            if (drvTl.isEmpty()) "" else driverPath,
-                            drvTl,
+                            p, gi * 20f, tlBody, tlHead,
+                            if (drvTl.isEmpty()) "" else driverPath, drvTl,
                             java.io.File(dir, "diff.psb").absolutePath,
                             java.io.File(dir, "diff_tex.png").absolutePath,
-                            // 表情/眼控变量：先给中性“睁眼”值，后续可由剧情/触摸驱动
-                            "face_eye_open=36",
+                            varsSpec,
                         )
-                        if (f == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(300))
-                        val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
-                        if (bmp == null) {
-                            android.util.Log.e(tag, "skinship char: " + prefix + " 第 " + f + " 帧解码失败")
-                            continue
-                        }
-                        val m2 = Regex("canvas=(\\d+)x(\\d+) origin=\\(([-0-9.]+),([-0-9.]+)\\)").find(logText)
-                        if (m2 == null) continue
-                        renderer.addSkinshipFrame(prefix, bmp, m2.groupValues[3].toFloat(), m2.groupValues[4].toFloat(), bmp.width / renderScale, bmp.height / renderScale)
-                        if (first) ui.post { view.requestRender() }
-                        first = false
+                        EmoteGeometry.load(p)
+                    } catch (e: Throwable) {
+                        android.util.Log.e(tag, "geo frame " + gi + " failed", e)
+                        null
                     }
                 }
-                // 好感度 B（normal）档的待机姿势：PC StandbyTimeline 的 normal 档
-                renderSet("idle", 10, "", "", "好感度B待機ポーズ00")
-                renderSet("react", 8, reactBody, reactHead, "")
-                renderSet("react_head", 8, "はじらい", "表情_照れ", "")
-                android.util.Log.i(tag, "skinship char frames=idle10+react8 用时 " + (SystemClock.elapsedRealtime() - t0) + " ms")
+                val geoTextures = arrayOf(
+                    java.io.File(dir, "body_tex.png").absolutePath,
+                    java.io.File(dir, "head_tex.png").absolutePath,
+                    java.io.File(dir, "diff_tex.png").absolutePath,
+                )
+                // 一次 JNI 调用渲一段连续帧（同线程 ⇒ Rust 侧的解析缓存能命中），
+                // 再把这段的 PNG 逐张解码丢进 renderer 队列。
+                fun renderRange(prefix: String, from: Int, to: Int, step: Float, tlBody: String, tlHead: String, drvTl: String) {
+                    if (from >= to) return
+                    val logText = EmoteNative.renderCharacterRange(
+                        java.io.File(dir, "body.psb").absolutePath,
+                        java.io.File(dir, "head.psb").absolutePath,
+                        java.io.File(dir, "body_tex.png").absolutePath,
+                        java.io.File(dir, "head_tex.png").absolutePath,
+                        java.io.File(dir, prefix).absolutePath,
+                        from, to, step, renderScale,
+                        tlBody, tlHead,
+                        if (drvTl.isEmpty()) "" else driverPath,
+                        drvTl,
+                        java.io.File(dir, "diff.psb").absolutePath,
+                        java.io.File(dir, "diff_tex.png").absolutePath,
+                        "face_eye_open=36",
+                    )
+                    if (from == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(240))
+                    // 每帧的画布/原点：F<f> canvas=WxH origin=(x,y)
+                    val meta = HashMap<Int, FloatArray>()
+                    Regex("F(\\d+) canvas=(\\d+)x(\\d+) origin=\\(([-0-9.]+),([-0-9.]+)\\)").findAll(logText).forEach { m ->
+                        meta[m.groupValues[1].toInt()] = floatArrayOf(m.groupValues[4].toFloat(), m.groupValues[5].toFloat())
+                    }
+                    for (f in from until to) {
+                        val out = java.io.File(dir, prefix + "_" + f + ".png")
+                        val bmp = android.graphics.BitmapFactory.decodeFile(out.absolutePath) ?: continue
+                        val m = meta[f] ?: continue
+                        renderer.addSkinshipFrame(prefix, bmp, m[0], m[1], bmp.width / renderScale, bmp.height / renderScale)
+                        if (firstDone.compareAndSet(false, true)) ui.post { view.requestRender() }
+                    }
+                }
+                fun renderSet(prefix: String, n: Int, step: Float, tlBody: String, tlHead: String, drvTl: String) {
+                    val workers = minOf(skinParallel, n)
+                    val per = (n + workers - 1) / workers
+                    val threads = ArrayList<Thread>(workers)
+                    for (w in 0 until workers) {
+                        val from = w * per
+                        val to = minOf(n, from + per)
+                        if (from >= to) continue
+                        val th = Thread {
+                            try {
+                                renderRange(prefix, from, to, step, tlBody, tlHead, drvTl)
+                            } catch (e: Throwable) {
+                                android.util.Log.e(tag, "skinship char: " + prefix + " " + from + ".." + to + " 失败", e)
+                            }
+                        }
+                        threads.add(th)
+                        th.start()
+                    }
+                    for (th in threads) th.join()
+                }
+                android.util.Log.i(tag, "skinship char 并行度=" + skinParallel + "（核数 " + cores + "）")
+                // 只把**待机**那套同步渲完（角色先出来），两套反应帧后台补；
+                // 触摸时若反应帧还没好，playSkinshipReaction 会自动退回待机（不会崩）。
+                // 先只渲第 0 帧（带时间线的建场很贵，9 帧要 9 s）；其余帧后台补。
+                // 只导第 0 帧几何：GL 立刻有东西可画，PNG 抽帧整个跳过
+                exportGeoFrame(0, "待機ループ02", "待機ループ02", "好感度B待機ポーズ00")?.let {
+                    renderer.setSkinshipGeometry(listOf(it), geoTextures)
+                    ui.post { view.requestRender() }
+                }
+                val idleMs = SystemClock.elapsedRealtime() - t0
+                android.util.Log.i(tag, "skinship char idle10 用时 " + idleMs + " ms（可交互）")
+                Thread {
+                    val t1 = SystemClock.elapsedRealtime()
+                    try {
+
+                                // A 方案：先导出一帧几何 + 交给 GL 画（静态验证用；播放/插值下一轮接）
+                                try {
+                                    // 逐帧导出 + 变量扫相位（设备上这条路径实测有 9~11 px 的真形变；
+                    // 序列+runtime 在 Android 上不动，见第 324/332 轮）
+                    val geoCount = 16
+                    val slots = arrayOfNulls<EmoteGeometry.Frame>(geoCount)
+                    val workers = 3
+                    val per = (geoCount + workers - 1) / workers
+                    val ths = ArrayList<Thread>(workers)
+                    for (w in 0 until workers) {
+                        val from = w * per
+                        val to = minOf(geoCount, from + per)
+                        if (from >= to) continue
+                        val th = Thread {
+                            for (gi in from until to) {
+                                val ph = gi / 16.0 * Math.PI * 2.0
+                                val hud = (8.0 * Math.sin(ph)).toFloat()
+                                val hlr = (3.5 * Math.sin(2.0 * ph)).toFloat()
+                                val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
+                                val hairLr = (6.0 * Math.sin(ph - 0.9)).toFloat()
+                                val hairUd = (3.0 * Math.sin(ph - 1.2)).toFloat()
+                                val vs = "head_UD=" + hud + ";head_LR=" + hlr +
+                                    ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd
+                                slots[gi] = exportGeoFrame(gi, "待機ループ02", "待機ループ02", "好感度B待機ポーズ00", "", vs)
+                            }
+                        }
+                        ths.add(th)
+                        th.start()
+                    }
+                    for (th in ths) th.join()
+                    val geoFrames = slots.filterNotNull()
+                    if (geoFrames.isNotEmpty()) {
+                        renderer.setSkinshipGeometry(
+                            geoFrames,
+                            arrayOf(
+                                java.io.File(dir, "body_tex.png").absolutePath,
+                                java.io.File(dir, "head_tex.png").absolutePath,
+                                java.io.File(dir, "diff_tex.png").absolutePath,
+                            ),
+                        )
+                        android.util.Log.i(tag, "geometry ready: frames=" + geoFrames.size + " batches=" + geoFrames[0].drawBatches.size + " tris=" + geoFrames[0].triangles)
+                        // 反应两套也导成几何：6 帧、步长 8.13（与 PNG 反应帧同一时间跨度）
+                        fun exportGeoSet(name: String, tlBody: String, tlHead: String, n: Int, varsOf: (Int) -> String) {
+                            val arr = arrayOfNulls<EmoteGeometry.Frame>(n)
+                            val workers2 = 3
+                            val per2 = (n + workers2 - 1) / workers2
+                            val ths = ArrayList<Thread>(workers2)
+                            for (w in 0 until workers2) {
+                                val from = w * per2
+                                val to = minOf(n, from + per2)
+                                if (from >= to) continue
+                                val th = Thread {
+                                    for (gi in from until to) {
+                                        try {
+                                            val p = java.io.File(dir, "geo_" + name + "_" + gi + ".bin").absolutePath
+                                            EmoteNative.exportGeometry(
+                                                java.io.File(dir, "body.psb").absolutePath,
+                                                java.io.File(dir, "head.psb").absolutePath,
+                                                java.io.File(dir, "body_tex.png").absolutePath,
+                                                java.io.File(dir, "head_tex.png").absolutePath,
+                                                p, gi * 8.13f, tlBody, tlHead, "", "",
+                                                java.io.File(dir, "diff.psb").absolutePath,
+                                                java.io.File(dir, "diff_tex.png").absolutePath,
+                                                varsOf(gi),
+                                            )
+                                            arr[gi] = EmoteGeometry.load(p)
+                                        } catch (e: Throwable) {
+                                            android.util.Log.e(tag, "geo " + name + " " + gi + " failed", e)
+                                        }
+                                    }
+                                }
+                                ths.add(th)
+                                th.start()
+                            }
+                            for (th in ths) th.join()
+                            val list = arr.filterNotNull()
+                            if (list.isNotEmpty()) {
+                                renderer.setSkinshipGeometryReact(name, list)
+                                android.util.Log.i(tag, "geo react set=" + name + " frames=" + list.size)
+                            }
+                        }
+                        exportGeoSet("react", "びっくり（小）", "表情_びっくり", 6) { gi ->
+                            val k = 1f - gi / 5f
+                            "head_UD=" + (-13f * k) + ";head_LR=" + (2f * k) +
+                                ";hair_LR=" + (9f * k) + ";hair_UD=" + (-5f * k)
+                        }
+                        exportGeoSet("react_head", "はじらい", "表情_照れ", 6) { gi ->
+                            val k = 1f - gi / 5f
+                            "head_UD=" + (6f * k) + ";head_LR=" + (-7f * k) +
+                                ";hair_LR=" + (-6f * k)
+                        }
+                        ui.post { view.requestRender() }
+                    }
+                                } catch (e: Throwable) {
+                                    android.util.Log.e(tag, "geometry export failed", e)
+                                }
+
+                        ui.post { view.requestRender() }
+                    } catch (e: Throwable) {
+                        android.util.Log.e(tag, "skinship char react 补帧失败", e)
+                    }
+                }.start()
                 ui.post { view.requestRender() }
             } catch (t2: Throwable) {
                 android.util.Log.e(tag, "skinship char 失败: " + t2, t2)

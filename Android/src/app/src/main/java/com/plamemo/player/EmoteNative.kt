@@ -58,4 +58,65 @@ object EmoteNative {
          */
         varsSpec: String,
     ): String
+
+    /**
+     * 一次渲一串连续帧（`prefix_from.png` … `prefix_{to-1}.png`），同一线程里连着渲，
+     * 复用解析缓存。日志里每帧一行 `F<n> canvas=WxH origin=(x,y)`。
+     */
+    /** 导出一帧的三角形几何（EMG2），给 GL 实时绘制用。 */
+    external fun exportGeometry(
+        bodyPsb: String,
+        headPsb: String,
+        bodyTex: String,
+        headTex: String,
+        outBin: String,
+        ticks: Float,
+        timeline: String,
+        timelineHead: String,
+        driverPsb: String,
+        driverTimeline: String,
+        diffPsb: String,
+        diffTex: String,
+        varsSpec: String,
+    ): String
+
+    /**
+     * 一次导出一串几何帧（`prefix_0.bin`…）：**runtime 跨帧复用**，physics 才会累积出发丝/衣摆惯性。
+     * 单线程调用（序列必须在同一线程里推进）。
+     */
+    external fun exportGeometrySequence(
+        bodyPsb: String,
+        headPsb: String,
+        bodyTex: String,
+        headTex: String,
+        outPrefix: String,
+        count: Int,
+        step: Float,
+        timeline: String,
+        timelineHead: String,
+        driverPsb: String,
+        driverTimeline: String,
+        diffPsb: String,
+        diffTex: String,
+        varsSpec: String,
+    ): String
+
+    external fun renderCharacterRange(
+        bodyPsb: String,
+        headPsb: String,
+        bodyTex: String,
+        headTex: String,
+        outPrefix: String,
+        from: Int,
+        to: Int,
+        step: Float,
+        scale: Float,
+        timeline: String,
+        timelineHead: String,
+        driverPsb: String,
+        driverTimeline: String,
+        diffPsb: String,
+        diffTex: String,
+        varsSpec: String,
+    ): String
 }

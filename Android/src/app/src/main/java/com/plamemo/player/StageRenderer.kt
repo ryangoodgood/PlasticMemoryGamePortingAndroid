@@ -5485,11 +5485,13 @@ class StageRenderer(
     fun playSkinshipReaction(zone: String) {
         val set = if (zone == "head") skinReactHead else skinReact
         android.util.Log.i("PMEmote", "react play: zone=" + zone + " set=" + set.size + " (idle=" + skinIdle.size + " body=" + skinReact.size + " head=" + skinReactHead.size + ")")
-        if (set.isNotEmpty()) {
-            skinReactActiveName = if (zone == "head") "react_head" else "react"
-            skinReactActive = set
-            skinReactStartMs = android.os.SystemClock.uptimeMillis()
-        }
+        // 注意：反应状态必须无条件设置 —— PNG 反应帧已经下线（几何接管），
+        // 以前放在 if (set.isNotEmpty()) 里，导致 skinReact 为空时点了没反应。
+        skinReactActiveName = if (zone == "head") "react_head" else "react"
+        skinReactActive = set
+        skinReactStartMs = android.os.SystemClock.uptimeMillis()
+        skinGeoReactStart = skinReactStartMs
+        skinGeoReactName = skinReactActiveName ?: ""
     }
 
     /** GL 线程：每帧最多上传一张 */
@@ -5536,7 +5538,8 @@ class StageRenderer(
 
     /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
     private fun skinshipCharRect(): FloatArray? {
-        if (skinIdle.isEmpty()) return null
+        // 几何路径下没有 PNG 纹理（skinIdle 为空），但角色照样在屏幕上 —— 这里两个都要认。
+        if (skinIdle.isEmpty() && skinGeoFrames == null) return null
         // PC 截图校准：zoom 直接用 skinship_param 的 0.70（模型单位→像素 1:1，不乘投影），
         // 原点让「头发顶端」落在舞台 y≈30、身体中心落在舞台 x≈468。
         // 对 PC 截图（アイラの部屋）校准：角色内容 bbox 宽 958 单位对到屏上 ~450 px ⇒ zoom 0.47；
@@ -5577,6 +5580,415 @@ class StageRenderer(
     }
 
     /** PC skinship_param：ZoomDef[0]=0.70、StartOffsetY[0]=224，再乘投影 544/1280 */
+    // ===== A 方案：几何帧的 GL 绘制（分辨率无关，后续做帧间插值） =====
+    @Volatile private var skinGeoPending: List<EmoteGeometry.Frame>? = null
+    @Volatile private var skinGeoPendingTex: Array<String>? = null
+    private var skinGeoFrames: List<EmoteGeometry.Frame>? = null
+    private var skinGeoProgram = 0
+    private var skinGeoAPos = 0
+    private var skinGeoAUv = 0
+    private var skinGeoAColor = 0
+    private var skinGeoStage = 0
+    private var skinGeoTex = 0
+    private var skinGeoUseMask = 0
+    private var skinGeoMask = 0
+    private var skinGeoBuf = FloatArray(0)
+    private var skinGeoDirect: java.nio.FloatBuffer? = null
+    private var skinGeoBufB = FloatArray(0)
+    private val skinGeoTextures = IntArray(4)
+    private var skinGeoTexturesReady = false
+    private var skinGeoStartMs = 0L
+    @Volatile private var skinGeoReactPending: List<EmoteGeometry.Frame>? = null
+    @Volatile private var skinGeoReactHeadPending: List<EmoteGeometry.Frame>? = null
+    private var skinGeoReact: List<EmoteGeometry.Frame>? = null
+    private var skinGeoReactHead: List<EmoteGeometry.Frame>? = null
+    private var skinGeoReactStart = 0L
+    private var skinGeoReactName = ""
+    private var lastGeoLog = 0L
+    private var maskDumped = false
+    private var skinGeoDir: java.io.File? = null
+    private val skinGeoFbo = IntArray(8)
+    private val skinGeoFboTex = IntArray(8)
+    private var skinGeoWhite = 0
+
+    /** 由 MainActivity 传入已解析的几何帧 + 三张图集路径（body/head/diff），GL 线程里上传。 */
+    /** 触摸反应那几套几何（和 PNG 反应帧并存，几何优先）。 */
+    fun setSkinshipGeometryReact(which: String, frames: List<EmoteGeometry.Frame>) {
+        if (which == "react_head") skinGeoReactHeadPending = frames else skinGeoReactPending = frames
+    }
+
+    fun setSkinshipGeometry(frames: List<EmoteGeometry.Frame>, texPaths: Array<String>) {
+        skinGeoDir = texPaths.firstOrNull()?.let { java.io.File(it).parentFile }
+        // 触摸命中区依赖 skinMeta（以前只有 PNG 路径会写它）；几何路径也要补上，
+        // 否则 skinshipCharRect() 返回 null，点角色没反应。
+        val u = frames.firstOrNull()?.union
+        if (u != null && u.size >= 4) {
+            skinMeta["idle"] = floatArrayOf(u[0], u[1], u[2] - u[0], u[3] - u[1])
+        }
+        skinGeoPending = frames
+        skinGeoPendingTex = texPaths
+    }
+
+    private fun ensureGeoProgram() {
+        if (skinGeoProgram != 0) return
+        val vs = """
+            attribute vec2 aPos;
+            attribute vec2 aUV;
+            attribute vec4 aColor;
+            uniform vec2 uStage;
+            varying vec2 vUV;
+            varying vec4 vColor;
+            varying vec2 vStage;
+            void main(){
+                vec2 c = (aPos / uStage) * 2.0 - 1.0;
+                gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
+                vUV = aUV;
+                vColor = aColor;
+                vStage = aPos / uStage;
+            }
+        """.trimIndent()
+        val fs = """
+            precision mediump float;
+            varying vec2 vUV;
+            varying vec4 vColor;
+            varying vec2 vStage;
+            uniform sampler2D uTex;
+            uniform sampler2D uMask;
+            uniform float uUseMask;
+            void main(){
+                vec4 t = texture2D(uTex, vUV);
+                float a = t.a * vColor.a;
+                if (uUseMask > 0.5) {
+                    // 遮罩是按舞台像素画的覆盖率：只在被遮罩覆盖的地方显示
+                    a *= texture2D(uMask, vStage).a;
+                }
+                gl_FragColor = vec4(t.rgb * vColor.rgb, a);
+            }
+        """.trimIndent()
+        val p = GLES20.glCreateProgram()
+        val v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER)
+        GLES20.glShaderSource(v, vs); GLES20.glCompileShader(v)
+        GLES20.glAttachShader(p, v)
+        val f = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER)
+        GLES20.glShaderSource(f, fs); GLES20.glCompileShader(f)
+        GLES20.glAttachShader(p, f)
+        GLES20.glLinkProgram(p)
+        val ok = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] != GLES20.GL_TRUE) {
+            android.util.Log.e("PMEmote", "geometry program link failed: " + GLES20.glGetProgramInfoLog(p))
+            GLES20.glDeleteProgram(p)
+            return
+        }
+        skinGeoProgram = p
+        skinGeoAPos = GLES20.glGetAttribLocation(p, "aPos")
+        skinGeoAUv = GLES20.glGetAttribLocation(p, "aUV")
+        skinGeoAColor = GLES20.glGetAttribLocation(p, "aColor")
+        skinGeoStage = GLES20.glGetUniformLocation(p, "uStage")
+        skinGeoTex = GLES20.glGetUniformLocation(p, "uTex")
+        skinGeoUseMask = GLES20.glGetUniformLocation(p, "uUseMask")
+        skinGeoMask = GLES20.glGetUniformLocation(p, "uMask")
+    }
+
+    private fun ensureGeoTextures(paths: Array<String>) {
+        if (skinGeoTexturesReady) return
+        for (i in 0 until minOf(3, paths.size)) {
+            val bmp = android.graphics.BitmapFactory.decodeFile(paths[i]) ?: continue
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            skinGeoTextures[i] = id[0]
+        }
+        skinGeoTexturesReady = true
+        android.util.Log.i("PMEmote", "geometry textures: " + skinGeoTextures.joinToString(","))
+    }
+
+    /** 遮罩用的离屏缓冲（舞台尺寸，按 owner 分槽）：把 mask 批次画成白色覆盖率，再在着色器里乘 alpha。 */
+    private fun ensureGeoMaskSlot(slot: Int) {
+        if (skinGeoFbo[slot] != 0) return
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 960, 544, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+        )
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val fb = IntArray(1)
+        GLES20.glGenFramebuffers(1, fb, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb[0])
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, tex[0], 0,
+        )
+        val st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            android.util.Log.e("PMEmote", "geometry mask FBO incomplete: " + st)
+            return
+        }
+        skinGeoFboTex[slot] = tex[0]
+        skinGeoFbo[slot] = fb[0]
+        if (skinGeoWhite == 0) {
+            val w = IntArray(1)
+            GLES20.glGenTextures(1, w, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, w[0])
+            val px = java.nio.ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder())
+            px.put(255.toByte()); px.put(255.toByte()); px.put(255.toByte()); px.put(255.toByte()); px.position(0)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px,
+            )
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            skinGeoWhite = w[0]
+        }
+    }
+
+    /** 诊断：把遮罩 FBO 的内容读回 PNG（RGBA→ARGB），写到 filesDir/mask_dump_<slot>.png。 */
+    private fun dumpMaskFbo(slot: Int) {
+        try {
+            val w = 960
+            val h = 544
+            val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            val px = IntArray(w * h)
+            buf.position(0)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val r = buf.get().toInt() and 0xFF
+                    val g = buf.get().toInt() and 0xFF
+                    val b = buf.get().toInt() and 0xFF
+                    val a = buf.get().toInt() and 0xFF
+                    // GL 的行是从下往上，写入时翻转
+                    px[(h - 1 - y) * w + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            val bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val dir = skinGeoDir ?: return
+            val out = java.io.File(dir, "mask_dump_" + slot + ".png")
+            java.io.FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            android.util.Log.i("PMEmote", "mask dump saved: " + out.absolutePath)
+        } catch (e: Throwable) {
+            android.util.Log.e("PMEmote", "mask dump failed", e)
+        }
+    }
+
+    /** 把一个批次（模型坐标）画出去；maskTex=0 表示不裁。 */
+    private fun drawGeoBatch(
+        b: EmoteGeometry.Batch,
+        buf: FloatArray,
+        cx: Float, cy: Float, zoom: Float,
+        tex: Int,
+        maskTex: Int,
+    ) {
+        val n = EmoteGeometry.toStage(b, cx, cy, zoom, buf)
+        uploadAndDraw(n, buf, tex, maskTex)
+    }
+
+    /** 把 buf 前 n 个 float（x,y,u,v,r,g,b,a）上传并画出去。 */
+    private fun uploadAndDraw(n: Int, buf: FloatArray, tex: Int, maskTex: Int) {
+        var dir = skinGeoDirect
+        if (dir == null || dir.capacity() < n) {
+            dir = java.nio.ByteBuffer.allocateDirect(n * 4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+            skinGeoDirect = dir
+        }
+        dir.clear()
+        dir.put(buf, 0, n)
+        dir.position(0)
+        dir.limit(n)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (maskTex != 0) maskTex else skinGeoWhite)
+        GLES20.glUniform1f(skinGeoUseMask, if (maskTex != 0) 1f else 0f)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glVertexAttribPointer(skinGeoAPos, 2, GLES20.GL_FLOAT, false, 32, dir)
+        GLES20.glEnableVertexAttribArray(skinGeoAPos)
+        dir.position(2)
+        GLES20.glVertexAttribPointer(skinGeoAUv, 2, GLES20.GL_FLOAT, false, 32, dir)
+        GLES20.glEnableVertexAttribArray(skinGeoAUv)
+        dir.position(4)
+        GLES20.glVertexAttribPointer(skinGeoAColor, 4, GLES20.GL_FLOAT, false, 32, dir)
+        GLES20.glEnableVertexAttribArray(skinGeoAColor)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, n / 8)
+    }
+
+    private fun drawSkinshipGeometry() {
+        val pending = skinGeoPending
+        if (pending != null) {
+            skinGeoFrames = pending
+            skinGeoPending = null
+            skinGeoStartMs = android.os.SystemClock.uptimeMillis()
+        }
+        skinGeoReactPending?.let { skinGeoReact = it; skinGeoReactPending = null }
+        skinGeoReactHeadPending?.let { skinGeoReactHead = it; skinGeoReactHeadPending = null }
+        val idleFrames = skinGeoFrames ?: return
+        // 反应播放中：优先用几何反应帧（同一个 GL 管线，也能吃到摆动）
+        val reactDurMs = 6 * 90L
+        val reactActive = skinGeoReactStart > 0L &&
+            android.os.SystemClock.uptimeMillis() - skinGeoReactStart < reactDurMs
+        val reactFrames = if (skinGeoReactName == "react_head") skinGeoReactHead else skinGeoReact
+        val frames = if (reactActive && reactFrames != null && reactFrames.isNotEmpty()) reactFrames else idleFrames
+        val paths = skinGeoPendingTex
+        if (paths != null) { ensureGeoTextures(paths); skinGeoPendingTex = null }
+        if (!skinGeoTexturesReady) return
+        ensureGeoProgram()
+        if (skinGeoProgram == 0) return
+        val zoom = 0.494f
+        val cx = 484f
+        val cy = 299f
+
+        // 播放：按时间取相邻两帧做**顶点插值**，于是 10 份几何可以播成连续动作。
+        val n = frames.size
+        val now = android.os.SystemClock.uptimeMillis()
+        val tms = (now - skinGeoStartMs).toFloat()
+        val fpos = (tms / 90f) % n
+        val i0 = fpos.toInt().coerceIn(0, n - 1)
+        val i1 = (i0 + 1) % n
+        val frac = fpos - i0
+        val frame = frames[i0]
+        val nextFrame = frames[i1]
+        if (now - lastGeoLog > 1000) {
+            lastGeoLog = now
+            android.util.Log.i("PMEmote", "geo play t=" + tms + " fpos=" + fpos + " i0=" + i0 + " frac=" + frac)
+        }
+        // 注意：遮罩批次也要走同一个 scratch，所以取「绘制 + 遮罩」两者的最大值
+        val maxFloats = (frame.drawBatches + frame.maskBatches).maxOfOrNull { it.triCount * 24 } ?: 0
+        if (skinGeoBuf.size < maxFloats) skinGeoBuf = FloatArray(maxFloats)
+        if (skinGeoBufB.size < maxFloats) skinGeoBufB = FloatArray(maxFloats)
+
+        GLES20.glUseProgram(skinGeoProgram)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        // 试 premultiplied 混合：图集可能是预乘的，用 SRC_ALPHA 会压暗
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUniform2f(skinGeoStage, 960f, 544f)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(skinGeoTex, 0)
+
+        ensureGeoMaskSlot(0)
+        // 每个遮罩 owner 先渲一张覆盖率贴图（舞台尺寸 FBO），后面按 owner 取用。
+        val owners = frame.drawBatches.filter { it.maskOwner >= 0 }.map { it.maskOwner }.distinct().take(skinGeoFbo.size)
+        if (owners.isNotEmpty()) {
+            for ((slot, owner) in owners.withIndex()) {
+                ensureGeoMaskSlot(slot)
+                val fb = skinGeoFbo[slot]
+                if (fb == 0) continue
+                // 关键：FBO 是 960×544，但 GL 的 viewport 还是屏幕尺寸（2000×1200 之类），
+                // 不切 viewport 就画到 FBO 外面去了 —— 之前 dump 出来全空就是这个原因。
+                val vp = IntArray(4)
+                GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb)
+                GLES20.glViewport(0, 0, 960, 544)
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                for (mb in frame.maskBatches) {
+                    if (mb.maskOwner != owner) continue
+                    // 关键：遮罩填充必须是**不透明白**（CPU 侧就是 1×1 白图 + opacity=1）。
+                    // 直接把批次顶点色覆盖成 1,1,1,1，否则数据里的 alpha 会让覆盖率不满。
+                    val nMask = EmoteGeometry.toStage(mb, cx, cy, zoom, skinGeoBuf)
+                    for (k in 0 until nMask step 8) {
+                        skinGeoBuf[k + 4] = 1f
+                        skinGeoBuf[k + 5] = 1f
+                        skinGeoBuf[k + 6] = 1f
+                        skinGeoBuf[k + 7] = 1f
+                    }
+                    uploadAndDraw(nMask, skinGeoBuf, skinGeoWhite, 0)
+                }
+                if (!maskDumped && slot == 0) {
+                    maskDumped = true
+                    dumpMaskFbo(slot)
+                }
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+            }
+        }
+        val ownerSlot = HashMap<Int, Int>()
+        for ((slot, owner) in owners.withIndex()) ownerSlot[owner] = slot
+
+        GLES20.glUniform1i(skinGeoMask, 1)
+        for ((bi, b) in frame.drawBatches.withIndex()) {
+            val texIdx = b.part
+            if (texIdx < 0 || texIdx > 2) continue
+            val tex = skinGeoTextures[texIdx]
+            if (tex == 0) continue
+            val n = EmoteGeometry.toStage(b, cx, cy, zoom, skinGeoBuf)
+            val nb = nextFrame.drawBatches.getOrNull(bi)
+            if (nb != null && nb.triCount == b.triCount && frac > 0.001f) {
+                val n2 = EmoteGeometry.toStage(nb, cx, cy, zoom, skinGeoBufB)
+                if (n2 == n) {
+                    for (k in 0 until n step 8) {
+                        for (d in 0 until 8) {
+                            skinGeoBuf[k + d] += (skinGeoBufB[k + d] - skinGeoBuf[k + d]) * frac
+                        }
+                    }
+                }
+            }
+            // ⚠ 遮罩 FBO 这版实测会画出深色斑块（m5 截图），先关掉；
+            // 机制（每 owner 渲覆盖率 → 着色器乘 alpha）保留，等定位到「为什么斑块更明显」再开。
+            // 「活人感」：模型自带的待机几乎不动（实测 62 批次只 1 个位移 >0.5px），
+            // 这里按部件加一层很轻的呼吸/摆动（舞台像素），让 60fps 下有生命感。
+            // 触摸瞬间给一个「抖一下」：反应期间摆动幅度放大，随 540 ms 线性衰减
+            var reactBoost = 1f
+            if (reactActive && skinGeoReactStart > 0L) {
+                val dt = (android.os.SystemClock.uptimeMillis() - skinGeoReactStart).toFloat()
+                val k = (1f - dt / 540f).coerceIn(0f, 1f)
+                reactBoost = 1f + 2.2f * k
+            }
+            val phase = tms / 1000f
+            // 呼吸：主频 + 一个弱二次谐波，避免纯正弦的机械感
+            val bob = Math.sin((phase * 1.45f).toDouble()).toFloat() +
+                0.22f * Math.sin((phase * 2.9f + 0.7f).toDouble()).toFloat()
+            // 摆动：低频慢摆
+            val sway = Math.sin((phase * 0.9f).toDouble()).toFloat() +
+                0.3f * Math.sin((phase * 0.37f + 1.2f).toDouble()).toFloat()
+            // 惯性：头部比身体**滞后 130 ms**（PC 的 physics 就是这个感觉）
+            val lag = 0.13f
+            val bobHead = Math.sin(((phase - lag) * 1.45f).toDouble()).toFloat() +
+                0.22f * Math.sin(((phase - lag) * 2.9f + 0.7f).toDouble()).toFloat()
+            val swayHead = Math.sin(((phase - lag) * 0.9f).toDouble()).toFloat() +
+                0.3f * Math.sin(((phase - lag) * 0.37f + 1.2f).toDouble()).toFloat()
+            val bodyDy = bob * 0.30f * reactBoost
+            val headDy = bobHead * 0.60f * reactBoost
+            val headDx = swayHead * 0.40f * reactBoost
+            val dyAdd = when (texIdx) { 0 -> bodyDy; 1 -> headDy; else -> headDy }
+            val dxAdd = if (texIdx == 0) sway * 0.25f else headDx
+            // 头部再叠一点**微旋转**（绕脖子），比纯平移更像活人
+            val tilt = if (texIdx == 0) 0f else swayHead * 0.004f * reactBoost   // ≈0.23°（真形变已承担大部分）
+            if (dxAdd != 0f || dyAdd != 0f || tilt != 0f) {
+                val px = 484f
+                val py = 232f   // 脖子位置（舞台坐标）
+                val ca = Math.cos(tilt.toDouble()).toFloat()
+                val sa = Math.sin(tilt.toDouble()).toFloat()
+                for (k in 0 until n step 8) {
+                    skinGeoBuf[k] += dxAdd
+                    skinGeoBuf[k + 1] += dyAdd
+                    if (tilt != 0f) {
+                        val dx0 = skinGeoBuf[k] - px
+                        val dy0 = skinGeoBuf[k + 1] - py
+                        skinGeoBuf[k] = px + dx0 * ca - dy0 * sa
+                        skinGeoBuf[k + 1] = py + dx0 * sa + dy0 * ca
+                    }
+                }
+            }
+            // 被遮罩的那 3 个批次是「阴影/腮红」层：CPU 侧它们靠 mask 裁形，
+            // 我们的 mask 几何还没对上（覆盖率只有一个错误的小方块），直接画就成了脸上的深色块。
+            // 在 mask 修好之前先跳过它们 —— 观感与 CPU 参考一致（少了那层软阴影）。
+            // 预乘混合修好后，被遮罩的阴影批次不会再发黑，先把它们画回来看看
+            val slot = ownerSlot[b.maskOwner]
+            val maskTex = if (slot != null) skinGeoFboTex[slot] else 0
+            uploadAndDraw(n, skinGeoBuf, tex, maskTex)
+        }
+    }
     private fun drawSkinshipCharacter() {
         if (skinIdle.isEmpty()) return
         // 与 skinshipCharRect() 用同一组拟合常数（PC 截图人脸模板互相关得到）
@@ -5634,7 +6046,8 @@ class StageRenderer(
         }
         // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
-        drawSkinshipCharacter()
+        if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
+        else drawSkinshipCharacter()
         if (skinCostume) {
             // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
             // 再画 icon_uniformNN 会多出一个居中的大图标。

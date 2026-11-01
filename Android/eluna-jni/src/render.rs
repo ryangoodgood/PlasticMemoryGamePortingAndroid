@@ -122,6 +122,7 @@ fn blend(dst: &mut [u8], src: [f32; 4]) {
     dst[3] = ((sa + da * inv) * 255.0 + 0.5) as u8;
 }
 
+#[derive(Clone, Copy)]
 struct Vtx {
     x: f32,
     y: f32,
@@ -141,6 +142,58 @@ fn bilerp_color(corners: [[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
     out
 }
 
+/// 引擎语义的单条目 warp（对应 eluna 的 MeshChainEntry::warp_world_point）：
+/// 世界点 → 该层局部（逆矩阵）→ 按 patch.domain 归一化取 u,v → 贝塞尔采样 → 回世界。
+fn warp_chain_entry(entry: &eluna::MeshChainEntry, p: [f32; 2]) -> Option<[f32; 2]> {
+    let m = entry.transform;
+    let det = m[0] * m[3] - m[1] * m[2];
+    if !det.is_finite() || det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
+    let (px, py) = (p[0] - m[4], p[1] - m[5]);
+    let local = [inv[0] * px + inv[1] * py, inv[2] * px + inv[3] * py];
+    let [l, t, w, h] = entry.patch.domain?;
+    if !w.is_finite() || !h.is_finite() || w.abs() < 1e-6 || h.abs() < 1e-6 {
+        return None;
+    }
+    let q = entry.patch.sample((local[0] - l) / w, (local[1] - t) / h);
+    let warped = [l + q[0] * w, t + q[1] * h];
+    Some([
+        m[0] * warped[0] + m[1] * warped[1] + m[4],
+        m[2] * warped[0] + m[3] * warped[1] + m[5],
+    ])
+}
+/// E0_ICON="label:old:new" 的图标替换：克隆 sprite 并按新 icon 重算 UV。
+/// 遮罩 pre-pass 与主绘制都要用同一套替换，否则「被遮罩的层换了图、遮罩还是旧的」——
+/// 这正是「0074→0081 + 眼白模板」那次看着像没生效的原因。
+fn apply_icon_override(
+    s: &eluna::EmoteStaticSprite,
+    psb: &str,
+    tex: &Rgba,
+    ov: &Option<(String, String, String)>,
+) -> Option<eluna::EmoteStaticSprite> {
+    let (lab, old, new) = ov.as_ref()?;
+    if s.label.as_deref() != Some(lab.as_str()) || s.icon_name != *old {
+        return None;
+    }
+    let rt = eluna::EmoteRuntime::from_path(psb, eluna::EmoteLoadOptions::default()).ok()?;
+    let (_n, src) = rt.texture_sources().iter().next()?;
+    let icon = src.icons.get(new)?;
+    let mut c = s.clone();
+    let tw = tex.w as f32;
+    let th = tex.h as f32;
+    c.uv_left = icon.left / tw;
+    c.uv_right = (icon.left + icon.width) / tw;
+    c.uv_top = icon.top / th;
+    c.uv_bottom = (icon.top + icon.height) / th;
+    // 只换 UV 不够：sprite 的 width/height 是建场时按旧 icon 定死的，
+    // 换成 72×72 的眼白却还用 39×27 的四边形，遮罩/绘制都会变形。
+    c.width = icon.resolved_width();
+    c.height = icon.resolved_height();
+    c.icon_name = new.clone();
+    Some(c)
+}
 /// 画一个 sprite：有 mesh 就按贝塞尔网格细分，没有就当矩形画。
 /// 版式与上游 player 的 sprite_vertices / mesh_sprite_vertices 一致。
 #[allow(clippy::too_many_arguments)]
@@ -153,6 +206,7 @@ fn draw_sprite(
     oy: f32,
     scale: f32,
     mask: Option<&[u8]>,
+    use_mesh: bool,
 ) {
     let clip = s.draw_frame_info.clip_rect;
     let colors = [
@@ -162,9 +216,66 @@ fn draw_sprite(
         corner_color(s, s.corner_colors[3]),
     ];
 
+    // 引擎语义（MMotionPlayer::StepFrameMeshChain）：祖先链上的每个 (patch, world) 条目
+    // 在**世界空间逐层** warp（叶子→根），而不是把 patch 折成一个再套一次。
+    // E0_MESH_CHAIN=1 打开；打开后不再使用上面那个累积 patch。
+    if use_mesh && std::env::var("E0_MESH_CHAIN").is_ok() && !s.mesh_chain.is_empty() {
+        let div_cap: u32 = std::env::var("E0_MESH_DIV")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(8);
+        let (ddx, ddy) = s
+            .mesh
+            .as_ref()
+            .map(|m| {
+                if div_cap == 0 {
+                    (m.division_x.max(1) as usize, m.division_y.max(1) as usize)
+                } else {
+                    (m.division_x.clamp(1, div_cap) as usize, m.division_y.clamp(1, div_cap) as usize)
+                }
+            })
+            .unwrap_or((8, 8));
+        let (left, top) = (s.left(), s.top());
+        let vertex_at = |ix: usize, iy: usize| -> Vtx {
+            let u = ix as f32 / ddx as f32;
+            let v = iy as f32 / ddy as f32;
+            let mut p = transform_point_extra(s, [left + u * s.width, top + v * s.height], attach);
+            for entry in s.mesh_chain.iter().rev() {
+                if let Some(np) = warp_chain_entry(entry, p) {
+                    p = np;
+                }
+            }
+            if std::env::var("E0_CHAINDBG").is_ok() && ix == 0 && iy == 0 {
+                eprintln!(
+                    "CHAINDBG {} label={:?} chain={} p0=({:.1},{:.1}) -> ({:.1},{:.1}) first={:?}",
+                    s.icon_name, s.label, s.mesh_chain.len(),
+                    s.center_x, s.center_y, p[0], p[1],
+                    s.mesh_chain.first().map(|e| (e.transform, e.patch.domain))
+                );
+            }
+            Vtx {
+                x: p[0],
+                y: p[1],
+                u: s.uv_left + (s.uv_right - s.uv_left) * u,
+                v: s.uv_top + (s.uv_bottom - s.uv_top) * v,
+                c: bilerp_color(colors, u, v),
+            }
+        };
+        for y in 0..ddy {
+            for x in 0..ddx {
+                let tl = vertex_at(x, y);
+                let bl = vertex_at(x, y + 1);
+                let tr = vertex_at(x + 1, y);
+                let br = vertex_at(x + 1, y + 1);
+                tri(img, tex, &tl, &bl, &tr, ox, oy, scale, clip, mask);
+                tri(img, tex, &tr, &bl, &br, ox, oy, scale, clip, mask);
+            }
+        }
+        return;
+    }
     // E0_NOMESH=1：忽略网格变形，按四边形画（判定网格是否是画面错乱的来源）
     // 默认不套 mesh（见上），E0_MESH=1 才启用
-    let mesh_opt = if std::env::var("E0_MESH").is_ok() { s.mesh.as_ref() } else { None };
+    let mesh_opt = if use_mesh { s.mesh.as_ref() } else { None };
     let Some(mesh) = mesh_opt else {
         let corners = [
             (s.left(), s.top(), s.uv_left, s.uv_top, colors[0]),
@@ -185,8 +296,15 @@ fn draw_sprite(
     };
 
     // mesh：division 网格，每格两三角
-    let dx = mesh.division_x.max(1) as usize;
-    let dy = mesh.division_y.max(1) as usize;
+    // 细分上限：数据里是 20×20（每 sprite 400 格 = 800 三角形）。静态皮影不需要这么细，
+    // 8×8 与 20×20 在 0.5~0.75 倍画布上几乎看不出差别，但三角形数掉到 1/6、预渲染快很多。
+    // E0_MESH_DIV=N 可覆盖（默认 8，设 0 = 用数据原值）。
+    let div_cap: u32 = std::env::var("E0_MESH_DIV")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(8);
+    let dx = if div_cap == 0 { mesh.division_x.max(1) } else { mesh.division_x.clamp(1, div_cap) } as usize;
+    let dy = if div_cap == 0 { mesh.division_y.max(1) } else { mesh.division_y.clamp(1, div_cap) } as usize;
     let left = s.left();
     let top = s.top();
     // 网格：目前按「sprite 四边形归一化」解释（identity 假设）。
@@ -397,7 +515,7 @@ pub fn render_frame(
             })
             .collect();
         let _ = v;
-        draw_sprite(&mut img, &tex, s, None, bounds.min_x, bounds.min_y, scale, None);
+        draw_sprite(&mut img, &tex, s, None, bounds.min_x, bounds.min_y, scale, None, false);
     }
 
     if let Err(e) = save_png(out_png, &img) {
@@ -483,20 +601,133 @@ struct PartScene {
     scene: eluna::EmoteStaticScene,
 }
 
+/// selectorControl（互斥选项）的默认值。
+///
+/// 本作 metadata.selectorControl 是 { label:"arm_type", optionList:[fade_a..fade_e] }，
+/// 每个选项写 onValue=0 / offValue=1：arm_type == i 时第 i 个选项打开，其余关闭。
+/// 不实现这条，身体包会把「手臂垂下」和「手抬起」两套手臂同时画出来
+/// （实测：肩上多一个拳头、袖子重叠、肩线缺口）；只设 arm_type 不起作用，
+/// 真正被参数化的是 fade_a..fade_e 这五个变量。
+/// 默认取 0 号选项 ≈ PC 的待机姿势（垂手）；E0_SELECTOR=n 可切到其它选项做对照。
+fn selector_defaults(vars: &mut std::collections::BTreeMap<String, f32>) {
+    let on = std::env::var("E0_SELECTOR")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    for (i, name) in ["fade_a", "fade_b", "fade_c", "fade_d", "fade_e"].iter().enumerate() {
+        vars.insert((*name).to_string(), if i == on { 0.0 } else { 1.0 });
+    }
+}
+
+/// 已解析 runtime 的缓存（按 psb 路径 + 时间线名）。
+///
+/// 一帧的耗时里 **建场（解析 PSB）占约 82%**（桌面实测 294 ms vs 光栅 64 ms），
+/// 而 26 帧里 body/head/diff 是同一批文件 —— 每次都重新读+解析 28 MB 纯属浪费。
+/// EmoteRuntime 是 Clone 的，缓存一个「播好时间线、还没推进」的模板，每帧 clone 再走时间。
+thread_local! {
+    static RT_CACHE: std::cell::RefCell<std::collections::HashMap<(String, String), EmoteRuntime>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn runtime_template(psb: &str, timeline: &str) -> Result<EmoteRuntime, String> {
+    let key = (psb.to_string(), timeline.to_string());
+    if let Some(hit) = RT_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let mut rt = EmoteRuntime::from_path(psb, EmoteLoadOptions::default())
+        .map_err(|e| format!("runtime load {psb}: {e}"))?;
+    if !timeline.is_empty() {
+        let _ = rt.play_timeline(timeline, eluna::TimelinePlayMode::LOOP);
+    }
+    RT_CACHE.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() < 8 {
+            m.insert(key, rt.clone());
+        }
+    });
+    Ok(rt)
+}
+/// 每个线程一份「已解析 PSB」缓存（Rc 共享，不拷贝）。
+type ParsedPsb = std::rc::Rc<(Vec<u8>, eluna::PsbFile, eluna::EmoteModelSchema)>;
+
+thread_local! {
+    static PSB_CACHE: std::cell::RefCell<std::collections::HashMap<String, ParsedPsb>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn parsed_psb(path: &str) -> Result<ParsedPsb, String> {
+    if let Some(hit) = PSB_CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return Ok(hit);
+    }
+    let data = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+    let (norm, psb) = eluna::PsbFile::parse_normalized(&data, &eluna::PsbNormalizeOptions::default())
+        .map_err(|e| format!("parse {path}: {e}"))?;
+    let schema = eluna::EmoteModelSchema::from_psb(&psb).map_err(|e| format!("schema: {e}"))?;
+    let rc = std::rc::Rc::new((norm, psb, schema));
+    PSB_CACHE.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() < 8 {
+            m.insert(path.to_string(), rc.clone());
+        }
+    });
+    Ok(rc)
+}
+
+thread_local! {
+    /// 序列模式：同一个 runtime 跨帧保留，逐帧小步推进 —— 这样 physics（发丝/胸部）才会累积惯性。
+    static SEQ_RT: std::cell::RefCell<std::collections::HashMap<(String, String), EmoteRuntime>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SEQ_STEP: std::cell::Cell<f32> = std::cell::Cell::new(0.0);
+    static SEQ_ON: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+pub static SEQ_REUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static SEQ_FRESH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    static DRV_VARS: std::cell::RefCell<Option<std::collections::BTreeMap<String, f32>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub fn seq_begin(step: f32) {
+    SEQ_REUSE.store(0, std::sync::atomic::Ordering::Relaxed);
+    SEQ_FRESH.store(0, std::sync::atomic::Ordering::Relaxed);
+    SEQ_ON.with(|c| c.set(true));
+    SEQ_STEP.with(|c| c.set(step));
+    SEQ_RT.with(|m| m.borrow_mut().clear());
+}
+
+pub fn seq_end() {
+    SEQ_ON.with(|c| c.set(false));
+    SEQ_RT.with(|m| m.borrow_mut().clear());
+}
 fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::collections::BTreeMap<String, f32>>) -> Result<PartScene, String> {
     let force_runtime = std::env::var("E0_RUNTIME").is_ok();
     if spec.timeline.is_some() || force_runtime {
-        let mut rt = EmoteRuntime::from_path(&spec.psb, EmoteLoadOptions::default())
-            .map_err(|e| format!("runtime load {}: {e}", spec.psb))?;
+        let tl_name = spec.timeline.clone().unwrap_or_default();
+        let seq_key = (spec.psb.clone(), tl_name.clone());
+        let in_seq = SEQ_ON.with(|c| c.get());
+        // 序列模式优先复用上一帧留下的 runtime（这样 physics 状态是连续的）；
+        // 否则用缓存模板 clone 一份（解析只做一次）。
+        let mut rt = if in_seq {
+            let cached = SEQ_RT.with(|m| m.borrow_mut().remove(&seq_key));
+            if cached.is_some() {
+                SEQ_REUSE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                SEQ_FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            match cached {
+                Some(r) => r,
+                None => runtime_template(&spec.psb, &tl_name)?,
+            }
+        } else {
+            runtime_template(&spec.psb, &tl_name)?
+        };
         if !spec.motion.is_empty() {
             rt.set_motion(spec.motion.clone()).map_err(|e| format!("set_motion: {e}"))?;
         }
-        // 时间线在某些部件包里可能不存在（如头部没有仕草）；不存在就退回静态，
-        // 不要整帧失败 —— 反应动作允许只有身体动。
-        if let Some(tl) = spec.timeline.as_ref() {
-            if rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP).is_err() {
-                let _ = rt.rebuild_scene();
-            }
+        if spec.timeline.is_none() {
+            let _ = rt.rebuild_scene();
         }
         // 把驱动包的变量同步给这个部件的 runtime（PC 的多镜像合成就是靠共享变量）
         if let Some(vars) = driver_vars {
@@ -504,18 +735,35 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
                 rt.set_variable_immediate(k, *v);
             }
         }
-        for (k, v) in spec.vars.iter() {
-            rt.set_variable_immediate(k, *v);
+        let mut sel = std::collections::BTreeMap::new();
+        selector_defaults(&mut sel);
+        for (k, v) in sel.iter() {
+            let _ = rt.set_variable_immediate(k, *v);
         }
+        for (k, v) in spec.vars.iter() {
+            let _ = rt.set_variable_immediate(k, *v);
+        }
+        // 序列模式：runtime 留在 SEQ_RT 里跨帧复用，每帧只推进 SEQ_STEP ——
+        // physics 需要连续小步才能累积出发丝/衣摆的惯性（一次大跳等于没动）。
+        if let Some(()) = SEQ_ON.with(|c| if c.get() { Some(()) } else { None }) {
+            let key = (spec.psb.clone(), spec.timeline.clone().unwrap_or_default());
+            let step = SEQ_STEP.with(|c| c.get());
+            if step > 0.0 {
+                rt.progress_ticks(step).map_err(|e| format!("seq progress({step}): {e}"))?;
+            }
+            let scene = rt.scene().clone();
+            SEQ_RT.with(|m| { m.borrow_mut().insert(key, rt); });
+            return Ok(PartScene { scene });
+        }
+
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
         }
         return Ok(PartScene { scene: rt.scene().clone() });
     }
-    let data = std::fs::read(&spec.psb).map_err(|e| format!("read {}: {e}", spec.psb))?;
-    let (norm, psb) = eluna::PsbFile::parse_normalized(&data, &eluna::PsbNormalizeOptions::default())
-        .map_err(|e| format!("parse {}: {e}", spec.psb))?;
-    let schema = eluna::EmoteModelSchema::from_psb(&psb).map_err(|e| format!("schema: {e}"))?;
+    // 线程内缓存：同一 PSB 只解析一次（见 parsed_psb 的注释）。
+    let parsed = parsed_psb(&spec.psb)?;
+    let (norm, psb, schema) = (&parsed.0, &parsed.1, &parsed.2);
     let motion = if spec.motion.is_empty() {
         let infos = schema.motion_infos(&psb).map_err(|e| format!("motion_infos: {e}"))?;
         match infos.first() {
@@ -538,6 +786,7 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
     if let Some(v) = driver_vars {
         vars = v.clone();
     }
+    selector_defaults(&mut vars);
     for (k, v) in spec.vars.iter() {
         vars.insert(k.clone(), *v);
     }
@@ -606,6 +855,480 @@ fn scene_bbox(scene: &eluna::EmoteStaticScene) -> Option<[f32; 4]> {
     }
 }
 
+/// 导出「几何」而不是像素（A 方案：GL 实时绘制用）。
+///
+/// 与 `render_parts` 共用同一套建场/挂点/跳层/遮罩规则，但把三角形写进二进制而不是光栅化：
+/// 每帧一份，Kotlin 侧一次性上传成 VBO，之后每帧只画。
+///
+/// 格式（小端）：
+///   "EMG1" u32 version
+///   u32 partCount
+///   每个部件: f32 union[4], u32 spriteTriCount, 顶点...,
+///            u32 maskOwnerCount, (u32 triCount, 顶点...)*,
+///            u32 maskedTriCount, (u32 ownerIdx, 顶点[3])*
+///   顶点 = f32 x,y,u,v,r,g,b,a（世界坐标）
+pub fn export_geometry(
+    parts: &[PartSpec],
+    out_bin: &str,
+    ticks: f32,
+    driver: Option<(&str, &str)>,
+) -> String {
+    let mut log = String::new();
+    if parts.is_empty() {
+        return "ERROR no parts".to_string();
+    }
+    let mut driver_vars: Option<std::collections::BTreeMap<String, f32>> = None;
+    if driver.is_none() {
+        driver_vars = DRV_VARS.with(|c| c.borrow().clone());
+    }
+    if let Some((drv_psb, drv_tl)) = driver {
+        if let Ok(mut rt) = EmoteRuntime::from_path(drv_psb, EmoteLoadOptions::default()) {
+            if !drv_tl.is_empty() {
+                let _ = rt.play_timeline(drv_tl, eluna::TimelinePlayMode::LOOP);
+            }
+            if ticks > 0.0 {
+                let _ = rt.progress_ticks(ticks);
+            }
+            let mut m = std::collections::BTreeMap::new();
+            for n in rt.variable_names() {
+                if let Some(v) = rt.variable_value(n) {
+                    m.insert(n.to_string(), v);
+                }
+            }
+            driver_vars = Some(m);
+        }
+    }
+    let mut built: Vec<PartScene> = Vec::new();
+    let mut raw_bbox: Vec<[f32; 4]> = Vec::new();
+    for (i, spec) in parts.iter().enumerate() {
+        match build_part_scene(spec, ticks, driver_vars.as_ref()) {
+            Ok(p) => {
+                let bb = scene_bbox(&p.scene).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                let _ = writeln!(log, "part[{i}] sprites={} bbox=({:.1},{:.1})-({:.1},{:.1})", p.scene.sprites.len(), bb[0], bb[1], bb[2], bb[3]);
+                raw_bbox.push(bb);
+                built.push(p);
+            }
+            Err(e) => return format!("{log}ERROR part[{i}]: {e}"),
+        }
+    }
+    let mut attach_matrix: Option<[f32; 6]> = None;
+    if let Some(m) = parts.iter().find_map(|p| p.attach_xf) {
+        attach_matrix = Some(m);
+    }
+    if attach_matrix.is_none() {
+        if let Some(suffix) = parts.iter().find_map(|p| p.attach.clone()) {
+            let exact = built[0]
+                .scene
+                .layer_states
+                .iter()
+                .filter(|st| st.path == suffix || st.path.ends_with(&format!("/{suffix}")))
+                .min_by_key(|st| st.path.len());
+            if let Some(st) = exact {
+                attach_matrix = Some([st.transform[0], st.transform[1], st.transform[2], st.transform[3], st.position[0], st.position[1]]);
+            }
+        }
+    }
+    let mut part_matrix: Vec<Option<[f32; 6]>> = Vec::with_capacity(parts.len());
+    for (pi, spec) in parts.iter().enumerate() {
+        if pi == 0 {
+            part_matrix.push(None);
+            continue;
+        }
+        let mut m = attach_matrix;
+        if let Some([sx, sy, dx, dy]) = spec.fit {
+            let fit = [sx, 0.0, 0.0, sy, dx, dy];
+            m = Some(match m { Some(a) => compose(a, fit), None => fit });
+        }
+        part_matrix.push(m);
+    }
+    // 画布并集：每个部件的 bbox 四角过它自己的挂点矩阵（与 render_parts 同口径）
+    let mut union = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for (pi, bb0) in raw_bbox.iter().enumerate() {
+        let m = part_matrix.get(pi).and_then(|x| *x);
+        for (x, y) in [(bb0[0], bb0[1]), (bb0[2], bb0[1]), (bb0[0], bb0[3]), (bb0[2], bb0[3])] {
+            let (tx, ty) = match m {
+                Some(mm) => (mm[0] * x + mm[1] * y + mm[4], mm[2] * x + mm[3] * y + mm[5]),
+                None => (x, y),
+            };
+            union[0] = union[0].min(tx);
+            union[1] = union[1].min(ty);
+            union[2] = union[2].max(tx);
+            union[3] = union[3].max(ty);
+        }
+    }
+    // 收集：遮罩批次 + 绘制批次（按 pass0 z<11 / pass1 其余，部件间全局交错）
+    struct Batch {
+        part: u32,
+        mask_owner: i32,
+        tris: Vec<[Vtx; 3]>,
+    }
+    let mut mask_batches: Vec<(u32, u32, Vec<[Vtx; 3]>)> = Vec::new();
+    let mut draw_batches: Vec<Batch> = Vec::new();
+    let passes = if std::env::var("E0_NO_ZSPLIT").is_ok() { 1 } else { 2 };
+    for pass in 0..passes {
+        for (pi, part) in built.iter().enumerate() {
+            let attach = part_matrix.get(pi).and_then(|x| *x);
+            if pass == 0 {
+                // 遮罩 owner 列表（只在第一趟登记一次）
+                let mut owners: Vec<String> = Vec::new();
+                for s in &part.scene.sprites {
+                    if let Some(o) = s.draw_frame_info.parent_mask_path.clone() {
+                        if !owners.contains(&o) {
+                            owners.push(o);
+                        }
+                    }
+                }
+                for (oi, owner) in owners.iter().enumerate() {
+                    let mut tris: Vec<[Vtx; 3]> = Vec::new();
+                    if let Some(list) = part.scene.composite_mask_owners.get(owner) {
+                        for src in part.scene.sprites.iter().filter(|s| s.visible && (s.opacity > 0.001 || s.stencil_only)) {
+                            let hit = list.iter().any(|p| {
+                                let q = src.draw_frame_info.path.as_str();
+                                q == p || q.starts_with(&format!("{p}/")) || q.ends_with(&format!("/{p}"))
+                            });
+                            if hit {
+                                tris.extend(sprite_triangles(src, attach, MESH_ON_FOR_PART(pi)));
+                            }
+                        }
+                    }
+                    mask_batches.push((pi as u32, oi as u32, tris));
+                }
+            }
+            let mut sprites: Vec<&eluna::EmoteStaticSprite> = part
+                .scene
+                .sprites
+                .iter()
+                .filter(|s| s.visible && s.opacity > 0.001 && !s.feedback_history && !s.stencil_only)
+                .filter(|s| if passes == 1 { true } else { (s.z < 11.0) == (pass == 0) })
+                .collect();
+            sprites.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+            for s in sprites {
+                let lbl = s.label.clone().unwrap_or_default();
+                if lbl.contains("追加パーツ") && pi > 0 && std::env::var("E0_KEEPADDS").is_err() {
+                    continue;
+                }
+                // 眼部图层默认不套遮罩（与 render_parts 的 eye_mask_off 保持一致），
+                // 否则几何回读时左眼会被 39×27 的眼白模板裁成一条缝。
+                let eye_lbl = s.label.as_deref().map(|l| {
+                    l.starts_with("eye_") || l.starts_with("hi_") || l.contains("shirome")
+                }).unwrap_or(false);
+                let eye_mask_on = std::env::var("E0_EYE_MASK").is_ok();
+                let owner_idx = s
+                    .draw_frame_info
+                    .parent_mask_path
+                    .as_ref()
+                    .filter(|_| !(eye_lbl && !eye_mask_on))
+                    .and_then(|o| {
+                        let mut owners: Vec<String> = Vec::new();
+                        for q in &part.scene.sprites {
+                            if let Some(oo) = q.draw_frame_info.parent_mask_path.clone() {
+                                if !owners.contains(&oo) {
+                                    owners.push(oo);
+                                }
+                            }
+                        }
+                        owners.iter().position(|x| x == o)
+                    })
+                    .map(|v| v as i32)
+                    .unwrap_or(-1);
+                draw_batches.push(Batch {
+                    part: pi as u32,
+                    mask_owner: owner_idx,
+                    tris: sprite_triangles(s, attach, MESH_ON_FOR_PART(pi)),
+                });
+            }
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    buf.extend_from_slice(b"EMG2");
+    buf.extend_from_slice(&2u32.to_le_bytes());
+    buf.extend_from_slice(&(built.len() as u32).to_le_bytes());
+    for k in 0..4 {
+        buf.extend_from_slice(&union[k].to_le_bytes());
+    }
+    let push_tri = |buf: &mut Vec<u8>, v: &[Vtx; 3]| {
+        for vv in v {
+            buf.extend_from_slice(&vv.x.to_le_bytes());
+            buf.extend_from_slice(&vv.y.to_le_bytes());
+            buf.extend_from_slice(&vv.u.to_le_bytes());
+            buf.extend_from_slice(&vv.v.to_le_bytes());
+            for k in 0..4 {
+                buf.extend_from_slice(&vv.c[k].to_le_bytes());
+            }
+        }
+    };
+    buf.extend_from_slice(&(mask_batches.len() as u32).to_le_bytes());
+    for (part, owner, tris) in &mask_batches {
+        buf.extend_from_slice(&part.to_le_bytes());
+        buf.extend_from_slice(&owner.to_le_bytes());
+        buf.extend_from_slice(&(tris.len() as u32).to_le_bytes());
+        for tri in tris {
+            push_tri(&mut buf, tri);
+        }
+    }
+    buf.extend_from_slice(&(draw_batches.len() as u32).to_le_bytes());
+    for b in &draw_batches {
+        buf.extend_from_slice(&b.part.to_le_bytes());
+        buf.extend_from_slice(&b.mask_owner.to_le_bytes());
+        buf.extend_from_slice(&(b.tris.len() as u32).to_le_bytes());
+        for tri in &b.tris {
+            push_tri(&mut buf, tri);
+        }
+    }
+    match std::fs::write(out_bin, &buf) {
+        Ok(_) => {
+            let _ = writeln!(
+                log,
+                "masks={} draws={} union=({:.1},{:.1})-({:.1},{:.1}) bytes={} saved={out_bin}\nGEOM=OK",
+                mask_batches.len(), draw_batches.len(), union[0], union[1], union[2], union[3], buf.len()
+            );
+            log
+        }
+        Err(e) => format!("{log}ERROR write: {e}"),
+    }
+}
+/// 每个部件是否开网格（与 render_parts 的默认策略一致：头/差分开，身体关）。
+fn MESH_ON_FOR_PART(pi: usize) -> bool {
+    if std::env::var("E0_NO_MESH").is_ok() {
+        false
+    } else if std::env::var("E0_MESH").is_ok() {
+        true
+    } else {
+        pi > 0
+    }
+}
+
+/// 把一个 sprite 展开成三角形（世界坐标 + uv + 颜色），与 draw_sprite 的几何口径一致。
+fn sprite_triangles(s: &eluna::EmoteStaticSprite, attach: Option<[f32; 6]>, use_mesh: bool) -> Vec<[Vtx; 3]> {
+    let colors = [
+        corner_color(s, s.corner_colors[0]),
+        corner_color(s, s.corner_colors[1]),
+        corner_color(s, s.corner_colors[2]),
+        corner_color(s, s.corner_colors[3]),
+    ];
+    let mut out = Vec::new();
+    let mesh_opt = if use_mesh { s.mesh.as_ref() } else { None };
+    let Some(mesh) = mesh_opt else {
+        let mk = |x: f32, y: f32, u: f32, v: f32, c: [f32; 4]| -> Vtx {
+            let p = transform_point_extra(s, [x, y], attach);
+            Vtx { x: p[0], y: p[1], u, v, c }
+        };
+        let tl = mk(s.left(), s.top(), s.uv_left, s.uv_top, colors[0]);
+        let tr = mk(s.right(), s.top(), s.uv_right, s.uv_top, colors[1]);
+        let bl = mk(s.left(), s.bottom(), s.uv_left, s.uv_bottom, colors[2]);
+        let br = mk(s.right(), s.bottom(), s.uv_right, s.uv_bottom, colors[3]);
+        out.push([tl, bl, tr]);
+        out.push([tr, bl, br]);
+        return out;
+    };
+    let div_cap: u32 = std::env::var("E0_MESH_DIV").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(8);
+    let dx = if div_cap == 0 { mesh.division_x.max(1) } else { mesh.division_x.clamp(1, div_cap) } as usize;
+    let dy = if div_cap == 0 { mesh.division_y.max(1) } else { mesh.division_y.clamp(1, div_cap) } as usize;
+    let (left, top) = (s.left(), s.top());
+    let at = |ix: usize, iy: usize| -> Vtx {
+        let u = ix as f32 / dx as f32;
+        let v = iy as f32 / dy as f32;
+        let q = mesh.sample(u, v);
+        let p = transform_point_extra(s, [left + q[0] * s.width, top + q[1] * s.height], attach);
+        Vtx {
+            x: p[0],
+            y: p[1],
+            u: s.uv_left + (s.uv_right - s.uv_left) * u,
+            v: s.uv_top + (s.uv_bottom - s.uv_top) * v,
+            c: bilerp_color(colors, u, v),
+        }
+    };
+    for y in 0..dy {
+        for x in 0..dx {
+            let tl = at(x, y);
+            let bl = at(x, y + 1);
+            let tr = at(x + 1, y);
+            let br = at(x + 1, y + 1);
+            out.push([tl, bl, tr]);
+            out.push([tr, bl, br]);
+        }
+    }
+    out
+}
+/// `export_geometry` 的大栈包装。
+/// 导出一段连续的几何帧（同一个线程、runtime 持续复用）—— 这是 physics 能累积惯性的前提。
+pub fn export_geometry_sequence(
+    parts: &[PartSpec],
+    prefix: &str,
+    count: usize,
+    step: f32,
+    driver: Option<(&str, &str)>,
+) -> String {
+    let mut log = String::new();
+    seq_begin(step);
+    let mut drv_rt: Option<EmoteRuntime> = match driver {
+        Some((psb, tl)) => {
+            let mut rt = match EmoteRuntime::from_path(psb, EmoteLoadOptions::default()) {
+                Ok(r) => r,
+                Err(e) => {
+                    seq_end();
+                    return format!("ERROR driver: {e}");
+                }
+            };
+            if !tl.is_empty() {
+                let _ = rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP);
+            }
+            Some(rt)
+        }
+        None => None,
+    };
+    for f in 0..count {
+        // 驱动包也跟着小步推进，变量才会平滑变化
+        let mut vars: Option<std::collections::BTreeMap<String, f32>> = None;
+        if let Some(rt) = drv_rt.as_mut() {
+            if step > 0.0 && f > 0 {
+                let _ = rt.progress_ticks(step);
+            }
+            let mut m = std::collections::BTreeMap::new();
+            for n in rt.variable_names() {
+                if let Some(v) = rt.variable_value(n) {
+                    m.insert(n.to_string(), v);
+                }
+            }
+            vars = Some(m);
+        }
+        DRV_VARS.with(|c| *c.borrow_mut() = vars.clone());
+        let out = format!("{prefix}_{f}.bin");
+        let r = export_geometry(parts, &out, 0.0, None);
+        if r.contains("ERROR") {
+            let _ = writeln!(log, "frame {f}: {}", r.lines().next().unwrap_or(""));
+        } else if std::env::var("E0_SEQDBG").is_ok() {
+            // 调试：打印每帧 head 部件第一层的位移量，确认 physics 在走
+            let _ = writeln!(log, "frame {f} ok");
+        }
+        // export_geometry 内部仍会走 build_part_scene → 序列模式下复用 runtime
+        if f == 0 {
+            let _ = writeln!(log, "seq start step={step}");
+        }
+    }
+    seq_end();
+    let reuse = SEQ_REUSE.load(std::sync::atomic::Ordering::Relaxed);
+    let fresh = SEQ_FRESH.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = writeln!(log, "SEQ=OK count={count} reuse={reuse} fresh={fresh}");
+    log
+}
+
+/// `export_geometry_sequence` 的大栈包装。
+pub fn export_geometry_sequence_here(
+    parts: Vec<PartSpec>,
+    prefix: &str,
+    count: usize,
+    step: f32,
+    driver: Option<(String, String)>,
+) -> String {
+    let prefix = prefix.to_string();
+    match crate::model::on_big_stack(move || {
+        let d = driver.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+        export_geometry_sequence(&parts, &prefix, count, step, d)
+    }) {
+        Ok(s) => s,
+        Err(e) => format!("ERROR big stack: {e}"),
+    }
+}
+pub fn export_geometry_here(
+    parts: Vec<PartSpec>,
+    out: &str,
+    ticks: f32,
+    driver: Option<(String, String)>,
+) -> String {
+    let out = out.to_string();
+    match crate::model::on_big_stack(move || {
+        let d = driver.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+        export_geometry(&parts, &out, ticks, d)
+    }) {
+        Ok(s) => s,
+        Err(e) => format!("ERROR big stack: {e}"),
+    }
+}
+/// 把 `export_geometry` 的二进制重新光栅化回 PNG —— 用来证明「导出的几何是完整的」
+/// （与直接渲染逐像素对照，作为 GL 侧实现前的回归锚点）。
+pub fn rasterize_geometry(bin_path: &str, tex_paths: &[String], out_png: &str) -> String {
+    let data = match std::fs::read(bin_path) {
+        Ok(d) => d,
+        Err(e) => return format!("ERROR read {bin_path}: {e}"),
+    };
+    if data.len() < 8 || &data[0..4] != b"EMG2" {
+        return "ERROR bad magic (expect EMG2)".to_string();
+    }
+    let mut o = 4usize;
+    let rd_u32 = |d: &[u8], o: &mut usize| -> u32 {
+        let v = u32::from_le_bytes([d[*o], d[*o + 1], d[*o + 2], d[*o + 3]]);
+        *o += 4;
+        v
+    };
+    let rd_i32 = |d: &[u8], o: &mut usize| -> i32 {
+        let v = i32::from_le_bytes([d[*o], d[*o + 1], d[*o + 2], d[*o + 3]]);
+        *o += 4;
+        v
+    };
+    let rd_f32 = |d: &[u8], o: &mut usize| -> f32 {
+        let v = f32::from_le_bytes([d[*o], d[*o + 1], d[*o + 2], d[*o + 3]]);
+        *o += 4;
+        v
+    };
+    let _ver = rd_u32(&data, &mut o);
+    let part_count = rd_u32(&data, &mut o) as usize;
+    let union = [rd_f32(&data, &mut o), rd_f32(&data, &mut o), rd_f32(&data, &mut o), rd_f32(&data, &mut o)];
+    let w = ((union[2] - union[0]).ceil() as usize).max(1).min(4096);
+    let h = ((union[3] - union[1]).ceil() as usize).max(1).min(4096);
+    let read_vtx = |d: &[u8], o: &mut usize| -> Vtx {
+        let mut f = [0f32; 8];
+        for slot in f.iter_mut() {
+            *slot = rd_f32(d, o);
+        }
+        Vtx { x: f[0], y: f[1], u: f[2], v: f[3], c: [f[4], f[5], f[6], f[7]] }
+    };
+    let mut texs: Vec<Rgba> = Vec::new();
+    for i in 0..part_count {
+        match tex_paths.get(i).map(|s| load_png(s)) {
+            Some(Ok(t)) => texs.push(t),
+            Some(Err(e)) => return format!("ERROR tex[{i}]: {e}"),
+            None => return format!("ERROR missing texture for part {i}"),
+        }
+    }
+    let mut img = Rgba::new(w, h);
+    let mut masks: std::collections::HashMap<(u32, u32), Vec<u8>> = std::collections::HashMap::new();
+    let n_mask = rd_u32(&data, &mut o) as usize;
+    for _ in 0..n_mask {
+        let part = rd_u32(&data, &mut o);
+        let owner = rd_u32(&data, &mut o);
+        let n = rd_u32(&data, &mut o) as usize;
+        let mut mimg = Rgba::new(w, h);
+        for _ in 0..n {
+            let a = read_vtx(&data, &mut o);
+            let b = read_vtx(&data, &mut o);
+            let c = read_vtx(&data, &mut o);
+            let tex = &texs[part as usize];
+            tri(&mut mimg, tex, &a, &b, &c, union[0], union[1], 1.0, None, None);
+        }
+        masks.insert((part, owner), mimg.px.chunks(4).map(|q| q[3]).collect());
+    }
+    let n_draw = rd_u32(&data, &mut o) as usize;
+    let mut drawn = 0usize;
+    for _ in 0..n_draw {
+        let part = rd_u32(&data, &mut o);
+        let owner = rd_i32(&data, &mut o);
+        let n = rd_u32(&data, &mut o) as usize;
+        let tex = &texs[part as usize];
+        let mask = if owner >= 0 { masks.get(&(part, owner as u32)).map(|v| v.as_slice()) } else { None };
+        for _ in 0..n {
+            let a = read_vtx(&data, &mut o);
+            let b = read_vtx(&data, &mut o);
+            let c = read_vtx(&data, &mut o);
+            tri(&mut img, tex, &a, &b, &c, union[0], union[1], 1.0, None, mask);
+            drawn += 1;
+        }
+    }
+    if let Err(e) = save_png(out_png, &img) {
+        return format!("ERROR save: {e}");
+    }
+    format!("canvas={w}x{h} origin=({:.1},{:.1}) masks={n_mask} draws={n_draw} tris={drawn} saved={out_png}\nGEOMCHECK=OK", union[0], union[1])
+}
 /// 多部件渲染到一张 PNG。返回摘要。
 pub fn render_parts(
     parts: &[PartSpec],
@@ -663,6 +1386,9 @@ pub fn render_parts(
         let _ = writeln!(log, "var overrides={} total={}", spec, map.len());
     }
 
+    // 计时（E0_PROF=1）：把「建场（解析+求值）」和「光栅」分开，用来决定优化方向。
+    let prof = std::env::var("E0_PROF").is_ok();
+    let t_prof_build = std::time::Instant::now();
     let mut built: Vec<(PartScene, Rgba)> = Vec::new();
     // 先收原始 bbox，等 attach 解析完再算并集（attach 必须计入画布，否则头会被裁）
     let mut raw_bbox: Vec<[f32; 4]> = Vec::new();
@@ -764,12 +1490,19 @@ pub fn render_parts(
         let mut m = attach_matrix;
         if let Some([sx, sy, dx, dy]) = spec.fit {
             let fit = [sx, 0.0, 0.0, sy, dx, dy];
+            // 默认 attach∘fit（fit 在该部件自身空间里先位移再挂到骨骼上）。
+            // E0_FIT_AFTER=1 改成 fit∘attach（位移按**世界**加），用于校准「差分盖住眼睛」这类问题。
+            let after = std::env::var("E0_FIT_AFTER").is_ok();
             m = Some(match m {
-                Some(a) => compose(a, fit),
+                Some(a) => if after { compose(fit, a) } else { compose(a, fit) },
                 None => fit,
             });
         }
         part_matrix.push(m);
+    }
+
+    if prof {
+        let _ = writeln!(log, "PROF build={} ms", t_prof_build.elapsed().as_millis());
     }
 
     // 并集：把每个部件的 bbox 四角过一遍矩阵（这样 attach 的位移/旋转不会把内容切掉）
@@ -806,20 +1539,22 @@ pub fn render_parts(
         w, h, union[0], union[1]
     );
 
+    let t_prof_draw = std::time::Instant::now();
     let mut img = Rgba::new(w, h);
     let mut total = 0usize;
     let mut meshed = 0usize;
-    // 调试：E0_SKIP="label1,label2" 跳过这些 sprite（定位图层用）
-    // 默认跳过 ■追加パーツ 子树：它是引擎 "Filtered" pass 的渐变/影层，
-    // 我们没有实现该 pass，硬画会在额头压出一条硬边深色带（并盖掉左眼）。
-    let mut skip: Vec<String> = vec!["■追加パーツ".to_string()];
-    skip.extend(
-        std::env::var("E0_SKIP")
-            .unwrap_or_default()
-            .split(',')
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string()),
-    );
+    // 调试：E0_SKIP="label1,label2" 追加跳过（定位图层用），对所有部件生效。
+    let extra_skip: Vec<String> = std::env::var("E0_SKIP")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .collect();
+    // 默认跳过 ■追加パーツ 子树**只对头部（part>0）生效**：头部那棵子树是引擎
+    // "Filtered" pass 的渐变/影层，没实现该 pass 硬画会在额头压出一条硬边深色带（盖掉左眼）。
+    // 但把它按 label 包含全局跳过会**误伤身体**：身体的 ■追加パーツ揺れ 是真实的袖子/手部件，
+    // 跳过就直接露出裸肩（实测：肩线缺口、前臂少半截袖子）。E0_KEEPADDS=1 连头部也不跳。
+    let keep_adds = std::env::var("E0_KEEPADDS").is_ok();
 
     // 调试：E0_ICON="label:old:new" 把某层的图标换成另一个（UV 重映射）
     let icon_override: Option<(String, String, String)> = std::env::var("E0_ICON").ok().and_then(|s| {
@@ -832,6 +1567,25 @@ pub fn render_parts(
     for pass in 0..pass_count {
     for (pi, (part, tex)) in built.iter().enumerate() {
         let mut attach = part_matrix.get(pi).and_then(|x| *x);
+        let mut skip: Vec<String> = if keep_adds || pi == 0 {
+            Vec::new()
+        } else {
+            vec!["■追加パーツ".to_string()]
+        };
+        skip.extend(extra_skip.iter().cloned());
+        // 网格变形：**默认只对 part>0（头/差分）开**，身体关。
+        // 依据（2026-10-31 离线实测）：
+        //  - 头 45/45 个 sprite 全是 mesh 层，关掉就成「尖刺头发/歪折脸」；
+        //  - 身体包的累积 patch 会把袖子压没（6 层 patch 相加，u 到 1.5 ≈ 50% 横移），
+        //    所以身体目前关着，等 patch 语义（domain / meshCombine 折叠范围）坐实再开。
+        // E0_MESH=1 全开对照；E0_NO_MESH=1 全关（旧行为）。
+        let use_mesh = if std::env::var("E0_NO_MESH").is_ok() {
+            false
+        } else if std::env::var("E0_MESH").is_ok() {
+            true
+        } else {
+            pi > 0
+        };
         // 遮罩 pre-pass：把 parent_mask_path 指向的 owner，按其 composite sources
         // （如 ■輪郭 + ■耳L/R）的 alpha 渲染成一张覆盖图，后面给被遮罩的层裁剪用。
         let mut masks: HashMap<String, (Vec<u8>, [f32; 4])> = HashMap::new();
@@ -850,17 +1604,34 @@ pub fn render_parts(
                 );
             }
             let mut buf = Rgba::new(w, h);
+            // stencil 填充用的 1×1 白图：blank 层（如眼部 add_mask）没有贴图，
+            // 只把它的四边形涂成不透明，作为模板区域的一部分。
+            let white = Rgba { w: 1, h: 1, px: vec![255, 255, 255, 255] };
             if let Some(list) = sources {
                 for src in part.scene.sprites.iter() {
-                    if !src.visible || src.opacity <= 0.001 {
+                    // stencil_only 的层 opa 常是 0（引擎只拿它写模板），这里不能按不透明度丢。
+                    if !src.visible || (!src.stencil_only && src.opacity <= 0.001) {
                         continue;
                     }
+                    // 遮罩源列表里给的有时是**整条路径**，有时只是**层名**（本作眼部就是 "shirome" / "add_mask"）。
+                    // 三种都要认：完全相同 / 以它开头（子树）/ 以 /它 结尾（同名的具体层）。
                     let hit = list.iter().any(|path| {
-                        src.draw_frame_info.path == *path
-                            || src.draw_frame_info.path.starts_with(&format!("{path}/"))
+                        let p = src.draw_frame_info.path.as_str();
+                        p == path
+                            || p.starts_with(&format!("{path}/"))
+                            || p.ends_with(&format!("/{path}"))
                     });
                     if hit {
-                        draw_sprite(&mut buf, tex, src, attach, union[0], union[1], scale, None);
+                        if src.stencil_only {
+                            let mut c = src.clone();
+                            c.opacity = 1.0;
+                            c.corner_colors = [0xFFFF_FFFF; 4];
+                            draw_sprite(&mut buf, &white, &c, attach, union[0], union[1], scale, None, false);
+                        } else {
+                            let owned_mask = apply_icon_override(src, &parts[pi].psb, tex, &icon_override);
+                            let draw_ref = owned_mask.as_ref().unwrap_or(src);
+                            draw_sprite(&mut buf, tex, draw_ref, attach, union[0], union[1], scale, None, use_mesh);
+                        }
                     }
                 }
             }
@@ -933,14 +1704,13 @@ pub fn render_parts(
             let eye_label = s.label.as_deref().map(|l| {
                 l.starts_with("eye_") || l.starts_with("hi_") || l.contains("shirome")
             }).unwrap_or(false);
-            let force_eye_mask = std::env::var("E0_EYE_MASK").is_ok();
+            // 2026-10-31：eluna 的 icon-pivot 修好之后，左眼白不再偏移，眼部遮罩可以正常用了。
             // 默认：眼部图层**保留**遮罩但按眼睛大小拉伸（见下方 stretched 逻辑）
             // 现状：眼部遮罩先关掉（左眼才看得见）；E0_EYE_MASK=1 恢复原遮罩，
             // E0_EYE_DILATE=1 用「膨胀后的遮罩」（实验，会溢白）。
             let eye_mask_off = std::env::var("E0_EYE_MASK").is_err();
             // 调试：E0_NOMASK=1 完全不套遮罩（排查「整层被遮成透明」用）
-            let no_mask = std::env::var("E0_NOMASK").is_ok()
-                || (eye_label && eye_mask_off && !force_eye_mask);
+            let no_mask = std::env::var("E0_NOMASK").is_ok() || (eye_label && eye_mask_off);
             if std::env::var("E0_SPRDBG").is_ok() {
                 if let Some(lbl) = &s.label {
                     if lbl.contains("白目") || lbl.contains("瞳") || lbl.contains("mabuta") || lbl.contains("目") {
@@ -965,30 +1735,7 @@ pub fn render_parts(
             };
             let mut owned: Option<eluna::EmoteStaticSprite> = None;
 
-            if let Some((lab, old, new)) = &icon_override {
-                if s.label.as_deref() == Some(lab.as_str()) && s.icon_name == *old {
-                    let pscn = &part.scene;
-                    let _ = pscn;
-                    if let Ok(rt) = eluna::EmoteRuntime::from_path(
-                        &parts[pi].psb,
-                        eluna::EmoteLoadOptions::default(),
-                    ) {
-                        if let Some((_n, src)) = rt.texture_sources().iter().next() {
-                            if let Some(icon) = src.icons.get(new) {
-                                let mut c = s.clone();
-                                let tw = tex.w as f32;
-                                let th = tex.h as f32;
-                                c.uv_left = icon.left / tw;
-                                c.uv_right = (icon.left + icon.width) / tw;
-                                c.uv_top = icon.top / th;
-                                c.uv_bottom = (icon.top + icon.height) / th;
-                                c.icon_name = new.clone();
-                                owned = Some(c);
-                            }
-                        }
-                    }
-                }
-            }
+            let owned = apply_icon_override(s, &parts[pi].psb, tex, &icon_override);
             let sprite_ref: &eluna::EmoteStaticSprite = owned.as_ref().unwrap_or(s);
             // 眼部图层的遮罩来自「眼白」，比眼珠小一圈；直接套会裁掉眼珠，
             // 完全不套又会让眼白外溢。这里把遮罩**原地膨胀**一圈（不改坐标，最稳）。
@@ -1036,9 +1783,13 @@ pub fn render_parts(
             if let Some(buf) = dilated.as_ref() {
                 mm = Some(buf.as_slice());
             }
-            draw_sprite(&mut img, tex, sprite_ref, attach, union[0], union[1], scale, mm);
+            draw_sprite(&mut img, tex, sprite_ref, attach, union[0], union[1], scale, mm, use_mesh);
         }
     }
+    }
+
+    if prof {
+        let _ = writeln!(log, "PROF draw={} ms canvas={}x{}", t_prof_draw.elapsed().as_millis(), w, h);
     }
 
     if let Err(e) = save_png(out_png, &img) {
@@ -1051,6 +1802,61 @@ pub fn render_parts(
 }
 
 /// 大栈包装。
+/// 一次调用渲一串连续帧（`prefix_from.png` … `prefix_{to-1}.png`）。
+///
+/// 关键差别：**同一个线程里连着渲**，所以 `parsed_psb` 的线程内缓存能命中 ——
+/// 逐帧单独调 JNI 时每次都是新线程、缓存永远空，解析开销每帧付一遍。
+pub fn render_range(
+    parts: &[PartSpec],
+    out_prefix: &str,
+    from: usize,
+    to: usize,
+    step: f32,
+    scale: f32,
+    driver: Option<(&str, &str)>,
+) -> String {
+    let mut log = String::new();
+    let mut worst = 0u128;
+    for f in from..to {
+        let out = format!("{out_prefix}_{f}.png");
+        let t0 = std::time::Instant::now();
+        let r = render_parts(parts, &out, scale, f as f32 * step, driver);
+        let ms = t0.elapsed().as_millis();
+        if ms > worst {
+            worst = ms;
+        }
+        if r.contains("ERROR") {
+            let _ = writeln!(log, "frame {f} FAILED: {r}");
+        } else if let Some(pos) = r.find("canvas=") {
+            // 把每帧的画布/原点回给 Kotlin（多帧贴图要各自定位）
+            let rest = &r[pos..];
+            let line = rest.split('\n').next().unwrap_or("");
+            let _ = writeln!(log, "F{f} {line}");
+        }
+    }
+    let _ = writeln!(log, "range {from}..{to} worst={worst} ms\nRANGE=OK");
+    log
+}
+
+/// `render_range` 的大栈包装。
+pub fn render_range_here(
+    parts: Vec<PartSpec>,
+    out_prefix: &str,
+    from: usize,
+    to: usize,
+    step: f32,
+    scale: f32,
+    driver: Option<(String, String)>,
+) -> String {
+    let prefix = out_prefix.to_string();
+    match crate::model::on_big_stack(move || {
+        let d = driver.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+        render_range(&parts, &prefix, from, to, step, scale, d)
+    }) {
+        Ok(s) => s,
+        Err(e) => format!("ERROR big stack: {e}"),
+    }
+}
 pub fn render_parts_here(
     parts: Vec<PartSpec>,
     out_png: &str,

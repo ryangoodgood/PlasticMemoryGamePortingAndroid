@@ -40,3 +40,39 @@
 画不出头。细节与实测见 [docs/E2_软件光栅与拼装.md](../../../docs/E2_软件光栅与拼装.md) §三。
 
 （补丁 1 = eluna-psb-size0-array.patch，见上。）
+
+## 第三个改动（2026-10-31，调试用，未提交上游）
+
+两处都**只在设置环境变量时生效**，正式包行为不变：
+
+| 环境变量 | 位置 | 作用 |
+|---|---|---|
+| `E0_MESHDBG` + `E0_MESHDBG_PATH` | `src/emote.rs`（`travel_layer_at` 的 mesh 传播处） | 打印每层的「自身 patch / 累积 patch」第 3 行 4 个 x 与 domain，用来查 mesh 链到底怎么叠 |
+| `E0_MESH_NEAREST` | 同上 | 子层只继承**最近**一层 mesh（覆盖而非 `combined_with` 累加） |
+
+发现（[skinship渲染现状](../../../docs/skinship渲染现状.md) §四）：身体 `■腕LA` 的链上有两层各自 +0.28 的位移（`act_sp` 与 `ARM_L`），
+按 `dst += src - identity` 累加后变成 +0.644（≈0.64×151 px 横移），袖子被压没；改用 NEAREST 后身体与关掉 mesh 几乎一致，
+说明**累加把同一处形变算了两遍**。头部链的累积量都很小（|x|≤0.2），所以累加在头上看不出问题。
+结论：身体网格仍默认关；NEAREST 留作对照开关，等拿到引擎真值再定。
+## 第四个改动（2026-10-31，只加字段，默认行为不变）
+
+- `MeshChainEntry` 由 `pub(crate)` 改 `pub`（字段也 pub），并在 `lib.rs` 导出。
+- `EmoteStaticSprite` 新增 `pub mesh_chain: Vec<MeshChainEntry>`：`build_sprite` 里取 `ctx.mesh_chain`，
+  即祖先链上**未折叠**的 (patch, 该层世界矩阵) 条目。渲染器据此可做引擎式的世界空间逐层 warp。
+- 实测结论（渲染器侧 `E0_MESH_CHAIN=1`）：这些 patch 近似平移，逐层 warp ≈ 位移相加，
+  手臂仍外翻 ⇒ 问题不在「怎么叠」，而在「哪些层该叠到 sprite 四边形上」，见
+  [skinship渲染现状](../../../docs/skinship渲染现状.md) §四之二。
+## 第五个改动（2026-10-31，**行为修复**）：icon-pivot 少加半个宽高
+
+`emote.rs` 的 `build_sprite()` 里，`meshTransform == 0` 分支原本是
+
+```rust
+let center_x = ox - icon.origin_x;
+```
+
+icon 的 `(origin_x, origin_y)` 是 **pivot**（图标里那个像素对齐到层坐标），四边形中心应为
+`ox - origin_x + width*0.5`。原来少了 `+w/2`，整块往左上偏半个尺寸。
+
+本作 head 45 + body 29 + diff 2 个 sprite 里**只有 2 个命中该分支**：左眼白 `shirome(0074)` 与 `目影L`，
+恰好造成「左眼白比左虹膜偏 (-19,-10) → 开遮罩后虹膜被裁成一条缝」。修好后两眼同心，
+与官方驱动（FreeMoteViewer）一致。细节见 [skinship渲染现状](../../../docs/skinship渲染现状.md) §四之五。

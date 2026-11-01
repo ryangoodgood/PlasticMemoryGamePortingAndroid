@@ -15,16 +15,48 @@ use std::fmt::Write as _;
 pub const BIG_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// 在 64 MB 栈的线程上跑 f 并等它结束。
+/// 常驻大栈线程池。
+///
+/// 之前每次调用都 `spawn` 一个新线程：线程里的 thread_local 缓存（解析后的 PSB，9~17 MB）、
+/// 以及 glibc 给新线程分配的 malloc arena 都不会及时归还 —— 实测每进出一次房间 PSS 涨 ~139 MB。
+/// 改成固定 4 个 64 MB 栈的常驻线程轮转派活，线程复用后缓存也复用。
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+fn pool() -> &'static Vec<std::sync::mpsc::Sender<Job>> {
+    static POOL: std::sync::OnceLock<Vec<std::sync::mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let mut v = Vec::new();
+        for _ in 0..4 {
+            let (tx, rx) = std::sync::mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .stack_size(BIG_STACK_BYTES)
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                })
+                .expect("spawn big-stack worker");
+            v.push(tx);
+        }
+        v
+    })
+}
+
+static POOL_RR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn on_big_stack<F, R>(f: F) -> Result<R, String>
 where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    let handle = std::thread::Builder::new()
-        .stack_size(BIG_STACK_BYTES)
-        .spawn(f)
-        .map_err(|e| format!("spawn: {e}"))?;
-    handle.join().map_err(|_| "panic in worker thread".to_string())
+    let (rtx, rrx) = std::sync::mpsc::sync_channel::<Result<R, String>>(0);
+    let idx = POOL_RR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % pool().len();
+    let job: Job = Box::new(move || {
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = rtx.send(out.map_err(|_| "panic in worker".to_string()));
+    });
+    pool()[idx].send(job).map_err(|e| format!("pool send: {e}"))?;
+    rrx.recv().map_err(|e| format!("pool recv: {e}"))?
 }
 
 #[derive(Default)]
