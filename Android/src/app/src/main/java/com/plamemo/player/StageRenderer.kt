@@ -5563,27 +5563,32 @@ class StageRenderer(
         // 观感就是"点一下长一格"。脸仍按 koukando 选三态之一（数据里 icon_warui/hutsuu/yoi）。
         val bar = d.parts("好感度調節", "koukando_base", t,
             mapOf("koukando_limit" to lim.toFloat()))
+        // 关键：数据给这条底条挂了一个 type=7 的裁剪窗（遮罩），它在 limit=0 时窗口是"空"，
+        // 于是底条被裁得一点不剩 —— 这就是"日志里有 part、屏幕上看不见"的原因。
+        // 我们自己按 cur/limit 裁，所以先把数据自带的那个 clip 摘掉。
+        for (q in bar) q.clip = null
         val faceName = when (cur) { 0 -> "icon_warui"; 1 -> "icon_hutsuu"; else -> "icon_yoi" }
         val face = if (d.stateNames("好感度調節").contains(faceName))
             d.parts("好感度調節", faceName, t, emptyMap()) else emptyList()
         if (bar.isEmpty() && face.isEmpty()) return
         shiftSkinParts(bar, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
         shiftSkinParts(face, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
-        // 底条按比例裁切（cur/limit）；limit=0 就一条都不显示
-        val frac = if (lim <= 0) 0f else cur.toFloat() / lim.toFloat()
+        // 底条 = 刻度点（0..limit，点距 54）：整条照画，脸的**位置**才是当前值。
+        // 依据同一条数据：normal 的 icon_warui 层在 t=0/1/2 时 coord = −54 / 0 / +54，
+        // 即「脸挪到第 cur 个点上」；三张脸只是不同档位的表情。
+        // （数据给底条挂的 type=7 裁剪窗在 limit=0 时是空的 —— 这就是之前「有 part、屏幕上没有」的原因）
+        // 刻度点数 = limit+1（点距 54，整条以 gauge 原点 88 为中心）：
+        //   lim=0 → 1 点（脸就在中间）；lim=1 → 2 点（±27）；lim=2 → 3 点（−54/0/+54，与数据 coord 一致）
+        val halfSpan = 27f + 54f * lim * 0.5f
+        shiftSkinParts(face, (cur - lim / 2f) * 54f, 0f)
+        // 注意：裁剪必须挂在 **part 自己** 的 clip 上 —— drawMotionParts 每个部件都会
+        // applyClip(p.clip)，外面套一层 glScissor 会被它（null）立刻取消，等于没裁。
         val br = skinPartsRect(d, bar)
-        if (br != null && frac < 0.999f) {
-            if (frac <= 0.001f) {
-                applyClip(null, 1f, 0f)
-            } else {
-                // 向右生长（脸的图标在最左，条在它右边）
-                applyClip(floatArrayOf(br[0], br[1], br[2] * frac, br[3]), 1f, 0f)
-            }
-            drawSkinParts(bar, 1f)
-            applyClip(null, 1f, 0f)
-        } else {
-            drawSkinParts(bar, 1f)
+        if (br != null) {
+            val rect = floatArrayOf(88f - halfSpan, br[1] - 2f, halfSpan * 2f, br[3] + 4f)
+            for (q in bar) q.clip = rect
         }
+        drawSkinParts(bar, 1f)
         drawSkinParts(face, 1f)
     }
 

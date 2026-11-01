@@ -2,7 +2,7 @@
 
 > **状态型文档**：只写「现在是什么样」。历史排查与证据在 [skinship迭代日志.md](skinship迭代日志.md)，
 > 设计取舍在 [A方案-几何渲染与动感.md](A方案-几何渲染与动感.md)。
-> **最后更新：2026-11-01（第 340 轮：好感度三档可切 + 触摸星屑可见）**
+> **最后更新：2026-11-01（第 341 轮：好感度条改成「点阵 + 脸做刻度针」，平板实测；底条看不见的根因＝数据自带的 type=7 裁剪窗在 limit=0 时为空）**
 
 ## 一、一句话结论
 
@@ -29,7 +29,7 @@
 | 头部网格变形 | ✅ | `use_mesh` 默认对 part>0 开；关掉就是尖刺头发 |
 | 左眼对称 | ✅ | eluna icon-pivot 补 `+w/2,+h/2`（只有 `shirome(0074)` 与 `目影L` 命中该分支） |
 | 身体网格 | ❌ 默认关 | `combined_with` 把同一处形变叠加两次（`act_sp`+`ARM_L` ≈ 97 px 横移）；官方 t=0 真值也是袖子笔直 |
-| **好感度条**（PC 左上角 `好感度調節`） | ✅ 三档可切 | 上限 = 存档 `isla`（>=21→2、>=8→1）；当前值 `koukando` 0..limit —— PC 只由键盘 Z/X 改（override.nut:11077-11109），移动端映射成「摸一下 +1」。脸按当前值换 `icon_warui/hutsuu/yoi`（实测蓝→黄→粉，证据 ui_affection_emulator.png） |
+| **好感度条**（PC 左上角 `好感度調節`） | ✅ 平板实测（limit 0 与 2 都看过） | 底条是 **limit+1 个点的点阵**（点距 54，按 limit 裁切），**脸做刻度针**停在当前值那一点上（数据 `normal` 的 icon_warui 层 t=0/1/2 → coord −54/0/+54），脸同时换 `icon_warui/hutsuu/yoi`。上限 = 存档 `isla`（>=21→2、>=8→1），当前值摸一下 +1（PC 由键盘 Z/X 改，override.nut:11077-11109） |
 | **触摸特效**（`touch_effect`） | ✅ 模拟器可见 | 闪光（数据里 3 个加法图标）+ **12 颗星屑**（`touch_effect/star`，寿命取数据 lastTime=21）；证据 ui_touch_fx_emulator.png（触点一团白光） |
 | **换装名**（`cursor/uniform_name`） | 🟡 上屏、位置是移动端适配 | 点格子后 2.6 s 显示在换装面板下沿（数据按参数 `costume=0..14` 选层）。证据 ui_costume_name_emulator.png |
 | **lite 包能进房间** | ✅ 修好 | `-Plite=1` 原来不带 `motion/pm_skinship*` ⇒ 进房间**全黑**（日志 `motion load fail pm_skinship`）；已把 6 项资源加进 `Android/assets_lite/motion/`（+4.8 MB） |
@@ -74,7 +74,7 @@ body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.00
 | 待机时间线本身位移极小 | 序列 / 逐帧 timeline / schema+ticks 三条路径设备端都 ≈0 | 同上；当前用变量驱动绕开 |
 | 遮罩覆盖率错位 | `mask_dump_0.png` 修 viewport 后从全空变成额头上方一个小方块 | 覆盖率几何位置不对；当前 `maskTex=0`（不影响观感） |
 | 脖子/衣领接缝偏厚 | 未逐层核 | 待查 |
-| 好感度**底条（圆点那条）**画不出来 | 脸的三种表情正常；`koukandobase`(0101) 与 `koukando_cursor`(0100) 都落在同一点 (88,68)，屏上看不见 | `koukando_base` 状态的 type=7 clip 在 t=0/1/2 只给 coord −55/−33/−1 三个极小窗口；已按 cur/limit 自己裁切，但图标本身极小/被脸盖住 ⇒ **未确认**。档位改用脸表达（与数据 0/1/2 参数一致） |
+| ~~好感度底条画不出来~~ **已修（341）** | 之前`koukandobase`(0101) 有 part 但屏幕上没有 | 根因：数据给底条挂了 type=7 裁剪窗，limit=0 时窗口为空 ⇒ 整条被裁光。修法：清掉数据自带 clip、自己按 `limit+1` 个点裁切；脸按 `(cur − limit/2)·54` 挪到当前点（平板实测 limit=0 → 只有脸，limit=2 → 脸在最左 +2 点，摸一下脸到中间变黄）。**坑**：裁剪必须挂在 part 自己的 `clip` 上，外面套 `applyClip` 会被 drawMotionParts 里逐部件的 `applyClip(p.clip)` 立刻取消 |
 | 星屑不用数据的加法混合 | 数据里 star 的 t=0 帧是 `bm=17`（加法） | 加法画在白制服上等于看不见（第一次接通时日志有 parts、屏幕没东西），移动端改成 alpha 混合；闪光那 3 个图标仍按数据的 bm |
 | 特效/名字的**图层位置**是我们补的 | 三个对象（`好感度調節`/`touch_effect`/`cursor`）在 `pm_skinship.json` 里**没有 pos**（PC 由宿主面板摆位） | 用 `placeSkinParts()` 按包围盒自行摆放：好感度条按 PC 截图对位（x4/y52/宽146），换装名放面板下沿，特效放触点 |
 
