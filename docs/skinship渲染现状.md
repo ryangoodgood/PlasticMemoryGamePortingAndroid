@@ -1,64 +1,116 @@
-# skinship 渲染现状（E-mote 管线）
+# skinship 渲染现状（E-mote / アイラの部屋）
 
-> **状态型文档**：变了就改这里，不留"后来改为…"。
-> **最后更新：2026-10-31**（提交 `21d099f`）
-> 相关：[E2b_skinship接入.md](E2b_skinship接入.md)（接入过程）、[审计_eluna未用API.md](审计_eluna未用API.md)（引擎能力盘点）、[审计_未用参数.md](审计_未用参数.md)（数据盘点）
+> **状态型文档**：只写「现在是什么样」。历史排查与证据在 [skinship迭代日志.md](skinship迭代日志.md)，
+> 设计取舍在 [A方案-几何渲染与动感.md](A方案-几何渲染与动感.md)。
+> **最后更新：2026-11-01（第 337 轮）**
 
-## 一、当前结论（一句话）
+## 一、一句话结论
 
-**aa 这一套已经能完整出图**：PC 原版 1680×1193 白天背景 + 身体 + 头 + 差分，平板上两只眼睛都有红瞳；**网格(mesh)变形默认关闭**，因为 patch 坐标系还没吃透。
+角色的动态效果已经跑通，且**全部由模型变量驱动真实形变**（不是贴图位移）：
+待机会呼吸起伏、发丝带滞后拖尾；被触摸会仰头缩身（惊讶）或低头偏头（害羞），1.2 s 后自动回待机。
+渲染走 eluna 导出几何 + GLES 逐三角形，**分辨率无关**，进房间 1.6 s 可交互，反复进出内存稳定在 ~70 MB。
 
-## 二、能用的部分（逐项可验证）
+## 二、当前能力（逐项可验证）
 
 | 能力 | 状态 | 依据 |
 |---|---|---|
-| 背景 1680×1193 白天/夜间 | ✅ | 从 `pm_skinship_bg` 图集裁出 `pmbg0107naforふれあい`（`e0probe icons` 查到 l=1,t=1,w=1680,h=1193），两版入 `assets_eluna/eluna/` |
-| 身体 + 头 + 差分 合成 | ✅ | `renderCharacter` 三部件按 z 交错绘制 |
-| 头部挂点 | ✅ | 数据值：头挂 body 的 `頭部全体変形`，world `(-183.6,-796.6)` + `-6°` |
-| 差分位置 | ✅ | 挂在 head 空间 `首傾き設定 (0,348)` |
-| 表达式变量通道 | ✅ | `PartSpec.vars` → JNI `varsSpec`；`face_eye_open=30` 只改眼部（5751 px）、`face_mouth=20` 只改嘴部（392 px） |
-| 部件间图层顺序 | ✅ | 后发 z=1–9 先画、身体 z=11–24、头部主体 z≥20；两遍绘制实现 |
-| 眼部不被模板裁掉 | ✅ | 眼部图层不套「眼白」模板（此前左眼被裁成一条缝） |
+| 身体 + 头 + 差分的合成 | ✅ | 三个 PSB 按 z 交错导出，单帧 64 批次 / 5546 三角 |
+| 几何 → GLES 绘制 | ✅ | logcat `geometry: parts=3 masks=3 draws=64 tris=5546` |
+| 预乘 alpha 混合 | ✅ | 修之前脸颊是灰褐色块，修之后是淡粉腮红（与 CPU 参考图一致） |
+| 帧间顶点插值 | ✅ | 16 帧 → 60 fps；`frame: avg=14ms p95=16ms` |
+| 待机真形变 | ✅ | 帧 0 vs 帧 4：`moved=27/64 maxDelta=10.91 px` |
+| 触摸反应（分区） | ✅ | `react play: zone=head / arm`，连点不卡 |
+| 反应形体变形 | ✅ | `react` 帧 0 vs 帧 4：`moved=29/64 maxDelta=14.50 px` |
+| 自动复位 | ✅ | 反应后 1.2 s 截图回到待机（闭嘴微笑） |
+| 进房间耗时 | ✅ | `idle10 用时 1613~1653 ms`（只等第 0 帧） |
+| 内存 | ✅ | 进出 4 次后 `TOTAL 69,999 KB`（修泄漏前 283 MB → 561 MB） |
+| 反复进出 | ✅ | 无残留状态、无 FATAL |
+| 手臂只画一套 | ✅ | `selector_defaults`：`fade_a..fade_e` 按 `arm_type` 选（默认 0 号） |
+| 头部网格变形 | ✅ | `use_mesh` 默认对 part>0 开；关掉就是尖刺头发 |
+| 左眼对称 | ✅ | eluna icon-pivot 补 `+w/2,+h/2`（只有 `shirome(0074)` 与 `目影L` 命中该分支） |
+| 身体网格 | ❌ 默认关 | `combined_with` 把同一处形变叠加两次（`act_sp`+`ARM_L` ≈ 97 px 横移）；官方 t=0 真值也是袖子笔直 |
 
-## 三、已知差异（按可见程度）
+## 三、管线（一句话版）
 
-| 现象 | 根因 | 现状 |
+```
+eluna 求值 → 导出 EMG2 几何 → JNI → Kotlin 解析 → GLES 逐三角形
+                                   ├─ 预乘混合（GL_ONE, GL_ONE_MINUS_SRC_ALPHA）
+                                   ├─ 帧间顶点插值（16 帧 → 60 fps）
+                                   └─ 合成呼吸/摆动/头滞后惯性
+```
+
+逐帧产出：待机 16 帧、`react` 6 帧、`react_head` 6 帧，全部后台并行导出（3 线程）。
+细节与取舍见 [A方案-几何渲染与动感.md](A方案-几何渲染与动感.md)。
+
+## 四、动感参数（可直接调）
+
+```kotlin
+// 待机 16 帧，一个正弦周期（gi/16*2π）
+head_UD = 8.0·sin(ph)            head_LR = 3.5·sin(2ph)
+body_UD = 7.5 + 2.0·sin(ph+0.6)
+hair_LR = 6.0·sin(ph-0.9)        hair_UD = 3.0·sin(ph-1.2)   // 相位滞后 = 惯性拖尾
+
+// 反应 6 帧（k 从 1 衰减到 0）
+被吓到: head_UD = -13k, head_LR = 2k,  hair_LR = 9k,  hair_UD = -5k
+害羞:   head_UD =  6k, head_LR = -7k, hair_LR = -6k
+
+// 合成层（舞台像素，叠在几何之上）
+body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.004·sway
+// 头部比身体滞后 130 ms；触摸反应期间幅度 ×(1 + 2.2·衰减)
+```
+
+> ⚠ 不要给部件设 `face_eye_open`：`set_variable_immediate()` 会触发 0-delta 管线求值，把眼控输出覆盖掉。
+
+## 五、已知限制（都定位到了具体函数）
+
+| 限制 | 证据 | 卡在哪 |
 |---|---|---|
-| 眼白范围略大 | 遮罩来自「眼白自身」，按眼睑开口裁剪的 stencil pass 未实现 | `E0_EYE_MASK=1` 恢复旧遮罩（会裁掉眼珠）、`E0_EYE_DILATE=N` 膨胀 |
-| 肩部小缺口 | 袖子/躯干几何，**已排除 mesh 与遮罩**（`E0_NOMESH` 前后一致） | 待查变换 |
-| 脖子衔接 | 同上网格/图层细节 | 待查 |
+| 自动眨眼不可见 | 状态机在跑（`E0_BLINKDGB` 打出 `state=closing`、`blink_frame 0→3.59`），但 16 帧几何的虹膜红像素恒定 `154~169`；细步长序列（62 帧×3 tick）也无骤降 | 眼控输出没有被场景重建消费（eluna 内部数据流） |
+| 真 physics 不生效 | 桌面 60 帧序列位移 11.21 px；设备 40 帧仅 0.04 px（`reuse=22 fresh=2` 证明 runtime 复用成立） | Android target 上 runtime 按时间推进的状态不生效 |
+| 待机时间线本身位移极小 | 序列 / 逐帧 timeline / schema+ticks 三条路径设备端都 ≈0 | 同上；当前用变量驱动绕开 |
+| 遮罩覆盖率错位 | `mask_dump_0.png` 修 viewport 后从全空变成额头上方一个小方块 | 覆盖率几何位置不对；当前 `maskTex=0`（不影响观感） |
+| 脖子/衣领接缝偏厚 | 未逐层核 | 待查 |
 
-## 四、网格（mesh）现状 —— 最大的坑
+## 六、验证方法（复用这几招）
 
-- 身体 **18 个**、头部 **59 个** sprite 带 mesh。
-- 数据里 `domain = [-344,-456,688,912]`（**整个身体画布**），控制点按该域归一化（`cp0=[0.1708,0.0474]`）。
-- 试过两版 domain 映射，**都失败**：
-  1. 局部点直接映射域 → 整体放大（因为后面又过了一次 sprite 变换 = 重复变换）
-  2. 先过 sprite 变换再映射域 → 身体散架（领带/挂绳飞出）
-- 结论：patch 的坐标系还差一层换算（可能方向是「域 → 归一化」需要求逆）。**当前默认不用 mesh**，`E0_MESH=1` 打开对照。
+| 目的 | 做法 |
+|---|---|
+| 判断到底动没动 | 把两帧 EMG2 拉回桌面逐顶点算 `maxDelta`（>0.5 px 记一次）。比截图可靠——截图会被菜单背景动画骗 |
+| 颜色/遮罩是否正确 | `e0probe parts` 渲同姿势 PNG 当 CPU 参考图 |
+| 遮罩覆盖率 | `glReadPixels` 把 FBO 读回 `mask_dump_0.png` |
+| 内存 | `dumpsys meminfo <pid>`，反复进出看 TOTAL 是否稳定 |
+| 眨眼 | 光栅化几何后统计眼部虹膜红像素（闭眼会骤降） |
 
-## 五、调试开关（Rust 侧，全部编译进正式包）
+## 七、调试开关
 
 | 开关 | 作用 |
 |---|---|
-| `E0_MESH=1` | 启用网格变形（默认关） |
-| `E0_NOMASK=1` | 完全不用遮罩 |
-| `E0_EYE_MASK=1` | 眼部也套眼白模板（旧行为，左眼会变一条缝） |
-| `E0_EYE_DILATE=N` | 眼白遮罩按半径 N 膨胀 |
-| `E0_NO_EYEFIX` | （已废弃，图标写死补丁已删除） |
-| `E0_ONLY=<label>` | 只画 label 包含该串的层 |
-| `E0_VARS=k=v;k=v` | 覆盖驱动变量 |
-| `E0_TICKS=n` | 指定时间点 |
-| `E0_ORDER=scene` | 用引擎原生发射顺序（与 z 序相同） |
-| `E0_NO_ZSPLIT=1` | 退回「整包按序画」 |
-| `E0_EYE_STRETCH` / `E0_MASKSOFT` | 早期实验开关，保留未删 |
+| `E0_MESH=1` / `E0_NO_MESH=1` | 网格全开（会压坏袖子，仅供对照）/ 全关 |
+| `E0_SELECTOR=n` | selectorControl 选第 n 个选项 |
+| `E0_KEEPADDS=1` | 头部也不跳过 `■追加パーツ` |
+| `E0_MESH_NEAREST=1` | 子层只继承最近一层 mesh（反证累加问题用） |
+| `E0_MESHDBG=1` + `E0_MESHDBG_PATH=<片段>` | 逐层打印 mesh patch（eluna 侧） |
+| `E0_NOMASK=1` / `E0_NO_EYE_MASK=1` / `E0_EYE_DILATE=N` | 遮罩相关对照 |
+| `E0_ONLY=<label>` / `E0_SKIP=<labels>` | 只画 / 跳过某些层 |
+| `E0_VARS=k=v;…` / `E0_TICKS=n` | 覆盖变量 / 指定时间（**只对 `render_parts` 生效**）|
+| `E0_PROF=1` | 打印建场 / 光栅耗时 |
+| `E0_BLINKDGB=1` | 打印眼控 blink 状态机（eluna 侧） |
 
-> ⚠️ 这些开关目前**没有 `cfg` 门禁**，正式包同样编入，且部分在逐 sprite 循环里读环境变量（性能隐患）。见 [审计_项目死代码.md](审计_项目死代码.md)。
+> ⚠ `E0_*` 没有 `cfg` 门禁，正式包也编入；部分在逐 sprite 循环里读环境变量。
 
-## 六、下一步（按值排序）
+## 八、复现命令
 
-1. **钉死 mesh 坐标系**：造已知 patch 写单测，验证顶点与引擎一致，再回头修肩/脖子
-2. **实现 stencil 的 `EmoteDrawPass` 语义**（审计说这套字段一个没用），解决眼白范围
-3. **接入 179 条时间线与 7 个表情变量**做成可配置（通道已通，只差调用方）
-4. **素材**：14 套服装（+13 MB）、15 套差分（7.7 MB）、116 条音效
-5. **清理**：`E0_*` 开关加 `cfg` 门禁、重复常量（`StageRenderer` 两处 `zoom/cx/cy`）、死代码
+```powershell
+cargo build --release --bin e0probe      # 在 Android/eluna-jni
+# exe 放工作区内写 PNG 会被拒（os error 5），先拷到工作区外
+D:\dev\e3\e0probe.exe parts out.png 0.75 body.psb body_tex.png head.psb head_tex.png
+# 其它子命令：vars / geom / geomseq / geomcheck / sprites / icons / hits
+```
+
+## 九、下一步（按价值排序）
+
+1. **眨眼**：在 eluna 里给「眼控输出 → 场景重建」这段加打点，确认 `blink_frame` 写到哪个变量、场景有没有读；
+2. **physics**：对比 Android / 桌面两个 target 的 eluna 编译特性，或给 `progress_ticks` 内部打点；
+3. **遮罩**：dump 覆盖率与 CPU 侧 mask buffer 逐像素比，判断是画歪还是没画；
+4. **脖子接缝**：`■首` z=19 与头部 z≥20 的重叠区逐层核；
+5. **清理**：`E0_*` 加 `cfg` 门禁、删 PNG 抽帧死代码。
