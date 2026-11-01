@@ -2,7 +2,7 @@
 
 > **状态型文档**：只写「现在是什么样」。历史排查与证据在 [skinship迭代日志.md](skinship迭代日志.md)，
 > 设计取舍在 [A方案-几何渲染与动感.md](A方案-几何渲染与动感.md)。
-> **最后更新：2026-11-01（第 337 轮）**
+> **最后更新：2026-11-01（第 339 轮：面板附件 好感度条 / 触摸特效 / 换装名 + lite 包缺资源）**
 
 ## 一、一句话结论
 
@@ -29,6 +29,10 @@
 | 头部网格变形 | ✅ | `use_mesh` 默认对 part>0 开；关掉就是尖刺头发 |
 | 左眼对称 | ✅ | eluna icon-pivot 补 `+w/2,+h/2`（只有 `shirome(0074)` 与 `目影L` 命中该分支） |
 | 身体网格 | ❌ 默认关 | `combined_with` 把同一处形变叠加两次（`act_sp`+`ARM_L` ≈ 97 px 横移）；官方 t=0 真值也是袖子笔直 |
+| **好感度条**（PC 左上角 `好感度調節`） | ✅ 模拟器上屏 | 档位按 PC 判据 `isla>=21→2 / >=8→1`；底条长度走数据参数 `koukando_limit`，脸换 `icon_warui/hutsuu/yoi`。证据 docs/img/skinship/ui_affection_emulator.png |
+| **触摸特效**（`touch_effect`，41 帧） | 🟡 在跑、观感未确认 | 实机日志 `touch effect: age=26 parts=4`，位置=触点；数据是 `bm=17` 加法贴图，在**白制服上几乎看不见**（与 PC 同源，PC 也一样淡） |
+| **换装名**（`cursor/uniform_name`） | 🟡 上屏、位置是移动端适配 | 点格子后 2.6 s 显示在换装面板下沿（数据按参数 `costume=0..14` 选层）。证据 ui_costume_name_emulator.png |
+| **lite 包能进房间** | ✅ 修好 | `-Plite=1` 原来不带 `motion/pm_skinship*` ⇒ 进房间**全黑**（日志 `motion load fail pm_skinship`）；已把 6 项资源加进 `Android/assets_lite/motion/`（+4.8 MB） |
 
 ## 三、管线（一句话版）
 
@@ -70,6 +74,8 @@ body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.00
 | 待机时间线本身位移极小 | 序列 / 逐帧 timeline / schema+ticks 三条路径设备端都 ≈0 | 同上；当前用变量驱动绕开 |
 | 遮罩覆盖率错位 | `mask_dump_0.png` 修 viewport 后从全空变成额头上方一个小方块 | 覆盖率几何位置不对；当前 `maskTex=0`（不影响观感） |
 | 脖子/衣领接缝偏厚 | 未逐层核 | 待查 |
+| 好感度的**逐格填充**没接 | 只按档位换脸 + 定长底条；档位 0 时底条为空（截图即如此） | 数据里只有一个参数 `koukando_limit`（0..2，走 clip 的 `coord`），`koukando`（当前值）→ 游标位置的映射**没有证据**，不编 |
+| 特效/名字的**图层位置**是我们补的 | 三个对象（`好感度調節`/`touch_effect`/`cursor`）在 `pm_skinship.json` 里**没有 pos**（PC 由宿主面板摆位） | 用 `placeSkinParts()` 按包围盒自行摆放：好感度条按 PC 截图对位（x4/y52/宽146），换装名放面板下沿，特效放触点 |
 
 ## 六、验证方法（复用这几招）
 

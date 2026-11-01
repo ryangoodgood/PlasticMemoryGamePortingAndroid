@@ -35,6 +35,13 @@ android {
     // 方便真机快速跑一遍 UI；默认仍是全量包。
     val lite = (project.findProperty("lite") as String?) == "1"
     // assets_eluna 单独一棵树：E-mote 角色模型（26 MB）瘦包/全量包都要带。
+    //
+    // ⚠ assets_lite 是**手工镜像**（被 .gitignore 忽略，不进仓库），从 assets/ 复制后删掉 movie/psv。
+    // 它必须包含 アイラの部屋 的界面资源：motion/pm_skinship.json、motion/pm_skinship/、
+    // motion/pm_skinship_bg*.json + 同名目录（共约 4.8 MB）。
+    // 缺了它们而角色模型却在包里 ⇒ 进房间**全黑**（logcat: motion load fail pm_skinship、
+    // blankFrame ... tried=0 drawn=0）。2026-11-01 踩过这个坑（第 339 轮）。
+    // 齐全判据：Android/assets_lite/motion/pm_skinship.json 必须存在。
     if (lite) sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets_lite", "../../assets_eluna")
     else sourceSets["main"].assets.srcDirs("src/main/assets", "../../assets", "../../psv", "../../assets_eluna")
 

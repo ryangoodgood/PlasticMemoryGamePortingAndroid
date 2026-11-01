@@ -5442,6 +5442,142 @@ class StageRenderer(
         skinBgTex = id[0]
     }
 
+    // ===== skinship 附加 UI：好感度条 / 触摸特效 / 换装名 =====
+    // 三样东西的数据**全在 pm_skinship 里**（PC 就是同一份 motion），但它们的图层
+    // **都没有 position**（frame0.content 里没有 pos）：PC 是由宿主面板按层坐标摆位的，
+    // 我们的 MotionDoc 只读 pm_skinship.json 这一棵树，拿不到那个摆位。
+    // ⇒ 这里自己定位：好感度条按 PC 截图对位（左上角），特效放触点，换装名放格子上面。
+    //
+    //   好感度調節 · koukando_base + icon_warui|icon_hutsuu|icon_yoi
+    //   touch_effect · touch_effect（41 帧，PC 是 motEff.play("touch_effect")，override.nut:11293）
+    //   cursor · uniform_name（参数 costume 0..14 选制服名，数据 parameter.division=14）
+
+    /**
+     * 好感度档位 0/1/2 = 悪い / 普通 / 良い。
+     * PC 判据（override.nut:11488-11526）：isla >= 21 → 2、>= 8 → 1、否则 0。
+     * 从菜单进房间时 PC 再令 likabilityMax = 档位、当前值 = 0（11528-11532），
+     * 所以条的**长度**由档位决定（数据参数 koukando_limit，rangeBegin 0 / rangeEnd 2）；
+     * 逐格填充（koukando → 游标位置）的数据映射没找到证据，暂不编造。
+     */
+    @Volatile private var skinLikeTier = 0
+    fun setSkinshipAffection(tier: Int) { skinLikeTier = tier.coerceIn(0, 2) }
+    fun skinshipAffectionTier(): Int = skinLikeTier
+
+    /** 触摸特效：点在角色身上的位置炸一下 */
+    @Volatile private var skinFxStart = 0L
+    private var skinFxX = 0f
+    private var skinFxY = 0f
+    private val SKIN_FX_FRAMES = 42f                    // touch_effect/touch_effect lastTime=41
+    private val SKIN_FX_MS = SKIN_FX_FRAMES * 16.7f     // ≈700 ms
+
+    fun playSkinshipTouchFx(x: Float, y: Float) {
+        skinFxX = x
+        skinFxY = y
+        skinFxStart = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 换装格被点了：在格子上方显示这套制服的名字，2.6 s 后淡出 */
+    @Volatile private var skinNameIdx = -1
+    @Volatile private var skinNameStart = 0L
+    private var skinNameX = 480f
+    private var skinNameY = 272f
+    private var skinFxDbg = 0
+    private val SKIN_NAME_MS = 2600L
+
+    fun showSkinshipUniformName(idx1: Int, x: Float, y: Float) {
+        skinNameIdx = (idx1 - 1).coerceIn(0, 14)
+        skinNameX = x
+        skinNameY = y
+        skinNameStart = android.os.SystemClock.uptimeMillis()
+    }
+
+    /**
+     * 把一批部件按「包围盒左上角 → (x,y)、宽 → w」摆放（w<=0 表示不改缩放，按中心放）。
+     * 数据里没有 position，所以必须自己算：drawMotionParts 里 x = (cx - ox*sx)*k。
+     */
+    private fun placeSkinParts(d: MotionDoc, parts: List<MotionDoc.Part>, x: Float, y: Float, w: Float) {
+        var l = Float.MAX_VALUE
+        var t = Float.MAX_VALUE
+        var r = -Float.MAX_VALUE
+        var b = -Float.MAX_VALUE
+        for (p in parts) {
+            val ic = d.icon(p.tex, p.icon) ?: continue
+            l = minOf(l, p.cx - ic.ox * p.sx)
+            r = maxOf(r, p.cx - ic.ox * p.sx + ic.w * p.sx)
+            t = minOf(t, p.cy - ic.oy * p.sy)
+            b = maxOf(b, p.cy - ic.oy * p.sy + ic.h * p.sy)
+        }
+        if (l > r) return
+        val k = if (w > 0f && r - l > 1f) w / (r - l) else 1f
+        val ox = if (w > 0f) x else x - (r - l) * 0.5f
+        val oy = if (w > 0f) y else y - (b - t) * 0.5f
+        for (p in parts) {
+            val ic = d.icon(p.tex, p.icon) ?: continue
+            val nl = ox + (p.cx - ic.ox * p.sx - l) * k
+            val nt = oy + (p.cy - ic.oy * p.sy - t) * k
+            p.sx *= k
+            p.sy *= k
+            p.cx = nl + ic.ox * p.sx
+            p.cy = nt + ic.oy * p.sy
+        }
+    }
+
+    /** 画一批已摆好的部件（统一走 pm_skinship 的图集） */
+    private fun drawSkinParts(parts: List<MotionDoc.Part>, alpha: Float) {
+        if (parts.isEmpty() || alpha <= 0.004f) return
+        drawMotionParts("pm_skinship", parts, 1f, 0f, alpha)
+    }
+
+    /** 好感度条（PC 左上角，按 pc_reference.png 对位：x≈4、y≈52、宽≈146 舞台像素） */
+    private fun drawSkinshipAffection(d: MotionDoc) {
+        if (!d.hasObject("好感度調節")) return
+        val tier = skinLikeTier
+        val all = ArrayList<MotionDoc.Part>()
+        if (d.stateNames("好感度調節").contains("koukando_base"))
+            all.addAll(d.parts("好感度調節", "koukando_base", 0f, mapOf("koukando_limit" to tier.toFloat())))
+        val face = when (tier) { 0 -> "icon_warui"; 1 -> "icon_hutsuu"; else -> "icon_yoi" }
+        if (d.stateNames("好感度調節").contains(face))
+            all.addAll(d.parts("好感度調節", face, 0f, emptyMap()))
+        if (all.isEmpty()) return
+        placeSkinParts(d, all, 4f, 52f, 146f)
+        drawSkinParts(all, 1f)
+    }
+
+    /** 触摸特效：按经过时间推帧，放在触点，最后 200 ms 淡出 */
+    private fun drawSkinshipTouchFx(d: MotionDoc) {
+        val t0 = skinFxStart
+        if (t0 <= 0L) return
+        val age = (android.os.SystemClock.uptimeMillis() - t0).toFloat()
+        if (age < 0f || age > SKIN_FX_MS + 200f) return
+        if (!d.hasObject("touch_effect") || !d.stateNames("touch_effect").contains("touch_effect")) return
+        val parts = d.parts("touch_effect", "touch_effect", age / 16.7f, emptyMap())
+        if (skinFxDbg < 8) {
+            skinFxDbg++
+            android.util.Log.i("PMEmote", "touch effect: age=" + age.toInt() + " parts=" + parts.size)
+        }
+        if (parts.isEmpty()) return
+        // 数据里的爆发只有 ~40 舞台像素宽（0.5 倍缩放的加法贴图），在 960×544 上几乎看不见；
+        // 放大到 110 像素，位置仍是触点。
+        placeSkinParts(d, parts, skinFxX, skinFxY, 110f)
+        val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
+        drawSkinParts(parts, a)
+    }
+
+    /** 换装名（点格子后出现在格子上方；数据用参数 costume=0..14 选层） */
+    private fun drawSkinshipUniformName(d: MotionDoc) {
+        if (!skinCostume || skinNameIdx !in 0..14) return
+        val age = android.os.SystemClock.uptimeMillis() - skinNameStart
+        if (age < 0 || age > SKIN_NAME_MS) return
+        if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("uniform_name")) return
+        val parts = d.parts("cursor", "uniform_name", (age / 16.7f).coerceAtMost(15f),
+            mapOf("costume" to skinNameIdx.toFloat()))
+        if (parts.isEmpty()) return
+        // 数据里 15 个名字是同一套图层、按参数 costume 选一（没有 position），
+        // 原版由面板层摆位；这里统一放在换装面板正下方（舞台 y≈430），宽 240 舞台像素。
+        placeSkinParts(d, parts, 637f, 440f, 150f)
+        val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
+        drawSkinParts(parts, a.coerceIn(0f, 1f))
+    }
     // ---- skinship 角色：两套预渲染帧（idle / react），GL 纹理轮播 ----
     private class SkinPending(val set: String, val bmp: android.graphics.Bitmap)
     private val skinPending = java.util.ArrayList<SkinPending>()
@@ -6058,6 +6194,10 @@ class StageRenderer(
         }
         add("close_button", "on")
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+        // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
+        drawSkinshipAffection(d)
+        drawSkinshipUniformName(d)
+        drawSkinshipTouchFx(d)
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {

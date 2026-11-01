@@ -702,6 +702,12 @@ class MainActivity : AppCompatActivity() {
     private fun startBoot() {
         // 原版开始界面没有顶部工具条
         if (::bar.isInitialized) bar.visibility = View.GONE
+        // --ei skinship 1：跳过弹窗/卡片直接进アイラの部屋（截图与命中测试入口，与 extra/mscreen 同类）
+        if (intent?.getIntExtra("skinship", 0) == 1) {
+            log("skinship=1 → 直接进 アイラの部屋")
+            ui.postDelayed({ openSkinship() }, 400)
+            return
+        }
         // --ei fastboot 1：跳过两个弹窗与 PM_bootMV，直接到卡片（对位截图用）
         if (intent?.getIntExtra("fastboot", 0) == 1) { showTitleScreen(); return }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -1313,13 +1319,18 @@ class MainActivity : AppCompatActivity() {
                     view.requestRender()
                 }
                 hit != null && hit.startsWith("uniform:") -> {
-                    extraSe("ok", "uniform " + hit.substringAfter(':'))
-                    log("skinship: uniform " + hit.substringAfter(':'))
+                    val n = hit.substringAfter(':').toIntOrNull() ?: 0
+                    extraSe("ok", "uniform " + n)
+                    // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
+                    renderer.showSkinshipUniformName(n, p[0], p[1])
+                    log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
                 }
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
                     // 摸角色：按部位播反应（PC touchList 的简化：头 / 手臂 / 身体）
                     val zone = renderer.skinshipCharacterZone(p[0], p[1]) ?: "body"
                     renderer.playSkinshipReaction(zone)
+                    // 触点特效（pm_skinship 的 touch_effect）—— PC 是 motEff.play("touch_effect")
+                    renderer.playSkinshipTouchFx(p[0], p[1])
                     extraSe(if (zone == "head") "kime" else "cursor", "skinship touch " + zone)
                     log("skinship: touch character → " + zone)
                     view.requestRender()
@@ -3013,11 +3024,28 @@ class MainActivity : AppCompatActivity() {
      * stopBGM + `MotionPanelLayer` + `motion/pm_skinship.psb` 的 `skinship_mode`。
      * 本移植先接面板本体与退出；触摸/好感度交互后续补。
      */
+    /**
+     * pm_skinship 的 cursor/uniform_name 里那 15 个标签（按参数 costume 0..14 顺序；
+     * 数据里的 label 是 "a冬制服" … "oテニスウェア"，前缀字母只是序号，名字去掉它）。
+     * 仅用于日志/校验 —— 画面上的名字由数据自己画。
+     */
+    private val UNIFORM_NAMES = listOf(
+        "冬制服", "夏制服", "リボンブラウスセット", "カーディガンセット", "tシャツセット",
+        "ワンピース", "浴衣", "水着", "ナース服", "トレーニングウェア",
+        "yシャツ", "着ぐるみ", "ウェイトレス", "チャイナドレス", "テニスウェア",
+    )
+
     private fun openSkinship() {
         AudioPlayer.stopBgm(500)
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setSkinshipCostume(false)
+        // 好感度档位（PC override.nut:11488-11526）：isla >= 21 → 良い、>= 8 → 普通、否则 悪い。
+        // 左上角那条 好感度調節 就是按这个档位画底条长度 + 换脸。
+        val like = Flow.num("isla").toInt()
+        val tier = if (like >= 21) 2 else if (like >= 8) 1 else 0
+        renderer.setSkinshipAffection(tier)
+        log("skinship: isla=" + like + " → 好感度档位 " + tier)
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
