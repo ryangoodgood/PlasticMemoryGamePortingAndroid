@@ -1322,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
                     val n = hit.substringAfter(':').toIntOrNull() ?: 0
                     extraSe("ok", "uniform " + n)
                     // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
-                    renderer.showSkinshipUniformName(n, p[0], p[1])
+                    renderer.showSkinshipUniformName(n)
                     log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
                 }
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
@@ -1331,6 +1331,8 @@ class MainActivity : AppCompatActivity() {
                     renderer.playSkinshipReaction(zone)
                     // 触点特效（pm_skinship 的 touch_effect）—— PC 是 motEff.play("touch_effect")
                     renderer.playSkinshipTouchFx(p[0], p[1])
+                    // 好感度 +1：PC 是键盘 Z/X 改 koukando（override.nut:11077-11109），触屏映射成"摸一下"
+                    renderer.bumpSkinshipAffection()
                     extraSe(if (zone == "head") "kime" else "cursor", "skinship touch " + zone)
                     log("skinship: touch character → " + zone)
                     view.requestRender()
@@ -3043,9 +3045,11 @@ class MainActivity : AppCompatActivity() {
         // 好感度档位（PC override.nut:11488-11526）：isla >= 21 → 良い、>= 8 → 普通、否则 悪い。
         // 左上角那条 好感度調節 就是按这个档位画底条长度 + 换脸。
         val like = Flow.num("isla").toInt()
-        val tier = if (like >= 21) 2 else if (like >= 8) 1 else 0
+        // --ei like N：调试入口，直接指定上限档位（0/1/2），用来验三条底条 + 三张脸
+        val forced = intent?.getIntExtra("like", -1) ?: -1
+        val tier = if (forced in 0..2) forced else if (like >= 21) 2 else if (like >= 8) 1 else 0
         renderer.setSkinshipAffection(tier)
-        log("skinship: isla=" + like + " → 好感度档位 " + tier)
+        log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY

@@ -5443,25 +5443,43 @@ class StageRenderer(
     }
 
     // ===== skinship 附加 UI：好感度条 / 触摸特效 / 换装名 =====
-    // 三样东西的数据**全在 pm_skinship 里**（PC 就是同一份 motion），但它们的图层
-    // **都没有 position**（frame0.content 里没有 pos）：PC 是由宿主面板按层坐标摆位的，
-    // 我们的 MotionDoc 只读 pm_skinship.json 这一棵树，拿不到那个摆位。
-    // ⇒ 这里自己定位：好感度条按 PC 截图对位（左上角），特效放触点，换装名放格子上面。
     //
-    //   好感度調節 · koukando_base + icon_warui|icon_hutsuu|icon_yoi
-    //   touch_effect · touch_effect（41 帧，PC 是 motEff.play("touch_effect")，override.nut:11293）
-    //   cursor · uniform_name（参数 costume 0..14 选制服名，数据 parameter.division=14）
+    // 好感度条的数据链（全部在 pm_skinship.json 里，PC 同一份）：
+    //   skinship_mode/normal 里有一条实例层：src=好感度調節、icon=koukando_onoff、coord=[-392,-204]
+    //   → 好感度調節/koukando_onoff 在 t=1 换成 icon=normal
+    //   → 好感度調節/normal 有两个实例：koukando_base（底条）+ icon_warui（脸）
+    //   → normal 自己的 parameter 是 koukando（0..2）：t=0/1/2 时 icon_warui 那层换成
+    //     icon_warui / icon_hutsuu / icon_yoi，coord 依次 -54 / 0 / +54（脸的三种表情）
+    //   → koukando_base 的 parameter 是 koukando_limit（0..2）：决定底条长度（type=7 clip 的 coord）
+    //
+    // 所以「填充」= koukando 这个 0..2 的参数，不是连续值。PC 侧它**只由键盘 Z/X 改**
+    // （override.nut:11077-11109：keyPressed(32) 减、keyPressed(16) 加，夹在 [0, likabilityMax]），
+    // 触屏没有这两个键 ⇒ 移动端把它映射成「摸角色 +1」，观感等价（脸按当前值换）。
+    // 上限 limit 仍按 PC 判据来自存档 isla（>=21→2、>=8→1、否则 0）。
+    @Volatile private var skinLikeLimit = 0     // = likabilityMax（存档 isla 决定，0..2）
+    @Volatile private var skinLikeCur = 0       // = koukando（本次进房间的当前值，0..limit）
+    private val SKIN_GAUGE_DX = -392f           // skinship_mode/normal 里那条实例层的 coord
+    private val SKIN_GAUGE_DY = -204f
 
-    /**
-     * 好感度档位 0/1/2 = 悪い / 普通 / 良い。
-     * PC 判据（override.nut:11488-11526）：isla >= 21 → 2、>= 8 → 1、否则 0。
-     * 从菜单进房间时 PC 再令 likabilityMax = 档位、当前值 = 0（11528-11532），
-     * 所以条的**长度**由档位决定（数据参数 koukando_limit，rangeBegin 0 / rangeEnd 2）；
-     * 逐格填充（koukando → 游标位置）的数据映射没找到证据，暂不编造。
-     */
-    @Volatile private var skinLikeTier = 0
-    fun setSkinshipAffection(tier: Int) { skinLikeTier = tier.coerceIn(0, 2) }
-    fun skinshipAffectionTier(): Int = skinLikeTier
+    fun setSkinshipAffection(tier: Int) {
+        skinLikeLimit = tier.coerceIn(0, 2)
+        skinLikeCur = 0
+        skinUiT0 = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 面板 UI 的"现在"（帧）：嵌套实例（koukando_onoff → normal → base）要靠它推进到可见那一帧 */
+    private var skinUiT0 = 0L
+
+    fun skinshipAffectionTier(): Int = skinLikeLimit
+    fun skinshipAffectionValue(): Int = skinLikeCur
+
+    /** 摸一下：当前好感度 +1（上限 = limit）。返回是否真的变了。 */
+    fun bumpSkinshipAffection(): Boolean {
+        if (skinLikeCur >= skinLikeLimit) return false
+        skinLikeCur += 1
+        android.util.Log.i("PMEmote", "koukando " + (skinLikeCur - 1) + " → " + skinLikeCur + " (limit=" + skinLikeLimit + ")")
+        return true
+    }
 
     /** 触摸特效：点在角色身上的位置炸一下 */
     @Volatile private var skinFxStart = 0L
@@ -5470,31 +5488,194 @@ class StageRenderer(
     private val SKIN_FX_FRAMES = 42f                    // touch_effect/touch_effect lastTime=41
     private val SKIN_FX_MS = SKIN_FX_FRAMES * 16.7f     // ≈700 ms
 
+    /** 星屑（数据 touch_effect/star：icon 0061，21 帧内缩到 0 并淡出 —— 数据里真正的粒子动作） */
+    private class SkStar {
+        var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
+        var sc = 1f; var age = 0f; var life = 21f
+    }
+    private val skStars = ArrayList<SkStar>()
+    private var skinFxBurst = false
+
     fun playSkinshipTouchFx(x: Float, y: Float) {
         skinFxX = x
         skinFxY = y
+        skinFxBurst = true
         skinFxStart = android.os.SystemClock.uptimeMillis()
     }
 
-    /** 换装格被点了：在格子上方显示这套制服的名字，2.6 s 后淡出 */
+    /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
     @Volatile private var skinNameIdx = -1
     @Volatile private var skinNameStart = 0L
-    private var skinNameX = 480f
-    private var skinNameY = 272f
-    private var skinFxDbg = 0
     private val SKIN_NAME_MS = 2600L
 
-    fun showSkinshipUniformName(idx1: Int, x: Float, y: Float) {
+    fun showSkinshipUniformName(idx1: Int) {
         skinNameIdx = (idx1 - 1).coerceIn(0, 14)
-        skinNameX = x
-        skinNameY = y
         skinNameStart = android.os.SystemClock.uptimeMillis()
     }
 
+    /** 一批部件的包围盒 [x,y,w,h]（舞台坐标）；空/取不到 icon 时返回 null */
+    private fun skinPartsRect(d: MotionDoc, parts: List<MotionDoc.Part>): FloatArray? {
+        var l = Float.MAX_VALUE
+        var t = Float.MAX_VALUE
+        var r = -Float.MAX_VALUE
+        var b = -Float.MAX_VALUE
+        for (p in parts) {
+            val ic = d.icon(p.tex, p.icon) ?: continue
+            l = minOf(l, p.cx - ic.ox * p.sx)
+            r = maxOf(r, p.cx - ic.ox * p.sx + ic.w * p.sx)
+            t = minOf(t, p.cy - ic.oy * p.sy)
+            b = maxOf(b, p.cy - ic.oy * p.sy + ic.h * p.sy)
+        }
+        if (l > r) return null
+        return floatArrayOf(l, t, r - l, b - t)
+    }
+
+    /** 把一批部件的坐标整体平移（数据里这些 UI 对象没有 position，由宿主面板摆位） */
+    private fun shiftSkinParts(parts: List<MotionDoc.Part>, dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        for (q in parts) { q.cx += dx; q.cy += dy }
+    }
+
+    /** 画一批部件（统一走 pm_skinship 的图集） */
+    private fun drawSkinParts(parts: List<MotionDoc.Part>, alpha: Float) {
+        if (parts.isEmpty() || alpha <= 0.004f) return
+        drawMotionParts("pm_skinship", parts, 1f, 0f, alpha)
+    }
+
     /**
-     * 把一批部件按「包围盒左上角 → (x,y)、宽 → w」摆放（w<=0 表示不改缩放，按中心放）。
-     * 数据里没有 position，所以必须自己算：drawMotionParts 里 x = (cx - ox*sx)*k。
+     * 好感度条：直接画数据里的 `好感度調節/normal`，两个参数一起给 ——
+     * koukando（0..2，换脸 + 脸的横向偏移）、koukando_limit（0..2，底条长度）。
+     * 整体平移到实例 coord（-392,-204），坐标口径与数据一致，不缩放。
      */
+    private fun drawSkinshipAffection(d: MotionDoc) {
+        if (!d.hasObject("好感度調節")) return
+        if (!d.stateNames("好感度調節").contains("normal")) return
+        val cur = skinLikeCur.coerceIn(0, 2)
+        val lim = skinLikeLimit.coerceIn(0, 2)
+        // t 必须**单调推进**：koukando_onoff 那层在 t=1 才把状态换成 normal（实例时钟从 curNow 起算），
+        // 给常量 t 会让整条实例链冻在 t=0（底条永远不出现 —— 上一版就是这样）。
+        // 换脸 / 底条长度由参数 koukando / koukando_limit 定，不依赖这个 t。
+        val t = if (skinUiT0 > 0L)
+            ((android.os.SystemClock.uptimeMillis() - skinUiT0) / 16.7f).coerceAtLeast(2f)
+        else 2f
+        // 底条（koukando_base 状态里的 koukandobase/0101）单独取：它的 type=7 clip 在数据里只在
+        // t=0/1/2 给三个微小窗口（-55/-33/-1），直接画什么都看不见 ⇒ 这里自己按 cur/limit 裁切，
+        // 观感就是"点一下长一格"。脸仍按 koukando 选三态之一（数据里 icon_warui/hutsuu/yoi）。
+        val bar = d.parts("好感度調節", "koukando_base", t,
+            mapOf("koukando_limit" to lim.toFloat()))
+        val faceName = when (cur) { 0 -> "icon_warui"; 1 -> "icon_hutsuu"; else -> "icon_yoi" }
+        val face = if (d.stateNames("好感度調節").contains(faceName))
+            d.parts("好感度調節", faceName, t, emptyMap()) else emptyList()
+        if (bar.isEmpty() && face.isEmpty()) return
+        shiftSkinParts(bar, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
+        shiftSkinParts(face, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
+        // 底条按比例裁切（cur/limit）；limit=0 就一条都不显示
+        val frac = if (lim <= 0) 0f else cur.toFloat() / lim.toFloat()
+        val br = skinPartsRect(d, bar)
+        if (br != null && frac < 0.999f) {
+            if (frac <= 0.001f) {
+                applyClip(null, 1f, 0f)
+            } else {
+                // 向右生长（脸的图标在最左，条在它右边）
+                applyClip(floatArrayOf(br[0], br[1], br[2] * frac, br[3]), 1f, 0f)
+            }
+            drawSkinParts(bar, 1f)
+            applyClip(null, 1f, 0f)
+        } else {
+            drawSkinParts(bar, 1f)
+        }
+        drawSkinParts(face, 1f)
+    }
+
+    /** 触摸特效：闪光（3 个加法图标）+ 星屑（touch_effect/star），都放触点 */
+    private fun drawSkinshipTouchFx(d: MotionDoc) {
+        val t0 = skinFxStart
+        if (t0 <= 0L) return
+        val age = (android.os.SystemClock.uptimeMillis() - t0).toFloat()
+        if (age < 0f || age > SKIN_FX_MS + 200f) return
+        if (!d.hasObject("touch_effect")) return
+
+        if (skinFxBurst) {
+            skinFxBurst = false
+            skStars.clear()
+            val rnd = java.util.Random()
+            val base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
+            repeat(12) {
+                val a = rnd.nextFloat() * 6.28318f
+                val sp = 1.1f + rnd.nextFloat() * 2.6f
+                skStars.add(SkStar().apply {
+                    x = skinFxX; y = skinFxY
+                    vx = Math.cos(a.toDouble()).toFloat() * sp
+                    vy = Math.sin(a.toDouble()).toFloat() * sp
+                    sc = 0.45f + rnd.nextFloat() * 0.55f
+                    life = base * (0.75f + rnd.nextFloat() * 0.6f)
+                })
+            }
+            if (skinFxDbg < 8) {
+                skinFxDbg++
+                val pg0 = motionPage("pm_skinship", "tex#001")
+                val n0 = d.parts("touch_effect", "star", 0f).size
+                android.util.Log.i("PMEmote", "touch fx: stars=" + skStars.size + " life=" + base +
+                    " page=" + pg0 + " starParts=" + n0 + " at=" + skinFxX.toInt() + "," + skinFxY.toInt())
+            }
+        }
+
+        // 闪光：数据里的 3 个加法图标，整体平移到触点（数据里没有 position）
+        val flash = d.parts("touch_effect", "touch_effect", age / 16.7f, emptyMap())
+        if (flash.isNotEmpty()) {
+            var sx = 0f
+            var sy = 0f
+            for (q in flash) { sx += q.cx; sy += q.cy }
+            shiftSkinParts(flash, skinFxX - sx / flash.size, skinFxY - sy / flash.size)
+            val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
+            drawSkinParts(flash, a)
+        }
+
+        // 星屑：每个粒子画 `touch_effect/star` 在该年龄的样子
+        if (skStars.isEmpty()) return
+        val it = skStars.iterator()
+        val pg = motionPage("pm_skinship", "tex#001")
+        val psize = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
+        while (it.hasNext()) {
+            val st = it.next()
+            val sub = d.parts("touch_effect", "star", st.age)
+            if (pg != 0) {
+                for (q in sub) {
+                    val ic = d.icon(q.tex, q.icon) ?: continue
+                    val w = ic.w * q.sx * st.sc
+                    val h = ic.h * q.sy * st.sc
+                    if (w <= 0.5f || h <= 0.5f) continue
+                    // ⚠ 数据里 star 的 t=0 帧是 bm=17（加法）。加法画在**白制服上等于看不见**
+                    // （第一次接上时就是这样：日志有 parts，屏幕没东西）。这是移动端可读性优先的
+                    // 取舍：星屑一律走普通 alpha 混合，闪光那 3 个图标仍按数据的 bm。
+                    setBlend(0)
+                    drawQuad(pg, psize.first.toFloat(), psize.second.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                        st.x - w / 2f, st.y - h / 2f, w, h, 1f, 1f, 1f, (q.opa * st.sc).coerceIn(0f, 1f))
+                }
+            }
+            st.x += st.vx
+            st.y += st.vy
+            st.age += 1f
+            if (st.age >= st.life) it.remove()
+        }
+        setBlend(0)
+    }
+
+    /** 换装名（点格子后出现在面板下沿；数据用参数 costume=0..14 选层） */
+    private fun drawSkinshipUniformName(d: MotionDoc) {
+        if (!skinCostume || skinNameIdx !in 0..14) return
+        val age = android.os.SystemClock.uptimeMillis() - skinNameStart
+        if (age < 0 || age > SKIN_NAME_MS) return
+        if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("uniform_name")) return
+        val parts = d.parts("cursor", "uniform_name", (age / 16.7f).coerceAtMost(15f),
+            mapOf("costume" to skinNameIdx.toFloat()))
+        if (parts.isEmpty()) return
+        placeSkinParts(d, parts, 637f, 440f, 150f)
+        val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
+        drawSkinParts(parts, a.coerceIn(0f, 1f))
+    }
+
+    /** 换装名按包围盒摆放（w>0：左上角→(x,y)、宽→w；w<=0：按中心→(x,y)） */
     private fun placeSkinParts(d: MotionDoc, parts: List<MotionDoc.Part>, x: Float, y: Float, w: Float) {
         var l = Float.MAX_VALUE
         var t = Float.MAX_VALUE
@@ -5522,62 +5703,7 @@ class StageRenderer(
         }
     }
 
-    /** 画一批已摆好的部件（统一走 pm_skinship 的图集） */
-    private fun drawSkinParts(parts: List<MotionDoc.Part>, alpha: Float) {
-        if (parts.isEmpty() || alpha <= 0.004f) return
-        drawMotionParts("pm_skinship", parts, 1f, 0f, alpha)
-    }
-
-    /** 好感度条（PC 左上角，按 pc_reference.png 对位：x≈4、y≈52、宽≈146 舞台像素） */
-    private fun drawSkinshipAffection(d: MotionDoc) {
-        if (!d.hasObject("好感度調節")) return
-        val tier = skinLikeTier
-        val all = ArrayList<MotionDoc.Part>()
-        if (d.stateNames("好感度調節").contains("koukando_base"))
-            all.addAll(d.parts("好感度調節", "koukando_base", 0f, mapOf("koukando_limit" to tier.toFloat())))
-        val face = when (tier) { 0 -> "icon_warui"; 1 -> "icon_hutsuu"; else -> "icon_yoi" }
-        if (d.stateNames("好感度調節").contains(face))
-            all.addAll(d.parts("好感度調節", face, 0f, emptyMap()))
-        if (all.isEmpty()) return
-        placeSkinParts(d, all, 4f, 52f, 146f)
-        drawSkinParts(all, 1f)
-    }
-
-    /** 触摸特效：按经过时间推帧，放在触点，最后 200 ms 淡出 */
-    private fun drawSkinshipTouchFx(d: MotionDoc) {
-        val t0 = skinFxStart
-        if (t0 <= 0L) return
-        val age = (android.os.SystemClock.uptimeMillis() - t0).toFloat()
-        if (age < 0f || age > SKIN_FX_MS + 200f) return
-        if (!d.hasObject("touch_effect") || !d.stateNames("touch_effect").contains("touch_effect")) return
-        val parts = d.parts("touch_effect", "touch_effect", age / 16.7f, emptyMap())
-        if (skinFxDbg < 8) {
-            skinFxDbg++
-            android.util.Log.i("PMEmote", "touch effect: age=" + age.toInt() + " parts=" + parts.size)
-        }
-        if (parts.isEmpty()) return
-        // 数据里的爆发只有 ~40 舞台像素宽（0.5 倍缩放的加法贴图），在 960×544 上几乎看不见；
-        // 放大到 110 像素，位置仍是触点。
-        placeSkinParts(d, parts, skinFxX, skinFxY, 110f)
-        val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
-        drawSkinParts(parts, a)
-    }
-
-    /** 换装名（点格子后出现在格子上方；数据用参数 costume=0..14 选层） */
-    private fun drawSkinshipUniformName(d: MotionDoc) {
-        if (!skinCostume || skinNameIdx !in 0..14) return
-        val age = android.os.SystemClock.uptimeMillis() - skinNameStart
-        if (age < 0 || age > SKIN_NAME_MS) return
-        if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("uniform_name")) return
-        val parts = d.parts("cursor", "uniform_name", (age / 16.7f).coerceAtMost(15f),
-            mapOf("costume" to skinNameIdx.toFloat()))
-        if (parts.isEmpty()) return
-        // 数据里 15 个名字是同一套图层、按参数 costume 选一（没有 position），
-        // 原版由面板层摆位；这里统一放在换装面板正下方（舞台 y≈430），宽 240 舞台像素。
-        placeSkinParts(d, parts, 637f, 440f, 150f)
-        val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
-        drawSkinParts(parts, a.coerceIn(0f, 1f))
-    }
+    private var skinFxDbg = 0
     // ---- skinship 角色：两套预渲染帧（idle / react），GL 纹理轮播 ----
     private class SkinPending(val set: String, val bmp: android.graphics.Bitmap)
     private val skinPending = java.util.ArrayList<SkinPending>()
