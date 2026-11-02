@@ -1,0 +1,44 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>EMOTE</title>
+<script>var EmoteModule = { TOTAL_MEMORY: 512*1024*1024 };</script>
+<script src="driver/FreeMoteDriver.js"></script>
+<script src="driver/emoteplayer.js"></script>
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
+canvas{position:fixed;top:0;left:0;background:transparent;}
+</style></head><body onload="start()">
+<canvas id="canvas"></canvas>
+<script>
+var player=null, ready=false;
+function qs(k,d){ var m=location.search.match(new RegExp("[?&]"+k+"=([^&]*)")); return m?decodeURIComponent(m[1]):d; }
+function setFrame(scale, dx, dy){
+  if(!player) return;
+  player.scale = scale;
+  var c = player.coord; c[0] = dx; c[1] = dy; player.coord = c;
+  player.invalidateDrawing && player.invalidateDrawing();
+}
+function playTimeline(name){ if(player){ player.mainTimelineLabel = name; } }
+function setVar(k,v){ if(player && player.setVariable) player.setVariable(k,v,200); }
+window.__native={ ready:function(){return ready;}, setFrame:setFrame, playTimeline:playTimeline, setVar:setVar };
+var __frames = 0;
+function start(){
+  (function tick(){ __frames++; if (__frames % 60 === 0) console.log("RAF " + __frames); requestAnimationFrame(tick); })();
+  var w = window.innerWidth, h = window.innerHeight;
+  EmotePlayer.createRenderCanvas(w, h);
+  var c = document.getElementById("canvas"); c.width = w; c.height = h;
+  player = new EmotePlayer(c);
+  player.scale = parseFloat(qs("s","0.5"));
+  var dx = parseFloat(qs("dx","0")), dy = parseFloat(qs("dy","0"));
+  var co = player.coord; co[0]=dx; co[1]=dy; player.coord=co;
+  player.promiseLoadDataFromURL("data/merge_full.psb")
+    .then(function(){
+      var TF = EmotePlayer.TimelinePlayFlags || {};
+      var POSE = qs("pose", "\u597d\u611f\u5ea6C\u5f85\u6a5f\u30dd\u30fc\u30ba00");
+      try { player.playTimeline(POSE, TF.PARALLEL || 0); } catch(e) { console.log("pose err " + e); }
+      try { player.playTimeline("\u5f85\u6a5f\u30eb\u30fc\u30d72", (TF.PARALLEL||0) | (TF.DIFFERENCE||0)); } catch(e) { console.log("loop err " + e); }
+      ready=true; document.title="OK"; console.log("timelines: pose=" + POSE);
+    })
+    .catch(function(e){ document.title="ERR"; });
+}
+</script></body></html>

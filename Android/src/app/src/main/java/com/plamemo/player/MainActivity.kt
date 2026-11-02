@@ -3058,7 +3058,10 @@ class MainActivity : AppCompatActivity() {
         inSkinship = true
         ui.removeCallbacks(skinTick)
         ui.postDelayed(skinTick, 90)
-        loadSkinshipCharacter()
+        showSkinWeb(true)
+        // 角色改用官方引擎（WebView）后，就不再跑 eluna 的逐帧几何导出/播放，
+        // 否则会叠出两个人物。
+        if (!USE_WEBGL_CHARACTER) loadSkinshipCharacter()
     }
 
     /**
@@ -3067,6 +3070,10 @@ class MainActivity : AppCompatActivity() {
      * 位置/缩放按 PC 的 config/skinship_param.psb：ZoomDef[0]=0.70、StartOffsetY[0]=224。
      */
     private var skinCharLoading = false
+    /** 官方 E-mote 3.9 引擎（WebGL/wasm）承载角色：透明 WebView 叠在房间 GL 之上 */
+    private var skinWeb: android.webkit.WebView? = null
+    /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
+    private val USE_WEBGL_CHARACTER = true
     @Volatile private var inSkinship = false
     /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
     private val skinTick = object : Runnable {
@@ -3409,8 +3416,72 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+
+    /**
+     * 官方 E-mote 3.9 引擎（FreeMote WebGL/wasm，assets_eluna/webgl）承载角色。
+     * 透明 WebView 叠在房间 GL 上：房间背景还是我们的 GL，人物由原版引擎画 ——
+     * 眨眼/物理/表情都是原厂的，不再受"预导出几何"限制。
+     */
+    private fun showSkinWeb(show: Boolean) {
+        val web = skinWeb
+        if (!show) {
+            web?.visibility = android.view.View.GONE
+            return
+        }
+        if (web == null) {
+            val w = android.webkit.WebView(this)
+            w.setBackgroundColor(0x00000000)
+            w.settings.javaScriptEnabled = true
+            w.settings.mediaPlaybackRequiresUserGesture = false
+            w.settings.allowFileAccess = true
+            w.settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            w.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            // 透明度：WebView 默认白底，必须显式置空才能看到 GL 背景
+            w.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            // 关键：不能用 file:// 载入 —— 页面里的 fetch 会被 CORS 拦掉
+            // （Cross origin requests are only supported for protocol schemes: http, https...）。
+            // 这里用 shouldInterceptRequest 把 https://appassets.local/ 映射到 assets，
+            // 页面与数据同源，psb 也能正常 fetch。
+            w.webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldInterceptRequest(
+                    v: android.webkit.WebView,
+                    req: android.webkit.WebResourceRequest,
+                ): android.webkit.WebResourceResponse? {
+                    val u = req.url
+                    if (u.host != "appassets.local") return null
+                    val path = u.path?.trimStart('/') ?: return null
+                    return try {
+                        val mime = when {
+                            path.endsWith(".html") -> "text/html"
+                            path.endsWith(".js") -> "application/javascript"
+                            path.endsWith(".json") -> "application/json"
+                            else -> "application/octet-stream"
+                        }
+                        android.webkit.WebResourceResponse(mime, "UTF-8", assets.open(path))
+                    } catch (e: Throwable) {
+                        android.util.Log.w("PMEmote", "asset miss: " + path)
+                        null
+                    }
+                }
+            }
+            w.webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                    msg?.let { android.util.Log.i("PMEmote", "web: " + it.message()) }
+                    return true
+                }
+            }
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.31&dx=0&dy=-60")
+            rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
+            skinWeb = w
+            log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
+        }
+        web?.visibility = android.view.View.VISIBLE
+        web?.bringToFront()
+    }
+
     private fun closeSkinship() {
         inSkinship = false
+        showSkinWeb(false)
         ui.removeCallbacks(skinTick)
         renderer.clearScreen()
         renderer.setTitle("menu", fromExtra = true)
