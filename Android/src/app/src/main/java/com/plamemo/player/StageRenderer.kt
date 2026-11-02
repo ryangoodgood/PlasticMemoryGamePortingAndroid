@@ -6378,10 +6378,10 @@ class StageRenderer(
                     }
                 }
             }
-            // 被遮罩的那 3 个批次是「阴影/腮红」层：CPU 侧它们靠 mask 裁形，
-            // 我们的 mask 几何还没对上（覆盖率只有一个错误的小方块），直接画就成了脸上的深色块。
-            // 在 mask 修好之前先跳过它们 —— 观感与 CPU 参考一致（少了那层软阴影）。
-            // 预乘混合修好后，被遮罩的阴影批次不会再发黑，先把它们画回来看看
+            // 被遮罩的批次（脸上那 3 层阴影/腮红）现在还画不对：mask 覆盖率是一个错位的方块，
+            // 画上去就变成"嘴上盖了块布"。在 mask 几何对齐之前**直接跳过**，
+            // 代价是少一层软阴影，但不会再出现遮挡嘴部的色块。
+            if (b.maskOwner >= 0) continue
             val slot = ownerSlot[b.maskOwner]
             val maskTex = if (slot != null) skinGeoFboTex[slot] else 0
             uploadAndDraw(n, skinGeoBuf, tex, maskTex)
