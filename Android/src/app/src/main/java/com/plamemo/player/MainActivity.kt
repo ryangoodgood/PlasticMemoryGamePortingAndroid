@@ -3146,7 +3146,7 @@ class MainActivity : AppCompatActivity() {
                             java.io.File(dir, "head.psb").absolutePath,
                             java.io.File(dir, "body_tex.png").absolutePath,
                             java.io.File(dir, "head_tex.png").absolutePath,
-                            p, gi * 20f, tlBody, tlHead,
+                            p, gi * 1f, tlBody, tlHead,
                             if (drvTl.isEmpty()) "" else driverPath, drvTl,
                             java.io.File(dir, "diff.psb").absolutePath,
                             java.io.File(dir, "diff_tex.png").absolutePath,
@@ -3240,10 +3240,11 @@ class MainActivity : AppCompatActivity() {
                                 try {
                                     // 逐帧导出 + 变量扫相位（设备上这条路径实测有 9~11 px 的真形变；
                     // 序列+runtime 在 Android 上不动，见第 324/332 轮）
-                    val geoCount = 16
+                    val geoCount = 61
                     // 变量扫相位（PC 的待机动力来自 physics/眨眼/参数，自带时间线几乎不动，见第 325 轮）
+                    // 相位按“一整个循环”取（61 帧 = 模型 motion 的 lastTime），不要再用 16
                     fun varSpec(gi: Int): String {
-                        val ph = gi / 16.0 * Math.PI * 2.0
+                        val ph = gi / 61.0 * Math.PI * 2.0
                         val hud = (8.0 * Math.sin(ph)).toFloat()
                         val hlr = (2.0 * Math.sin(2.0 * ph)).toFloat()   // 头左右摆的幅度收小：它会带着下巴一起动
                         val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
@@ -3255,7 +3256,7 @@ class MainActivity : AppCompatActivity() {
                     // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "idle_" + posePrefix + "_" +
+                    val cacheKey = "idlseq_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
                     fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
@@ -3266,21 +3267,38 @@ class MainActivity : AppCompatActivity() {
                         android.util.Log.i(tag, "geometry cache hit: frames=" + geoFrames.size)
                         renderer.setSkinshipGeometry(geoFrames, geoTextures)
                     } else {
-                    // 逐帧导出、**每帧就发布**：几何帧数一多播放就动起来，不用等 16 帧全好
+                    // 序列导出：runtime 跨帧复用，逐帧只推进 step —— physics（发丝/胸部）与眨眼
+                    // 才能累积；单帧 exportGeometry 每次都是从 t=0 的模板 clone，物理状态永远清零。
+                    val loopTicks = 181f                       // 待機ループ02 的 loopBegin..loopEnd
+                    val step = loopTicks / geoCount
+                    val seqPrefix = java.io.File(dir, "geo_seq_").absolutePath
+                    val seqLog = EmoteNative.exportGeometrySequence(
+                        java.io.File(dir, "body.psb").absolutePath,
+                        java.io.File(dir, "head.psb").absolutePath,
+                        java.io.File(dir, "body_tex.png").absolutePath,
+                        java.io.File(dir, "head_tex.png").absolutePath,
+                        seqPrefix, geoCount, step,
+                        "待機ループ02", "待機ループ02",
+                        driverPath, pose0,
+                        java.io.File(dir, "diff.psb").absolutePath,
+                        java.io.File(dir, "diff_tex.png").absolutePath,
+                        "",
+                    )
+                    android.util.Log.i(tag, "seq export step=" + step + " -> " + seqLog)
                     val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
                     for (gi in 0 until geoCount) {
-                        val f = exportGeoFrame(gi, "待機ループ02", "待機ループ02", pose0, "", varSpec(gi))
+                        val path = seqPrefix + "_" + gi + ".bin"
+                        val f = runCatching { EmoteGeometry.load(path) }.getOrNull()
                         if (f != null) {
                             grow.add(f)
-                            if (gi < 4 || gi % 4 == 3) {
+                            runCatching { java.io.File(path).copyTo(cacheFile(gi), overwrite = true) }
+                            if (gi == 0) {
                                 renderer.setSkinshipGeometry(ArrayList(grow), geoTextures)
                                 ui.post { view.requestRender() }
                             }
-                            runCatching {
-                                java.io.File(dir, "geo_" + gi + ".bin").copyTo(cacheFile(gi), overwrite = true)
-                            }
                         }
                     }
+                    renderer.setSkinshipMsPerFrame(step * 1000f / 60f)
                     geoFrames = grow
                     }
                     if (geoFrames.isNotEmpty()) {

@@ -5951,6 +5951,10 @@ class StageRenderer(
     private val skinGeoTextures = IntArray(4)
     private var skinGeoTexturesReady = false
     private var skinGeoStartMs = 0L
+    /** 每帧几何对应多少毫秒。导出步长 = 1 tick = 1/60 s，播放必须用同一个值，否则就是慢动作。 */
+    private var skinGeoMsPerFrame = 1000f / 60f
+    /** 反应几何是按 8.13 tick/帧导出的 */
+    private var skinGeoReactMsPerFrame = 8.13f * (1000f / 60f)
     @Volatile private var skinGeoReactPending: List<EmoteGeometry.Frame>? = null
     @Volatile private var skinGeoReactHeadPending: List<EmoteGeometry.Frame>? = null
     private var skinGeoReact: List<EmoteGeometry.Frame>? = null
@@ -5968,6 +5972,11 @@ class StageRenderer(
     /** 触摸反应那几套几何（和 PNG 反应帧并存，几何优先）。 */
     fun setSkinshipGeometryReact(which: String, frames: List<EmoteGeometry.Frame>) {
         if (which == "react_head") skinGeoReactHeadPending = frames else skinGeoReactPending = frames
+    }
+
+    /** 导出步长 = step tick/帧，播放必须用同一间隔，否则就是快放/慢放。 */
+    fun setSkinshipMsPerFrame(ms: Float) {
+        if (ms > 1f) skinGeoMsPerFrame = ms
     }
 
     fun setSkinshipGeometry(frames: List<EmoteGeometry.Frame>, texPaths: Array<String>) {
@@ -6187,7 +6196,7 @@ class StageRenderer(
         skinGeoReactHeadPending?.let { skinGeoReactHead = it; skinGeoReactHeadPending = null }
         val idleFrames = skinGeoFrames ?: return
         // 反应播放中：优先用几何反应帧（同一个 GL 管线，也能吃到摆动）
-        val reactDurMs = 6 * 90L
+        val reactDurMs = (6 * skinGeoReactMsPerFrame).toLong()
         val reactActive = skinGeoReactStart > 0L &&
             android.os.SystemClock.uptimeMillis() - skinGeoReactStart < reactDurMs
         val reactFrames = if (skinGeoReactName == "react_head") skinGeoReactHead else skinGeoReact
@@ -6204,8 +6213,10 @@ class StageRenderer(
         // 播放：按时间取相邻两帧做**顶点插值**，于是 10 份几何可以播成连续动作。
         val n = frames.size
         val now = android.os.SystemClock.uptimeMillis()
-        val tms = (now - skinGeoStartMs).toFloat()
-        val fpos = (tms / 90f) % n
+        // 反应从自己的起点算相位（以前用 idle 的起点，反应会从任意相位切入）
+        val tms = if (reactActive) (now - skinGeoReactStart).toFloat() else (now - skinGeoStartMs).toFloat()
+        val msPer = if (reactActive) skinGeoReactMsPerFrame else skinGeoMsPerFrame
+        val fpos = (tms / msPer) % n
         val i0 = fpos.toInt().coerceIn(0, n - 1)
         val i1 = (i0 + 1) % n
         val frac = fpos - i0

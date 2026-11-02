@@ -1094,7 +1094,9 @@ fn MESH_ON_FOR_PART(pi: usize) -> bool {
     } else if std::env::var("E0_MESH").is_ok() {
         true
     } else {
-        pi > 0
+        // 身体（part 0）以前只画 2 个三角形 ⇒ 顶点级形变完全体现不出来，
+        // 看着就是“身体无动态”。改成所有部件都开网格，身体才能跟着参数/物理变形。
+        true
     }
 }
 
