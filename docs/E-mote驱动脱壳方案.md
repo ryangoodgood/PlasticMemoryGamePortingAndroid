@@ -49,3 +49,19 @@
 
 - 取景仍用实测值 `zoom 0.494 / cy 299`（按中心假设算出的 0.525/310.1 会把发梢裁掉，平板截图 `_z1`）；
 - 等有 PC 运行环境时走**路线 B**，一次实验即可定死锚点与内部基准缩放。
+
+
+## 四、本机环境现状（2026-11-02 实测）
+
+| 项 | 结果 |
+|---|---|
+| PC 版游戏 | ✅ 能跑（`game/Plastic Memories`，标题菜单出图） |
+| 截图 | ✅ `CopyFromScreen` 全屏 1707×1067 可用；**`PrintWindow` 对 D3D9 只出黑图** |
+| 存档 | ✅ 已从备份拷入 `save/0000`(system) + `save/0001`(slots 00/10-19)；`pcsave.js` 可解，槽位都是剧情场景，**没有一个在 アイラの部屋** |
+| 备份里的 dinput8.dll | ❌ **不是 E-mote 钩子**：那是 DxWrapper 兼容层（d3d9/dsound/version/FAudio/XAudio2_7 + dxwrapper.dll/ini），dinput8 只是 5–10 KB 的转发桩 |
+| C++ 编译器 | ❌ 没有：VS 18 Community 未装 VC 工具（无 `VC\Tools\MSVC`），也没 MinGW/LLVM/zig |
+
+**结论**：路线 B 现在缺工具链（要装 VS C++ 或塞一个便携 MinGW）；路线 C 不依赖编译器，但游戏数据是打包的
+（`windata/config_body.bin` + `config_info.psb.m`），要做「就地改 double」得先在里面定位 `skinship_param` 的 PSB。
+
+两条路都还卡在同一件事上：**怎么在 PC 上进 アイラの部屋**（现有存档都不在里面，标题菜单被截断）。
