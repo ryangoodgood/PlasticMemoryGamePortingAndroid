@@ -3248,7 +3248,13 @@ class MainActivity : AppCompatActivity() {
                         val hud = (10.0 * Math.sin(ph)).toFloat()
                         val hlr = (5.0 * Math.sin(2.0 * ph)).toFloat()
                         val hsl = (2.5 * Math.sin(ph - 0.7)).toFloat()   // 歪头（纯旋转）
-                        val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
+                        // 身体：呼吸（UD）+ 重心左右（LR）+ 歪身（slant）+ 整体微位移（move_*）
+                        // 待机的时间线模型我们还没加载，先用合成曲线让身体有可见的生活感。
+                        val bud = (4.0 * Math.sin(ph + 0.6)).toFloat()
+                        val blr = (3.0 * Math.sin(ph - 0.4)).toFloat()
+                        val bsl = (2.0 * Math.sin(ph + 1.1)).toFloat()
+                        val mvd = (3.0 * Math.sin(ph + 0.2)).toFloat()
+                        val mvl = (2.5 * Math.sin(ph - 1.4)).toFloat()
                         val hairLr = (6.0 * Math.sin(ph - 0.9)).toFloat()
                         val hairUd = (3.0 * Math.sin(ph - 1.2)).toFloat()
                         // 眨眼：face_eye_open -10=惊 / 0=正常 / 5=半闭 / 10=闭。61 帧里挑 3 帧闭眼，
@@ -3257,13 +3263,15 @@ class MainActivity : AppCompatActivity() {
                         // 打招呼式的细微笑意：嘴角轻微变化（0 通常 / 30 笑）
                         val smile = if (gi in 40..46) 6f else 0f
                         return "head_UD=" + hud + ";head_LR=" + hlr + ";head_slant=" + hsl +
-                            ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd +
+                            ";body_UD=" + (7.5f + bud) + ";body_LR=" + blr + ";body_slant=" + bsl +
+                            ";move_UD=" + mvd + ";move_LR=" + mvl +
+                            ";hair_LR=" + hairLr + ";hair_UD=" + hairUd +
                             ";face_eye_open=" + blink + ";face_mouth=" + smile
                     }
                     // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "idlev3_" + posePrefix + "_" +
+                    val cacheKey = "idleng_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
                     fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
@@ -3280,30 +3288,31 @@ class MainActivity : AppCompatActivity() {
                     val step = loopTicks / geoCount
                     // 逐帧导（每帧单独一次 JNI），因为序列 API 只能给一份 varsSpec，
                     // 而待机的“活”目前来自每帧不同的相位变量 —— 序列那条路导出来 61 帧一样。
-                    // 并行导出（每次调用都是独立 runtime，无需顺序）：3 线程
-                    val arr = arrayOfNulls<EmoteGeometry.Frame>(geoCount)
-                    val workers = 3
-                    val per = (geoCount + workers - 1) / workers
-                    val ths = ArrayList<Thread>(workers)
-                    for (w in 0 until workers) {
-                        val from = w * per
-                        val to = minOf(geoCount, from + per)
-                        if (from >= to) continue
-                        val th = Thread {
-                            for (gi in from until to) {
-                                val f = exportGeoFrame(gi, "待機ループ02", "待機ループ02", pose0, "", varSpec(gi), gi * step)
-                                if (f != null) {
-                                    arr[gi] = f
-                                    runCatching {
-                                        java.io.File(dir, "geo_" + gi + ".bin").copyTo(cacheFile(gi), overwrite = true)
-                                    }
-                                }
-                            }
+                    // 纯引擎模式：序列导出（runtime 跨帧复用）→ 时间线曲线 + physics + 眨眼都由引擎给，
+                    // 我们**不注入任何变量**。这正是 PC 的做法（脚本也只切时间线，不写参数）。
+                    val seqPrefix = java.io.File(dir, "geo_seq_").absolutePath
+                    val seqLog = EmoteNative.exportGeometrySequence(
+                        java.io.File(dir, "body.psb").absolutePath,
+                        java.io.File(dir, "head.psb").absolutePath,
+                        java.io.File(dir, "body_tex.png").absolutePath,
+                        java.io.File(dir, "head_tex.png").absolutePath,
+                        seqPrefix, geoCount, step,
+                        "待機ループ02", "待機ループ02",
+                        driverPath, pose0,
+                        java.io.File(dir, "diff.psb").absolutePath,
+                        java.io.File(dir, "diff_tex.png").absolutePath,
+                        "",
+                    )
+                    android.util.Log.i(tag, "seq export step=" + step + " -> " + seqLog)
+                    val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
+                    for (gi in 0 until geoCount) {
+                        val path = seqPrefix + "_" + gi + ".bin"
+                        val f = runCatching { EmoteGeometry.load(path) }.getOrNull()
+                        if (f != null) {
+                            grow.add(f)
+                            runCatching { java.io.File(path).copyTo(cacheFile(gi), overwrite = true) }
                         }
-                        ths.add(th); th.start()
                     }
-                    for (th in ths) th.join()
-                    val grow = arr.filterNotNull()
                     renderer.setSkinshipMsPerFrame(step * 1000f / 60f)
                     geoFrames = grow
                     }
