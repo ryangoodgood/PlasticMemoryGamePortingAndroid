@@ -78,7 +78,7 @@ body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.00
 | 待机时间线本身位移极小 | 序列 / 逐帧 timeline / schema+ticks 三条路径设备端都 ≈0 | 同上；当前用变量驱动绕开 |
 | 遮罩覆盖率错位 | `mask_dump_0.png` 修 viewport 后从全空变成额头上方一个小方块 | 覆盖率几何位置不对；当前 `maskTex=0`（不影响观感） |
 | 脖子/衣领接缝偏厚 | 未逐层核 | 待查 |
-| **cx 已从代码推**（480 = PC 的 x=0 中心）+ 换装平移；**cy=299 / zoom=0.494 仍是截图拟合** | `setCoord` 的 y 语义没坐实：按 `coord.y = StartOffsetY*zoom = 156.8`（1280 空间）算到 960×544 是 272+117.6=389.6，与实测 299 差 90 | 需要引擎 `setCoord` 的实现（图片左上 / 中心 / 锚点）才能定；PC 端 exe 或反汇编里查 |
+| **cx 已从代码推**（480 = PC 的 x=0 中心）+ 换装平移；**cy=299 / zoom=0.494 仍是实测值** | 反汇编已查（工作记录 345）：脚本 `setCoord`（exe 0x40DC00）只是把 (x,y) 原样转给 `IEmotePlayer` vtable+0x1c，**无轴翻转**；但 driver 的实现拿不到（`emotedriver_v.dll` 代码段是 .textbss、加载时才解压；另一份的虚表槽全指向 CRT 桩）。按「中心」假设算得 cy=310.1/zoom=0.525，眼位与 PC 实测只差 5 px，但上平板会把**头顶裁得更多** ⇒ 回退，6% zoom 差与 11 px cy 差记为未解 | 需要引擎真实实现（脱壳后的 driver）或 PC 实机同一姿势的精确坐标 |
 | ~~好感度底条画不出来~~ **已修（341）** | 之前`koukandobase`(0101) 有 part 但屏幕上没有 | 根因：数据给底条挂了 type=7 裁剪窗，limit=0 时窗口为空 ⇒ 整条被裁光。修法：清掉数据自带 clip、自己按 `limit+1` 个点裁切；脸按 `(cur − limit/2)·54` 挪到当前点（平板实测 limit=0 → 只有脸，limit=2 → 脸在最左 +2 点，摸一下脸到中间变黄）。**坑**：裁剪必须挂在 part 自己的 `clip` 上，外面套 `applyClip` 会被 drawMotionParts 里逐部件的 `applyClip(p.clip)` 立刻取消 |
 | 星屑不用数据的加法混合 | 数据里 star 的 t=0 帧是 `bm=17`（加法） | 加法画在白制服上等于看不见（第一次接通时日志有 parts、屏幕没东西），移动端改成 alpha 混合；闪光那 3 个图标仍按数据的 bm |
 | 特效/名字的**图层位置**是我们补的 | 三个对象（`好感度調節`/`touch_effect`/`cursor`）在 `pm_skinship.json` 里**没有 pos**（PC 由宿主面板摆位） | 用 `placeSkinParts()` 按包围盒自行摆放：好感度条按 PC 截图对位（x4/y52/宽146），换装名放面板下沿，特效放触点 |

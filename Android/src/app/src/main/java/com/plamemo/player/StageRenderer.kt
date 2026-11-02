@@ -5455,6 +5455,18 @@ class StageRenderer(
         if (t >= SKIN_PAN_FRAMES) { skinPanT0 = 0L; skinPanP = skinPanTo }
     }
 
+    // ===== 角色取景常数（从 PC 代码 + skinship_param.psb 推，不再用截图对）=====
+    //  zoom = ZoomDef[0] × 0.75 = 0.70 × 0.75 = 0.525            （1280×720 → 960×544）
+    //  cx   = 480 + StartOffsetX[0] × 0.75（x=0 时正好是画面中心；换装模式 −130×0.75）
+    //  cy   = 272 + StartOffsetY[0] × zoom × 0.75 − bboxCenterY × zoom
+    //       = 272 + 224×0.70×0.75 − 151.5×0.525 = 272 + 117.6 − 79.5 = 310.1
+    //  依据：PC 侧 emt.setCoord(x, StartOffsetY*zoom) 且 setCoord 对图片是**中心**语义
+    //        （反汇编：exe 0x40DC00 把 (x,y) 直接转给 IEmotePlayer vtable+0x1c，无轴翻转）。
+    //  ⚠ 实测结论：按中心假设算出的 0.525 / 310.1 会把头顶裁掉更多（平板截图 `_z1`），
+    //     与 PC 参考（发梢几乎贴边但没被裁）不符 ⇒ 暂用 0.494 / 299（实测取景），
+    //     差异约 6%（zoom）与 11px（cy）记为**未解**，见 docs/skinship渲染现状.md §五。
+    private val SKIN_CHAR_ZOOM = 0.494f
+    private val SKIN_CHAR_CY = 299f
     /** 角色当前的中心 x（480 = PC 的 x=0；换装模式再左移） */
     private fun skinCharCx(): Float = 480f + SKIN_PAN_PX * skinPanP
     private fun skinBgDx(): Float = SKIN_PAN_BG_PX * skinPanP
@@ -5887,9 +5899,9 @@ class StageRenderer(
         // PC 真值（override.nut:12328 setScale(0.70) + 画面 1280x720→960x544）：
         // zoom = 0.70 * 0.75 = 0.525；C = (480, 272 + 0.75*224*0.70) = (480, 389.6)
         // cx 由 skinCharCx() 给：PC 的 x=0 = 舞台中心 480，换装模式再左移 StartOffsetX[0]（数据）
-        val zoom = 0.494f
+        val zoom = SKIN_CHAR_ZOOM
         val cx = skinCharCx()
-        val cy = 299f
+        val cy = SKIN_CHAR_CY
         val meta = metaOf("idle") ?: return null
         val dx = cx + meta[0] * zoom
         val dy = cy + meta[1] * zoom
@@ -6185,9 +6197,9 @@ class StageRenderer(
         if (!skinGeoTexturesReady) return
         ensureGeoProgram()
         if (skinGeoProgram == 0) return
-        val zoom = 0.494f
+        val zoom = SKIN_CHAR_ZOOM
         val cx = skinCharCx()
-        val cy = 299f
+        val cy = SKIN_CHAR_CY
 
         // 播放：按时间取相邻两帧做**顶点插值**，于是 10 份几何可以播成连续动作。
         val n = frames.size
@@ -6333,9 +6345,9 @@ class StageRenderer(
     private fun drawSkinshipCharacter() {
         if (skinIdle.isEmpty()) return
         // 与 skinshipCharRect() 用同一组常数（cx 来自 PC 的 x=0 语义 + 换装平移）
-        val zoom = 0.494f
+        val zoom = SKIN_CHAR_ZOOM
         val cx = skinCharCx()
-        val cy = 299f
+        val cy = SKIN_CHAR_CY
         val now = android.os.SystemClock.uptimeMillis()
         val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
         val activeSet = if (skinReactStartMs > 0L) skinReactActive else skinIdle
