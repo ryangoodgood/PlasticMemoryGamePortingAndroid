@@ -1176,22 +1176,46 @@ pub fn export_geometry_sequence(
 ) -> String {
     let mut log = String::new();
     seq_begin(step);
-    let mut drv_rt: Option<EmoteRuntime> = match driver {
-        Some((psb, tl)) => {
-            let mut rt = match EmoteRuntime::from_path(psb, EmoteLoadOptions::default()) {
-                Ok(r) => r,
-                Err(e) => {
-                    seq_end();
-                    return format!("ERROR driver: {e}");
+    // 双驱动：timeline 字符串写成 "循环名|姿势名" 时，
+    //   姿势 = 静态底姿（PC 的 main timeline），循环 = 每帧推进的增量（PC 的 diff timeline）。
+    // 单驱动（没有 '|'）时行为与以前完全一致。
+    let mut drv_rt: Option<EmoteRuntime> = None;
+    let mut pose_vars: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+    let mut loop_t0: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+    if let Some((psb, tl)) = driver {
+        let mut it = tl.splitn(2, '|');
+        let a = it.next().unwrap_or("");
+        let b = it.next().unwrap_or("");
+        let (loop_name, pose_name) = if b.is_empty() { (a, "") } else { (a, b) };
+        if !pose_name.is_empty() {
+            if let Ok(mut prt) = EmoteRuntime::from_path(psb, EmoteLoadOptions::default()) {
+                let _ = prt.play_timeline(pose_name, eluna::TimelinePlayMode::LOOP);
+                let _ = prt.progress_ticks(1.0);
+                for n in prt.variable_names() {
+                    if let Some(v) = prt.variable_value(n) {
+                        pose_vars.insert(n.to_string(), v);
+                    }
                 }
-            };
-            if !tl.is_empty() {
-                let _ = rt.play_timeline(tl, eluna::TimelinePlayMode::LOOP);
+                let _ = writeln!(log, "pose {pose_name}: {} vars", pose_vars.len());
             }
-            Some(rt)
         }
-        None => None,
-    };
+        let mut rt = match EmoteRuntime::from_path(psb, EmoteLoadOptions::default()) {
+            Ok(r) => r,
+            Err(e) => {
+                seq_end();
+                return format!("ERROR driver: {e}");
+            }
+        };
+        if !loop_name.is_empty() {
+            let _ = rt.play_timeline(loop_name, eluna::TimelinePlayMode::LOOP);
+        }
+        for n in rt.variable_names() {
+            if let Some(v) = rt.variable_value(n) {
+                loop_t0.insert(n.to_string(), v);
+            }
+        }
+        drv_rt = Some(rt);
+    }
     for f in 0..count {
         // 驱动包也跟着小步推进，变量才会平滑变化
         let mut vars: Option<std::collections::BTreeMap<String, f32>> = None;
@@ -1202,8 +1226,14 @@ pub fn export_geometry_sequence(
             let mut m = std::collections::BTreeMap::new();
             for n in rt.variable_names() {
                 if let Some(v) = rt.variable_value(n) {
-                    m.insert(n.to_string(), v);
+                    // diff 语义：循环给的是"相对它自己第 0 帧的增量"，叠在姿势底姿上
+                    let base = *pose_vars.get(n).unwrap_or(&0.0);
+                    let t0 = *loop_t0.get(n).unwrap_or(&v);
+                    m.insert(n.to_string(), base + (v - t0));
                 }
+            }
+            for (k, v) in pose_vars.iter() {
+                m.entry(k.clone()).or_insert(*v);
             }
             vars = Some(m);
         }
