@@ -3240,7 +3240,7 @@ class MainActivity : AppCompatActivity() {
                                 try {
                                     // 逐帧导出 + 变量扫相位（设备上这条路径实测有 9~11 px 的真形变；
                     // 序列+runtime 在 Android 上不动，见第 324/332 轮）
-                    val geoCount = 61
+                    val geoCount = 24   // 每个姿势 24 帧（共 5 个姿势 = 120 帧导出）
                     // 变量扫相位（PC 的待机动力来自 physics/眨眼/参数，自带时间线几乎不动，见第 325 轮）
                     // 相位按“一整个循环”取（61 帧 = 模型 motion 的 lastTime），不要再用 16
                     fun varSpec(gi: Int): String {
@@ -3268,63 +3268,76 @@ class MainActivity : AppCompatActivity() {
                             ";hair_LR=" + hairLr + ";hair_UD=" + hairUd +
                             ";face_eye_open=" + blink + ";face_mouth=" + smile
                     }
-                    // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
+                    // 待机姿势轮换：PC 的 pollingStandby 每 300/420/540 帧从 5 个「待機ポーズ0N」里
+                    // 随机挑一个（不重复上一个）+ 循环「待機ループ02」。我们只播一条循环 ⇒ 姿势永远不变，
+                    // 看起来就是"待机没有动态"。这里把 5 个姿势各导一套（每套只覆盖循环的一小段）。
+                    val poseNames5 = (0 until 5).map { posePrefix + "待機ポーズ0" + it }
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "idleng_" + posePrefix + "_" +
+                    val cacheKey = "pose5v2_" + geoCount + "_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
-                    fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
-                    var geoFrames: List<EmoteGeometry.Frame> = emptyList()
-                    val hit = (0 until geoCount).all { cacheFile(it).length() > 0 }
-                    if (hit) {
-                        geoFrames = (0 until geoCount).mapNotNull { EmoteGeometry.load(cacheFile(it).absolutePath) }
-                        android.util.Log.i(tag, "geometry cache hit: frames=" + geoFrames.size)
-                        renderer.setSkinshipGeometry(geoFrames, geoTextures)
-                    } else {
-                    // 序列导出：runtime 跨帧复用，逐帧只推进 step —— physics（发丝/胸部）与眨眼
-                    // 才能累积；单帧 exportGeometry 每次都是从 t=0 的模板 clone，物理状态永远清零。
-                    val loopTicks = 181f                       // 待機ループ02 的 loopBegin..loopEnd
+                    val loopTicks = 181f
                     val step = loopTicks / geoCount
-                    // 逐帧导（每帧单独一次 JNI），因为序列 API 只能给一份 varsSpec，
-                    // 而待机的“活”目前来自每帧不同的相位变量 —— 序列那条路导出来 61 帧一样。
-                    // 纯引擎模式：序列导出（runtime 跨帧复用）→ 时间线曲线 + physics + 眨眼都由引擎给，
-                    // 我们**不注入任何变量**。这正是 PC 的做法（脚本也只切时间线，不写参数）。
-                    val seqPrefix = java.io.File(dir, "geo_seq_").absolutePath
-                    val seqLog = EmoteNative.exportGeometrySequence(
-                        java.io.File(dir, "body.psb").absolutePath,
-                        java.io.File(dir, "head.psb").absolutePath,
-                        java.io.File(dir, "body_tex.png").absolutePath,
-                        java.io.File(dir, "head_tex.png").absolutePath,
-                        seqPrefix, geoCount, step,
-                        "待機ループ02", "待機ループ02",
-                        driverPath, pose0,
-                        java.io.File(dir, "diff.psb").absolutePath,
-                        java.io.File(dir, "diff_tex.png").absolutePath,
-                        "",
-                    )
-                    android.util.Log.i(tag, "seq export step=" + step + " -> " + seqLog)
-                    val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
-                    for (gi in 0 until geoCount) {
-                        val path = seqPrefix + "_" + gi + ".bin"
-                        val f = runCatching { EmoteGeometry.load(path) }.getOrNull()
-                        if (f != null) {
-                            grow.add(f)
-                            runCatching { java.io.File(path).copyTo(cacheFile(gi), overwrite = true) }
+                    val msPerFrame = step * 1000f / 60f
+                    fun cacheFile(pi: Int, gi: Int) =
+                        java.io.File(cacheDir, cacheKey + "_" + pi + "_" + gi + ".bin")
+                    var geoFrames: List<EmoteGeometry.Frame> = emptyList()
+                    val poseSets = ArrayList<List<EmoteGeometry.Frame>>(5)
+                    var stepMs = msPerFrame
+                    for (pi in 0 until 5) {
+                        val hit = (0 until geoCount).all { cacheFile(pi, it).length() > 0 }
+                        if (hit) {
+                            val fr = (0 until geoCount).mapNotNull { EmoteGeometry.load(cacheFile(pi, it).absolutePath) }
+                            if (fr.isNotEmpty()) poseSets.add(fr)
+                            continue
+                        }
+                        val seqPrefix = java.io.File(dir, "geo_seq_" + pi + "_").absolutePath
+                        val seqLog = EmoteNative.exportGeometrySequence(
+                            java.io.File(dir, "body.psb").absolutePath,
+                            java.io.File(dir, "head.psb").absolutePath,
+                            java.io.File(dir, "body_tex.png").absolutePath,
+                            java.io.File(dir, "head_tex.png").absolutePath,
+                            seqPrefix, geoCount, step,
+                            "待機ループ02", "待機ループ02",
+                            driverPath, poseNames5[pi],
+                            java.io.File(dir, "diff.psb").absolutePath,
+                            java.io.File(dir, "diff_tex.png").absolutePath,
+                            "",
+                        )
+                        android.util.Log.i(tag, "pose " + pi + " seq step=" + step + " -> " + seqLog)
+                        val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
+                        for (gi in 0 until geoCount) {
+                            val path = seqPrefix + "_" + gi + ".bin"
+                            val f = runCatching { EmoteGeometry.load(path) }.getOrNull()
+                            if (f != null) {
+                                grow.add(f)
+                                runCatching { java.io.File(path).copyTo(cacheFile(pi, gi), overwrite = true) }
+                            }
+                        }
+                        if (grow.isNotEmpty()) poseSets.add(grow)
+                        if (poseSets.isNotEmpty() && geoFrames.isEmpty()) {
+                            geoFrames = poseSets[0]
+                            renderer.setSkinshipPoseSets(poseSets.toList(), geoTextures, stepMs)
+                            ui.post { view.requestRender() }
                         }
                     }
-                    renderer.setSkinshipMsPerFrame(step * 1000f / 60f)
-                    geoFrames = grow
-                    }
+                    geoFrames = poseSets.firstOrNull() ?: emptyList()
                     if (geoFrames.isNotEmpty()) {
-                        renderer.setSkinshipGeometry(
-                            geoFrames,
-                            arrayOf(
-                                java.io.File(dir, "body_tex.png").absolutePath,
-                                java.io.File(dir, "head_tex.png").absolutePath,
-                                java.io.File(dir, "diff_tex.png").absolutePath,
-                            ),
-                        )
+                        if (poseSets.size > 1) {
+                            renderer.setSkinshipPoseSets(
+                                poseSets.toList(), geoTextures, stepMs,
+                            )
+                        } else {
+                            renderer.setSkinshipGeometry(
+                                geoFrames,
+                                arrayOf(
+                                    java.io.File(dir, "body_tex.png").absolutePath,
+                                    java.io.File(dir, "head_tex.png").absolutePath,
+                                    java.io.File(dir, "diff_tex.png").absolutePath,
+                                ),
+                            )
+                        }
                         android.util.Log.i(tag, "geometry ready: frames=" + geoFrames.size + " batches=" + geoFrames[0].drawBatches.size + " tris=" + geoFrames[0].triangles)
                         // 反应两套也导成几何：6 帧、步长 8.13（与 PNG 反应帧同一时间跨度）
                         fun exportGeoSet(name: String, tlBody: String, tlHead: String, n: Int, varsOf: (Int) -> String) {

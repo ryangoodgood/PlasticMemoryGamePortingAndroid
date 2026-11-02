@@ -5979,6 +5979,39 @@ class StageRenderer(
         if (ms > 1f) skinGeoMsPerFrame = ms
     }
 
+    // ===== 待机姿势轮换（PC: pollingStandby，每 300/420/540 帧换一个待機ポーズ，且不重复上一个）=====
+    private var skinGeoPoseSets: List<List<EmoteGeometry.Frame>>? = null
+    private var skinGeoPoseIdx = -1
+    private var skinGeoPoseNextAt = 0L
+
+    fun setSkinshipPoseSets(sets: List<List<EmoteGeometry.Frame>>, texPaths: Array<String>, msPerFrame: Float) {
+        val good = sets.filter { it.isNotEmpty() }
+        skinGeoPoseSets = good
+        skinGeoPendingTex = texPaths
+        skinGeoDir = texPaths.firstOrNull()?.let { java.io.File(it).parentFile }
+        if (msPerFrame > 1f) skinGeoMsPerFrame = msPerFrame
+        if (good.isEmpty()) return
+        skinGeoPoseIdx = 0
+        skinGeoPending = good[0]
+        skinGeoPoseNextAt = android.os.SystemClock.uptimeMillis() + 6000L
+    }
+
+    /** 到点就换下一个待机姿势（随机 5~9 s，尽量不连续重复）。 */
+    private fun skinGeoPoseTick(now: Long) {
+        val sets = skinGeoPoseSets ?: return
+        if (sets.size < 2 || now < skinGeoPoseNextAt) return
+        var next = skinGeoPoseIdx
+        repeat(4) {
+            val cand = (Math.random() * sets.size).toInt().coerceIn(0, sets.size - 1)
+            if (cand != skinGeoPoseIdx) next = cand
+        }
+        if (next == skinGeoPoseIdx) next = (skinGeoPoseIdx + 1) % sets.size
+        skinGeoPoseIdx = next
+        skinGeoPending = sets[next]
+        skinGeoPoseNextAt = now + 5000L + (Math.random() * 4000L).toLong()
+        android.util.Log.i("PMEmote", "pose switch -> " + next + " of " + sets.size)
+    }
+
     fun setSkinshipGeometry(frames: List<EmoteGeometry.Frame>, texPaths: Array<String>) {
         skinGeoDir = texPaths.firstOrNull()?.let { java.io.File(it).parentFile }
         // 触摸命中区依赖 skinMeta（以前只有 PNG 路径会写它）；几何路径也要补上，
@@ -6186,6 +6219,7 @@ class StageRenderer(
     }
 
     private fun drawSkinshipGeometry() {
+        skinGeoPoseTick(android.os.SystemClock.uptimeMillis())
         val pending = skinGeoPending
         if (pending != null) {
             skinGeoFrames = pending
