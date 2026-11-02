@@ -751,6 +751,13 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
             if step > 0.0 {
                 rt.progress_ticks(step).map_err(|e| format!("seq progress({step}): {e}"))?;
             }
+            // 关键顺序：progress_ticks 会按时间线轨道重写变量，把调用方注入的值覆盖回静态值，
+            // 所以推进之后要**再灌一遍**（否则 vars 形同虚设，画面完全静止）。
+            if let Some(vars) = driver_vars {
+                for (k, v) in vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            }
+            for (k, v) in sel.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            for (k, v) in spec.vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
             let scene = rt.scene().clone();
             SEQ_RT.with(|m| { m.borrow_mut().insert(key, rt); });
             return Ok(PartScene { scene });
@@ -758,6 +765,12 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
 
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
+            // 同序列分支：推进之后重灌一次，保证调用方给的值不被时间线覆盖
+            if let Some(vars) = driver_vars {
+                for (k, v) in vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            }
+            for (k, v) in sel.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            for (k, v) in spec.vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
         }
         return Ok(PartScene { scene: rt.scene().clone() });
     }
