@@ -1180,13 +1180,16 @@ pub fn export_geometry_sequence(
     //   姿势 = 静态底姿（PC 的 main timeline），循环 = 每帧推进的增量（PC 的 diff timeline）。
     // 单驱动（没有 '|'）时行为与以前完全一致。
     let mut drv_rt: Option<EmoteRuntime> = None;
+    let mut blink_mode = false;
     let mut pose_vars: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
     let mut loop_t0: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
     if let Some((psb, tl)) = driver {
-        let mut it = tl.splitn(2, '|');
+        let mut it = tl.split('|');
         let a = it.next().unwrap_or("");
         let b = it.next().unwrap_or("");
+        let c = it.next().unwrap_or("");
         let (loop_name, pose_name) = if b.is_empty() { (a, "") } else { (a, b) };
+        blink_mode = c.trim() == "blink";
         if !pose_name.is_empty() {
             if let Ok(mut prt) = EmoteRuntime::from_path(psb, EmoteLoadOptions::default()) {
                 let _ = prt.play_timeline(pose_name, eluna::TimelinePlayMode::LOOP);
@@ -1234,6 +1237,13 @@ pub fn export_geometry_sequence(
             }
             for (k, v) in pose_vars.iter() {
                 m.entry(k.clone()).or_insert(*v);
+            }
+            if blink_mode {
+                // 合成眨眼：每 40 帧闭一次眼（约 4 帧 ≈ 200 ms，落在 16 tick 的眨眼长度附近）。
+                // eluna 的 eyeControl 需要在同一 runtime 里连续 tick，这里显式注入更可控。
+                let phase = f % 40;
+                let v = if phase >= 20 && phase < 24 { 10.0 } else if phase == 24 { 5.0 } else { 0.0 };
+                m.insert("face_eye_open".to_string(), v);
             }
             vars = Some(m);
         }

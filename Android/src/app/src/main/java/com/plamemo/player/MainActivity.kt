@@ -3274,7 +3274,7 @@ class MainActivity : AppCompatActivity() {
                     val poseNames5 = (0 until 5).map { posePrefix + "待機ポーズ0" + it }
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "dual_" + geoCount + "_" + posePrefix + "_" +
+                    val cacheKey = "blink_" + geoCount + "_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
                     val loopTicks = 181f
@@ -3300,7 +3300,7 @@ class MainActivity : AppCompatActivity() {
                             java.io.File(dir, "head_tex.png").absolutePath,
                             seqPrefix, geoCount, step,
                             "待機ループ02", "待機ループ02",
-                            driverPath, "待機ループ02|" + poseNames5[pi],   // 循环|姿势：循环=增量，姿势=底姿
+                            driverPath, "待機ループ02|" + poseNames5[pi] + "|blink",   // 循环|姿势|眨眼
                             java.io.File(dir, "diff.psb").absolutePath,
                             java.io.File(dir, "diff_tex.png").absolutePath,
                             "",
