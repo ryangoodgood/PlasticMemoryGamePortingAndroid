@@ -5412,7 +5412,52 @@ class StageRenderer(
     /** false = skinship_mode（摸头/好感度 overlay），true = costume_select_mode（换装） */
     @Volatile private var skinCostume = false
     fun skinshipIsCostume(): Boolean = skinCostume
-    fun setSkinshipCostume(b: Boolean) { skinCostume = b }
+
+    // ===== 换装模式的开合动画（全部来自数据/PC 代码，不是截图对的）=====
+    // · 面板：pm_skinship 的 costume_select_mode 自己带 show/hide ——
+    //   show：selectwindow 从 x=668 滑到 292（26 帧）；hide：292 → 668（21 帧）。
+    // · 人物/背景的平移：override.nut:10664 changeCostumeMode()
+    //   先 setVariable(state,4) 开面板、wait 16 帧，再 kickEmtMove(1)；
+    //   kickEmtMove 把坐标缓动回 listOfsBase，即 x=0 → StartOffsetX[0](-130)（40 帧，easeOutSin）。
+    //   PC 是 1280×720，我们舞台 960×544 ⇒ ×0.75；角色缩放 0.70 只影响贴图，不影响这个平移量。
+    //   所以：开 → 角色 cx 从 480 缓动到 480-130*0.75=382.5，背景 0 → -52*0.75=-39；关 → 反向。
+    private val SKIN_PAN_PX = -130f * 0.75f
+    private val SKIN_PAN_BG_PX = -52f * 0.75f
+    private val SKIN_PAN_FRAMES = 40f
+    @Volatile private var skinPanP = 0f          // 0 = 正常模式（人物居中）；1 = 换装模式（人物左移）
+    private var skinPanT0 = 0L
+    private var skinPanFrom = 0f
+    private var skinPanTo = 0f
+    /** 换装模式的开合：-1 = 没在动，0 = 正在开，1 = 正在关 */
+    @Volatile private var skinCostumeAnim = -1
+    private var skinCostumeT0 = 0L
+
+    fun setSkinshipCostume(b: Boolean) {
+        if (b == skinCostume && skinCostumeAnim < 0) return
+        if (b == skinCostume) return
+        skinCostume = b
+        skinCostumeT0 = android.os.SystemClock.uptimeMillis()
+        skinCostumeAnim = if (b) 0 else 1
+        skinPanFrom = skinPanP
+        skinPanTo = if (b) 1f else 0f
+        skinPanT0 = skinCostumeT0
+        if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
+        android.util.Log.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
+    }
+
+    /** 每帧推进平移缓动（PC 的 easeOutSin，帧率 60）。 */
+    private fun updateSkinPan() {
+        if (skinPanT0 == 0L) return
+        val t = ((android.os.SystemClock.uptimeMillis() - skinPanT0) / 16.7f).coerceAtMost(SKIN_PAN_FRAMES)
+        val q = t / SKIN_PAN_FRAMES
+        val e = Math.sin(q * Math.PI / 2.0).toFloat()        // easeOutSin：q=0→0，q=1→1
+        skinPanP = skinPanFrom + (skinPanTo - skinPanFrom) * e
+        if (t >= SKIN_PAN_FRAMES) { skinPanT0 = 0L; skinPanP = skinPanTo }
+    }
+
+    /** 角色当前的中心 x（480 = PC 的 x=0；换装模式再左移） */
+    private fun skinCharCx(): Float = 480f + SKIN_PAN_PX * skinPanP
+    private fun skinBgDx(): Float = SKIN_PAN_BG_PX * skinPanP
 
     fun closeSkinship() { clearScreen() }
 
@@ -5841,8 +5886,9 @@ class StageRenderer(
         // 再按"内容盒左上角"对齐：内容顶 y=25、水平中心 x=400（960 舞台坐标）。
         // PC 真值（override.nut:12328 setScale(0.70) + 画面 1280x720→960x544）：
         // zoom = 0.70 * 0.75 = 0.525；C = (480, 272 + 0.75*224*0.70) = (480, 389.6)
+        // cx 由 skinCharCx() 给：PC 的 x=0 = 舞台中心 480，换装模式再左移 StartOffsetX[0]（数据）
         val zoom = 0.494f
-        val cx = 484f
+        val cx = skinCharCx()
         val cy = 299f
         val meta = metaOf("idle") ?: return null
         val dx = cx + meta[0] * zoom
@@ -6140,7 +6186,7 @@ class StageRenderer(
         ensureGeoProgram()
         if (skinGeoProgram == 0) return
         val zoom = 0.494f
-        val cx = 484f
+        val cx = skinCharCx()
         val cy = 299f
 
         // 播放：按时间取相邻两帧做**顶点插值**，于是 10 份几何可以播成连续动作。
@@ -6286,9 +6332,9 @@ class StageRenderer(
     }
     private fun drawSkinshipCharacter() {
         if (skinIdle.isEmpty()) return
-        // 与 skinshipCharRect() 用同一组拟合常数（PC 截图人脸模板互相关得到）
+        // 与 skinshipCharRect() 用同一组常数（cx 来自 PC 的 x=0 语义 + 换装平移）
         val zoom = 0.494f
-        val cx = 484f
+        val cx = skinCharCx()
         val cy = 299f
         val now = android.os.SystemClock.uptimeMillis()
         val reactElapsed = if (skinReactStartMs > 0L) now - skinReactStartMs else Long.MAX_VALUE
@@ -6320,8 +6366,9 @@ class StageRenderer(
             val bs = 1.09f
             val bw = 960f * bs
             val bh = 544f * bs
+            // 换装时背景跟人物一起左移（PC 的 kickEmtMove 同时缓动 objEmt 与 objBg）
             drawQuad(skinBgTex, 960f, 544f, 0f, 0f, 960f, 544f,
-                (960f - bw) / 2f - 3f, (544f - bh) / 2f, bw, bh, 1f, 1f, 1f, 1f)
+                (960f - bw) / 2f - 3f + skinBgDx(), (544f - bh) / 2f, bw, bh, 1f, 1f, 1f, 1f)
         } else {
         val bg = motion("pm_skinship_bg")
         if (bg != null) {
@@ -6333,23 +6380,37 @@ class StageRenderer(
         }
         val d = motion("pm_skinship") ?: return
         val parts = ArrayList<MotionDoc.Part>()
-        fun add(obj: String, state: String) {
+        fun add(obj: String, state: String, t: Float = 0f) {
             if (!d.hasObject(obj)) return
             val st = if (d.stateNames(obj).contains(state)) state
                      else d.stateNames(obj).firstOrNull() ?: "normal"
-            parts.addAll(d.parts(obj, st, 0f, emptyMap()))
+            parts.addAll(d.parts(obj, st, t, emptyMap()))
         }
         // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
         else drawSkinshipCharacter()
-        if (skinCostume) {
-            // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
-            // 再画 icon_uniformNN 会多出一个居中的大图标。
-            add("costume_select_mode", "normal")
-        } else {
-            // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
-            add("skinship_mode", "normal")
+        // 换装面板的开合：数据自带 show（26 帧，selectwindow 668→292 滑入）与 hide（21 帧，滑回 668）。
+        // PC 的时序：按 R → setVariable(state,4) 开面板 → wait 16 帧 → kickEmtMove 平移人物（override.nut:10664）。
+        updateSkinPan()
+        val animT = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
+        when (skinCostumeAnim) {
+            0 -> {      // 正在打开
+                if (animT < 26f) add("costume_select_mode", "show", animT)
+                else { skinCostumeAnim = -1; add("costume_select_mode", "normal") }
+            }
+            1 -> {      // 正在收起
+                if (animT < 21f) add("costume_select_mode", "hide", animT)
+                else { skinCostumeAnim = -1; add("skinship_mode", "normal") }
+            }
+            else -> if (skinCostume) {
+                // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
+                // 再画 icon_uniformNN 会多出一个居中的大图标。
+                add("costume_select_mode", "normal")
+            } else {
+                // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
+                add("skinship_mode", "normal")
+            }
         }
         add("close_button", "on")
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)

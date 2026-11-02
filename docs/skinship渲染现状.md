@@ -35,6 +35,7 @@
 | **待机动态** | ✅ 平板实测 | 逐帧导出 + **每 4 帧发布**（不再等 15 帧全好）；16 帧几何缓存在 `files/eluna/geo_cache`（key=资产长度+姿势）⇒ 重进房 `geometry cache hit: frames=16`，1698 ms 就是全帧 |
 | **待机姿势按档位** | ✅ | skinship_param.psb 的 `StandbyTimeline`：bad→好感度C、normal→好感度B、good→好感度A 的 `待機ポーズ0N`（原先写死 B） |
 | **换装名气泡（外壳+名字）** | ✅ 平板实测 | 画 `cursor/normal`：光标层 + `popup`(0016 壳) + `uniform_name` 实例(−109,+12)；锚在点击的格子上（顶排放下方） |
+| **换装模式开合动画** | ✅ 平板实测 | 面板：数据 `costume_select_mode/show`（26 帧，selectwindow 668→292）与 `hide`（21 帧）；平移：PC `kickEmtMove` → 人物 x 0→StartOffsetX[0]=−130、背景 −52（40 帧 easeOutSin，×0.75 到舞台）⇒ 实测红瞳质心 −97 舞台px |
 | **lite 包能进房间** | ✅ 修好 | `-Plite=1` 原来不带 `motion/pm_skinship*` ⇒ 进房间**全黑**（日志 `motion load fail pm_skinship`）；已把 6 项资源加进 `Android/assets_lite/motion/`（+4.8 MB） |
 
 ## 三、管线（一句话版）
@@ -77,7 +78,7 @@ body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.00
 | 待机时间线本身位移极小 | 序列 / 逐帧 timeline / schema+ticks 三条路径设备端都 ≈0 | 同上；当前用变量驱动绕开 |
 | 遮罩覆盖率错位 | `mask_dump_0.png` 修 viewport 后从全空变成额头上方一个小方块 | 覆盖率几何位置不对；当前 `maskTex=0`（不影响观感） |
 | 脖子/衣领接缝偏厚 | 未逐层核 | 待查 |
-| **角色 zoom/cx/cy 与背景 1.09 仍是截图拟合** | 0.494 / (484,299) 与 1.09/−3 对得上 PC 截图，但不是从代码推的 | PC 侧 `skinship_param.psb`: `ZoomDef[0]=0.70`、 `StartOffsetX=-130`、 `StartOffsetY=224`，代码 `emt.setScale(0.70)` + `setCoord(-130, 224*0.70)`（override.nut:12328/12503-12513）；差在 `setCoord` 是图片左上还是中心 ⇒ 没坐实前不动 |
+| **cx 已从代码推**（480 = PC 的 x=0 中心）+ 换装平移；**cy=299 / zoom=0.494 仍是截图拟合** | `setCoord` 的 y 语义没坐实：按 `coord.y = StartOffsetY*zoom = 156.8`（1280 空间）算到 960×544 是 272+117.6=389.6，与实测 299 差 90 | 需要引擎 `setCoord` 的实现（图片左上 / 中心 / 锚点）才能定；PC 端 exe 或反汇编里查 |
 | ~~好感度底条画不出来~~ **已修（341）** | 之前`koukandobase`(0101) 有 part 但屏幕上没有 | 根因：数据给底条挂了 type=7 裁剪窗，limit=0 时窗口为空 ⇒ 整条被裁光。修法：清掉数据自带 clip、自己按 `limit+1` 个点裁切；脸按 `(cur − limit/2)·54` 挪到当前点（平板实测 limit=0 → 只有脸，limit=2 → 脸在最左 +2 点，摸一下脸到中间变黄）。**坑**：裁剪必须挂在 part 自己的 `clip` 上，外面套 `applyClip` 会被 drawMotionParts 里逐部件的 `applyClip(p.clip)` 立刻取消 |
 | 星屑不用数据的加法混合 | 数据里 star 的 t=0 帧是 `bm=17`（加法） | 加法画在白制服上等于看不见（第一次接通时日志有 parts、屏幕没东西），移动端改成 alpha 混合；闪光那 3 个图标仍按数据的 bm |
 | 特效/名字的**图层位置**是我们补的 | 三个对象（`好感度調節`/`touch_effect`/`cursor`）在 `pm_skinship.json` 里**没有 pos**（PC 由宿主面板摆位） | 用 `placeSkinParts()` 按包围盒自行摆放：好感度条按 PC 截图对位（x4/y52/宽146），换装名放面板下沿，特效放触点 |
