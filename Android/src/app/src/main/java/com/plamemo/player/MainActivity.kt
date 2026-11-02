@@ -3138,7 +3138,7 @@ class MainActivity : AppCompatActivity() {
                 val firstDone = java.util.concurrent.atomic.AtomicBoolean(false)
                 val driverPath = java.io.File(dir, "driver.psb").absolutePath
                 // 导一帧几何（A 方案主路径；PNG 只作历史兜底）
-                fun exportGeoFrame(gi: Int, tlBody: String, tlHead: String, drvTl: String, tagName: String = "", varsSpec: String = ""): EmoteGeometry.Frame? {
+                fun exportGeoFrame(gi: Int, tlBody: String, tlHead: String, drvTl: String, tagName: String = "", varsSpec: String = "", ticks: Float = gi * 1f): EmoteGeometry.Frame? {
                     return try {
                         val p = java.io.File(dir, "geo_" + tagName + gi + ".bin").absolutePath
                         EmoteNative.exportGeometry(
@@ -3146,7 +3146,7 @@ class MainActivity : AppCompatActivity() {
                             java.io.File(dir, "head.psb").absolutePath,
                             java.io.File(dir, "body_tex.png").absolutePath,
                             java.io.File(dir, "head_tex.png").absolutePath,
-                            p, gi * 1f, tlBody, tlHead,
+                            p, ticks, tlBody, tlHead,
                             if (drvTl.isEmpty()) "" else driverPath, drvTl,
                             java.io.File(dir, "diff.psb").absolutePath,
                             java.io.File(dir, "diff_tex.png").absolutePath,
@@ -3256,7 +3256,7 @@ class MainActivity : AppCompatActivity() {
                     // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "idlseq_" + posePrefix + "_" +
+                    val cacheKey = "idlev2_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
                     fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
@@ -3271,33 +3271,32 @@ class MainActivity : AppCompatActivity() {
                     // 才能累积；单帧 exportGeometry 每次都是从 t=0 的模板 clone，物理状态永远清零。
                     val loopTicks = 181f                       // 待機ループ02 的 loopBegin..loopEnd
                     val step = loopTicks / geoCount
-                    val seqPrefix = java.io.File(dir, "geo_seq_").absolutePath
-                    val seqLog = EmoteNative.exportGeometrySequence(
-                        java.io.File(dir, "body.psb").absolutePath,
-                        java.io.File(dir, "head.psb").absolutePath,
-                        java.io.File(dir, "body_tex.png").absolutePath,
-                        java.io.File(dir, "head_tex.png").absolutePath,
-                        seqPrefix, geoCount, step,
-                        "待機ループ02", "待機ループ02",
-                        driverPath, pose0,
-                        java.io.File(dir, "diff.psb").absolutePath,
-                        java.io.File(dir, "diff_tex.png").absolutePath,
-                        "",
-                    )
-                    android.util.Log.i(tag, "seq export step=" + step + " -> " + seqLog)
-                    val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
-                    for (gi in 0 until geoCount) {
-                        val path = seqPrefix + "_" + gi + ".bin"
-                        val f = runCatching { EmoteGeometry.load(path) }.getOrNull()
-                        if (f != null) {
-                            grow.add(f)
-                            runCatching { java.io.File(path).copyTo(cacheFile(gi), overwrite = true) }
-                            if (gi == 0) {
-                                renderer.setSkinshipGeometry(ArrayList(grow), geoTextures)
-                                ui.post { view.requestRender() }
+                    // 逐帧导（每帧单独一次 JNI），因为序列 API 只能给一份 varsSpec，
+                    // 而待机的“活”目前来自每帧不同的相位变量 —— 序列那条路导出来 61 帧一样。
+                    // 并行导出（每次调用都是独立 runtime，无需顺序）：3 线程
+                    val arr = arrayOfNulls<EmoteGeometry.Frame>(geoCount)
+                    val workers = 3
+                    val per = (geoCount + workers - 1) / workers
+                    val ths = ArrayList<Thread>(workers)
+                    for (w in 0 until workers) {
+                        val from = w * per
+                        val to = minOf(geoCount, from + per)
+                        if (from >= to) continue
+                        val th = Thread {
+                            for (gi in from until to) {
+                                val f = exportGeoFrame(gi, "待機ループ02", "待機ループ02", pose0, "", varSpec(gi), gi * step)
+                                if (f != null) {
+                                    arr[gi] = f
+                                    runCatching {
+                                        java.io.File(dir, "geo_" + gi + ".bin").copyTo(cacheFile(gi), overwrite = true)
+                                    }
+                                }
                             }
                         }
+                        ths.add(th); th.start()
                     }
+                    for (th in ths) th.join()
+                    val grow = arr.filterNotNull()
                     renderer.setSkinshipMsPerFrame(step * 1000f / 60f)
                     geoFrames = grow
                     }
