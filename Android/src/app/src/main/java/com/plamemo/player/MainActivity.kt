@@ -3245,18 +3245,25 @@ class MainActivity : AppCompatActivity() {
                     // 相位按“一整个循环”取（61 帧 = 模型 motion 的 lastTime），不要再用 16
                     fun varSpec(gi: Int): String {
                         val ph = gi / 61.0 * Math.PI * 2.0
-                        val hud = (8.0 * Math.sin(ph)).toFloat()
-                        val hlr = (2.0 * Math.sin(2.0 * ph)).toFloat()   // 头左右摆的幅度收小：它会带着下巴一起动
+                        val hud = (10.0 * Math.sin(ph)).toFloat()
+                        val hlr = (5.0 * Math.sin(2.0 * ph)).toFloat()
+                        val hsl = (2.5 * Math.sin(ph - 0.7)).toFloat()   // 歪头（纯旋转）
                         val bud = (2.0 * Math.sin(ph + 0.6)).toFloat()
                         val hairLr = (6.0 * Math.sin(ph - 0.9)).toFloat()
                         val hairUd = (3.0 * Math.sin(ph - 1.2)).toFloat()
-                        return "head_UD=" + hud + ";head_LR=" + hlr +
-                            ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd
+                        // 眨眼：face_eye_open -10=惊 / 0=正常 / 5=半闭 / 10=闭。61 帧里挑 3 帧闭眼，
+                        // 约 150 ms，接近真人一次眨眼的时长（引擎自带 eyeControl 在逐帧新 runtime 下攒不起来）。
+                        val blink = when (gi) { 26 -> 5f; 27 -> 10f; 28 -> 10f; 29 -> 4f; else -> 0f }
+                        // 打招呼式的细微笑意：嘴角轻微变化（0 通常 / 30 笑）
+                        val smile = if (gi in 40..46) 6f else 0f
+                        return "head_UD=" + hud + ";head_LR=" + hlr + ";head_slant=" + hsl +
+                            ";body_UD=" + (7.5f + bud) + ";hair_LR=" + hairLr + ";hair_UD=" + hairUd +
+                            ";face_eye_open=" + blink + ";face_mouth=" + smile
                     }
                     // 磁盘缓存：同一套资产 + 同一姿势的 16 帧存过就直接读（重进房间不再等 15 s）
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "idlev2_" + posePrefix + "_" +
+                    val cacheKey = "idlev3_" + posePrefix + "_" +
                         java.io.File(dir, "body.psb").length() + "_" +
                         java.io.File(dir, "head.psb").length()
                     fun cacheFile(gi: Int) = java.io.File(cacheDir, cacheKey + "_" + gi + ".bin")
