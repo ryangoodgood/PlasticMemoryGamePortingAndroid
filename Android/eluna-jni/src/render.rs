@@ -637,7 +637,13 @@ fn runtime_template(psb: &str, timeline: &str) -> Result<EmoteRuntime, String> {
     let mut rt = EmoteRuntime::from_path(psb, EmoteLoadOptions::default())
         .map_err(|e| format!("runtime load {psb}: {e}"))?;
     if !timeline.is_empty() {
-        let _ = rt.play_timeline(timeline, eluna::TimelinePlayMode::LOOP);
+        match rt.play_timeline(timeline, eluna::TimelinePlayMode::LOOP) {
+            Ok(()) => eprintln!("[eluna] play_timeline OK: {timeline} <- {psb}"),
+            Err(e) => eprintln!(
+                "[eluna] play_timeline FAILED: {timeline} <- {psb}: {e}; known={}",
+                rt.timeline_names().len()
+            ),
+        }
     }
     RT_CACHE.with(|c| {
         let mut m = c.borrow_mut();
@@ -751,12 +757,10 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
             if step > 0.0 {
                 rt.progress_ticks(step).map_err(|e| format!("seq progress({step}): {e}"))?;
             }
-            // 关键顺序：progress_ticks 会按时间线轨道重写变量，把调用方注入的值覆盖回静态值，
-            // 所以推进之后要**再灌一遍**（否则 vars 形同虚设，画面完全静止）。
-            if let Some(vars) = driver_vars {
-                for (k, v) in vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
-            }
-            for (k, v) in sel.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            // 推进之后再灌的**只能**是本部件显式指定的变量（varsSpec）。
+            // driver（待机姿势）的变量必须在 progress 之前灌：它是"底姿"，之后由循环时间线在自己
+            // 的轨道上叠加动画；如果推进后再灌 driver，就会把循环的每一帧都覆盖成同一个姿势值
+            // —— 那正是"姿势会变、但一个姿势里完全不动"的原因。
             for (k, v) in spec.vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
             let scene = rt.scene().clone();
             SEQ_RT.with(|m| { m.borrow_mut().insert(key, rt); });
@@ -765,11 +769,7 @@ fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::colle
 
         if ticks > 0.0 {
             rt.progress_ticks(ticks).map_err(|e| format!("progress({ticks}): {e}"))?;
-            // 同序列分支：推进之后重灌一次，保证调用方给的值不被时间线覆盖
-            if let Some(vars) = driver_vars {
-                for (k, v) in vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
-            }
-            for (k, v) in sel.iter() { let _ = rt.set_variable_immediate(k, *v); }
+            // 同序列分支：driver 在 progress 前灌（底姿），这里只补本部件显式变量
             for (k, v) in spec.vars.iter() { let _ = rt.set_variable_immediate(k, *v); }
         }
         return Ok(PartScene { scene: rt.scene().clone() });
