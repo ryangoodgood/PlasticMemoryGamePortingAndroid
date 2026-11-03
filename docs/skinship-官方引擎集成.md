@@ -131,6 +131,10 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
 采样办法：`adb shell dumpsys meminfo` + `screencap` 每 60 s 一次，结果落在 `work/_longrun/`
 （`mem_N.txt` / `s_N.png` / `b_2_*.png` / `b_9_*.png` / `logcat.txt`）。
 
+**最终构建复测（2026-11-03，7 min，三循环轮换 + 眨眼修复 + 触摸笑颜）**：每 45 s 采一次样、每次采样前点一下角色 ——
+8 次触摸 8 次播完、24 次循环轮换；PSS 249→262→248 MB、WebView 174→184 MB；8 张整屏截图脸部虹膜 2238–2586（无空白脸）、
+相邻差 0.6–2.8 %；1081 条 `frame:` 全 16 ms、无 FATAL/ANR。
+
 **换模型后复测（2026-11-03，6 min，眨眼修复版 `70C8E8F6…`）**：应用 PSS 240 → 238 MB、WebView 174 → 179 MB、
 相邻截图差 1.7–2.6 %（仍在动）、1020 条 `frame:` 全部 `avg=16ms p95=18ms`、logcat 无 FATAL/ANR —— 换模型没有带来回归。
 
