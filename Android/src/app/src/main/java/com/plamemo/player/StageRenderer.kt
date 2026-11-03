@@ -5888,10 +5888,21 @@ class StageRenderer(
 
     private fun metaOf(set: String): FloatArray? = skinMeta[set]
 
+    /**
+     * WebGL 路线（官方引擎）的角色矩形：页面把 `player.charaBounds` 换算成 CSS px 报上来，
+     * 原生这边换成舞台坐标存这里。web 模式下没有 PNG 也没有几何帧，命中只能靠它。
+     */
+    @Volatile private var skinWebCharRect: FloatArray? = null
+    fun setSkinshipWebCharRect(l: Float, t: Float, r: Float, b: Float) {
+        if (r - l < 8f || b - t < 8f) return
+        skinWebCharRect = floatArrayOf(l, t, r - l, b - t)
+    }
+
     /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
     private fun skinshipCharRect(): FloatArray? {
         // 几何路径下没有 PNG 纹理（skinIdle 为空），但角色照样在屏幕上 —— 这里两个都要认。
-        if (skinIdle.isEmpty() && skinGeoFrames == null) return null
+        // web 模式（官方引擎）连几何帧都没有，退回页面报上来的包围盒。
+        if (skinIdle.isEmpty() && skinGeoFrames == null) return skinWebCharRect
         // PC 截图校准：zoom 直接用 skinship_param 的 0.70（模型单位→像素 1:1，不乘投影），
         // 原点让「头发顶端」落在舞台 y≈30、身体中心落在舞台 x≈468。
         // 对 PC 截图（アイラの部屋）校准：角色内容 bbox 宽 958 单位对到屏上 ~450 px ⇒ zoom 0.47；

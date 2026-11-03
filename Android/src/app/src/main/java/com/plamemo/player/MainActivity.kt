@@ -1310,11 +1310,15 @@ class MainActivity : AppCompatActivity() {
                 hit == "close" -> closeSkinship()
                 hit == "costume" -> {
                     renderer.setSkinshipCostume(true)
+                    // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
+                    // 官方引擎路线的角色在页面里，位置只能从这边推：-130×0.75 舞台 px → ÷2.0833 → CSS px。
+                    skinWeb?.evaluateJavascript("window.__native && __native.setFrame(0.36,-101.6,-70)", null)
                     extraSe("ok", "skinship costume")
                     view.requestRender()
                 }
                 hit == "skinship" -> {
                     renderer.setSkinshipCostume(false)
+                    skinWeb?.evaluateJavascript("window.__native && __native.setFrame(0.36,0,-70)", null)
                     extraSe("ok", "skinship mode")
                     view.requestRender()
                 }
@@ -1328,6 +1332,12 @@ class MainActivity : AppCompatActivity() {
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
                     // 摸角色：按部位播反应（PC touchList 的简化：头 / 手臂 / 身体）
                     val zone = renderer.skinshipCharacterZone(p[0], p[1]) ?: "body"
+                    // 官方引擎路线：这一下要转进页面（反应帧由引擎播 diff 时间线，先落日志）
+                    if (USE_WEBGL_CHARACTER) {
+                        skinWeb?.evaluateJavascript(
+                            "window.__native && __native.touch(" + (vx / skinWebDpr) + "," + (vy / skinWebDpr) + ")",
+                            null)
+                    }
                     renderer.playSkinshipReaction(zone)
                     // 触点特效（pm_skinship 的 touch_effect）—— PC 是 motEff.play("touch_effect")
                     renderer.playSkinshipTouchFx(p[0], p[1])
@@ -3074,6 +3084,8 @@ class MainActivity : AppCompatActivity() {
     private var skinWeb: android.webkit.WebView? = null
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
+    /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
+    @Volatile private var skinWebDpr = 2f
     @Volatile private var inSkinship = false
     /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
     private val skinTick = object : Runnable {
@@ -3478,12 +3490,57 @@ class MainActivity : AppCompatActivity() {
             val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
             w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=0&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
+            // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
+            // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
+            // 角色区不在这里拦：交给 tapAt 判（tapAt 里再按包围盒转回页面，见 skinshipCharacterZone）。
+            w.setOnTouchListener { _, e ->
+                view.dispatchTouchEvent(e)
+                true
+            }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             skinWeb = w
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
+            pollSkinWebBounds(w, 0)
         }
         web?.visibility = android.view.View.VISIBLE
         web?.bringToFront()
+    }
+
+    /**
+     * 页面就绪后取一次角色包围盒（CSS px），换成舞台坐标交给渲染器 ——
+     * web 模式下 `skinshipCharRect()` 没有 PNG 也没有几何帧，只能靠它做命中。
+     */
+    private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int) {
+        if (tries > 20) {
+            log("skinship: web 角色包围盒取不到（charaBounds 为空？）")
+            return
+        }
+        if (!inSkinship) return
+        w.evaluateJavascript(
+            "(window.__native && window.__native.ready()) ? window.__native.bounds() : null"
+        ) { js ->
+            val s = js?.trim()
+            if (s == null || s == "null" || s.isEmpty()) {
+                ui.postDelayed({ pollSkinWebBounds(w, tries + 1) }, 500)
+                return@evaluateJavascript
+            }
+            try {
+                val o = org.json.JSONObject(s)
+                val dpr = o.optDouble("dpr", resources.displayMetrics.density.toDouble()).toFloat()
+                if (dpr > 0f) skinWebDpr = dpr
+                val l = (o.getDouble("left") * dpr).toFloat()
+                val t = (o.getDouble("top") * dpr).toFloat()
+                val r = (o.getDouble("right") * dpr).toFloat()
+                val b = (o.getDouble("bottom") * dpr).toFloat()
+                val a = renderer.screenToStage(l, t)
+                val c = renderer.screenToStage(r, b)
+                renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
+                log("skinship: web 角色包围盒 stage=" + a[0].toInt() + "," + a[1].toInt() +
+                        " - " + c[0].toInt() + "," + c[1].toInt() + " dpr=" + dpr)
+            } catch (e: Throwable) {
+                log("skinship: 包围盒解析失败 " + e.message)
+            }
+        }
     }
 
     private fun closeSkinship() {
