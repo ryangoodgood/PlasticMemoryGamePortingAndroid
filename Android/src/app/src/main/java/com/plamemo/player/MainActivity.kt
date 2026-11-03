@@ -3488,7 +3488,7 @@ class MainActivity : AppCompatActivity() {
             val likeNow = Flow.num("isla").toInt()
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
             val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=1&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=0&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
