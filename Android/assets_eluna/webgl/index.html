@@ -4,77 +4,78 @@
 <script>var EmoteModule = { TOTAL_MEMORY: 512*1024*1024 };</script>
 <script src="driver/FreeMoteDriver.js"></script>
 <script src="driver/emoteplayer.js"></script>
-<style>
-html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
-canvas{position:fixed;top:0;left:0;background:transparent;}
-</style></head><body onload="start()">
+<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
+canvas{position:fixed;top:0;left:0;background:transparent;}</style>
+</head><body onload="start()">
 <canvas id="canvas"></canvas>
 <script>
-var player=null, ready=false;
-function qs(k,d){ var m=location.search.match(new RegExp("[?&]"+k+"=([^&]*)")); return m?decodeURIComponent(m[1]):d; }
-function setFrame(scale, dx, dy){
-  if(!player) return;
-  player.scale = scale;
-  var c = player.coord; c[0] = dx; c[1] = dy; player.coord = c;
-  player.invalidateDrawing && player.invalidateDrawing();
+var player = null, ready = false;
+function qs(k, d){ var m = location.search.match(new RegExp("[?&]" + k + "=([^&]*)")); return m ? decodeURIComponent(m[1]) : d; }
+function setFrame(scale, dx, dy){ if(!player) return; player.scale = scale; var c = player.coord; c[0]=dx; c[1]=dy; player.coord=c; }
+window.__native = { ready: function(){ return ready; }, setFrame: setFrame };
+
+var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"];
+var tier = 0, tierName = "", curPose = 0, rotOn = false, blinkOn = false;
+
+function playPose(idx){
+  curPose = idx;
+  var label = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + idx;
+  try {
+    player.stopTimeline("");          // 先停主时间线，否则脸部图层会被丢掉
+    player.playTimeline(label, 0);
+    console.log("pose -> " + label);
+  } catch(e) { console.log("pose err " + e); }
 }
-function playTimeline(name){ if(player){ player.mainTimelineLabel = name; } }
-function setVar(k,v){ if(player && player.setVariable) player.setVariable(k,v,200); }
-window.__native={ ready:function(){return ready;}, setFrame:setFrame, playTimeline:playTimeline, setVar:setVar };
-var __frames = 0;
+
+function rotatePose(){
+  var n = curPose;
+  for (var k = 0; k < 4; k++) { var c = Math.floor(Math.random() * 5); if (c !== curPose) { n = c; break; } }
+  if (n === curPose) n = (curPose + 1) % 5;
+  playPose(n);
+  setTimeout(rotatePose, 5000 + Math.random() * 4000);
+}
+
+// 模型自带眨眼在中段会掉成“白眼球”（白目换半闭、虹膜仍张开），
+// 所以默认走引擎 auto-blink；blink=1 时改为程序驱动、跳过坏区间。
+var EYE_OPEN = 0, EYE_SHUT = 14;
+function doBlink(){
+  try { player.setVariable("face_eye_open", EYE_SHUT, 0); } catch(e) {}
+  setTimeout(function(){ try { player.setVariable("face_eye_open", EYE_OPEN, 0); } catch(e) {} }, 110);
+  setTimeout(doBlink, 2600 + Math.random() * 4200);
+}
+
 function start(){
-  (function tick(){ __frames++; if (__frames % 60 === 0) console.log("RAF " + __frames); requestAnimationFrame(tick); })();
   var w = window.innerWidth, h = window.innerHeight;
   EmotePlayer.createRenderCanvas(w, h);
   var c = document.getElementById("canvas"); c.width = w; c.height = h;
   player = new EmotePlayer(c);
-  player.scale = parseFloat(qs("s","0.5"));
-  var dx = parseFloat(qs("dx","0")), dy = parseFloat(qs("dy","0"));
-  var co = player.coord; co[0]=dx; co[1]=dy; player.coord=co;
-  fetch("data/merge_full.psb?cb=" + Date.now()).then(function(r){ return r.arrayBuffer(); }).then(function(b){ console.log("psb bytes " + b.byteLength); });
-  // 关键：引擎在 loadData() 内部才 playTimeline，所以必须**加载前**把 main/diff 槽位填好
-  var TIER = parseInt(qs("tier","0"), 10) || 0;
-  var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"][TIER] || "\u597d\u611f\u5ea6C";
-  var POSE0 = qs("pose", TIER_NAME + "\u5f85\u6a5f\u30dd\u30fc\u30ba00");
-  player._mainTimelineLabel = POSE0;
-  if (qs("loop","1")==="1") { player._diffTimelineSlot[0] = "\u5f85\u6a5f\u30eb\u30fc\u30d702"; }
+  player.scale = parseFloat(qs("s", "0.5"));
+  var dx = parseFloat(qs("dx", "0")), dy = parseFloat(qs("dy", "0"));
+  var co = player.coord; co[0] = dx; co[1] = dy; player.coord = co;
+
+  tier = parseInt(qs("tier", "0"), 10) || 0;
+  tierName = TIER_NAME[tier] || TIER_NAME[0];
+  rotOn = qs("rot", "0") === "1";
+  blinkOn = qs("blink", "0") === "1";
+
+  // 引擎只在 loadData() 内部 playTimeline，所以 main / diff 必须加载前填好
+  player._mainTimelineLabel = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba00";
+  if (qs("loop", "1") === "1")
+    player._diffTimelineSlot[0] = "\u5f85\u6a5f\u30eb\u30fc\u30d702";
+
+  fetch("data/merge_full.psb?cb=" + Date.now())
+    .then(function(r){ return r.arrayBuffer(); })
+    .then(function(b){ console.log("psb bytes " + b.byteLength); })
+    .catch(function(){});
+
   player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
     .then(function(){
-      var TF = EmotePlayer.TimelinePlayFlags || {};
-      console.log("TF=" + JSON.stringify(TF) + " main=" + player.mainTimelineLabel + " diffCount=" + (player.diffTimelineLabels ? player.diffTimelineLabels.length : -1));
-      console.log("diffLabels=" + JSON.stringify((player.diffTimelineLabels||[]).slice(0,6)));
-      var dl = player.diffTimelineLabels || player._diffTimelineLabels || [];
-      var hit = dl.indexOf("\u5f85\u6a5f\u30eb\u30fc\u30d702") >= 0;
-      console.log("loopInDiff=" + hit + " count=" + dl.length);
-      setTimeout(function(){
-        try { console.log("bodyUD=" + EmotePlayer_GetVariable(player.playerId, "body_UD")); } catch(e) { console.log("var err " + e); }
-      }, 1500);
-      setTimeout(function(){
-        try { console.log("bodyUD2=" + EmotePlayer_GetVariable(player.playerId, "body_UD")); } catch(e) {}
-        try { console.log("playing=" + player.isTimelinePlaying("\u5f85\u6a5f\u30eb\u30fc\u30d702")); } catch(e) {}
-      }, 2600);
-      var POSE = POSE0;
-      try { player.playTimeline(POSE, TF.PARALLEL || 0); } catch(e) { console.log("pose err " + e); }
-      if (qs("loop","1")==="1") { try { player.playTimeline("\u5f85\u6a5f\u30eb\u30fc\u30d72", (TF.PARALLEL||0) | (TF.DIFFERENCE||0)); } catch(e) { console.log("loop err " + e); } }
-      ready=true; document.title="OK"; console.log("timelines: pose=" + POSE + " tier=" + TIER);
-      // ---- 待机姿势轮换（PC pollingStandby：每 300/420/540 帧换一个，尽量不重复）----
-      var curPose = 0;
-      function nextPose(){
-        var n = curPose;
-        for (var k = 0; k < 4; k++) { var c = Math.floor(Math.random()*5); if (c !== curPose) { n = c; break; } }
-        if (n === curPose) { n = (curPose + 1) % 5; }
-        curPose = n;
-        var label = TIER_NAME + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + n;
-        try {
-          var pf = parseInt(qs("pf","0"), 10) || 0;
-          console.log("pose -> " + label + " flags=" + pf);
-          if (pf === 0) { try { player.stopTimeline(""); } catch(e) {} }
-          player.playTimeline(label, pf);
-        } catch(e) { console.log("pose switch err " + e); }
-        if (qs("rot","1") === "1") setTimeout(nextPose, 5000 + Math.random()*4000);
-      }
-      setTimeout(nextPose, 5000 + Math.random()*4000);
+      ready = true;
+      document.title = "OK";
+      console.log("loaded tier=" + tier + " pose=" + player._mainTimelineLabel);
+      if (rotOn) setTimeout(rotatePose, 5000 + Math.random() * 4000);
+      if (blinkOn) setTimeout(doBlink, 1500 + Math.random() * 1500);
     })
-    .catch(function(e){ document.title="ERR"; });
+    .catch(function(e){ document.title = "ERR"; console.log("load err " + e); });
 }
 </script></body></html>
