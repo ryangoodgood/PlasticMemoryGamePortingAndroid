@@ -33,8 +33,11 @@ window.__native = {
     // 一次 ~600k 像素，只在原生要命中框时算一次并缓存 1 s。
     return scanBounds();
   },
-  // 原生把"点到角色"的事件转进来；触摸反应/口型以后从这里接（先打日志）
-  touch: function(x, y){ console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1)); }
+  // 原生把"点到角色"的事件转进来：立刻播一条短手势（差分时间线，不碰主时间线）。
+  touch: function(x, y){
+    console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1));
+    reactToTouch();
+  }
 };
 
 var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"];
@@ -73,6 +76,29 @@ function rotatePose(){
   setTimeout(rotatePose, 5000 + Math.random() * 4000);
 }
 
+// 触摸反应：三条短手势用差分时间线叠在姿势上，播完 stopTimeline 收回。
+// 2026-11-03 桌面验证（work/rt1/_gesture.html）：うなずき / びっくり（小） / 首ぶんぶん 都能动且脸不丢；
+// 首ぶんぶん 转头幅度大时会暂时被头发挡脸，所以只放在低概率位。
+// うなずき / びっくり 都会把头顶低到被头发挡住脸（平板实测 f2 整张脸没了），所以只留"笑顔"：
+// 2026-11-03 桌面 _gesture.html 实测 表情_笑顔 是闭眼微笑、脸完整（表情_照れ/微笑み 会白眼球，不用）。
+var TOUCH_GESTURES = ["\u8868\u60c5_\u7b11\u9854"];
+var _reactUntil = 0, _reactLabel = "";
+function reactToTouch(){
+  var now = Date.now();
+  if (now < _reactUntil) { console.log("touch react skipped (busy)"); return; }
+  var lab = TOUCH_GESTURES[Math.floor(Math.random() * TOUCH_GESTURES.length)];
+  try {
+    player.playTimeline(lab, EmotePlayer.TimelinePlayFlags.PARALLEL | EmotePlayer.TimelinePlayFlags.DIFFERENCE);
+    _reactLabel = lab; _reactUntil = now + 1200;
+    console.log("touch react -> " + lab + " t=" + now);
+    setTimeout(function(){
+      try { player.stopTimeline(lab); } catch(e) {}
+      // 表情是差分时间线，停掉不会自动还原变量 —— 补一条「表情_通常」把脸复位（PC 也是这么收的）
+      try { player.playTimeline("\u8868\u60c5_\u901a\u5e38", EmotePlayer.TimelinePlayFlags.PARALLEL | EmotePlayer.TimelinePlayFlags.DIFFERENCE); } catch(e) {}
+      console.log("touch react end " + lab);
+    }, 1200);
+  } catch(e) { console.log("touch react err " + e); }
+}
 // 待機ループ轮换：数据里有 00/01/02 三条（0..421 / 0..301 / 0..181 帧），走 diff 槽位，不碰主时间线。
 var LOOP_LABELS = ["\u5f85\u6a5f\u30eb\u30fc\u30d700", "\u5f85\u6a5f\u30eb\u30fc\u30d701", "\u5f85\u6a5f\u30eb\u30fc\u30d702"];
 var loopIdx = 2;
