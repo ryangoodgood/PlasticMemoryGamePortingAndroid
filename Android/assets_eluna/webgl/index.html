@@ -9,9 +9,9 @@ canvas{position:fixed;top:0;left:0;background:transparent;}</style>
 </head><body onload="start()">
 <canvas id="canvas"></canvas>
 <script>
-var player = null, ready = false;
+var player = null, ready = false, PAGE_DPR = 1;
 function qs(k, d){ var m = location.search.match(new RegExp("[?&]" + k + "=([^&]*)")); return m ? decodeURIComponent(m[1]) : d; }
-function setFrame(scale, dx, dy){ if(!player) return; player.scale = scale; var c = player.coord; c[0]=dx; c[1]=dy; player.coord=c; }
+function setFrame(scale, dx, dy){ if(!player) return; player.scale = scale * PAGE_DPR; var c = player.coord; c[0]=dx*PAGE_DPR; c[1]=dy*PAGE_DPR; player.coord=c; }
 window.__native = {
   ready: function(){ return ready; },
   setFrame: setFrame,
@@ -23,11 +23,12 @@ window.__native = {
     if (player.charaBounds && player.charaBounds.left != null && player.canvas) {
       var b = player.charaBounds, s = player.scale, c = player.coord;
       var w = player.canvas.width, h = player.canvas.height;
-      return { left: c[0] + b.left * s + w / 2,
-               top: c[1] + b.top * s + h / 2,
-               right: c[0] + b.right * s + w / 2,
-               bottom: c[1] + b.bottom * s + h / 2,
-               dpr: window.devicePixelRatio || 1, src: "charaBounds" };
+      var inv = 1 / PAGE_DPR;
+      return { left: (c[0] + b.left * s + w / 2) * inv,
+               top: (c[1] + b.top * s + h / 2) * inv,
+               right: (c[0] + b.right * s + w / 2) * inv,
+               bottom: (c[1] + b.bottom * s + h / 2) * inv,
+               dpr: PAGE_DPR, src: "charaBounds" };
     }
     // 合并模型没有 charaProfile（实测 bounds=null）⇒ 直接扫可见画布的 alpha 包围盒。
     // 一次 ~600k 像素，只在原生要命中框时算一次并缓存 1 s。
@@ -126,6 +127,21 @@ function faceDark(){
     return n;
   } catch (e) { return -1; }
 }
+// 每 10 s 打一次 rAF 帧率，用来判断换渲染分辨率/网格细分后有没有掉帧
+var _fpsCount = 0, _fpsT0 = 0;
+function startFpsLog(){
+  _fpsT0 = performance.now();
+  function tick(){
+    _fpsCount++;
+    var now = performance.now();
+    if (now - _fpsT0 >= 10000) {
+      console.log("fps " + (_fpsCount * 1000 / (now - _fpsT0)).toFixed(1) + " canvas=" + player.canvas.width + "x" + player.canvas.height + " mesh=" + player.meshDivisionRatio);
+      _fpsCount = 0; _fpsT0 = now;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
 function startFaceDiag(){
   setInterval(function(){
     var n = faceDark();
@@ -168,18 +184,29 @@ function scanBounds(){
   }
   if (maxX < 0) return null;
   _scanAt = now;
-  _scanCache = { left: minX, top: minY, right: maxX, bottom: maxY,
-                 dpr: window.devicePixelRatio || 1, src: "alphaScan" };
+  _scanCache = { left: minX / PAGE_DPR, top: minY / PAGE_DPR, right: maxX / PAGE_DPR, bottom: maxY / PAGE_DPR,
+                 dpr: PAGE_DPR, src: "alphaScan" };
   return _scanCache;
 }
 
 function start(){
-  var w = window.innerWidth, h = window.innerHeight;
+  // 画布按设备像素渲染（以前是 1000x600 CSS px 再被 WebView 放大到 2000x1200，糊一档）。
+  // PAGE_DPR 之后所有对外坐标（bounds / setFrame / touch）仍用 CSS px。
+  // hidpi: 0=按 CSS px 渲染（旧行为）；1=按设备像素比；其他数字=按该倍数（如 1.5）
+  var _hd = qs("hidpi", "1");
+  PAGE_DPR = (_hd === "0") ? 1 : (_hd === "1" ? (window.devicePixelRatio || 1) : (parseFloat(_hd) || 1));
+  var cssW = window.innerWidth, cssH = window.innerHeight;
+  var w = Math.round(cssW * PAGE_DPR), h = Math.round(cssH * PAGE_DPR);
   EmotePlayer.createRenderCanvas(w, h);
-  var c = document.getElementById("canvas"); c.width = w; c.height = h;
+  var c = document.getElementById("canvas");
+  c.width = w; c.height = h;
+  c.style.width = cssW + "px"; c.style.height = cssH + "px";
   player = new EmotePlayer(c);
-  player.scale = parseFloat(qs("s", "0.5"));
-  var dx = parseFloat(qs("dx", "0")), dy = parseFloat(qs("dy", "0"));
+  // 网格细分：默认 1.0；PC 版原厂看着更圆滑，这里给 2 倍试试（?mesh=1 可回退）
+  // 实测 mesh=2 会把帧率从 58 压到 46（wasm 顶点数翻四倍），默认保持 1
+  try { player.meshDivisionRatio = parseFloat(qs("mesh", "1")); } catch(e) {}
+  player.scale = parseFloat(qs("s", "0.5")) * PAGE_DPR;
+  var dx = parseFloat(qs("dx", "0")) * PAGE_DPR, dy = parseFloat(qs("dy", "0")) * PAGE_DPR;
   var co = player.coord; co[0] = dx; co[1] = dy; player.coord = co;
 
   tier = parseInt(qs("tier", "0"), 10) || 0;
@@ -205,6 +232,7 @@ function start(){
       if (rotOn) setTimeout(rotatePose, 5000 + Math.random() * 4000);
       if (qs("diag", "0") === "1") startFaceDiag();
       if (qs("loop", "1") === "1") setTimeout(rotateLoop, 12000 + Math.random() * 8000);
+      startFpsLog();
       if (blinkOn) setTimeout(doBlink, 1500 + Math.random() * 1500);
     })
     .catch(function(e){ document.title = "ERR"; console.log("load err " + e); });
