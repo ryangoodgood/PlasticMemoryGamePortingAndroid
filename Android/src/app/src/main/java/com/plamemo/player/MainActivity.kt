@@ -3471,7 +3471,13 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
             }
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&cb=" + System.currentTimeMillis())
+            // 好感度档位：与 PC 一致（isla>=21 良い(A) / >=8 普通(B) / 否则 悪い(C)），
+            // --ei like N 可强制。档位决定待机姿势组（好感度A/B/C待機ポーズ0N）。
+            val likeNow = Flow.num("isla").toInt()
+            val forcedTier = intent?.getIntExtra("like", -1) ?: -1
+            val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
+            log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             skinWeb = w
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")

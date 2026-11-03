@@ -32,13 +32,48 @@ function start(){
   var dx = parseFloat(qs("dx","0")), dy = parseFloat(qs("dy","0"));
   var co = player.coord; co[0]=dx; co[1]=dy; player.coord=co;
   fetch("data/merge_full.psb?cb=" + Date.now()).then(function(r){ return r.arrayBuffer(); }).then(function(b){ console.log("psb bytes " + b.byteLength); });
+  // 关键：引擎在 loadData() 内部才 playTimeline，所以必须**加载前**把 main/diff 槽位填好
+  var TIER = parseInt(qs("tier","0"), 10) || 0;
+  var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"][TIER] || "\u597d\u611f\u5ea6C";
+  var POSE0 = qs("pose", TIER_NAME + "\u5f85\u6a5f\u30dd\u30fc\u30ba00");
+  player._mainTimelineLabel = POSE0;
+  if (qs("loop","1")==="1") { player._diffTimelineSlot[0] = "\u5f85\u6a5f\u30eb\u30fc\u30d702"; }
   player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
     .then(function(){
       var TF = EmotePlayer.TimelinePlayFlags || {};
-      var POSE = qs("pose", "\u597d\u611f\u5ea6C\u5f85\u6a5f\u30dd\u30fc\u30ba00");
+      console.log("TF=" + JSON.stringify(TF) + " main=" + player.mainTimelineLabel + " diffCount=" + (player.diffTimelineLabels ? player.diffTimelineLabels.length : -1));
+      console.log("diffLabels=" + JSON.stringify((player.diffTimelineLabels||[]).slice(0,6)));
+      var dl = player.diffTimelineLabels || player._diffTimelineLabels || [];
+      var hit = dl.indexOf("\u5f85\u6a5f\u30eb\u30fc\u30d702") >= 0;
+      console.log("loopInDiff=" + hit + " count=" + dl.length);
+      setTimeout(function(){
+        try { console.log("bodyUD=" + EmotePlayer_GetVariable(player.playerId, "body_UD")); } catch(e) { console.log("var err " + e); }
+      }, 1500);
+      setTimeout(function(){
+        try { console.log("bodyUD2=" + EmotePlayer_GetVariable(player.playerId, "body_UD")); } catch(e) {}
+        try { console.log("playing=" + player.isTimelinePlaying("\u5f85\u6a5f\u30eb\u30fc\u30d702")); } catch(e) {}
+      }, 2600);
+      var POSE = POSE0;
       try { player.playTimeline(POSE, TF.PARALLEL || 0); } catch(e) { console.log("pose err " + e); }
       if (qs("loop","1")==="1") { try { player.playTimeline("\u5f85\u6a5f\u30eb\u30fc\u30d72", (TF.PARALLEL||0) | (TF.DIFFERENCE||0)); } catch(e) { console.log("loop err " + e); } }
-      ready=true; document.title="OK"; console.log("timelines: pose=" + POSE);
+      ready=true; document.title="OK"; console.log("timelines: pose=" + POSE + " tier=" + TIER);
+      // ---- 待机姿势轮换（PC pollingStandby：每 300/420/540 帧换一个，尽量不重复）----
+      var curPose = 0;
+      function nextPose(){
+        var n = curPose;
+        for (var k = 0; k < 4; k++) { var c = Math.floor(Math.random()*5); if (c !== curPose) { n = c; break; } }
+        if (n === curPose) { n = (curPose + 1) % 5; }
+        curPose = n;
+        var label = TIER_NAME + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + n;
+        try {
+          var pf = parseInt(qs("pf","0"), 10) || 0;
+          console.log("pose -> " + label + " flags=" + pf);
+          if (pf === 0) { try { player.stopTimeline(""); } catch(e) {} }
+          player.playTimeline(label, pf);
+        } catch(e) { console.log("pose switch err " + e); }
+        if (qs("rot","1") === "1") setTimeout(nextPose, 5000 + Math.random()*4000);
+      }
+      setTimeout(nextPose, 5000 + Math.random()*4000);
     })
     .catch(function(e){ document.title="ERR"; });
 }
