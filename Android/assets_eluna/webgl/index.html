@@ -40,12 +40,18 @@ window.__native = {
 var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"];
 var tier = 0, tierName = "", curPose = 0, rotOn = false, blinkOn = false;
 
-function playPose(idx){
+var curLabel = "";
+// 换姿势必须用交叉淡入淡出（fadeIn 新 / fadeOut 旧）。
+// 不能用 stopTimeline + playTimeline：2026-11-03 桌面复现，那样换完 face_parts 全部失效 ——
+// 脸上只剩头发和嘴，眼睛鼻子消失（脸部 ROI 亮度标准差 90.7 -> 66）。
+function playPose(idx, ms){
   curPose = idx;
   var label = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + idx;
+  if (label === curLabel) return;
   try {
-    player.stopTimeline("");          // 先停主时间线，否则脸部图层会被丢掉
-    player.playTimeline(label, 0);
+    player.fadeInTimeline(label, ms || 400);
+    if (curLabel) player.fadeOutTimeline(curLabel, ms || 400);
+    curLabel = label;
     console.log("pose -> " + label);
   } catch(e) { console.log("pose err " + e); }
 }
@@ -56,6 +62,18 @@ function rotatePose(){
   if (n === curPose) n = (curPose + 1) % 5;
   playPose(n);
   setTimeout(rotatePose, 5000 + Math.random() * 4000);
+}
+
+// 待機ループ轮换：数据里有 00/01/02 三条（0..421 / 0..301 / 0..181 帧），走 diff 槽位，不碰主时间线。
+var LOOP_LABELS = ["\u5f85\u6a5f\u30eb\u30fc\u30d700", "\u5f85\u6a5f\u30eb\u30fc\u30d701", "\u5f85\u6a5f\u30eb\u30fc\u30d702"];
+var loopIdx = 2;
+function rotateLoop(){
+  loopIdx = (loopIdx + 1) % LOOP_LABELS.length;
+  try {
+    player.setDiffTimelineLabel(0, LOOP_LABELS[loopIdx], 300);
+    console.log("loop -> " + LOOP_LABELS[loopIdx]);
+  } catch(e) { console.log("loop err " + e); }
+  setTimeout(rotateLoop, 12000 + Math.random() * 8000);
 }
 
 // 模型自带眨眼在中段会掉成“白眼球”（白目换半闭、虹膜仍张开），
@@ -112,6 +130,7 @@ function start(){
 
   // 引擎只在 loadData() 内部 playTimeline，所以 main / diff 必须加载前填好
   player._mainTimelineLabel = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba00";
+  curLabel = player._mainTimelineLabel;
   if (qs("loop", "1") === "1")
     player._diffTimelineSlot[0] = "\u5f85\u6a5f\u30eb\u30fc\u30d702";
 
@@ -125,6 +144,7 @@ function start(){
                    " dpr=" + (window.devicePixelRatio || 1) +
                    " bounds=" + JSON.stringify(window.__native.bounds()));
       if (rotOn) setTimeout(rotatePose, 5000 + Math.random() * 4000);
+      if (qs("loop", "1") === "1") setTimeout(rotateLoop, 12000 + Math.random() * 8000);
       if (blinkOn) setTimeout(doBlink, 1500 + Math.random() * 1500);
     })
     .catch(function(e){ document.title = "ERR"; console.log("load err " + e); });
