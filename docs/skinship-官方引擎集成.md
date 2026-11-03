@@ -147,7 +147,7 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
 
 ---
 
-### 6.3 触摸被 WebView 吃掉（2026-11-03 实测，未修）
+### 6.3 触摸被 WebView 吃掉（2026-11-03 实测，当日已修）
 
 - **现象**：房间里的 R/L、换装 15 格、摸角色**全部无响应**；点 R（屏 1531,479）后 logcat 里**没有** `skinship tap` 行
   —— 事件根本没到 `tapAt()`。现状：**房间内只能靠系统返回键退出**。
@@ -156,7 +156,13 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
   页面本身也没有 touch 处理（`webgl/index.html` 全文无事件监听），所以不是"页面在转交"。
 - **附带**：即使事件到了 GL，web 模式下 `skinshipCharRect()` 也返回 null（`StageRenderer.kt:5892`，此时 `skinIdle`/`skinGeoFrames` 都空）⇒ 摸角色仍判不中。
 - **结论**：不要缩窗口（换装格 stage x 500..770 会被盖；改窗口尺寸要重载 34 MB 模型）。给 WebView 挂 `OnTouchListener` 把事件转给 GL，
-  角色区再 `evaluateJavascript("__native.touch(...)")` 交给页面。方案与验收见 [下一阶段施工计划.md](下一阶段施工计划.md) §一。
+  角色区再 `evaluateJavascript("__native.touch(...)")` 交给页面。
+- **修复（当日）**：`w.setOnTouchListener { _, e -> view.dispatchTouchEvent(e); true }`；页面新增
+  `__native.bounds()` / `__native.touch(x,y)`；合并模型没有 `charaProfile`（`bounds=null`），改用**可见画布 alpha 包围盒**兜底。
+  平板实测：`tap 734,213 → costume`、`519,149 → uniform:1`、`95,223 → skinship`（L）、`480,272 → miss` 后
+  `koukando 0→1` + `touch character → arm` + 页面 `native touch 500.0,300.0`。
+  顺带用 `__native.setFrame(0.36,-101.6,-70)` 补了换装模式的人物左移（PC `kickEmtMove(1)` 的 -130×0.75 舞台 px）。
+  仍开放：包围盒只在进房扫一次，换姿势/换档不自动更新（靠 0.10..0.90 命中带宽兜住）。
 
 ## 7. 复现 / 构建
 
