@@ -3435,6 +3435,7 @@ class MainActivity : AppCompatActivity() {
             w.settings.mediaPlaybackRequiresUserGesture = false
             w.settings.allowFileAccess = true
             w.settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            w.clearCache(true)
             w.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
             // 透明度：WebView 默认白底，必须显式置空才能看到 GL 背景
             w.setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -3470,7 +3471,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
             }
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.31&dx=0&dy=-60")
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&cb=" + System.currentTimeMillis())
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             skinWeb = w
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")

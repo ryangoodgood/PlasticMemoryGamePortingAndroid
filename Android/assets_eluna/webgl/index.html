@@ -31,12 +31,13 @@ function start(){
   player.scale = parseFloat(qs("s","0.5"));
   var dx = parseFloat(qs("dx","0")), dy = parseFloat(qs("dy","0"));
   var co = player.coord; co[0]=dx; co[1]=dy; player.coord=co;
-  player.promiseLoadDataFromURL("data/merge_full.psb")
+  fetch("data/merge_full.psb?cb=" + Date.now()).then(function(r){ return r.arrayBuffer(); }).then(function(b){ console.log("psb bytes " + b.byteLength); });
+  player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
     .then(function(){
       var TF = EmotePlayer.TimelinePlayFlags || {};
       var POSE = qs("pose", "\u597d\u611f\u5ea6C\u5f85\u6a5f\u30dd\u30fc\u30ba00");
       try { player.playTimeline(POSE, TF.PARALLEL || 0); } catch(e) { console.log("pose err " + e); }
-      try { player.playTimeline("\u5f85\u6a5f\u30eb\u30fc\u30d72", (TF.PARALLEL||0) | (TF.DIFFERENCE||0)); } catch(e) { console.log("loop err " + e); }
+      if (qs("loop","1")==="1") { try { player.playTimeline("\u5f85\u6a5f\u30eb\u30fc\u30d72", (TF.PARALLEL||0) | (TF.DIFFERENCE||0)); } catch(e) { console.log("loop err " + e); } }
       ready=true; document.title="OK"; console.log("timelines: pose=" + POSE);
     })
     .catch(function(e){ document.title="ERR"; });
