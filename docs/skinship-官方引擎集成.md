@@ -147,6 +147,17 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
 
 ---
 
+### 6.3 触摸被 WebView 吃掉（2026-11-03 实测，未修）
+
+- **现象**：房间里的 R/L、换装 15 格、摸角色**全部无响应**；点 R（屏 1531,479）后 logcat 里**没有** `skinship tap` 行
+  —— 事件根本没到 `tapAt()`。现状：**房间内只能靠系统返回键退出**。
+- **根因**：`MainActivity.kt:3481` 用 `addView(w, MATCH_PARENT)` 把 WebView 放在最上层；触摸从最上层开始派发，
+  WebView 的 `onTouchEvent` 返回 true ⇒ 下面 GLSurfaceView 的 `OnTouchListener`（`MainActivity.kt:235-339`）永远收不到。
+  页面本身也没有 touch 处理（`webgl/index.html` 全文无事件监听），所以不是"页面在转交"。
+- **附带**：即使事件到了 GL，web 模式下 `skinshipCharRect()` 也返回 null（`StageRenderer.kt:5892`，此时 `skinIdle`/`skinGeoFrames` 都空）⇒ 摸角色仍判不中。
+- **结论**：不要缩窗口（换装格 stage x 500..770 会被盖；改窗口尺寸要重载 34 MB 模型）。给 WebView 挂 `OnTouchListener` 把事件转给 GL，
+  角色区再 `evaluateJavascript("__native.touch(...)")` 交给页面。方案与验收见 [下一阶段施工计划.md](下一阶段施工计划.md) §一。
+
 ## 7. 复现 / 构建
 
 ```powershell
