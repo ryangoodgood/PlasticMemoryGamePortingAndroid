@@ -44,15 +44,24 @@ var curLabel = "";
 // 换姿势必须用交叉淡入淡出（fadeIn 新 / fadeOut 旧）。
 // 不能用 stopTimeline + playTimeline：2026-11-03 桌面复现，那样换完 face_parts 全部失效 ——
 // 脸上只剩头发和嘴，眼睛鼻子消失（脸部 ROI 亮度标准差 90.7 -> 66）。
+// 顺序：先把新姿势淡入到 1，再淡出旧的 —— 任何时刻至少有一条时间线满权重。
+// （同时淡入淡出时两条都只有 0.5，平板出现过整脸空白，见 docs §6.2）
 function playPose(idx, ms){
   curPose = idx;
   var label = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + idx;
   if (label === curLabel) return;
+  var prev = curLabel, dur = ms || 400, t0 = Date.now();
+  curLabel = label;
   try {
-    player.fadeInTimeline(label, ms || 400);
-    if (curLabel) player.fadeOutTimeline(curLabel, ms || 400);
-    curLabel = label;
-    console.log("pose -> " + label);
+    player.fadeInTimeline(label, dur);
+    console.log("pose in " + label + " t=" + t0);
+    if (prev) setTimeout(function(){
+      try { player.fadeOutTimeline(prev, dur); console.log("pose out " + prev + " t=" + Date.now()); }
+      catch(e) { console.log("pose out err " + e); }
+      // 换完主时间线后立刻重按一次待机循环：平板实测淡出瞬间脸部图层会掉一两帧，
+      // 重新 setDiffTimelineLabel 会强制重建一次，把眼睛/嘴带回来。
+      try { player.setDiffTimelineLabel(0, LOOP_LABELS[loopIdx], 0); console.log("loop reassert"); } catch(e) {}
+    }, dur);
   } catch(e) { console.log("pose err " + e); }
 }
 
@@ -74,6 +83,30 @@ function rotateLoop(){
     console.log("loop -> " + LOOP_LABELS[loopIdx]);
   } catch(e) { console.log("loop err " + e); }
   setTimeout(rotateLoop, 12000 + Math.random() * 8000);
+}
+
+// ---- 脸部丢失探针（?diag=1）：统计脸部区域的深色线稿像素，掉一半就说明眼睛/嘴没了 ----
+var _faceBase = 0, _faceSamples = 0, _faceLost = 0;
+function faceDark(){
+  try {
+    var c = document.getElementById("canvas");
+    var g = c.getContext("2d");
+    var x0 = Math.round(c.width * 0.43), y0 = Math.round(c.height * 0.08);
+    var w = Math.round(c.width * 0.17), h = Math.round(c.height * 0.20);
+    var d = g.getImageData(x0, y0, w, h).data;
+    var n = 0;
+    for (var i = 0; i < d.length; i += 4)
+      if (d[i+3] > 40 && d[i] < 70 && d[i+1] < 70 && d[i+2] < 70) n++;
+    return n;
+  } catch (e) { return -1; }
+}
+function startFaceDiag(){
+  setInterval(function(){
+    var n = faceDark();
+    if (n < 0) return;
+    if (_faceSamples < 20) { _faceSamples++; _faceBase += n / 20; return; }
+    if (n < _faceBase * 0.5) { _faceLost++; console.log("FACE LOST n=" + n + " base=" + Math.round(_faceBase) + " #" + _faceLost + " t=" + Date.now()); }
+  }, 120);
 }
 
 // 模型自带眨眼在中段会掉成“白眼球”（白目换半闭、虹膜仍张开），
@@ -144,6 +177,7 @@ function start(){
                    " dpr=" + (window.devicePixelRatio || 1) +
                    " bounds=" + JSON.stringify(window.__native.bounds()));
       if (rotOn) setTimeout(rotatePose, 5000 + Math.random() * 4000);
+      if (qs("diag", "0") === "1") startFaceDiag();
       if (qs("loop", "1") === "1") setTimeout(rotateLoop, 12000 + Math.random() * 8000);
       if (blinkOn) setTimeout(doBlink, 1500 + Math.random() * 1500);
     })
