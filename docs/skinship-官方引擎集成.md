@@ -131,6 +131,9 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
 采样办法：`adb shell dumpsys meminfo` + `screencap` 每 60 s 一次，结果落在 `work/_longrun/`
 （`mem_N.txt` / `s_N.png` / `b_2_*.png` / `b_9_*.png` / `logcat.txt`）。
 
+**换模型后复测（2026-11-03，6 min，眨眼修复版 `70C8E8F6…`）**：应用 PSS 240 → 238 MB、WebView 174 → 179 MB、
+相邻截图差 1.7–2.6 %（仍在动）、1020 条 `frame:` 全部 `avg=16ms p95=18ms`、logcat 无 FATAL/ANR —— 换模型没有带来回归。
+
 ---
 
 ## 6. 已知问题与结论
@@ -149,7 +152,7 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
    推论：把 `h0075/h0081` 重画成肤色（实测逐像素无变化）、或只删 t=15 那帧（峰值 12308→12266）都不可能修好。
 
 **修法（`work/merge_full/build_merge.py` §4b，默认开）**：
-- ① 把 `shirome` 的 `h0075/h0081` 关键帧从 t=15 **提前到 t=13 并清空内容** ⇒ 白目从 t=13 起就不画；
+- ① 把 `shirome` 的 `h0075/h0081` 关键帧**清空内容**（保留 t=15 这个时间点）⇒ 白目从 t=15 起不画、t=20 整层隐藏；
 - ② `mabuta` 在 t=15/19 的关键帧换成闭眼睫毛（目L `h0049` / 目R `h0057`）⇒ 眼睑在闭眼段接得上。
 - 开关：`EYE_FIX_BLINK=2`（默认，两处都做）/ `=1`（旧实验，只做 ①，实测无效）/ `=0`（关）。
 
@@ -158,12 +161,17 @@ player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
 cd work\merge_full
 python build_merge.py            # [eye-fix] mode=2 hid 2 sclera keyframe(s), closed 4 lid keyframe(s)
 work\freemote\x\PsBuild.exe -p ems -v 3 -o merge_full.psb merge_full.json
-# 与已发布的 assets_eluna/webgl/data/merge_full.psb 逐字节相同：MD5 D4EAF3EFBC40A83B0A79B63C9F863889
+# 与已发布的 assets_eluna/webgl/data/merge_full.psb 逐字节相同：MD5 70C8E8F6F4820E2F2ED047BF56E2B593
 cd ..\rt1; node eyeanim.mjs 'http://127.0.0.1:8766/eyeanim.html?f=merge_full.psb&n=90&every=30' out 60000
 ```
 
-**实测（改后）**：90 帧 30 ms 连拍里**白条帧 0**（改前 3 帧），最大白像素 12308 → **12112**（睁眼基线 12053）；
-眨眼序列变成 睁眼 → 半闭（有虹膜）→ 闭眼（肤色+睫毛线）→ 睁眼，平板上 `web: loaded`、`frame: avg=15ms p95=18ms` 不变。
+**实测（改后）**：90 帧 30 ms 连拍里白条帧 **3 → 1**（剩下那帧 `eye=3.8 white=12180 red=103`，比改前的 12225/70、12308/25 轻一半），
+最大白像素 12308 → **12180**（睁眼基线 12053）；眨眼序列变成 睁眼 → 半闭（有虹膜）→ 闭眼（肤色+睫毛线）→ 睁眼，
+平板上 `web: loaded`、`frame: avg=15ms p95=18ms` 不变。
+
+**为什么没把白目提前到 t=13（试过，回退了）**：`好感度A待機ポーズ00` 这个姿势本身就把眼睛停在同一档 `face_eye_open≈4`，
+白目提前到 13 会让 A 档从"半闭眼"变成**永久闭眼**（平板截图对比：改后 A 档一直闭着）。t=15 不动，A 档外观与改前逐像素相同
+（桌面 `_pose.html` 对 `prev.psb` / 新模型各出一帧，两张一致）。
 
 **仍开放**：`表情_微笑み` 这类把眼睛压到 t≈4 的表情仍会画成白眼球（那是另一条状态，不在眨眼路径上），
 所以**表情手势暂不接进房间**；真要接，得先把表情用到的眼部状态一起按上面的思路处理。
