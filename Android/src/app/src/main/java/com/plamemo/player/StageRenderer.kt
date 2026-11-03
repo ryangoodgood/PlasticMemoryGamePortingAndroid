@@ -6501,7 +6501,8 @@ class StageRenderer(
         if (skinCostume) {
             if (hitObj(d, "bt_skinshipmode", "on", x, y)) return "skinship"
             // 平板实测 costume 页左侧 L 在 stage x≈34
-            if (x < 150f && y in 120f..330f) return "skinship"
+            // 2026-11-03 量：L 按钮白色部分占 stage x≈14..101、y≈238..310（含 L 标到 y≈320）
+            if (x < 150f && y in 180f..350f) return "skinship"
             for (i in 1..15) {
                 if (hitObj(d, skinIcon(i), "icon", x, y)) return "uniform:" + i
             }
@@ -6513,8 +6514,10 @@ class StageRenderer(
             }
         } else {
             if (hitObj(d, "bt_costumeselectmode", "on", x, y)) return "costume"
-            // 数据里的 bt 是预渲染胶囊，area 不稳；平板实测右侧 R 在 stage x≈744、y≈214。
-            if (x in 650f..820f && y in 120f..330f) return "costume"
+            // 2026-11-03 重新量：平板 2000×1200、1:1 渲染下，R 按钮的白色图标+箭头占
+            // 屏幕 x 1787..1968 / y 550..699 ⇒ stage x≈858..945、y≈248..320（圆底更宽、R 标到 y≈340）。
+            // 旧值 650..820 偏左约 100 个舞台单位，用户反馈「点不到」。
+            if (x in 800f..960f && y in 210f..350f) return "costume"
         }
         return null
     }
