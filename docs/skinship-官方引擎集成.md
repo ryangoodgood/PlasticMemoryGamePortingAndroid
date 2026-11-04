@@ -309,3 +309,16 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 3. **触摸反应**：把 PC 的 7 条フリック diff 时间线接到触摸（`_diffTimelineSlot` 有 6 个槽位）；
 4. **口型**：语音时按 `face_talk` 帧表写入（PC 见 `override.nut:14079/14099`）；
 5. **瘦身**：34 MB 主要来自 2048×4096 全量 RGBA8，可按 icon 包围盒重排压到 10 MB 量级。
+
+---
+
+## 10. 重要更正：角色是 **4 个 PSB**，我们一直缺「时间线根」
+
+> 详见 [`E-mote多部件组装与原生参照.md`](E-mote多部件组装与原生参照.md)（脚本行号、文件路径、三条路线实测全在里面）。
+
+- 游戏实际加载顺序（`override.nut:12304 createEmtObj`）：
+  `pm_emt_isl_timeline_タイムラインのみ.psb` **+** `pm_emt_isl_aa_体のみ` **+** `..._頭のみ` **+** `..._頭部差分aのみ`，用 `:` 连接后交给 `loadImage({storage, options:{timeline}})`。
+- **我们此前只合并了 body/head/diff 三件**，缺的正是第一件（468 KB，在 `work\_e0\info\motion\`）。三件单独喂原生引擎渲染结果是 **0 像素**。
+- 合并包里的 `好感度X待機ポーズNN`（19 条）是**自造**的；游戏用的是 `config/skinship_param.psb` 的 `StandbyTimeline` 表（`好感度A/B/C待機ポーズNN` + 固定 `待機ループ02`，间隔 300/420/540 帧）。自造姿势把 `face_eye_open` 推到 4.5，配合 §6.1 的 t=13 眨眼补丁 → 「瞳孔下移消失、脸拉长」。
+- 权威参数：`ZoomDef 0.70`、`MeshDivRatio 0.5`、`StartOffset(-130,224)`；模型 `screenSize=800×1080`。
+- 三条路线结论：**原生 SDK 3.9.7p3 ✅**（唯一完整可用）/ **eluna ⚠️**（能解析原版、含 physics=8，多件合成缺 graft）/ **wasm 3.9 ❌**（原版 4 件转 ems 仍因内部 `template` 存档 spec=win 而 abort）。
