@@ -6048,8 +6048,88 @@ class StageRenderer(
         return floatArrayOf(dx, dy, meta[2] * zoom, meta[3] * zoom)
     }
 
-    /** 返回 "head" / "arm_l" / "arm_r" / "body" / "legs" / null（PC touchList 的近似分带） */
+    // ===== 8 区精确命中（PC touchList 的 hit_* 形状）=====
+    /** 页面报上来的模型空间变换（canvas_px = coord + model*scale + canvas/2），与 bounds() 同一套公式 */
+    @Volatile private var skinMScale = 0f
+    @Volatile private var skinMCx = 0f
+    @Volatile private var skinMCy = 0f
+    @Volatile private var skinMW = 0f
+    @Volatile private var skinMH = 0f
+    @Volatile private var skinMDpr = 2f
+    /** hit_zones.json：PC 的 8 个命中形状（模型坐标）；null = 还没读到 */
+    @Volatile private var hitZones: Map<String, FloatArray>? = null
+    @Volatile private var hitZoneOrder: List<String> = emptyList()
+    @Volatile private var hitZoneLoadTried = false
+
+    fun skinshipModelScale(): Float = skinMScale
+
+    fun setSkinshipModelTransform(s: Float, cx: Float, cy: Float, w: Float, h: Float, dpr: Float) {
+        if (s <= 0.00001f || w <= 0f || h <= 0f) return
+        skinMScale = s; skinMCx = cx; skinMCy = cy; skinMW = w; skinMH = h
+        skinMDpr = if (dpr > 0.1f) dpr else 1f
+    }
+
+    private fun loadHitZones(): Map<String, FloatArray>? {
+        hitZones?.let { return it }
+        if (hitZoneLoadTried) return null
+        hitZoneLoadTried = true
+        return runCatching {
+            val txt = assets.open("webgl/data/hit_zones.json").bufferedReader().use { it.readText() }
+            val j = org.json.JSONObject(txt)
+            val zs = j.optJSONObject("zones") ?: return@runCatching null
+            val m = HashMap<String, FloatArray>()
+            for (k in zs.keys()) {
+                val a = zs.optJSONArray(k) ?: continue
+                if (a.length() < 4) continue
+                m[k] = floatArrayOf(
+                    a.optDouble(0, 0.0).toFloat(), a.optDouble(1, 0.0).toFloat(),
+                    a.optDouble(2, 0.0).toFloat(), a.optDouble(3, 0.0).toFloat())
+            }
+            val ord = ArrayList<String>()
+            j.optJSONArray("order")?.let { for (i in 0 until it.length()) ord.add(it.optString(i)) }
+            hitZoneOrder = if (ord.isNotEmpty()) ord else listOf("head","body","legs_l","legs_r","arm_la","arm_ra","arm_lb","arm_rb")
+            android.util.Log.i("PMEmote", "skinship: hit zones loaded " + m.keys.joinToString(","))
+            m
+        }.getOrNull().also { hitZones = it }
+    }
+
+    /** 舞台坐标 → 模型坐标（模型空间就是 PSB 的坐标：y 向下为正） */
+    private fun stageToModel(x: Float, y: Float): FloatArray? {
+        if (skinMScale <= 0f || skinMW <= 0f) return null
+        val cssW = skinMW / skinMDpr
+        val cssH = skinMH / skinMDpr
+        if (cssW <= 1f || cssH <= 1f) return null
+        val cssX = x * cssW / 960f
+        val cssY = y * cssH / 544f
+        val px = cssX * skinMDpr
+        val py = cssY * skinMDpr
+        return floatArrayOf(
+            (px - skinMW / 2f - skinMCx) / skinMScale,
+            (py - skinMH / 2f - skinMCy) / skinMScale)
+    }
+
+    /** PC checkTouch：按 touchList 顺序命中 8 个形状，arm_la/lb → arm_l、arm_ra/rb → arm_r、legs_l/r → legs */
     fun skinshipCharacterZone(x: Float, y: Float): String? {
+        val zones = loadHitZones()
+        val m = if (zones != null) stageToModel(x, y) else null
+        if (zones != null && m != null) {
+            for (name in hitZoneOrder) {
+                val z = zones[name] ?: continue
+                if (m[0] >= z[0] && m[0] <= z[2] && m[1] >= z[1] && m[1] <= z[3]) {
+                    return when (name) {
+                        "arm_la", "arm_lb" -> "arm_l"
+                        "arm_ra", "arm_rb" -> "arm_r"
+                        "legs_l", "legs_r" -> "legs"
+                        else -> name
+                    }
+                }
+            }
+            if (skinZoneDbg++ < 12) android.util.Log.i("PMEmote",
+                "skinship: zone miss m=" + m[0].toInt() + "," + m[1].toInt() +
+                " stage=" + x.toInt() + "," + y.toInt())
+            return null
+        }
+        // 兜底（页面还没报变换时）：旧的 5 段分带
         val r = skinshipCharRect() ?: return null
         val relX = (x - r[0]) / r[2]
         val relY = (y - r[1]) / r[3]
@@ -6065,6 +6145,8 @@ class StageRenderer(
             else -> "legs"
         }
     }
+
+    private var skinZoneDbg = 0
 
     fun skinshipCharacterHit(x: Float, y: Float): Boolean {
         val r = skinshipCharRect() ?: return false

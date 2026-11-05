@@ -791,11 +791,13 @@ class MainActivity : AppCompatActivity() {
             intent?.getIntExtra("closeholdms", 0)?.let { if (it > 0) closeHoldMs = it.toLong() }
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
+            val camDy = intent?.getIntExtra("camdy", 0) ?: 0
             log("skinship=1 → 直接进 アイラの部屋（closeHoldMs=" + closeHoldMs + " camzoom=" + camZ + "）")
-            if (camZ > 0) ui.postDelayed({
-                skinCamScale = (camZ / 100f).coerceIn(0.72f, 1.43f)
+            if (camZ > 0 || camDy != 0) ui.postDelayed({
+                if (camZ > 0) skinCamScale = (camZ / 100f).coerceIn(0.72f, 1.43f)
+                if (camDy != 0) skinCamDyModel = camDy.toFloat()
                 applySkinCamera()
-                log("skinship: debug camzoom → " + skinCamScale)
+                log("skinship: debug camera zoom=" + skinCamScale + " dyModel=" + skinCamDyModel)
             }, 9000)
             ui.postDelayed({ openSkinship() }, 400)
             return
@@ -3189,7 +3191,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(500)
         skinCamScale = 1f
         skinBgScale = 1f
-        skinCamDy = 0f
+        skinCamDyModel = 0f
         skinCamLastFocusY = -1f
         // 清掉上一轮的触摸/反应状态（PC 进房是新建 SkinshipFunction）
         skinReacting = false
@@ -3251,7 +3253,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var skinCamScale = 1f
     /** 背景缩放（PC 背景是独立一轨：0.955..1.07） */
     @Volatile private var skinBgScale = 1f
-    @Volatile private var skinCamDy = 0f
+    /** 纵向位移，**模型单位**（PC `ofs.y`，clamp MoveMin/Max [-392..336]），落到屏幕时才乘 zoom/scale */
+    @Volatile private var skinCamDyModel = 0f
     private var skinCamLastFocusY = -1f
     private var closeHoldRunnable: Runnable? = null
     private var closeHolding = false
@@ -3643,17 +3646,30 @@ class MainActivity : AppCompatActivity() {
      * motFuki.play("show") + printText + voice.play（override.nut:12265 / 12551-12627）。
      * native 选词/放语音，白色气泡由页面 __dyn.fuki 画在角色旁边。
      */
-    /** 把相机 zoom/dy 同时下发给 GL 背景和页面角色。dy 单位：舞台 px。 */
+    /** 模型单位 → 舞台 px（角色）：model→canvas 是 `skinMScale`，canvas→stage 是 960/2000 */
+    private fun modelToStage(): Float {
+        val s = renderer.skinshipModelScale()
+        return if (s > 0.00001f) s * 0.48f else 0.3456f
+    }
+
+    /**
+     * 把相机 zoom/dy 下发给 GL 背景和页面角色。
+     * **dy 是模型单位**（PC `ofs.y`，角色 clamp [-392..336]、背景 [-155..122]），
+     * 落屏时才乘 zoom —— 与 PC `updateEmtPos: coord.y = ofs.y*zoom` 同口径。
+     */
     private fun applySkinCamera() {
         // PC 是**双轨**：角色 ZoomDef 0.70（0.505..1.0）、背景 1.0（0.955..1.07），
         // 所以拉到最小只是角色变小，背景几乎不动 ⇒ 不需要 0.92 的防黑边下限。
         val t = ((skinCamScale - 0.72f) / (1.43f - 0.72f)).coerceIn(0f, 1f)
         skinBgScale = 0.955f + t * (1.07f - 0.955f)
-        val maxDy = ((544f * 1.09f * skinBgScale - 544f) / 2f).coerceAtLeast(0f)
-        skinCamDy = skinCamDy.coerceIn(-maxDy, maxDy)
-        renderer.setSkinshipCamera(skinCamScale, skinBgScale, skinCamDy)
+        skinCamDyModel = skinCamDyModel.coerceIn(-392f, 336f)
+        // 角色：模型 → 舞台（随 zoom 变）；背景按 PC 的比例区间折半（122/336 上、155/392 下）
+        val charStageDy = skinCamDyModel * modelToStage()
+        val bgRatio = if (skinCamDyModel >= 0f) 122f / 336f else 155f / 392f
+        val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
+        renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
         val web = skinWeb ?: return
-        val cssY = skinCamDy * (600f / 544f)
+        val cssY = charStageDy * (600f / 544f)
         try {
             web.evaluateJavascript(
                 "window.__dyn&&__dyn.camera(" + skinCamScale + "," + cssY + ")", null)
@@ -3880,6 +3896,11 @@ class MainActivity : AppCompatActivity() {
                             path.endsWith(".html") -> "text/html"
                             path.endsWith(".js") -> "application/javascript"
                             path.endsWith(".json") -> "application/json"
+                            // 图片必须给 image/*：<img> 拿到 octet-stream 会不显示（滑动特效的 fx/*.png 就踩过）
+                            path.endsWith(".png") -> "image/png"
+                            path.endsWith(".webp") -> "image/webp"
+                            path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
+                            path.endsWith(".gif") -> "image/gif"
                             else -> "application/octet-stream"
                         }
                         android.webkit.WebResourceResponse(mime, "UTF-8", assets.open(path))
@@ -3924,7 +3945,7 @@ class MainActivity : AppCompatActivity() {
                     val h = w.height.coerceAtLeast(1)
                     if (skinCamLastFocusY >= 0f) {
                         val dyStage = (detector.focusY - skinCamLastFocusY) * 544f / h
-                        skinCamDy = (skinCamDy + dyStage).coerceIn(-160f, 160f)
+                        skinCamDyModel = (skinCamDyModel + dyStage / modelToStage()).coerceIn(-392f, 336f)
                     }
                     skinCamLastFocusY = detector.focusY
                     applySkinCamera()
@@ -4046,6 +4067,27 @@ class MainActivity : AppCompatActivity() {
                 val a = renderer.screenToStage(l, t)
                 val c = renderer.screenToStage(r, b)
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
+                // 同时抓模型变换：8 区精确命中要把屏幕点反解到模型坐标（模型 → canvas 的公式在页面里）
+                w.evaluateJavascript(
+                    "(window.__native && window.__native.transform) ? window.__native.transform() : null"
+                ) { tj ->
+                    try {
+                        val to = tj?.trim()
+                        if (to != null && to != "null" && to.isNotEmpty()) {
+                            val t = org.json.JSONObject(to)
+                            renderer.setSkinshipModelTransform(
+                                t.optDouble("s", 0.0).toFloat(),
+                                t.optDouble("cx", 0.0).toFloat(),
+                                t.optDouble("cy", 0.0).toFloat(),
+                                t.optDouble("w", 0.0).toFloat(),
+                                t.optDouble("h", 0.0).toFloat(),
+                                t.optDouble("dpr", 2.0).toFloat())
+                            log("skinship: model transform s=" + "%.3f".format(t.optDouble("s")) +
+                                " coord=" + t.optDouble("cx").toInt() + "," + t.optDouble("cy").toInt() +
+                                " canvas=" + t.optDouble("w").toInt() + "x" + t.optDouble("h").toInt())
+                        }
+                    } catch (e: Throwable) { log("skinship: transform 解析失败 " + e.message) }
+                }
                 log("skinship: web 角色包围盒 stage=" + a[0].toInt() + "," + a[1].toInt() +
                         " - " + c[0].toInt() + "," + c[1].toInt() + " density=" + density)
             } catch (e: Throwable) {
@@ -4079,7 +4121,7 @@ class MainActivity : AppCompatActivity() {
         renderer.cancelSkinshipClose()
         skinCamScale = 1f
         skinBgScale = 1f
-        skinCamDy = 0f
+        skinCamDyModel = 0f
         skinReacting = false
         skinReactEnd?.let { ui.removeCallbacks(it) }
         skinReactEnd = null

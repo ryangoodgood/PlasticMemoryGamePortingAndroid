@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：2026-11-05，对应 **EX115**。
+> 最后整理：2026-11-05，对应 **EX116**。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES 画。
 > 本文只保留“当前状态 + 去哪看”，旧过程在 [skinship迭代日志.md](skinship迭代日志.md)、[../工作记录.md](../工作记录.md)。
@@ -20,9 +20,9 @@
 
 | 项 | 值 |
 |---|---|
-| 文件 | `pm-player-full-EX115.apk` |
-| 大小 | 1,513,104,382 B（1.51 GB） |
-| MD5 | `50C23B99956CECFC059692E9E6484242` |
+| 文件 | `pm-player-full-EX116.apk` |
+| 大小 | 1,513,104,685 B（1.51 GB） |
+| MD5 | `9F7B1B716268A780BF70DD7F498FE802` |
 | 内容 | movie 603.7 MB / voice 331 MB / sound 97.7 MB / webgl 约 270 MB |
 
 ## 2. 当前完成度（2026-11-05）
@@ -57,10 +57,10 @@
 
 ## 3. 已知差异 / 未做
 
-- 8 区是矩形近似，不是 `emt.contains` 精确命中形状（8 个 `hit_*` 部件在数据里，尚未接几何）。
-- 相机是**双轨**（EX114）：角色 0.72..1.43、背景 0.955..1.07；纵向 dy 仍是舞台 px 直加，PC 是 `ofs.y*zoom` + `MoveMin/Max`。
+- 8 区命中：用 body/head PSB 的 `hit_*` 形状（8 个矩形，模型坐标）+ 页面 `__native.transform()` 反解，已不是分带近似；姿态变化时矩形略偏。
+- 相机是**双轨**（EX114）+ **dy 模型单位**（EX116）：角色 0.72..1.43、背景 0.955..1.07；dy clamp `-392..336`，落屏乘 scale（`ofs.y*zoom` 口径）。
 - 角色独立上下移动（PC `islaMoveKey`）没做；触屏只保留相机平移。
-- 触摸白圈（`touch_cursor`）保留，但 PC 在触摸屏下是**隐藏**的 —— 登记为移动端新增。
+- 触摸光标已按 PC 去掉（`useTouchScreen` 为真时 PC 恒隐 `touch_cursor`）；滑动特效改用素材 `0060/0081/0082`（`webgl/data/fx/`）。
 - 气泡位置贴角色包围盒（PC 取 `fukidashi/レイヤ1` 的 shape 矩形），是近似。
 - mask / 窗口层级、costume-only 标题模式、fromAdv 日历、DLC 判定：经源码核对为当前入口不需要或 N/A（DLC 锁的是 `an` テニスウェア，且 PC 非 vita 恒不锁）。
 

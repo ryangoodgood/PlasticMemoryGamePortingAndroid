@@ -34,7 +34,9 @@ canvas{position:fixed;top:0;left:0;background:transparent;}
   filter:drop-shadow(0 0 6px rgba(120,200,255,.9));}
 #closearc{position:fixed;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;display:none;}
 #closearcc{fill:none;stroke:rgba(255,255,255,.98);stroke-width:2;stroke-linecap:round;}
-#closearcbg{fill:none;stroke:rgba(0,0,0,.55);stroke-width:4;stroke-linecap:round;}</style>
+#closearcbg{fill:none;stroke:rgba(0,0,0,.55);stroke-width:4;stroke-linecap:round;}  .fx{position:fixed;left:0;top:0;pointer-events:none;width:87px;height:86px;
+       opacity:0;z-index:9;
+</style>
 </head><body onload="start()">
 <canvas id="canvas"></canvas>
 <div id="curtain"></div>
@@ -189,7 +191,22 @@ window.__native = {
     reactToTouch();
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
-  pointer: function(phase, x, y){ flickPointer(phase, x, y); }
+  pointer: function(phase, x, y){ flickPointer(phase, x, y); },
+  // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
+  // 原生用它把屏幕点反解成模型坐标，再查 hit_zones.json 的 8 个命中矩形。
+  transform: function(){
+    if (!ready || !player) return null;
+    var c = player.coord, s = player.scale;
+    var w = (player.canvas && player.canvas.width) || 0;
+    var h = (player.canvas && player.canvas.height) || 0;
+    return { s: s, cx: c[0], cy: c[1], w: w, h: h, dpr: PAGE_DPR };
+  },
+  // 屏幕（CSS px）→ 模型坐标（调试/命中对照用）
+  toModel: function(x, y){
+    var t = window.__native.transform(); if (!t) return null;
+    var px = x * t.dpr, py = y * t.dpr;
+    return { x: (px - t.w / 2 - t.cx) / t.s, y: (py - t.h / 2 - t.cy) / t.s };
+  }
 };
 
 // 调试/验收接口（桌面 cdp 用；不进正式交互路径）
@@ -509,38 +526,54 @@ function insideChar(x, y){
   if (!b) return x > innerWidth * 0.30 && x < innerWidth * 0.70 && y > innerHeight * 0.05 && y < innerHeight * 0.90;
   return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
 }
-var _curTimer = 0, _swTimer = 0, _swStart = null;
-// PC updateTchCur（touch_cursor 跟随）+ motSwEff（swipe_effect / swipe_release_effect）的 DOM 近似
+var _swStart = null, _swRing = null;
+// PC 的 motSwEff：素材是 tex#001 的 0060/0081/0082（swipe_release_effect 帧里的三张）。
+// 触摸屏下 PC **不画** touch_cursor（updateTchCur 在 touchEnable 时恒隐），这里照着不画。
+function fxEl(id, src){
+  var e = document.getElementById(id);
+  if (e) return e;
+  e = document.createElement("img");
+  e.id = id; e.className = "fx"; e.onerror = function(){ console.log("fx img err " + src); }; e.onload = function(){ console.log("fx img ok " + src); }; e.src = src;
+  document.body.appendChild(e);
+  return e;
+}
+function fxPlace(el, x, y, scale, opa){
+  el.style.left = x + "px"; el.style.top = y + "px";
+  el.style.opacity = opa;
+  el.style.transform = "translate(-50%,-50%) scale(" + scale + ")";
+}
+// 拖动中：0060 环跟着手指，随位移略微放大（PC swipe_effect 是原地循环的一段环动画）
 function fxPointer(phase, x, y){
-  var cur = document.getElementById("touchcur");
-  var svg = document.getElementById("swipefx");
-  var line = document.getElementById("swipeline");
-  if (!cur || !svg || !line) return;
   if (phase === "down"){
-    clearTimeout(_curTimer);
-    cur.style.display = "block";
-    cur.style.left = x + "px"; cur.style.top = y + "px";
-    requestAnimationFrame(function(){ cur.style.opacity = "1"; });
     _swStart = { x: x, y: y };
-    line.setAttribute("x1", x); line.setAttribute("y1", y);
-    line.setAttribute("x2", x); line.setAttribute("y2", y);
-    svg.style.display = "block"; svg.style.opacity = "0";
+    if (!_swRing) _swRing = fxEl("swring", "data/fx/0060.png");
+    _swRing.style.transition = "opacity .12s";
+    fxPlace(_swRing, x, y, 0.8, 0.0);
+    requestAnimationFrame(function(){ _swRing.style.opacity = 0.8; });
   } else if (phase === "move"){
-    cur.style.left = x + "px"; cur.style.top = y + "px";
-    if (_swStart){
-      var dx = x - _swStart.x, dy = y - _swStart.y;
-      if (Math.sqrt(dx * dx + dy * dy) > 30){
-        line.setAttribute("x2", x); line.setAttribute("y2", y);
-        svg.style.display = "block"; svg.style.opacity = "1";
-      }
-    }
+    if (!_swRing || !_swStart) return;
+    var dx = x - _swStart.x, dy = y - _swStart.y;
+    var d = Math.sqrt(dx * dx + dy * dy);
+    fxPlace(_swRing, x, y, Math.min(1.8, 0.8 + d / 120), 0.8);
   } else {
-    cur.style.opacity = "0";
-    clearTimeout(_curTimer);
-    _curTimer = setTimeout(function(){ cur.style.display = "none"; }, 160);
-    svg.style.opacity = "0";
-    clearTimeout(_swTimer);
-    _swTimer = setTimeout(function(){ svg.style.display = "none"; _swStart = null; }, 220);
+    if (_swRing){ _swRing.style.opacity = 0; }
+    if (_swStart && y !== undefined) fxBurst(x, y);
+    _swStart = null;
+  }
+}
+// 松手：PC swipe_release_effect —— 三张图从 0.25..0.5 放大到 1.4..1.6、加法、160→0（10–15 帧）
+function fxBurst(x, y){
+  var specs = [["0060", 0.5, 1.4, 16], ["0082", 0.5, 1.4, 15], ["0081", 0.25, 1.6, 15]];
+  for (var i = 0; i < specs.length; i++){
+    (function(sp){
+      var el = fxEl("swburst" + i, "data/fx/" + sp[0] + ".png");
+      el.style.transition = "none";
+      fxPlace(el, x, y, sp[1], 0.62);
+      requestAnimationFrame(function(){
+        el.style.transition = "transform " + sp[3] + "0ms cubic-bezier(.2,.6,.3,1), opacity " + sp[3] + "0ms ease-out";
+        fxPlace(el, x, y, sp[2], 0.0);
+      });
+    })(specs[i]);
   }
 }
 function flickPointer(phase, x, y){
