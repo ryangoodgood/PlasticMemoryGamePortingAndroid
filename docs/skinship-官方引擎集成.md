@@ -4,6 +4,10 @@
 
 > 状态：**已落地并跑在平板上**（提交 `c1cc978`）。角色由**官方 E-mote 3.9 引擎（WebGL/wasm）**渲染，
 > 房间背景仍是我们自己的 GL。eluna 预导出几何那条路保留为回退开关（`USE_WEBGL_CHARACTER=false`）。
+>
+> **2026-11-04 路线更新（现行）**：角色改为**原版 4 件**（driver / body / head / diff，各自转 `ems` spec），
+> 由引擎自己做多部件装配；**默认不再用合并包**。脸/眼/嘴随头俯仰正常、待机轮换与 7 条 `フリック` 跟手都在平板跑通。
+> 细节与命令见 §11；合并包已移出 APK（34.4 MB），源码仍在 `work/merge_full`，桌面 A/B 用 `?model=`。
 
 ---
 
@@ -225,6 +229,12 @@ C 档仍是睁眼、B 档不变（`work/_c13_sheet.png` 里 10 张：睁眼 7 �
 `rot` 已回退成 **0**（`index.html` 里 `playPose` 保留但不再调用）。要真做姿势轮换，得先查清这几条时间线为什么缺 face_parts ——
 大概率是合并时只并入了一份 `face_parts`，而 01..04 引用的是另一套。
 
+> **2026-11-04 复测更正（重要）**：把姿势 01/02 的脸部放大 3× 后，**颊红仍在、眼/嘴不见** ⇒ 不是"没有 face_parts"。
+> 真因是 **`face_parts`（眼/嘴）不随 `head_UD` 俯仰走**（头部件如颊红正常）。桌面实验把 `■表情セット` 挂进
+> 头部网格（`輪郭_le/UD/LR`）再重打包，**无改善** ⇒ 不是简单挂接，属合并模型的 graft/对象变换问题。
+> 因此：① 姿势轮换仍默认关（`rot=0`）；② 跟手フリック的**头部俯仰权重夹到 ±0.2**（水平/身体不夹），
+> 否则大角度下眼/嘴会掉出脸；③ 真修法在模型侧（`face_parts` ↔ `head_parts` 的 graft），页面解决不了。
+
 **量化工具（页面内置，默认关）**：`index.html?diag=1` 每 120 ms 统计脸部区域深色线稿像素（正常 ≈ 3976–4031，整脸丢失 ≈ 1755），
 低于基线 50% 打 `FACE LOST`；换姿势时打 `pose in/out … t=<ms>`。这轮靠它在真机上区分了"真丢脸"和"没换"。
 
@@ -294,7 +304,8 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 |---|---|
 | `Android/assets_eluna/webgl/index.html` | 加载/驱动页（tier / loop / rot / blink / 缓存穿透） |
 | `Android/assets_eluna/webgl/driver/*.js` | 官方 E-mote 3.9 引擎（wasm 封装） |
-| `Android/assets_eluna/webgl/data/merge_full.psb` | 合并后的单模型（34 MB） |
+| `Android/assets_eluna/webgl/data/ems4/{driver,body,head,diff}_ems.psb` | **原版 4 件**（spec 已转 ems；body/head/diff 的 `timelineControl` 补到根的 239 条） |
+| `Android/assets_eluna/webgl/data/merge_full.psb` | 合并后的单模型（34 MB，**A/B 回退**，默认不再用） |
 | `MainActivity.kt :: showSkinWeb()` | 透明 WebView + 资源拦截 + URL 参数 |
 | `work/merge_full/build_merge.py` | 四部件合并脚本（图集/icon/美术修正） |
 | `work/merge_full/REPORT*.md` | 合并、脸部修复、眨眼排查的原始记录 |
@@ -304,21 +315,61 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 
 ## 9. 下一步
 
-1. ~~眨眼美术修正~~ ✅ §6.1（2026-11-03 已修：模型侧改关键帧，白条帧 3→0）；
-2. **姿势轮换**（§6.2）：❌ 上一轮"已修"是误判（`fadeInTimeline` 不生效，测的是没换）；`待機ポーズ01..04` 在合并模型里缺脸，需先查合并；
-3. **触摸反应**：把 PC 的 7 条フリック diff 时间线接到触摸（`_diffTimelineSlot` 有 6 个槽位）；
-4. **口型**：语音时按 `face_talk` 帧表写入（PC 见 `override.nut:14079/14099`）；
-5. **瘦身**：34 MB 主要来自 2048×4096 全量 RGBA8，可按 icon 包围盒重排压到 10 MB 量级。
+1. ~~眨眼美术修正~~ ✅ §6.1（合并包 t=13；**4 件路线用原数据 + 引擎 auto-blink，不需要这个补丁**）；
+2. **姿势轮换** ✅ **2026-11-04 原版 4 件路线跑通**：5 姿势不重复袋 + 5/7/9 s，平板 `pose -> 1/2`，脸正常；
+   合并包仍 `rot=0`（其 face_parts 不随头俯仰，见 §6.2 更正）；
+3. **触摸跟手** ✅ **2026-11-04**：7 条フリック × PC `tchMulList` 倍率，原生 `pointer` 透传；平板竖直满权重脸正常；
+4. **真实换装** ✅ **aa/ab 已打通（2026-11-04）**：共用 driver + 按套 body/head/diff，换套 2–5 s；其余 13 套未打包，见 [下一阶段施工计划.md](下一阶段施工计划.md) P0-1；
+5. **口型/台词** ⬜ 语音按 `face_talk` 帧表写入（PC `override.nut:14079/14099`）；
+6. **瘦身** 🟡 原版 4 件 **28.4 MB**（合并包 34.4 MB）；按套换装时只带当前套。
 
 ---
 
-## 10. 重要更正：角色是 **4 个 PSB**，我们一直缺「时间线根」
+## 10. 重要更正：角色是 **4 个 PSB**（合并包已含时间线根，见下）
 
 > 详见 [`E-mote多部件组装与原生参照.md`](E-mote多部件组装与原生参照.md)（脚本行号、文件路径、三条路线实测全在里面）。
 
 - 游戏实际加载顺序（`override.nut:12304 createEmtObj`）：
   `pm_emt_isl_timeline_タイムラインのみ.psb` **+** `pm_emt_isl_aa_体のみ` **+** `..._頭のみ` **+** `..._頭部差分aのみ`，用 `:` 连接后交给 `loadImage({storage, options:{timeline}})`。
-- **我们此前只合并了 body/head/diff 三件**，缺的正是第一件（468 KB，在 `work\_e0\info\motion\`）。三件单独喂原生引擎渲染结果是 **0 像素**。
-- 合并包里的 `好感度X待機ポーズNN`（19 条）是**自造**的；游戏用的是 `config/skinship_param.psb` 的 `StandbyTimeline` 表（`好感度A/B/C待機ポーズNN` + 固定 `待機ループ02`，间隔 300/420/540 帧）。自造姿势把 `face_eye_open` 推到 4.5，配合 §6.1 的 t=13 眨眼补丁 → 「瞳孔下移消失、脸拉长」。
+- ~~**我们此前只合并了 body/head/diff 三件**，缺的正是第一件（468 KB，在 `work\_e0\info\motion\`）。三件单独喂原生引擎渲染结果是 **0 像素**。~~
+  **2026-11-04 更正**：三件出 0 像素只说明**原生多文件装配必须有根**；合并包 `merge_full` 以 `driver.json` 为基底，
+  而它与根包 JSON **逐字节相同**（SHA256 `E2EA…DC94`，2,276,421 B）⇒ **合并包已经含根**，不需要补。
+- ~~合并包里的 `好感度X待機ポーズNN`（19 条）是**自造**的……~~
+  **2026-11-04 更正**：这 19 条就在根包里（`timelineControl` 共 239 条），A00/B00/C00 的 `face_eye_open`=4.5/2/0
+  是原值；`config/skinship_param.psb` 的 `StandbyTimeline` 只是**运行时选择**用哪一条。
+  A 档白条仍按 §6.1 处理，与"自造"无关。
 - 权威参数：`ZoomDef 0.70`、`MeshDivRatio 0.5`、`StartOffset(-130,224)`；模型 `screenSize=800×1080`。
-- 三条路线结论：**原生 SDK 3.9.7p3 ✅**（唯一完整可用）/ **eluna ⚠️**（能解析原版、含 physics=8，多件合成缺 graft）/ **wasm 3.9 ❌**（原版 4 件转 ems 仍因内部 `template` 存档 spec=win 而 abort）。
+- 三条路线结论：**原生 SDK 3.9.7p3 ✅** / **eluna ⚠️**（能解析原版、含 physics=8，多件合成缺 graft）/ **wasm 3.9 ✅（2026-11-04 更正）**：4 件各自 `PsBuild -p ems` + `timelineControl` 按 label 并集后直载跑通（§11）。
+
+---
+
+## 11. 现行：原版 4 件直载（2026-11-04，替代合并包）
+
+| 步骤 | 做法 / 证据 |
+|---|---|
+| 1. 转 spec | 每件 `PsbDecompile -t Motion` → `PsBuild -p ems -v 3`；输出 spec=`ems`（label 仍是 `template`，引擎可加载） |
+| 2. 补 timeline | 多文件玩家默认只注册 115 main + 72 diff；把根的 **239 条 `timelineControl`** 同步到 body/head/diff 的 `metadata.timelineControl` 再编译 ⇒ **150 main + 89 diff = 239** |
+| 3. 加载 | 页面 `?parts=ems4/driver_ems.psb,ems4/body_ems.psb,ems4/head_ems.psb,ems4/diff_ems.psb`（`promiseLoadDataFromURL([4 个])`），引擎自己装配 |
+| 4. 结果 | 平板 `timelines main=150 diff=89`；`pose -> 1/2` 轮换；7 条 `フリック` `playing 1`；竖直满权重俯仰**脸完整**（3× 放大对照） |
+| 5. 体积 | 打包 **7 套**：aa 4 件 28.4 + ab 18.5 + ac 18.6 + af 15.3 + ag 19.5 + ai 15.3 + ao 27.9 ≈ **135.9 MB**（`assets/webgl` 137 MB）。eluna 几何 29 MB 已删（只留 3 张背景 3.9 MB）；合并包已移出 |
+| 6. 真实换装 | **7 套已打通**（aa/ab/ac/af/ag/ai/ao）：页面 `__dyn.suit(code)` 运行时 reload（`loadData` 重放 main/diff，保留 pose/scale/coord）；原生 `PACKAGED_SUITS` 命中才换，其余打「未打包」；换套 1–5 s + loading 遮罩。平板实测：ab 夏制服、af ワンピース、ag 浴衣；点击角色仍在（`native touch`） |
+| 7. 时间线并集 | 三件的 `timelineControl` 不再整表覆盖成根的 239 条，而是**按 label 并集**：保留 aa 的 187 / ab 的 59 条自有条目，只追加根独有的 52 条（姿势/フリック/sample）⇒ 保住 `表情_強気` 的 `face_eye_UD/LR`、`わくわく` 的 loop 0–80 |
+| 8. 命中/坐标 | CSS→屏幕用 `displayMetrics.density`（不再用页面 dpr）；`setFrame` 后清 bounds 缓存并重扫；包围盒轮询放宽到 60 s、复用分支也重扫。平板：换装模式 open 后 `stage` 从 324 移到 221，suit 后 226 |
+| 8b. R/L 缓动 | PC 时序：面板 show 26 / hide 21 帧 → 等 16 帧 → 人物+背景 40 帧 easeOutSin。原生 `skinPanT0=+267ms`；页面 `setFrame(...,650ms)` 延迟 267ms 缓动。截图 r1→r4 / l1→l3 可见人物和背景逐帧移动，不再瞬移 |
+| 8c. 缩放 | 双指 `ScaleGestureDetector` → 页面 `__dyn.zoom(scaleFactor)`；范围 **0.72..1.53**（PC ZoomMin 0.505 / ZoomMax 1.07 相对 ZoomDef 0.70）；缩放后重扫包围盒；单指才进 フリック。CDP 实测 1.3→scale 0.936、10→1.53、0.01→0.72 |
+| 8d. 换装帘子 | 原版 `pm_skinship` 的 `curtain`（`tex#001` 左上 800×508 蓝色渐变+剪影）做成页面 `#curtain`：`changeSuit` 先 `translateY(0)` 0.5s 盖住 → 换模型 → 停 0.9s → `translateY(-102%)` 0.55s 拉开。PC 是 `show` 20 帧 / `hide` 21 帧 |
+| 8e. 触摸气泡 | PC `fukidashi`（override.nut:12551-12627）：按好感度 bad/normal/good × 命中部位选 `{text,voice,vfrm}`；页面白色气泡 `#fuki`（带尾巴）+ `playVoice`。**EX91**：逐字显示；`@m→mien / @d→diff / @o→old`（`basicpicture.nut:1923` main flags1 / diff flags3+blend1）；`skinship_mouth[voice]` 逐帧 `face_talk` 口型。平板实测 `pmar_003` 5.1s，嘴型开/闭可见 |
+| 8f. 抽选/8 区/滑动 | PC `lotReaction` 12184：`tbl_cmn` common / `tbl_sp` special / normal 三路；tap offset0、tier0 swipe 2、tier1/2 swipe 3。**EX92**：special 7 套（实测 `pmd_001`）；8 区近似（头/左臂/右臂/身体/腿，矩形分带）；>40 舞台 px 判 swipe（实测 `pmab_004`） |
+| 8g. BGM/昼夜 | PC `bgmList`：mode0 `pm_bgm021`、mode2 `pm_bgm027`；`loadEmtBgData` 7–18 点 noon 否则夜。**EX92**：进房 `pm_bgm027`（`bgm start ... ch=2`）、R `pm_bgm021`、退房恢复标题；20 点实测夜背景（全量包；瘦包无 sound 包） |
+| 8h. 光标/滑动特效 | PC `touch_cursor`/`updateTchCur` + `swipe_effect`/`motSwEff`。**EX93**：页面 DOM 白圈跟随 + 蓝色拖尾线（近似；GL 会被 WebView 角色盖住）。实测 down/move 截图有圈/线，up 后隐藏 |
+| 8i. 关闭按钮 | PC `pollingExitButton` + `close_button/on`。**EX113**：默认隐藏；按住**左下角**才显示（X 固定 `86,452`，PC `setCoord(-388,180)`）；X 只按 `batsu_button` bbox 对齐，`setsumei` 文字出现不再推 X；进度由页面 SVG **细线弧**（2px 白线 + 深色描边，圆心 X 86,452）从正上方顺时针走 1.72s，1.8s 后退出；松手立即隐藏。GL 只画 `batsu_button/setsumei`，不画数据 `ringmr` |
+| 8j. 衣装计数 | PC `getUniformNo` 的 0→15 滚数 + `setCosCtVar("number")`。**EX95**：数字层图标是 0040–0055（0..5 滚数），变量接不进嵌套实例；改为按图标过滤掉数据数字层，按同包围盒自绘 **15**（allSeen；深灰字）。实测面板「獲得衣装数 15」 |
+| 8l. 相机（B） | **EX98/EX100**：背景/角色共用 `skinCamScale` + `skinCamDy`；页面 `CAM_Y` + `__dyn.camera`；**双指** pinch/拖平移相机，UI 不参与；单指拖背景已在 EX100 删除（会吞滑动）。zoom clamp 0.92–1.53（背景 1.09× 防黑边），dy 按背景溢出量 clamp；`pm_skinship_bg` fallback 用 `shiftSkinParts`/`k2/dy2` 套同一矩阵 |
+| 8m. 15 套衣服 | **EX99**：源 `work/_e0/info/motion/pm_emt_isl_<suit>_*_のみ.psb.m`；补转 ad/ae/ah/aj/ak/al/am/an，`PACKAGED_SUITS` = aa..ao 全 15；APK 内 42 个带前缀 + aa 基础 3 个模型；实测 `suit -> ad` |
+| 8n. 好感度三档 | **EX113**：左上角三张数据脸 `icon_warui/hutsuu/yoi`；B/A 按 `isla>=8/21` 解锁，未解锁 0.35 alpha；点脸 `tier:N` 切换，不再自绘 C/B/A |
+| 8k. 帘子 SE | PC `sysse.play("curtain")` 在 changeCostume case3（帘子 hide）。**EX97（PSV）**：PSV `syssearc` 是 **VAGp / HE-VAG ADPCM**，用 `_ex51/psv_sysse2wav.py` 的 `decode_hevag()` 解 4 条 PSV WAV（cursor 4,916 / ok 36,388 / cancel 12,196 / curtain 75,812，48 kHz mono PCM16）；页面 hide 前 `console.log("curtain:se")`，native `onConsoleMessage` 调 `extraSe("curtain")`。实测 `se: curtain 48000Hz/1ch @page curtain hide`、`se: cancel 48000Hz/1ch @skinship close decide`；APK 内 4 个 wav + 4 个 vag 都在 |
+| 9. 验收 | `Android/tools/accept_skinship.ps1`：4 件加载 / 2000×1200 / 239 条 / 包围盒 / 姿势切换 / 无页面报错；debug 包已开 WebView 远程调试 |
+| 10. 全量包 | **EX113** `pm-player-full-EX113.apk` **1,513,467,808 B**，MD5 `3F39B208B248730BA7F5A76F6C0354F9`（含 15/15 套 + 相机 B + 左下细线弧退出 + 三张数据脸好感度 + PSV sysse）。EX98 是相机首版（MD5 `5320C3…`）。含 movie 603.7 MB / voice 331 MB / sound 97.7 MB / webgl 约 270 MB；平板实测 ad 换装、滑动、退出、好感度切换 |
+
+> 合并包仍可用 `?model=merge_full.psb`（`rot=0`、头部俯仰夹 0.2）做 A/B；默认已切 4 件。
+> 这一步同时解释了 §6.2 的"缺脸"：不是缺 `face_parts`，是**合并包里 face_parts 不随 head_UD 俯仰**；4 件装配没有这个问题。

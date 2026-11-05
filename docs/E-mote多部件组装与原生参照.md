@@ -4,6 +4,11 @@
 > 一句话：房间里的角色是 **4 个 PSB 一起加载**（时间线根 + 身体 + 头 + 头部差分），
 > 游戏在脚本里拼名字后一次性交给引擎；我们之前只加载 3 件，**缺"时间线根"**，这就是原包三件渲染空白的根因。
 
+> **2026-11-04 更正（重要）**：上面这句「我们之前只加载 3 件，缺时间线根」**只适用于原生 SDK 的三件对照**。
+> 实际合并包 `merge_full` 以 `driver.json` 为基底，而 `driver.json` 与根包 JSON **逐字节相同**
+> （SHA256 `E2EA…DC94`，2,276,421 B）⇒ **合并包已经含时间线根**，不要再按「补根 / 重新合并 4 件」排期。
+> 详见 [下一阶段施工计划.md](下一阶段施工计划.md) §一。
+
 ---
 
 ## 1. 组装层：游戏代码里写得明明白白
@@ -39,8 +44,11 @@ pm_emt_isl_aa_頭部差分aのみ.psb                ← 头部差分（表情/�
 ## 3. 时间线事实（推翻了两个旧假设）
 
 - 原版 4 件合并后：**main 115 条**（`表情_*` 全系列 + `motion_00..05` + `sample_*`）+ **diff 72 条**（含 `待機ループ00/01/02`、`歩行ループ`、`走行ループ`）。
-- **没有 `好感度X待機ポーズNN`**——这些名字来自 `config/skinship_param.psb` 的 `StandbyTimeline` 表，是**运行时**用的；
-  我们合并包里的 19 条同名时间线是**自己造的**，这正是"眼睛消失/脸拉长"的来源（自造姿势把 `face_eye_open` 推到 4.5）。
+- **2026-11-04 更正**（原写："根包里没有 `好感度X待機ポーズNN`；我们合并包里的 19 条是自造的，
+  把 `face_eye_open` 推到 4.5，是眼睛消失/脸拉长的来源"）：根包 JSON 里**就有** 19 条
+  （A/B/C × 00..04；`timelineControl` 共 **239 条**），`driver.json` 与根包 JSON 逐字节相同
+  （SHA256 `E2EA…DC94`）⇒ 这 19 条是**原数据，不是自造**；A00/B00/C00 的 `face_eye_open`=4.5/2/0 也是原值。
+  "眼睛消失/脸拉长"要按 §6.1 的眼部状态与渲染路径查，不能归因于"自造姿势"。
 - **权威参数**（`GUI/资源/config/skinship_param.psb.m.json`）：
 
 ```json
@@ -67,16 +75,28 @@ pm_emt_isl_aa_頭部差分aのみ.psb                ← 头部差分（表情/�
 - 单件渲染正确（body 244×688、head 494×424）。
 - **多件合成缺 graft 变换**：头部需要整体上移约 **200–260 模型单位**；而`頭部同期UD/SL/LR`、`全身変形基礎` 等锚点在静止姿态下的世界坐标**全是 (-5,29)**，数据里取不到这个位移——它是引擎"合并对象树"时生成的。
 
-### 4.3 WebView（wasm 3.9）— ❌ 吃不了原版数据
-- 4 件用 `PsBuild port -p ems` 与 `PsbDecompile -raw + PsBuild -p ems` 两条路都转过；
-- 仍 abort：`MotionDriver.cpp(2426): RegisterArchive(): motion file 'template' has not adaptive spec [win] of motion file. export psb again.`
-- 外层 `spec` 已是 `ems`（文件里 `win` 计数 0），但 **PSB 内部 `template` 运动存档仍是 win**。
+### 4.3 WebView（wasm 3.9）— ✅ 2026-11-04 已跑通（原 `❌` 结论作废）
+- ~~4 件用 `PsBuild port -p ems` 与 `PsbDecompile -raw + PsBuild -p ems` 两条路都转过；仍 abort `template ... [win]`。~~
+  **2026-11-04 更正**：不是"吃不了"——4 件各自 `PsbDecompile -t Motion` + `PsBuild -p ems` 后可以加载；
+  之前 abort 是喂了未转 spec 的原件。多文件玩家默认只注册 115+72，把根的 **239 条 `timelineControl`**
+  按 label **并集**补进 body/head/diff 后注册 **150+89**；引擎自己装配、脸随头俯仰。见 [skinship-官方引擎集成.md](skinship-官方引擎集成.md) §11。
 
 ## 5. 待办（按优先级）
 
 1. **量出 graft**：用原生 SDK 渲染"4 件合并"与"单件"同 scale 两帧，测差值 → 得到引擎真实的每部件挂载变换（测出来的数，不是估的）；
 2. 把 graft 写进 eluna（或在 eluna 里实现对象树合并），交叉编译 aarch64 验证**零偏移**；
-3. 若 Android 端要改用原版数据：先解决 wasm 的 `template` spec，或直接走 eluna 路径。
+3. ~~若 Android 端要改用原版数据：先解决 wasm 的 `template` spec，或直接走 eluna 路径。~~
+   **2026-11-04：wasm 已直载原版 4 件跑通，不需要 eluna。**
+
+> **2026-11-04 口径**：以上三条**只在切回原版 4 件、或做「真实换装按套加载 4 件」时才需要**；
+> **当前 Android 已走原版 4 件**（见 integration §11），graft 只对 eluna 单文件渲染有意义。
+>
+> **2026-11-04 结论（wasm 已跑通，graft 不需要量）**：wasm 引擎在
+> `promiseLoadDataFromURL([driver, body, head, diff])` 时会**自己装配**；4 件各自 `PsBuild -p ems` 后即可加载。
+> 之前 abort 是 spec=win；之后只注册 187 条是**多文件取交集** —— 把根的 239 条 `timelineControl` 补到
+> body/head/diff 后注册 **150+89=239**，脸/眼/嘴随头俯仰、`フリック`/待机姿势全可用。
+> 所以「量 graft / 写进 eluna」只对 **eluna 单文件渲染**有意义，Android 的 wasm 路线不需要。
+> 细节见 [skinship-官方引擎集成.md](skinship-官方引擎集成.md) §11。
 
 ## 6. 环境与备份
 

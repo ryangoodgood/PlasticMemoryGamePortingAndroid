@@ -76,7 +76,13 @@ class MotionDoc(src: String) {
          * null = 这一层不形变（数据里 bp:[] 的两帧也归到 null，见 pm_extra_diary 的 base）。
          * 全库只有 pm_extra_diary 的 diary/next|prev 用到（13 条，其中 11 条带 32 个 float）。
          */
-        val mesh: FloatArray? = null
+        val mesh: FloatArray? = null,
+        /**
+         * 帧上的 `ox`/`oy`：**图标锚点偏移**（原点 = 图标自带 originX/Y + ox/oy）。
+         * 全库只有 `pm_skinship` 的 11 帧用到（`close_button` 的 `setsumei` 文字是 ox=-1/oy=-23，
+         * 换装名 popup 是 -100/36）。不生效的话「抜ける」会比原版高 23 单位、压住按钮。
+         */
+        val ox: Float = 0f, val oy: Float = 0f, val hasOxy: Boolean = false
     )
     class Layer(
         val type: Int, val label: String,
@@ -191,6 +197,10 @@ class MotionDoc(src: String) {
         var meshRect: FloatArray? = null
         /** true = 这块部件就是 mesh 的**主人**（细分密一些）；false = 从祖先继承来的 */
         var meshOwn = false
+        /** 帧上的 `ox`/`oy`：图标锚点偏移（见 [Content.ox]）。hasOxy=false 时用图标自带 origin */
+        var ox = 0f
+        var oy = 0f
+        var hasOxy = false
     }
 
     val w: Float
@@ -437,7 +447,9 @@ class MotionDoc(src: String) {
             (mask and 0x20000) != 0, (mask and 0x200) != 0,
             // `color` **只在 color 位存在时**才有值；其它帧给 0（渲染器不会把 0 当成白副本）
             if ((mask and 0x200) != 0) c.optInt("color", 0) else 0,
-            meshOf(c)
+            meshOf(c),
+            c.optDouble("ox", 0.0).toFloat(), c.optDouble("oy", 0.0).toFloat(),
+            c.has("ox") || c.has("oy")
         )
     }
 
@@ -488,7 +500,8 @@ class MotionDoc(src: String) {
             a.ccc, a.zcc, a.bmExplicit, a.hasColor,
             // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
             // 到下一帧（段首）才切换 —— 这正是 press 闪层「4 帧亮 / 4 帧灭」的节拍（见 [Content.color]）
-            if (a.hasColor) a.color else 0, mesh)
+            if (a.hasColor) a.color else 0, mesh,
+            if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -757,6 +770,7 @@ class MotionDoc(src: String) {
                 p.angle = c.angle
                 p.bm = c.bm
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
+                p.ox = c.ox; p.oy = c.oy; p.hasOxy = c.hasOxy
                 p.clip = curClip
                 // 网格变形：bp 的 (u,v) 相对**本层矩形**归一化，矩形用 icon 的真实像素尺寸
                 // （originX/Y 是锚点，zx/zy 是本层缩放）。子层（page/text）继承同一份 mesh + 矩形，

@@ -111,3 +111,6 @@ Android/eluna-jni/jniLibs/
 # gradle 临时目录（重定向到这里：本机 %TEMP% 对 Kotlin 编译器 AccessDenied）
 .tmp-gradle/
 
+
+# 15 套遍历的截图证据（每次跑都变，不入库）
+Android/tools/_accept_suits/

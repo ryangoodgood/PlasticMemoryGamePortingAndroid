@@ -346,7 +346,7 @@ frame 11: moved=22/62  maxDelta=6.62
 |---|---|
 | diff 部件带偏 | ❌ 桌面加 diff（3 部件 64 批次）仍 `moved=20/64 maxDelta=4.51` |
 | `face_eye_open` 变量 | ❌ 设备去掉 vars 仍是 4/64 |
-| 序列代码没生效 | ❌ 日志确认 `seq start step=6 | SEQ=OK count=12` |
+| 序列代码没生效 | ❌ 日志确认 `seq start step=6 / SEQ=OK count=12` |
 | 帧导出报错 | ❌ 加了 ERROR 回显，无任何 frame 错误 |
 
 **第 336 轮：眨眼不可见的机制解释（采样太粗）**

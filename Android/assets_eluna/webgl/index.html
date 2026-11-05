@@ -5,21 +5,173 @@
 <script src="driver/FreeMoteDriver.js"></script>
 <script src="driver/emoteplayer.js"></script>
 <style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
-canvas{position:fixed;top:0;left:0;background:transparent;}</style>
+canvas{position:fixed;top:0;left:0;background:transparent;}
+#loading{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+  background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
+  letter-spacing:.18em;z-index:7;pointer-events:none;}
+/* PC 换装帘子：pm_skinship 的 curtain（蓝色渐变 + 剪影），从上方拉下再拉上 */
+#curtain{position:fixed;left:0;top:0;width:100%;height:100%;
+  background:url('data/curtain.webp') center top/cover no-repeat;
+  transform:translateY(-102%);z-index:10;pointer-events:none;will-change:transform;
+  box-shadow:0 10px 30px rgba(0,0,0,.18);}
+/* 触摸对话气泡：白色圆角 + 尾巴，靠角色头部左侧；空间不够时翻到右侧 */
+#fuki{position:fixed;display:none;max-width:320px;padding:12px 18px;background:rgba(255,255,255,.97);
+  border-radius:18px;box-shadow:0 6px 22px rgba(0,0,0,.20);color:#333;
+  font:16px/1.55 "Microsoft YaHei",sans-serif;z-index:11;pointer-events:none;
+  white-space:pre-wrap;word-break:break-word;}
+#fuki::after{content:"";position:absolute;right:-9px;top:50%;margin-top:-9px;
+  border:9px solid transparent;border-left-color:rgba(255,255,255,.97);}
+#fuki.left::after{right:auto;left:-9px;border-left-color:transparent;
+  border-right-color:rgba(255,255,255,.97);}
+/* PC touch_cursor / swipe_effect 的 DOM 近似：GL 在 WebView 下面，画在 GL 会被角色盖住 */
+#touchcur{position:fixed;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;
+  background:radial-gradient(circle at 35% 35%,rgba(255,255,255,.95),rgba(120,200,255,.35) 62%,transparent 72%);
+  border:2px solid rgba(255,255,255,.85);box-shadow:0 0 12px rgba(120,200,255,.75);
+  z-index:9;pointer-events:none;display:none;opacity:0;transition:opacity .12s;}
+#swipefx{position:fixed;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;
+  display:none;opacity:0;transition:opacity .18s;}
+#swipefx line{stroke:rgba(165,225,255,.9);stroke-width:5;stroke-linecap:round;
+  filter:drop-shadow(0 0 6px rgba(120,200,255,.9));}
+#closearc{position:fixed;left:0;top:0;width:100%;height:100%;z-index:9;pointer-events:none;display:none;}
+#closearcc{fill:none;stroke:rgba(255,255,255,.98);stroke-width:2;stroke-linecap:round;}
+#closearcbg{fill:none;stroke:rgba(0,0,0,.55);stroke-width:4;stroke-linecap:round;}</style>
 </head><body onload="start()">
 <canvas id="canvas"></canvas>
+<div id="curtain"></div>
+<div id="fuki"></div>
+<div id="touchcur"></div>
+<svg id="swipefx"><line id="swipeline" x1="0" y1="0" x2="0" y2="0"/></svg>
+<svg id="closearc"><path id="closearcbg" d=""/><path id="closearcc" d=""/></svg>
+<div id="loading">着替え中…</div>
 <script>
+// =====================================================================================
+// アイラの部屋 · 动态效果页（2026-11-04）
+// 目标是**与 PC 一致**，对照 work/script_src/override.nut：
+//   · 待机：每 5/7/9 s 从 5 个姿势里不重复地换一个（:11982-12061，StandbyWait 300/420/540 帧）；
+//           主时间线用 PlayTimeline(pose, PARALLEL)，待机循环固定「待機ループ02」（:12028-12044）。
+//   · 触摸：手指按住角色拖动时，按方向/强度给 7 条「フリック」差分时间线喂权重
+//           （:11916-11978，7 条 × 5 组倍率，见 TCH_MUL）。
+// 2026-11-03 的经验：换主时间线**不能** stopTimeline + playTimeline（丢脸）；
+// PC 的做法是直接 playTimeline(pose, 1)（PARALLEL），旧主时间线不 stop。
+// =====================================================================================
 var player = null, ready = false, PAGE_DPR = 1;
 function qs(k, d){ var m = location.search.match(new RegExp("[?&]" + k + "=([^&]*)")); return m ? decodeURIComponent(m[1]) : d; }
-function setFrame(scale, dx, dy){ if(!player) return; player.scale = scale * PAGE_DPR; var c = player.coord; c[0]=dx*PAGE_DPR; c[1]=dy*PAGE_DPR; player.coord=c; }
+// 取景/缩放：scale 是基准倍率（0.36），ZOOM 是玩家缩放系数（PC 的 ZoomDef 0.70 → min 0.505/max 1.07 的比例 0.72..1.53）。
+var BASE_SCALE = 0.36, FRAME_X = 0, FRAME_Y = -70, ZOOM = 1.0, CAM_Y = 0, _frameAnim = 0;
+var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷ ZoomDef 0.70 = 0.72..1.43
+function applyFrame(){
+  if(!player) return;
+  player.scale = BASE_SCALE * ZOOM * PAGE_DPR;
+  var c = player.coord; c[0]=FRAME_X*PAGE_DPR; c[1]=(FRAME_Y + CAM_Y)*PAGE_DPR; player.coord=c;
+  // 人物移动/缩放后包围盒必须重扫；否则 scanBounds 的 1s 缓存会把旧位置返回给原生命中。
+  _scanCache = null; _scanAt = 0;
+}
+// ms>0 时按 easeOutSin 缓动（PC 的 kickEmtMove 是 40 帧）；R/L 换装模式切换用 650ms。
+function setFrame(scale, dx, dy, ms){
+  if(!player) return;
+  BASE_SCALE = scale; FRAME_X = dx; FRAME_Y = dy;
+  if(ms && ms > 0){
+    var fromS = player.scale / PAGE_DPR, fromX = player.coord[0] / PAGE_DPR, fromY = player.coord[1] / PAGE_DPR;
+    var toS = scale * ZOOM, toY = dy + CAM_Y, t0 = performance.now();
+    cancelAnimationFrame(_frameAnim);
+    function step(now){
+      var k = Math.min(1, (now - t0) / ms);
+      var e = Math.sin(k * Math.PI / 2);          // easeOutSin
+      var s = fromS + (toS - fromS) * e;
+      var x = fromX + (dx - fromX) * e;
+      var y = fromY + (toY - fromY) * e;
+      player.scale = s * PAGE_DPR;
+      var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
+      _scanCache = null; _scanAt = 0;
+      if(k < 1) _frameAnim = requestAnimationFrame(step);
+    }
+    _frameAnim = requestAnimationFrame(step);
+  } else {
+    applyFrame();
+  }
+}
+function zoomBy(f){
+  ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, ZOOM * f));
+  applyFrame();
+  return ZOOM;
+}
+// 相机：背景和角色共用 zoom + y 平移；UI（R/L、close）不参与。
+// dy 是 CSS 像素，正数 = 相机/画面往下。
+function setCamera(z, dy){
+  ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+  CAM_Y = dy || 0;
+  applyFrame();
+  return { zoom: ZOOM, y: CAM_Y };
+}
+var _closeArcRaf = 0;
+// 左下角退出：细线进度弧，从正上方开始顺时针 360°，走满后由原生退出。
+function closeArcStart(ms, xStage, yStage){
+  var svg = document.getElementById("closearc");
+  var c = document.getElementById("closearcc");
+  var cb = document.getElementById("closearcbg");
+  if (!svg || !c) return;
+  var sx = (xStage === undefined ? 92 : xStage);
+  var sy = (yStage === undefined ? 452 : yStage);
+  var cx = sx * innerWidth / 960;
+  var cy = sy * innerHeight / 544;
+  var r = 26;
+  function arcPath(p){
+    if (p <= 0) return "M " + cx + " " + (cy - r) + " L " + cx + " " + (cy - r);
+    var a = -Math.PI / 2 + p * Math.PI * 2;
+    var x = cx + Math.cos(a) * r;
+    var y = cy + Math.sin(a) * r;
+    return "M " + cx + " " + (cy - r) + " A " + r + " " + r + " 0 " + (p > 0.5 ? 1 : 0) + " 1 " + x + " " + y;
+  }
+  c.setAttribute("d", arcPath(0));
+  if (cb) cb.setAttribute("d", arcPath(0));
+  svg.style.display = "block";
+  var t0 = performance.now();
+  cancelAnimationFrame(_closeArcRaf);
+  function step(now){
+    var p = Math.min(1, (now - t0) / (ms || 1720));
+    c.setAttribute("d", arcPath(p));
+    if (cb) cb.setAttribute("d", arcPath(p));
+    if (p < 1) _closeArcRaf = requestAnimationFrame(step);
+  }
+  _closeArcRaf = requestAnimationFrame(step);
+}
+function closeArcCancel(){
+  cancelAnimationFrame(_closeArcRaf);
+  var svg = document.getElementById("closearc");
+  if (svg) svg.style.display = "none";
+}
+
+var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"];   // 好感度C/B/A
+var POSE_SUFFIX = "\u5f85\u6a5f\u30dd\u30fc\u30ba";                                         // 待機ポーズ
+var LOOP_LABEL = "\u5f85\u6a5f\u30eb\u30fc\u30d702";                                        // 待機ループ02
+// 7 条フリック差分时间线（PC :11972-11978 的顺序）
+var FLICK_LABELS = [
+  "\u982d\u90e8\u30d5\u30ea\u30c3\u30af\u5de6\u53f3",   // 頭部フリック左右
+  "\u982d\u90e8\u30d5\u30ea\u30c3\u30af\u4e0a\u4e0b",   // 頭部フリック上下
+  "\u982d\u90e8\u30d5\u30ea\u30c3\u30af\u50be\u304d",   // 頭部フリック傾き
+  "\u8eab\u4f53\u30d5\u30ea\u30c3\u30af\u5de6\u53f3",   // 身体フリック左右
+  "\u8eab\u4f53\u30d5\u30ea\u30c3\u30af\u4e0a\u4e0b",   // 身体フリック上下
+  "\u8eab\u4f53\u30d5\u30ea\u30c3\u30af\u50be\u304d",   // 身体フリック傾き
+  "\u30d5\u30ea\u30c3\u30af\u7279\u6b8a\u5909\u5f62"    // フリック特殊変形
+];
+// PC :10325-10371 的五组倍率：[0]=无跟踪，[1]/[2]=头（横/竖），[3]/[4]=身体（横/竖）
+var TCH_MUL = [
+  [0, 0, 0, 0, 0, 0, 0],
+  [0.3, 0, 1.0, -0.2, 0, 0, 0],
+  [0, 1.0, 0, 0, -0.2, 0, 0.1],
+  [0, -0.2, 0, 1.0, 0, 0.3, 0],
+  [0, -0.2, 0, 0, 1.0, 0, 0.1]
+];
+var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
+
+var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
+var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
+
 window.__native = {
   ready: function(){ return ready; },
   setFrame: setFrame,
-  // 角色包围盒（CSS px，屏幕坐标）：原生侧用它做"点到角色了吗"的命中。
-  // web 模式下没有 eluna 几何帧，不能再走 skinshipCharRect() 那条（会返回 null）。
   bounds: function(){
     if (!ready || !player) return null;
-    // 优先用模型自带的 charaBounds（有就直接换算，最准）
     if (player.charaBounds && player.charaBounds.left != null && player.canvas) {
       var b = player.charaBounds, s = player.scale, c = player.coord;
       var w = player.canvas.width, h = player.canvas.height;
@@ -30,89 +182,456 @@ window.__native = {
                bottom: (c[1] + b.bottom * s + h / 2) * inv,
                dpr: PAGE_DPR, src: "charaBounds" };
     }
-    // 合并模型没有 charaProfile（实测 bounds=null）⇒ 直接扫可见画布的 alpha 包围盒。
-    // 一次 ~600k 像素，只在原生要命中框时算一次并缓存 1 s。
     return scanBounds();
   },
-  // 原生把"点到角色"的事件转进来：立刻播一条短手势（差分时间线，不碰主时间线）。
   touch: function(x, y){
     console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1));
     reactToTouch();
+  },
+  // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
+  pointer: function(phase, x, y){ flickPointer(phase, x, y); }
+};
+
+// 调试/验收接口（桌面 cdp 用；不进正式交互路径）
+window.__dyn = {
+  unload: function(){ try { if (player) player.unloadData(); } catch(e) {} ready = false; },
+  zoom: function(f){ return zoomBy(f); },
+  camera: function(z, dy){ return setCamera(z, dy); },
+  closeArcStart: function(ms, x, y){ closeArcStart(ms, x, y); },
+  closeArcCancel: function(){ closeArcCancel(); },
+  fuki: function(text, ms, mouth, vfrm, charMs){ fuki(text, ms, mouth, vfrm, charMs); return true; },
+  reactStart: function(){ reacting = true; _reactUntil = Date.now() + 20000; return true; },
+  reactEnd: function(){ endReact(); return true; },
+  reacting: function(){ return reacting; },
+  changeSuit: function(code){ changeSuit(code); return code; },
+  suit: function(code){ swapSuit(code); return currentSuit; },
+  pose: function(n){ playPose(n|0); return curPose; },
+  pointer: function(phase, x, y){ flickPointer(phase, x, y); },
+  flick: function(dx, dy){
+    var b = window.__native.bounds() || { left: innerWidth*0.3, right: innerWidth*0.7, top: 0, bottom: innerHeight };
+    var cx = (b.left + b.right) / 2, cy = b.top + (b.bottom - b.top) * 0.30;
+    flick.tracking = true; flick.isHead = true;
+    flick.base = { x: cx, y: cy }; flick.delay = { x: cx, y: cy };
+    flick.cur = { x: cx + (dx || 0), y: cy + (dy || 0) };
+    flick.brend = { x: 0, y: 0 }; flick.mulCur = [0,0,0,0,0,0,0];
+    return { base: flick.base, cur: flick.cur };
+  },
+  release: function(){ flick.tracking = false; },
+  setVar: function(name, value, ms){ try { player.setVariable(name, value, ms || 0); } catch(e) {} },
+  tl: function(){
+    var m = (player && player.mainTimelineLabels) || [], d = (player && player.diffTimelineLabels) || [];
+    return { main: m.length, diff: d.length,
+             flicksInMain: FLICK_LABELS.filter(function(l){ return m.indexOf(l) >= 0; }).length,
+             flicksInDiff: FLICK_LABELS.filter(function(l){ return d.indexOf(l) >= 0; }).length };
+  },
+  tryTL: function(i, flags){ var L = FLICK_LABELS[i]; try { player.playTimeline(L, flags); } catch(e) { return "err " + e; }
+    return { label: L, flags: flags, playing: player.isTimelinePlaying(L) }; },
+  state: function(){
+    return { pose: curPose, tracking: flick.tracking, brend: flick.brend, mulOfs: flick.mulOfs,
+             mulCur: flick.mulCur, playing: FLICK_LABELS.map(function(l){ return player && player.isTimelinePlaying(l); }),
+             loop: player && player.isTimelinePlaying(LOOP_LABEL), face: faceDark() };
   }
 };
 
-var TIER_NAME = ["\u597d\u611f\u5ea6C", "\u597d\u611f\u5ea6B", "\u597d\u611f\u5ea6A"];
-var tier = 0, tierName = "", curPose = 0, rotOn = false, blinkOn = false;
-
-var curLabel = "";
-// 换姿势必须用交叉淡入淡出（fadeIn 新 / fadeOut 旧）。
-// 不能用 stopTimeline + playTimeline：2026-11-03 桌面复现，那样换完 face_parts 全部失效 ——
-// 脸上只剩头发和嘴，眼睛鼻子消失（脸部 ROI 亮度标准差 90.7 -> 66）。
-// 顺序：先把新姿势淡入到 1，再淡出旧的 —— 任何时刻至少有一条时间线满权重。
-// （同时淡入淡出时两条都只有 0.5，平板出现过整脸空白，见 docs §6.2）
-function playPose(idx, ms){
-  curPose = idx;
-  var label = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba0" + idx;
-  if (label === curLabel) return;
-  var prev = curLabel, dur = ms || 400, t0 = Date.now();
-  curLabel = label;
+// ---------------- PC 的 _playTimeline（basicpicture.nut:1923-1942）----------------
+// main: playTimeline(label, PARALLEL)
+// diff: playTimeline(label, PARALLEL|DIFFERENCE) + blendRatio 0→ratio
+function playMain(label){ player.playTimeline(label, 1); }
+function playDiff(label, ratio, ms){
   try {
-    player.fadeInTimeline(label, dur);
-    console.log("pose in " + label + " t=" + t0);
-    if (prev) setTimeout(function(){
-      try { player.fadeOutTimeline(prev, dur); console.log("pose out " + prev + " t=" + Date.now()); }
-      catch(e) { console.log("pose out err " + e); }
-      // 换完主时间线后立刻重按一次待机循环：平板实测淡出瞬间脸部图层会掉一两帧，
-      // 重新 setDiffTimelineLabel 会强制重建一次，把眼睛/嘴带回来。
-      try { player.setDiffTimelineLabel(0, LOOP_LABELS[loopIdx], 0); console.log("loop reassert"); } catch(e) {}
-    }, dur);
-  } catch(e) { console.log("pose err " + e); }
+    if (player.isTimelinePlaying(label)) {
+      player.setTimelineBlendRatio(label, ratio, ms || 0);
+    } else {
+      player.playTimeline(label, 3);
+      player.setTimelineBlendRatio(label, 0, 0);
+      player.setTimelineBlendRatio(label, ratio, ms || 0);
+    }
+  } catch(e) { console.log("playDiff err " + label + " " + e); }
+}
+function poseLabel(n){ return tierName + POSE_SUFFIX + ("0" + n); }
+
+// ---------------- 真实换装：共用 driver + 按套加载 body/head/diff ----------------
+// aa 的资产名没有前缀（body_ems/head_ems/diff_ems），ab..ao 是 <code>_body_ems 等。
+var currentSuit = "aa";
+function suitUrls(code){
+  if (code === "aa") return ["data/ems4/driver_ems.psb", "data/ems4/body_ems.psb",
+                             "data/ems4/head_ems.psb", "data/ems4/diff_ems.psb"];
+  return ["data/ems4/driver_ems.psb", "data/ems4/" + code + "_body_ems.psb",
+          "data/ems4/" + code + "_head_ems.psb", "data/ems4/" + code + "_diff_ems.psb"];
+}
+function detectSuit(parts){
+  var m = /ems4\/([a-z]{2})_body_ems/.exec(parts || "");
+  return m ? m[1] : "aa";
+}
+function swapSuit(code){
+  if (!player || !ready || !code || code === currentSuit) return Promise.resolve(false);
+  var urls = suitUrls(code).map(function(u){ return u + "?cb=" + Date.now(); });
+  ready = false;
+  var ld = document.getElementById("loading");
+  if (ld) ld.style.display = "flex";
+  // loadData 内部会在加载后重放 main + diff 槽位；帧率/坐标/缩放会沿用 player 的 _scale/_coord
+  player._mainTimelineLabel = poseLabel(curPose);
+  player._diffTimelineSlot[0] = LOOP_LABEL;
+  console.log("suit loading " + code);
+  return player.promiseLoadDataFromURL(urls).then(function(){
+    currentSuit = code;
+    ready = true;
+    var ld2 = document.getElementById("loading");
+    if (ld2) ld2.style.display = "none";
+    _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
+    nextPoseAt = performance.now() + 7000;
+    console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
+                " diff=" + player.diffTimelineLabels.length +
+                " bounds=" + JSON.stringify(window.__native.bounds()));
+    return code;
+  }).catch(function(e){
+    ready = true;
+    var ld3 = document.getElementById("loading");
+    if (ld3) ld3.style.display = "none";
+    console.log("suit err " + code + " " + e);
+    return false;
+  });
+}
+function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+// PC override.nut:11590-11643：curtain.show（20 帧）→ 换模型 → curtain.hide（21 帧）。
+// 中间按住的时间由模型加载决定；这里最少停 0.9s，加载慢就自然多停。
+async function changeSuit(code){
+  if (!player || !ready) return false;
+  var c = document.getElementById("curtain");
+  if (c){ c.style.transition = "transform .5s cubic-bezier(.4,0,.2,1)"; c.style.transform = "translateY(0)"; await sleep(520); }
+  var ok = false;
+  try { ok = await swapSuit(code); } catch(e) { console.log("changeSuit err " + e); }
+  await sleep(900);
+  // PC changeCostume case3：新模型就绪、帘子开始 hide 的同一拍 sysse.play("curtain")
+  try { console.log("curtain:se"); } catch(e) {}
+  if (c){ c.style.transition = "transform .55s cubic-bezier(.4,0,.2,1)"; c.style.transform = "translateY(-102%)"; }
+  await sleep(600);
+  return ok;
+}
+var _fukiTimer = 0, _fukiRaf = 0, _fukiTagRaf = 0;
+var _islaTL = null, _islaLoading = null;
+function loadIslaTL(){
+  if (_islaTL) return Promise.resolve(_islaTL);
+  if (!_islaLoading){
+    _islaLoading = fetch("data/isla_timeline.json").then(function(r){ return r.json(); })
+      .then(function(j){ _islaTL = j; return j; })
+      .catch(function(e){ console.log("isla_timeline load err " + e); return null; });
+  }
+  return _islaLoading;
+}
+// PC ExConsole.parseTag：@m→mien、@d→diff、@o→old、@s 变速、@r 复位
+function parseFuki(raw){
+  var chars = [], tags = [], i = 0;
+  while (i < raw.length){
+    if (raw.charAt(i) === "@" && i + 1 < raw.length){
+      var c = raw.charAt(i + 1);
+      if (c === "m" || c === "d" || c === "o"){
+        var j = i + 2, n = 0, any = false;
+        while (j < raw.length && raw.charAt(j) >= "0" && raw.charAt(j) <= "9"){
+          n = n * 10 + (raw.charCodeAt(j) - 48); j++; any = true;
+        }
+        if (any){
+          tags.push({ pos: chars.length, type: c === "m" ? "mien" : (c === "d" ? "diff" : "old"), idx: n });
+          i = j; continue;
+        }
+      } else if (c === "s" || c === "r"){
+        // PC ExConsole.parseTag（override.nut:14431-14439）：@s<n> = setSpeed(n/100)（绝对速度，px/帧）；
+        // @r = 回 baseSpd（= (tlen+1)*24/vfrm）。没有数字时按无操作处理。
+        var j2 = i + 2, n2 = 0, any2 = false;
+        while (j2 < raw.length && raw.charAt(j2) >= "0" && raw.charAt(j2) <= "9"){
+          n2 = n2 * 10 + (raw.charCodeAt(j2) - 48); j2++; any2 = true;
+        }
+        if (c === "s" && any2 && n2 > 0) tags.push({ pos: chars.length, type: "spd", v: n2 });
+        else if (c === "r") tags.push({ pos: chars.length, type: "spdr" });
+        i = j2; continue;
+      } else if (c === "@"){
+        i += 2; chars.push("@");
+        continue;
+      }
+    }
+    chars.push(raw.charAt(i)); i++;
+  }
+  return { text: chars.join(""), tags: tags };
+}
+function playFukiTag(t){
+  function go(){
+    try {
+      var arr = _islaTL && _islaTL[t.type];
+      if (!arr || t.idx < 0 || t.idx >= arr.length) return;
+      var label = arr[t.idx];
+      // PC basicpicture.nut:1923 _playTimeline：main→playTimeline(1)，diff→playTimeline(3)+blend=1。
+      var isDiff = player.diffTimelineLabels && player.diffTimelineLabels.indexOf(label) >= 0;
+      if (isDiff) playDiff(label, 1, 0);
+      else player.playTimeline(label, 1);
+    } catch(e) { console.log("fuki tag err " + t.type + " " + t.idx + " " + e); }
+  }
+  if (_islaTL) go(); else loadIslaTL().then(function(){ go(); });
+}
+// 口型：PC SkinVoice._working 逐帧 setVariable("face_talk", mlist[idx])
+var _talk = null, _talkRaf = 0;
+function talk(list, vfrm){
+  if (!list || !list.length) return;
+  _talk = { list: list, n: list.length, t0: performance.now() + 120 };
+  if (!_talkRaf) _talkRaf = requestAnimationFrame(talkTick);
+}
+function talkTick(now){
+  if (!_talk){ _talkRaf = 0; return; }
+  var idx = Math.floor((now - _talk.t0) / 16.7);
+  if (idx < 0){ _talkRaf = requestAnimationFrame(talkTick); return; }
+  if (idx >= _talk.n){
+    try { player.setVariable("face_talk", 0, 0); } catch(e) {}
+    _talk = null; _talkRaf = 0; return;
+  }
+  try { player.setVariable("face_talk", _talk.list[idx], 0); } catch(e) {}
+  _talkRaf = requestAnimationFrame(talkTick);
+}
+function fuki(raw, ms, mouth, vfrm, charMs){
+  var el = document.getElementById("fuki");
+  if (!el) return;
+  if (!raw){ el.style.display = "none"; return; }
+  var parsed = parseFuki(raw);
+  var full = parsed.text;
+  if (!full){ el.style.display = "none"; return; }
+  el.className = "";
+  el.style.display = "block";
+  el.style.opacity = "0";
+  el.style.left = "0px"; el.style.top = "0px";
+  el.textContent = full;                 // 先按全文量气泡尺寸，再逐字显示
+  var vw = innerWidth, vh = innerHeight;
+  var w = el.offsetWidth, h = el.offsetHeight;
+  var b = (window.__native && __native.bounds) ? __native.bounds() : null;
+  var left, top, side = "right";
+  if (b && b.right > b.left){
+    left = b.left - w - 16;
+    top = b.top + Math.min(120, (b.bottom - b.top) * 0.18);
+    if (left < 8){ left = b.right + 16; side = "left"; }
+    if (left + w > vw - 8) left = Math.max(8, vw - w - 8);
+    if (top < 8) top = 8;
+    if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
+  } else {
+    left = (vw - w) / 2; top = vh * 0.18;
+  }
+  el.style.left = left + "px"; el.style.top = top + "px";
+  if (side === "left") el.className = "left";
+  el.textContent = "";
+  // 逐字期间就要可见；原来只在整个 typewriter 结束后才 fade-in，0.9s 截图会什么都没有。
+  el.style.transition = "opacity .15s";
+  el.style.opacity = "1";
+  if (mouth && mouth.length) talk(mouth, vfrm || 0);
+  var total = full.length;
+  // PC printText（override.nut:12115）：fontSpd = (tlen+1)*24/vfrm —— 单位是 **px/帧**，
+  // 24 是字号宽度 ⇒ 整句刚好跟语音同长。这里按同样的 px/帧 累加，打字时长与语音对齐。
+  // 原生按 vfrm/tlen 已算好每字毫秒 charMs，直接换算回 px/帧；没有就退回 vfrm 公式。
+  var baseSpd = 1.74;
+  if (charMs && charMs > 0) baseSpd = 24 / charMs * 16.67;
+  else if (vfrm > 0 && total > 0) baseSpd = (total + 1) * 24 / vfrm;
+  var spd = baseSpd;
+  var px = 0, t0 = performance.now(), lastNow = t0, last = -1, tagIdx = 0;
+  clearTimeout(_fukiTimer);
+  cancelAnimationFrame(_fukiRaf);
+  function step(now){
+    var dt = Math.max(0, now - lastNow); lastNow = now;
+    px += dt / 16.67 * spd;                 // 16.67ms = 1 帧 @60fps
+    var n = Math.min(total, Math.floor(px / 24));
+    if (n !== last){ el.textContent = full.slice(0, n); last = n; }
+    while (tagIdx < parsed.tags.length && parsed.tags[tagIdx].pos <= n){
+      var tg = parsed.tags[tagIdx++];
+      if (tg.type === "spd"){ spd = tg.v / 100; }
+      else if (tg.type === "spdr"){ spd = baseSpd; }
+      else playFukiTag(tg);
+    }
+    if (n < total) _fukiRaf = requestAnimationFrame(step);
+    else {
+      el.textContent = full;
+      while (tagIdx < parsed.tags.length){
+        var tg2 = parsed.tags[tagIdx++];
+        if (tg2.type === "spd") spd = tg2.v / 100;
+        else if (tg2.type === "spdr") spd = baseSpd;
+        else playFukiTag(tg2);
+      }
+    }
+  }
+  _fukiRaf = requestAnimationFrame(step);
+  _fukiTimer = setTimeout(function(){
+    el.style.opacity = "0";
+    setTimeout(function(){ if (el.style.opacity === "0") el.style.display = "none"; }, 220);
+  }, Math.max(2200, ms || 3200) + 400);
 }
 
-function rotatePose(){
-  var n = curPose;
-  for (var k = 0; k < 4; k++) { var c = Math.floor(Math.random() * 5); if (c !== curPose) { n = c; break; } }
-  if (n === curPose) n = (curPose + 1) % 5;
-  playPose(n);
-  setTimeout(rotatePose, 5000 + Math.random() * 4000);
+// ---------------- 待机姿势轮换（PC :11982-12061）----------------
+function pickPoseIndex(){
+  if (bag.length === 0 || bagCt >= 3){
+    bag = [0,1,2,3,4]; bagBase = 5; bagCt = 0;
+    if (prevBagIdx >= 0){ bag[prevBagIdx] = -1; bagBase -= 1; }
+  }
+  var t = Math.random() * bagBase, ct = t, pick = -1;
+  for (var i = 0; i < bag.length; i++){
+    if (bag[i] >= 0) ct -= 1;
+    if (ct < 0){ pick = i; break; }
+  }
+  if (pick < 0) for (var j = 0; j < bag.length; j++) if (bag[j] >= 0){ pick = j; break; }
+  var val = bag[pick];
+  bag[pick] = -1; bagBase -= 1; prevBagIdx = pick; bagCt += 1;
+  return val;
+}
+function playPose(n){
+  curPose = n;
+  var lab = poseLabel(n);
+  try { playMain(lab); } catch(e) { console.log("pose err " + lab + " " + e); }
+  // PC 每次换姿势后把待机循环重新按满权重（_playTimeline(loop) → blend=1）
+  playDiff(LOOP_LABEL, 1.0, 0);
+  console.log("pose -> " + n + " (" + lab + ")");
+}
+function standbyTick(){
+  // PC pollingStandby（override.nut:12048）：反应期间不轮换姿势。
+  if (ready && rotOn && !reacting){
+    var now = performance.now();
+    if (now >= nextPoseAt){
+      var n = pickPoseIndex();
+      playPose(n);
+      var wi = Math.floor(Math.random() * POSE_WAIT_MS.length);
+      nextPoseAt = now + POSE_WAIT_MS[wi];
+      console.log("standby wait " + POSE_WAIT_MS[wi] + "ms");
+    }
+  }
+  requestAnimationFrame(standbyTick);
 }
 
-// 触摸反应：三条短手势用差分时间线叠在姿势上，播完 stopTimeline 收回。
-// 2026-11-03 桌面验证（work/rt1/_gesture.html）：うなずき / びっくり（小） / 首ぶんぶん 都能动且脸不丢；
-// 首ぶんぶん 转头幅度大时会暂时被头发挡脸，所以只放在低概率位。
-// うなずき / びっくり 都会把头顶低到被头发挡住脸（平板实测 f2 整张脸没了），所以只留"笑顔"：
-// 2026-11-03 桌面 _gesture.html 实测 表情_笑顔 是闭眼微笑、脸完整（表情_照れ/微笑み 会白眼球，不用）。
-var TOUCH_GESTURES = ["\u8868\u60c5_\u7b11\u9854"];
-var _reactUntil = 0, _reactLabel = "";
+// ---------------- フリック跟手（PC :11916-11978）----------------
+var CLAMP_HEAD = true;   // 合并包需要夹住头部俯仰；原版 4 件不需要（由 load 时按路线设置）
+var flick = { tracking: false, isHead: true, base: {x:0,y:0}, cur: {x:0,y:0}, delay: {x:0,y:0},
+              brend: {x:0,y:0}, mulOfs: 1, mulCur: [0,0,0,0,0,0,0],
+              swipeDist: parseFloat(qs("swipe", "48")) || 48 };
+function insideChar(x, y){
+  var b = window.__native.bounds();
+  // 刚进房间/首帧前扫描不到包围盒时，用屏幕中央 30–70% 兜底 —— 否则第一次摸角色不跟手；
+  // 这个范围不含左右按钮（x≈5% / 85–95%），也不含右侧换装面板。
+  if (!b) return x > innerWidth * 0.30 && x < innerWidth * 0.70 && y > innerHeight * 0.05 && y < innerHeight * 0.90;
+  return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+}
+var _curTimer = 0, _swTimer = 0, _swStart = null;
+// PC updateTchCur（touch_cursor 跟随）+ motSwEff（swipe_effect / swipe_release_effect）的 DOM 近似
+function fxPointer(phase, x, y){
+  var cur = document.getElementById("touchcur");
+  var svg = document.getElementById("swipefx");
+  var line = document.getElementById("swipeline");
+  if (!cur || !svg || !line) return;
+  if (phase === "down"){
+    clearTimeout(_curTimer);
+    cur.style.display = "block";
+    cur.style.left = x + "px"; cur.style.top = y + "px";
+    requestAnimationFrame(function(){ cur.style.opacity = "1"; });
+    _swStart = { x: x, y: y };
+    line.setAttribute("x1", x); line.setAttribute("y1", y);
+    line.setAttribute("x2", x); line.setAttribute("y2", y);
+    svg.style.display = "block"; svg.style.opacity = "0";
+  } else if (phase === "move"){
+    cur.style.left = x + "px"; cur.style.top = y + "px";
+    if (_swStart){
+      var dx = x - _swStart.x, dy = y - _swStart.y;
+      if (Math.sqrt(dx * dx + dy * dy) > 30){
+        line.setAttribute("x2", x); line.setAttribute("y2", y);
+        svg.style.display = "block"; svg.style.opacity = "1";
+      }
+    }
+  } else {
+    cur.style.opacity = "0";
+    clearTimeout(_curTimer);
+    _curTimer = setTimeout(function(){ cur.style.display = "none"; }, 160);
+    svg.style.opacity = "0";
+    clearTimeout(_swTimer);
+    _swTimer = setTimeout(function(){ svg.style.display = "none"; _swStart = null; }, 220);
+  }
+}
+function flickPointer(phase, x, y){
+  if (!ready) return;
+  fxPointer(phase, x, y);
+  if (phase === "down"){
+    if (!insideChar(x, y)){ flick.tracking = false; return; }
+    var b = window.__native.bounds();
+    flick.tracking = true;
+    flick.isHead = b ? (y < b.top + (b.bottom - b.top) * 0.42) : (y < innerHeight * 0.45);
+    flick.base = { x: x, y: y }; flick.delay = { x: x, y: y }; flick.cur = { x: x, y: y };
+    flick.brend = { x: 0, y: 0 }; flick.mulCur = [0,0,0,0,0,0,0];
+    console.log("flick down " + x.toFixed(1) + "," + y.toFixed(1) + (flick.isHead ? " head" : " body"));
+  } else if (phase === "move"){
+    if (flick.tracking){ flick.cur.x = x; flick.cur.y = y; }
+  } else {
+    if (flick.tracking) console.log("flick up");
+    flick.tracking = false;
+  }
+}
+function flickTick(){
+  if (ready){
+    var dr = 10.0;   // PC: 10 / passedFrame
+    if (flick.tracking){
+      flick.delay.x += (flick.cur.x - flick.delay.x) / dr;
+      flick.delay.y += (flick.cur.y - flick.delay.y) / dr;
+      var dx = flick.delay.x - flick.base.x, dy = flick.delay.y - flick.base.y;
+      var sq = dx * dx + dy * dy;
+      var mag = Math.min(1, sq / (flick.swipeDist * flick.swipeDist));
+      var rad = Math.atan2(dy, dx);
+      flick.brend.x = Math.cos(rad) * mag;
+      flick.brend.y = Math.sin(rad) * mag;
+      var deg = Math.abs(rad * 180 / Math.PI);
+      flick.mulOfs = (flick.isHead ? 1 : 3) + ((deg >= 45 && deg < 135) ? 1 : 0);
+    } else {
+      flick.brend.x -= flick.brend.x / 6;   // 松手后回正（PC :11958-11962）
+      flick.brend.y -= flick.brend.y / 6;
+    }
+    var row = TCH_MUL[flick.mulOfs] || TCH_MUL[0];
+    for (var i = 0; i < 7; i++) flick.mulCur[i] += (row[i] - flick.mulCur[i]) / dr;
+    for (i = 0; i < 7; i++){
+      var f = (i === 1 || i === 4 || i === 6) ? flick.brend.y : flick.brend.x;
+      var w = f * flick.mulCur[i];
+      // 2026-11-04：合并模型里 face_parts（眼/嘴）不随 head_UD 俯仰走，头部上下超过 ~0.2 就会
+      // "眼睛/嘴掉出脸"（桌上放大实测；颊红等头部件正常）。先夹住头部俯仰这一条，水平/身体不动。
+      // 真修法是 face_parts 与 head_parts 的 graft/挂接，见 docs/下一阶段施工计划.md。
+      if (i === 1 && CLAMP_HEAD) w = Math.max(-0.2, Math.min(0.2, w));
+      if (Math.abs(w) > 0.002 || player.isTimelinePlaying(FLICK_LABELS[i]))
+        playDiff(FLICK_LABELS[i], Math.max(-1, Math.min(1, w)), 0);
+    }
+  }
+  requestAnimationFrame(flickTick);
+}
+
+// ---------------- 触摸点一下：短表情（PC 的 fuki 台词/口型还没接）----------------
+var TOUCH_GESTURES = ["\u8868\u60c5_\u7b11\u9854"];   // 表情_笑顔
+// PC endReaction（override.nut:12063-12091）：停 diffVal、播 motion_表情_頭部_身体初期化、
+// 再取下一待机姿势。这里把复位时间线也换成数据里那条，不再用「表情_通常」。
+var RESET_LABEL = "motion_\u8868\u60c5_\u982d\u90e8_\u8eab\u4f53\u521d\u671f\u5316";  // motion_表情_頭部_身体初期化
+var reacting = false, _reactUntil = 0, _reactTimer = 0;
 function reactToTouch(){
   var now = Date.now();
-  if (now < _reactUntil) { console.log("touch react skipped (busy)"); return; }
+  if (now < _reactUntil || reacting) { console.log("touch react skipped (busy)"); return; }
   var lab = TOUCH_GESTURES[Math.floor(Math.random() * TOUCH_GESTURES.length)];
   try {
-    player.playTimeline(lab, EmotePlayer.TimelinePlayFlags.PARALLEL | EmotePlayer.TimelinePlayFlags.DIFFERENCE);
-    _reactLabel = lab; _reactUntil = now + 1200;
-    console.log("touch react -> " + lab + " t=" + now);
-    setTimeout(function(){
-      try { player.stopTimeline(lab); } catch(e) {}
-      // 表情是差分时间线，停掉不会自动还原变量 —— 补一条「表情_通常」把脸复位（PC 也是这么收的）
-      try { player.playTimeline("\u8868\u60c5_\u901a\u5e38", EmotePlayer.TimelinePlayFlags.PARALLEL | EmotePlayer.TimelinePlayFlags.DIFFERENCE); } catch(e) {}
-      console.log("touch react end " + lab);
-    }, 1200);
+    player.playTimeline(lab, 3);
+    reacting = true;
+    _reactUntil = now + 1200;
+    console.log("touch react -> " + lab);
+    clearTimeout(_reactTimer);
+    // 兜底：原生会按 voice+ToStandbyWait 调 __dyn.reactEnd()，这里只防原生没挂上时永远卡住。
+    _reactTimer = setTimeout(function(){ if (reacting) endReact(); }, 15000);
   } catch(e) { console.log("touch react err " + e); }
 }
-// 待機ループ轮换：数据里有 00/01/02 三条（0..421 / 0..301 / 0..181 帧），走 diff 槽位，不碰主时间线。
-var LOOP_LABELS = ["\u5f85\u6a5f\u30eb\u30fc\u30d700", "\u5f85\u6a5f\u30eb\u30fc\u30d701", "\u5f85\u6a5f\u30eb\u30fc\u30d702"];
-var loopIdx = 2;
-function rotateLoop(){
-  loopIdx = (loopIdx + 1) % LOOP_LABELS.length;
-  try {
-    player.setDiffTimelineLabel(0, LOOP_LABELS[loopIdx], 300);
-    console.log("loop -> " + LOOP_LABELS[loopIdx]);
-  } catch(e) { console.log("loop err " + e); }
-  setTimeout(rotateLoop, 12000 + Math.random() * 8000);
+// PC endReaction：清文本/停语音由原生做；页面负责复位表情 + 待机循环满权重 + 下一姿势。
+function endReact(){
+  if (!reacting) return;
+  reacting = false;
+  _reactUntil = 0;
+  clearTimeout(_reactTimer);
+  try { player.stopTimeline(TOUCH_GESTURES[0]); } catch(e) {}
+  try { player.playTimeline(RESET_LABEL, 1); } catch(e) { console.log("reset tl err " + e); }
+  playDiff(LOOP_LABEL, 1.0, 0);
+  // 复位后立刻取下一个袋抽姿势（PC endReaction 里就是 playStandbyTimeline(getStandbyTimeline())）
+  var n = pickPoseIndex();
+  playPose(n);
+  nextPoseAt = performance.now() + POSE_WAIT_MS[Math.floor(Math.random() * POSE_WAIT_MS.length)];
+  console.log("react end -> reset + pose " + n);
 }
 
-// ---- 脸部丢失探针（?diag=1）：统计脸部区域的深色线稿像素，掉一半就说明眼睛/嘴没了 ----
+// ---------------- 诊断 ----------------
 var _faceBase = 0, _faceSamples = 0, _faceLost = 0;
 function faceDark(){
   try {
@@ -127,14 +646,13 @@ function faceDark(){
     return n;
   } catch (e) { return -1; }
 }
-// 每 10 s 打一次 rAF 帧率，用来判断换渲染分辨率/网格细分后有没有掉帧
 var _fpsCount = 0, _fpsT0 = 0;
 function startFpsLog(){
   _fpsT0 = performance.now();
   function tick(){
     _fpsCount++;
     var now = performance.now();
-    if (now - _fpsT0 >= 10000) {
+    if (now - _fpsT0 >= 10000){
       console.log("fps " + (_fpsCount * 1000 / (now - _fpsT0)).toFixed(1) + " canvas=" + player.canvas.width + "x" + player.canvas.height + " mesh=" + player.meshDivisionRatio);
       _fpsCount = 0; _fpsT0 = now;
     }
@@ -142,24 +660,6 @@ function startFpsLog(){
   }
   requestAnimationFrame(tick);
 }
-function startFaceDiag(){
-  setInterval(function(){
-    var n = faceDark();
-    if (n < 0) return;
-    if (_faceSamples < 20) { _faceSamples++; _faceBase += n / 20; return; }
-    if (n < _faceBase * 0.5) { _faceLost++; console.log("FACE LOST n=" + n + " base=" + Math.round(_faceBase) + " #" + _faceLost + " t=" + Date.now()); }
-  }, 120);
-}
-
-// 模型自带眨眼在中段会掉成“白眼球”（白目换半闭、虹膜仍张开），
-// 所以默认走引擎 auto-blink；blink=1 时改为程序驱动、跳过坏区间。
-var EYE_OPEN = 0, EYE_SHUT = 14;
-function doBlink(){
-  try { player.setVariable("face_eye_open", EYE_SHUT, 0); } catch(e) {}
-  setTimeout(function(){ try { player.setVariable("face_eye_open", EYE_OPEN, 0); } catch(e) {} }, 110);
-  setTimeout(doBlink, 2600 + Math.random() * 4200);
-}
-
 var _scanCache = null, _scanAt = 0;
 function scanBounds(){
   var now = Date.now();
@@ -171,10 +671,10 @@ function scanBounds(){
   var d;
   try { d = g.getImageData(0, 0, w, h).data; } catch (e) { return null; }
   var minX = w, minY = h, maxX = -1, maxY = -1;
-  for (var y = 0; y < h; y++) {
+  for (var y = 0; y < h; y++){
     var row = y * w * 4;
-    for (var x = 0; x < w; x++) {
-      if (d[row + x * 4 + 3] > 8) {
+    for (var x = 0; x < w; x++){
+      if (d[row + x * 4 + 3] > 8){
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -188,11 +688,20 @@ function scanBounds(){
                  dpr: PAGE_DPR, src: "alphaScan" };
   return _scanCache;
 }
+var EYE_OPEN = 0, EYE_SHUT = 14;
+function doBlink(){
+  try { player.setVariable("face_eye_open", EYE_SHUT, 0); } catch(e) {}
+  setTimeout(function(){ try { player.setVariable("face_eye_open", EYE_OPEN, 0); } catch(e) {} }, 110);
+  setTimeout(doBlink, 2600 + Math.random() * 4200);
+}
 
+var _started = false;
 function start(){
-  // 画布按设备像素渲染（以前是 1000x600 CSS px 再被 WebView 放大到 2000x1200，糊一档）。
-  // PAGE_DPR 之后所有对外坐标（bounds / setFrame / touch）仍用 CSS px。
-  // hidpi: 0=按 CSS px 渲染（旧行为）；1=按设备像素比；其他数字=按该倍数（如 1.5）
+  // 2026-11-04：锁屏/未布局时进房间，window.innerWidth 会是 0 ⇒ 画布 0×0、角色永远不显示
+  // （平板实测 logcat: canvas=0x0 inner=0x0）。等布局出尺寸再建，避免建出一个空画布。
+  if (_started) return;
+  if (window.innerWidth < 2 || window.innerHeight < 2) { setTimeout(start, 200); return; }
+  _started = true;
   var _hd = qs("hidpi", "1");
   PAGE_DPR = (_hd === "0") ? 1 : (_hd === "1" ? (window.devicePixelRatio || 1) : (parseFloat(_hd) || 1));
   var cssW = window.innerWidth, cssH = window.innerHeight;
@@ -202,36 +711,54 @@ function start(){
   c.width = w; c.height = h;
   c.style.width = cssW + "px"; c.style.height = cssH + "px";
   player = new EmotePlayer(c);
-  // 网格细分：默认 1.0；PC 版原厂看着更圆滑，这里给 2 倍试试（?mesh=1 可回退）
-  // 实测 mesh=2 会把帧率从 58 压到 46（wasm 顶点数翻四倍），默认保持 1
   try { player.meshDivisionRatio = parseFloat(qs("mesh", "1")); } catch(e) {}
-  player.scale = parseFloat(qs("s", "0.5")) * PAGE_DPR;
-  var dx = parseFloat(qs("dx", "0")) * PAGE_DPR, dy = parseFloat(qs("dy", "0")) * PAGE_DPR;
-  var co = player.coord; co[0] = dx; co[1] = dy; player.coord = co;
+  BASE_SCALE = parseFloat(qs("s", "0.36"));
+  FRAME_X = parseFloat(qs("dx", "0"));
+  FRAME_Y = parseFloat(qs("dy", "-70"));
+  ZOOM = 1.0;
+  applyFrame();
+  loadIslaTL();
 
   tier = parseInt(qs("tier", "0"), 10) || 0;
   tierName = TIER_NAME[tier] || TIER_NAME[0];
-  rotOn = qs("rot", "0") === "1";
+  // 2026-11-04：默认走**原版 4 件**（driver/body/head/diff，各自转成 ems spec）——
+  // 引擎自己做多部件装配，脸/眼/嘴随头俯仰、眨眼/物理都由原数据驱动；
+  // 合并包 merge_full 保留为 ?model=merge_full.psb 的 A/B 回退。
+  var model = qs("model", "");
+  var parts = qs("parts", model ? "" : "ems4/driver_ems.psb,ems4/body_ems.psb,ems4/head_ems.psb,ems4/diff_ems.psb");
+  var usingParts = !!parts;
+  CLAMP_HEAD = qs("clamp", usingParts ? "0" : "1") === "1";
+  rotOn = qs("rot", usingParts ? "1" : "0") === "1";
   blinkOn = qs("blink", "0") === "1";
+  var initial = parseInt(qs("pose", "0"), 10) || 0;
+  if (initial < 0 || initial > 4) initial = 0;
+  curPose = initial;
 
   // 引擎只在 loadData() 内部 playTimeline，所以 main / diff 必须加载前填好
-  player._mainTimelineLabel = tierName + "\u5f85\u6a5f\u30dd\u30fc\u30ba00";
-  curLabel = player._mainTimelineLabel;
-  if (qs("loop", "1") === "1")
-    player._diffTimelineSlot[0] = "\u5f85\u6a5f\u30eb\u30fc\u30d702";
+  var hasMain = qs("main", "1") === "1";
+  player._mainTimelineLabel = hasMain ? poseLabel(initial) : "";
+  if (qs("loop", "1") === "1") player._diffTimelineSlot[0] = LOOP_LABEL;
+  var urls = usingParts
+    ? parts.split(",").map(function(p){ return "data/" + p + "?cb=" + Date.now(); })
+    : ["data/" + model + "?cb=" + Date.now()];
 
-  player.promiseLoadDataFromURL("data/merge_full.psb?cb=" + Date.now())
+  player.promiseLoadDataFromURL(urls)
     .then(function(){
       ready = true;
       document.title = "OK";
-      console.log("loaded tier=" + tier + " pose=" + player._mainTimelineLabel +
+      console.log("loaded " + (usingParts ? "parts=" + parts : "model=" + model) + " tier=" + tier + " pose=" + player._mainTimelineLabel +
                    " canvas=" + player.canvas.width + "x" + player.canvas.height +
                    " inner=" + window.innerWidth + "x" + window.innerHeight +
                    " dpr=" + (window.devicePixelRatio || 1) +
                    " bounds=" + JSON.stringify(window.__native.bounds()));
-      if (rotOn) setTimeout(rotatePose, 5000 + Math.random() * 4000);
-      if (qs("diag", "0") === "1") startFaceDiag();
-      if (qs("loop", "1") === "1") setTimeout(rotateLoop, 12000 + Math.random() * 8000);
+      try { console.log("timelines main=" + player.mainTimelineLabels.length + " diff=" + player.diffTimelineLabels.length); } catch (e) {}
+      if (usingParts) currentSuit = detectSuit(parts);
+      if (rotOn){
+        var wi = Math.floor(Math.random() * POSE_WAIT_MS.length);
+        nextPoseAt = performance.now() + POSE_WAIT_MS[wi];
+        requestAnimationFrame(standbyTick);
+      }
+      requestAnimationFrame(flickTick);
       startFpsLog();
       if (blinkOn) setTimeout(doBlink, 1500 + Math.random() * 1500);
     })

@@ -229,6 +229,8 @@ class MainActivity : AppCompatActivity() {
         renderer.onStageRectPx = { x, y, w, h -> ui.post { applyMovieRect(x, y, w, h) } }
         view = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
+            // 退出按钮的进度环用 stencil 掩膜（PC close_button/on 的 ringmr/レイヤ1），要 8 bit stencil
+            setEGLConfigChooser(8, 8, 8, 8, 16, 8)
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
@@ -239,6 +241,31 @@ class MainActivity : AppCompatActivity() {
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
                         downX = e.x; downY = e.y; downFrame = renderer.frameNo()
                         downAt = SystemClock.uptimeMillis()
+                        // アイラの部屋：PC checkInputTouch 的按下分支（override.nut:11288-11324）
+                        if (renderer.skinshipOpen()) {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            val z = renderer.skinshipCharacterZone(pd[0], pd[1])
+                            skinTouchZone = z
+                            skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
+                            skinTouchOutMs = 0L; skinTouchOutAt = 0L
+                            if (z != null) {
+                                renderer.playSkinshipTouchFx(pd[0], pd[1])   // PC：down 就播 touch_effect
+                                if (skinReacting) {
+                                    // PC 11300：反应中按下 = 先结束反应，这一下不再抽新台词
+                                    endSkinReaction("touch")
+                                    skinTouchZone = null
+                                } else {
+                                    val gen = ++skinHoldGen
+                                    ui.postDelayed({
+                                        if (gen == skinHoldGen && skinTouchZone == z && !skinReacting) {
+                                            skinHoldGen++
+                                            log("skinship: hold 300f → swipe react " + z)
+                                            showSkinshipFuki(z, pd[0], pd[1], 1)
+                                        }
+                                    }, 5000)
+                                }
+                            }
+                        }
                         if (renderer.titleStateName() == "menu") {
                             val p = renderer.screenToStage(e.x, e.y)
                             if (renderer.isSubOpen()) {
@@ -264,9 +291,66 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
+                        if (renderer.skinshipOpen() && skinTouchZone != null) {
+                            val pm = renderer.screenToStage(e.x, e.y)
+                            val z2 = renderer.skinshipCharacterZone(pm[0], pm[1])
+                            if (z2 != skinTouchZone) {
+                                val now = SystemClock.uptimeMillis()
+                                if (skinTouchOutAt == 0L) skinTouchOutAt = now
+                                skinTouchOutMs = now - skinTouchOutAt
+                                if (skinTouchOutMs >= 500L) {
+                                    log("skinship: left zone 30f → cancel touch")
+                                    skinTouchZone = null
+                                    skinHoldGen++
+                                }
+                            } else {
+                                skinTouchOutAt = 0L; skinTouchOutMs = 0L
+                            }
+                        }
+                    }
                     android.view.MotionEvent.ACTION_UP -> {
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
-                        // ① EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
+                        // ① アイラの部屋：PC checkInputTouch 的松手分支（override.nut:11256-11286）
+                        //    同区松手 → 位移 > 5px×zoom 判 swipe(act=1)，否则 tap(act=0)；不同区/已取消 → 什么都不做。
+                        if (renderer.skinshipOpen()) {
+                            val pb = renderer.screenToStage(e.x, e.y)
+                            val zDown = skinTouchZone
+                            skinHoldGen++
+                            if (zDown != null) {
+                                val zUp = renderer.skinshipCharacterZone(pb[0], pb[1])
+                                if (zUp == zDown) {
+                                    val dx = pb[0] - skinTouchDownX
+                                    val dy = pb[1] - skinTouchDownY
+                                    // PC PosSampler：mSqrMvDist = 5px² × zoom
+                                    val th = 5f * renderer.skinshipCameraScale()
+                                    val act = if (dx * dx + dy * dy > th * th) 1 else 0
+                                    showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
+                                    if (act == 1) {
+                                        renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
+                                        log("skinship: swipe " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
+                                    } else {
+                                        renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
+                                        if (USE_WEBGL_CHARACTER) {
+                                            try {
+                                                skinWeb?.evaluateJavascript(
+                                                    "window.__native && __native.touch(" + (e.x / skinWebDpr) + "," + (e.y / skinWebDpr) + ")",
+                                                    null)
+                                            } catch (t: Throwable) {}
+                                        }
+                                        renderer.bumpSkinshipAffection()
+                                        log("skinship: tap " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
+                                    }
+                                } else {
+                                    log("skinship: release outside zone (down=" + zDown + " up=" + zUp + ")")
+                                }
+                                skinTouchZone = null
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
+                        }
+                        // ② EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
                         if (renderer.extraIsOpen()) {
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
@@ -704,7 +788,15 @@ class MainActivity : AppCompatActivity() {
         if (::bar.isInitialized) bar.visibility = View.GONE
         // --ei skinship 1：跳过弹窗/卡片直接进アイラの部屋（截图与命中测试入口，与 extra/mscreen 同类）
         if (intent?.getIntExtra("skinship", 0) == 1) {
-            log("skinship=1 → 直接进 アイラの部屋")
+            intent?.getIntExtra("closeholdms", 0)?.let { if (it > 0) closeHoldMs = it.toLong() }
+            // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
+            val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
+            log("skinship=1 → 直接进 アイラの部屋（closeHoldMs=" + closeHoldMs + " camzoom=" + camZ + "）")
+            if (camZ > 0) ui.postDelayed({
+                skinCamScale = (camZ / 100f).coerceIn(0.72f, 1.43f)
+                applySkinCamera()
+                log("skinship: debug camzoom → " + skinCamScale)
+            }, 9000)
             ui.postDelayed({ openSkinship() }, 400)
             return
         }
@@ -1307,19 +1399,44 @@ class MainActivity : AppCompatActivity() {
             val hit = renderer.skinshipHit(p[0], p[1])
             log("skinship tap " + p[0].toInt() + "," + p[1].toInt() + " → " + (hit ?: "miss"))
             when {
-                hit == "close" -> closeSkinship()
+                hit == "close" -> log("skinship close 需要左下角长按 700ms")
+                hit != null && hit.startsWith("tier:") -> {
+                    val t = hit.substringAfter("tier:").toIntOrNull() ?: 0
+                    val now = renderer.selectSkinshipAffection(t)
+                    log("skinship affection tier -> " + now)
+                }
                 hit == "costume" -> {
                     renderer.setSkinshipCostume(true)
+                    pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
                     // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
                     // 官方引擎路线的角色在页面里，位置只能从这边推：-130×0.75 舞台 px → ÷2.0833 → CSS px。
-                    skinWeb?.evaluateJavascript("window.__native && __native.setFrame(0.36,-101.6,-70)", null)
+                    // 97.5 舞台 px 左移：screen = 97.5 × stageScale，再 /density 换成 CSS px。
+                    // 旧值 -101.6 只对 2000×1200/density2 成立，这里按当前 view 推导。
+                    val stageScale = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(1f)
+                    val dx = -97.5f * stageScale / resources.displayMetrics.density
+                    // PC 的时序：按 R → 面板 show（26 帧）→ 等 16 帧 → kickEmtMove（40 帧 easeOutSin）。
+                    // 这里 267ms 后开始 650ms 缓动，和 StageRenderer 的 skinPanP 同步；不再瞬移。
+                    val webOpen = skinWeb
+                    ui.postDelayed({
+                        if (inSkinship && webOpen != null) {
+                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.36," + dx + ",-70,650)", null)
+                        }
+                    }, 267)
                     extraSe("ok", "skinship costume")
+                    if (webOpen != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(webOpen, 0) }, 1200)
                     view.requestRender()
                 }
                 hit == "skinship" -> {
                     renderer.setSkinshipCostume(false)
-                    skinWeb?.evaluateJavascript("window.__native && __native.setFrame(0.36,0,-70)", null)
+                    pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
+                    val webClose = skinWeb
+                    ui.postDelayed({
+                        if (inSkinship && webClose != null) {
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.36,0,-70,650)", null)
+                        }
+                    }, 267)
                     extraSe("ok", "skinship mode")
+                    if (webClose != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(webClose, 0) }, 1200)
                     view.requestRender()
                 }
                 hit != null && hit.startsWith("uniform:") -> {
@@ -1328,23 +1445,32 @@ class MainActivity : AppCompatActivity() {
                     // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
                     renderer.showSkinshipUniformName(n, p[0], p[1])
                     log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
+                    // 2026-11-04：真实换装。n 是 1-based。
+                    // ⚠️ 面板第 14/15 格不是字母序：PC 的 cosSufList 末尾是 ao(チャイナドレス) 再 an(テニスウェア)，
+                    // 用 "a"+('a'+n-1) 会把这套错位（EX115 的 15 套遍历抓出来的）。
+                    val code = SUIT_ORDER.getOrElse(n - 1) { "aa" }
+                    if (code in PACKAGED_SUITS) {
+                        // 页面负责 PC 的 curtain 帘子：show 0.5s → 换模型 → 停 0.9s → hide 0.55s。
+                        skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
+                        skinSuit = code
+                        log("skinship: suit → " + code)
+                        // 换套后页面会重建模型，包围盒要重扫（帘子+加载约 3–7s）
+                        val web = skinWeb
+                        if (web != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(web, 0) }, 8000)
+                    } else {
+                        log("skinship: suit " + code + " 未打包（当前 " + PACKAGED_SUITS.joinToString("/") + "）")
+                    }
                 }
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
-                    // 摸角色：按部位播反应（PC touchList 的简化：头 / 手臂 / 身体）
+                    // 角色触摸已改到 OnTouchListener 的 down/up 状态机里处理（PC 11155-11348）：
+                    // 这里只在「没走那条路」时兜底（例如页面转发的事件），不重复抽台词、不重复加好感度。
                     val zone = renderer.skinshipCharacterZone(p[0], p[1]) ?: "body"
-                    // 官方引擎路线：这一下要转进页面（反应帧由引擎播 diff 时间线，先落日志）
                     if (USE_WEBGL_CHARACTER) {
                         skinWeb?.evaluateJavascript(
                             "window.__native && __native.touch(" + (vx / skinWebDpr) + "," + (vy / skinWebDpr) + ")",
                             null)
                     }
-                    renderer.playSkinshipReaction(zone)
-                    // 触点特效（pm_skinship 的 touch_effect）—— PC 是 motEff.play("touch_effect")
-                    renderer.playSkinshipTouchFx(p[0], p[1])
-                    // 好感度 +1：PC 是键盘 Z/X 改 koukando（override.nut:11077-11109），触屏映射成"摸一下"
-                    renderer.bumpSkinshipAffection()
-                    extraSe(if (zone == "head") "kime" else "cursor", "skinship touch " + zone)
-                    log("skinship: touch character → " + zone)
+                    log("skinship: touch fallback → " + zone)
                     view.requestRender()
                 }
             }
@@ -3047,8 +3173,33 @@ class MainActivity : AppCompatActivity() {
         "yシャツ", "着ぐるみ", "ウェイトレス", "チャイナドレス", "テニスウェア",
     )
 
+    /** 面板 15 格的套装代码顺序（PC `cosSufList` 原序：… am, ao, an —— 最后两格是 ao 在前）。 */
+    private val SUIT_ORDER = listOf(
+        "aa", "ab", "ac", "ad", "ae", "af", "ag", "ah",
+        "ai", "aj", "ak", "al", "am", "ao", "an"
+    )
+
+    /** 当前 APK 里真正打包了 body/head/diff 的套装（aa 的资产名没有前缀）。 */
+    private val PACKAGED_SUITS = setOf(
+        "aa", "ab", "ac", "ad", "ae", "af", "ag", "ah",
+        "ai", "aj", "ak", "al", "am", "an", "ao"
+    )
+
     private fun openSkinship() {
         AudioPlayer.stopBgm(500)
+        skinCamScale = 1f
+        skinBgScale = 1f
+        skinCamDy = 0f
+        skinCamLastFocusY = -1f
+        // 清掉上一轮的触摸/反应状态（PC 进房是新建 SkinshipFunction）
+        skinReacting = false
+        skinReactEnd?.let { ui.removeCallbacks(it) }
+        skinReactEnd = null
+        skinTouchZone = null
+        skinHoldGen++
+        renderer.resetSkinshipCamera()
+
+        pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setSkinshipCostume(false)
@@ -3059,6 +3210,7 @@ class MainActivity : AppCompatActivity() {
         val forced = intent?.getIntExtra("like", -1) ?: -1
         val tier = if (forced in 0..2) forced else if (like >= 21) 2 else if (like >= 8) 1 else 0
         renderer.setSkinshipAffection(tier)
+        skinSuit = "aa"
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
@@ -3086,6 +3238,41 @@ class MainActivity : AppCompatActivity() {
     private val USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
     @Volatile private var skinWebDpr = 2f
+    /** 好感度档位 0=bad/1=normal/2=good，触摸台词按它选组。 */
+    @Volatile private var skinTier = 2
+    private var skinTextJson: org.json.JSONObject? = null
+    private var skinMouthJson: org.json.JSONObject? = null
+    private var skinLotJson: org.json.JSONObject? = null
+    private var lastFukiVoice = ""
+    /** 当前套装 code（aa..ao），special 台词按它查 spCosList。 */
+    @Volatile private var skinSuit = "aa"
+    @Volatile private var skinClosing = false
+    /** 角色缩放比例（1.0 = PC ZoomDef 0.70；范围 0.72..1.43 = 0.505/0.70 .. 1.0/0.70） */
+    @Volatile private var skinCamScale = 1f
+    /** 背景缩放（PC 背景是独立一轨：0.955..1.07） */
+    @Volatile private var skinBgScale = 1f
+    @Volatile private var skinCamDy = 0f
+    private var skinCamLastFocusY = -1f
+    private var closeHoldRunnable: Runnable? = null
+    private var closeHolding = false
+    /** 长按退出的总时长（ms）。默认 1800 = PC on 103 帧 + 一拍；验收时可用 --ei closeholdms 拉长。 */
+    private var closeHoldMs = 1800L
+    // ===== 触摸状态机（PC override.nut:11155-11348）=====
+    /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
+    private var skinTouchZone: String? = null
+    private var skinTouchDownX = 0f
+    private var skinTouchDownY = 0f
+    private var skinTouchDownAt = 0L
+    /** 离开命中区累计毫秒（PC：连续 30 帧 ≈ 500ms 就取消） */
+    private var skinTouchOutMs = 0L
+    private var skinTouchOutAt = 0L
+    /** 按住 300 帧（5s）在同区也触发 swipe 反应（PC 11189-11250） */
+    private var skinHoldGen = 0
+    /** 反应进行中（PC isReaction）：期间轮换暂停、再点角色先结束反应 */
+    @Volatile private var skinReacting = false
+    private var skinReactEnd: Runnable? = null
+    /** 上一次把 move 事件转给页面（CSS px）的时间，用来把 60~120Hz 的 move 限到 ~60Hz。 */
+    private var lastSkinPointerAt = 0L
     @Volatile private var inSkinship = false
     /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
     private val skinTick = object : Runnable {
@@ -3126,14 +3313,16 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
                     return@Thread
                 }
-                // 优先用「白天」高分辨率原图（PC 默认就是这个），没有才退回夜间版/旧替身
-                val bgNoon = java.io.File(dir, "skinship_bg_noon.png")
+                // PC loadEmtBgData：!fromAdv && 7<=hour<19 → noon，否则夜（skinship_bg.png）。
+                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                val bgDay = java.io.File(dir, if (hour in 7..18) "skinship_bg_noon.png" else "skinship_bg.png")
                 val bgFull = java.io.File(dir, "skinship_bg_full.png")
                 val bgFile = when {
-                    bgNoon.exists() -> bgNoon
+                    bgDay.exists() -> bgDay
                     bgFull.exists() -> bgFull
                     else -> java.io.File(dir, "skinship_bg.png")
                 }
+                log("skinship: bg hour=" + hour + " -> " + bgFile.name)
                 if (bgFile.exists()) {
                     android.graphics.BitmapFactory.decodeFile(bgFile.absolutePath)?.let {
                         renderer.setSkinshipBackground(it)
@@ -3434,12 +3623,235 @@ class MainActivity : AppCompatActivity() {
      * 透明 WebView 叠在房间 GL 上：房间背景还是我们的 GL，人物由原版引擎画 ——
      * 眨眼/物理/表情都是原厂的，不再受"预导出几何"限制。
      */
+    /** 读 config/skinship_text：bad/normal/good/common → hit_head/hit_arm_l/... → [{text,voice,vfrm,tlen}] */
+    private fun loadSkinTextJson(): org.json.JSONObject? {
+        skinTextJson?.let { return it }
+        val j = runCatching {
+            var s: String? = null
+            for (n in listOf("config/skinship_text.psb.m.json", "skinship_text.psb.m.json")) {
+                try { s = assets.open(n).bufferedReader().use { it.readText() }; break } catch (t: Throwable) {}
+            }
+            if (s == null) null else org.json.JSONObject(s)
+        }.getOrNull()
+        skinTextJson = j
+        if (j == null) log("skinship: fuki text 读取失败")
+        return j
+    }
+
+    /**
+     * PC 的 fukidashi：touchList 命中部位 → 按好感度 bad/normal/good 选一条 {text,voice} →
+     * motFuki.play("show") + printText + voice.play（override.nut:12265 / 12551-12627）。
+     * native 选词/放语音，白色气泡由页面 __dyn.fuki 画在角色旁边。
+     */
+    /** 把相机 zoom/dy 同时下发给 GL 背景和页面角色。dy 单位：舞台 px。 */
+    private fun applySkinCamera() {
+        // PC 是**双轨**：角色 ZoomDef 0.70（0.505..1.0）、背景 1.0（0.955..1.07），
+        // 所以拉到最小只是角色变小，背景几乎不动 ⇒ 不需要 0.92 的防黑边下限。
+        val t = ((skinCamScale - 0.72f) / (1.43f - 0.72f)).coerceIn(0f, 1f)
+        skinBgScale = 0.955f + t * (1.07f - 0.955f)
+        val maxDy = ((544f * 1.09f * skinBgScale - 544f) / 2f).coerceAtLeast(0f)
+        skinCamDy = skinCamDy.coerceIn(-maxDy, maxDy)
+        renderer.setSkinshipCamera(skinCamScale, skinBgScale, skinCamDy)
+        val web = skinWeb ?: return
+        val cssY = skinCamDy * (600f / 544f)
+        try {
+            web.evaluateJavascript(
+                "window.__dyn&&__dyn.camera(" + skinCamScale + "," + cssY + ")", null)
+        } catch (t: Throwable) {
+            log("skinship: camera js err " + t.message)
+        }
+    }
+
+    private fun loadSkinLotJson(): org.json.JSONObject? {
+        skinLotJson?.let { return it }
+        val j = runCatching {
+            org.json.JSONObject(assets.open("config/skinship_lot.psb.m.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        skinLotJson = j
+        if (j == null) log("skinship: lot 读取失败")
+        return j
+    }
+
+    private fun lotExec(weights: org.json.JSONArray?): Int {
+        if (weights == null || weights.length() == 0) return -1
+        var total = 0.0
+        for (i in 0 until weights.length()) total += weights.optDouble(i, 0.0)
+        if (total <= 0.0) return -1
+        var r = Math.random() * total
+        for (i in 0 until weights.length()) {
+            r -= weights.optDouble(i, 0.0)
+            if (r < 0.0) return i
+        }
+        return weights.length() - 1
+    }
+
+    /** PC spCosList：ag/ah/ai/al/am/an/ao 七套有 special 台词。 */
+    private val SPECIAL_SUITS = setOf(6, 7, 8, 11, 12, 13, 14)
+
+    private fun loadSkinMouthJson(): org.json.JSONObject? {
+        skinMouthJson?.let { return it }
+        val j = runCatching {
+            org.json.JSONObject(assets.open("config/skinship_mouth.psb.m.json").bufferedReader().use { it.readText() })
+        }.getOrNull()
+        skinMouthJson = j
+        if (j == null) log("skinship: mouth 读取失败")
+        return j
+    }
+
+    /** skinship_mouth[voice] 是逐帧 face_talk 值；压成 [0.29,0.77,...] 给页面。 */
+    private fun mouthCsv(voice: String): String {
+        if (voice.isEmpty()) return "[]"
+        val a = loadSkinMouthJson()?.optJSONArray(voice) ?: return "[]"
+        val sb = StringBuilder("[")
+        for (i in 0 until a.length()) {
+            if (i > 0) sb.append(',')
+            sb.append(a.optDouble(i).toFloat())
+        }
+        sb.append(']')
+        return sb.toString()
+    }
+
+    private fun suitIndex(): Int =
+        skinSuit.getOrNull(1)?.let { (it - 'a').coerceIn(0, 14) } ?: 0
+
+    /** PC lotReaction（override.nut:12184-12276）：common / special / normal 三路抽选 + tap/swipe 偏移。 */
+    private fun showSkinshipFuki(zone: String, sx: Float, sy: Float, act: Int = 0) {
+        val j = loadSkinTextJson() ?: return
+        val lot = loadSkinLotJson()
+        val tier = skinTier.coerceIn(0, 2)
+        val group = when (tier) { 0 -> "bad"; 1 -> "normal"; else -> "good" }
+        val key = when (zone) {
+            "head" -> "hit_head"
+            "arm_l" -> "hit_arm_l"
+            "arm_r" -> "hit_arm_r"
+            "legs" -> "hit_legs"
+            else -> "hit_body"
+        }
+        var e: org.json.JSONObject? = null
+        var src = "normal"
+        if (lot != null) {
+            val cmnW = lot.optJSONObject("tbl_cmn")?.optJSONArray(group)
+            if (lotExec(cmnW) == 0) {
+                src = "common"
+                val common = j.optJSONObject("common")
+                // PC 12206-12225：手臂走 common.arms（按 10 项权重抽）；其他部位先把权重表的
+                // 3/6/7（手臂专用）剔掉，再按剩下 7 项权重抽 common.other。旧实现是均匀随机。
+                val wTbl = lot.optJSONObject("common")?.optJSONArray(group)
+                if (zone.startsWith("arm")) {
+                    val arr = common?.optJSONArray("arms")
+                    val li = lotExec(wTbl)
+                    if (arr != null && li >= 0) e = arr.optJSONObject(li.coerceIn(0, arr.length() - 1))
+                } else {
+                    val arr = common?.optJSONArray("other")
+                    val w2 = org.json.JSONArray()
+                    if (wTbl != null) for (i in 0 until wTbl.length()) {
+                        if (i == 3 || i == 6 || i == 7) continue
+                        w2.put(wTbl.optDouble(i, 0.0))
+                    }
+                    val li = lotExec(w2)
+                    if (arr != null && li >= 0) e = arr.optJSONObject(li.coerceIn(0, arr.length() - 1))
+                }
+            } else {
+                val si = suitIndex()
+                if (tier > 0 && si in SPECIAL_SUITS) {
+                    val spW = lot.optJSONObject("tbl_sp")?.optJSONArray(group)
+                    if (lotExec(spW) == 0) {
+                        src = "special"
+                        val arr = j.optJSONObject("special")?.optJSONArray(skinSuit)
+                        if (arr != null && arr.length() > 0) e = arr.optJSONObject((Math.random() * arr.length()).toInt())
+                    }
+                }
+                if (e == null) {
+                    src = "normal"
+                    val arr = j.optJSONObject(group)?.optJSONArray(key)
+                    if (arr != null && arr.length() > 0) {
+                        // PC：tap off=0、tier0 swipe off=2、tier1/2 swipe off=3；lot 上限 2 或 1。
+                        val off = when { act == 0 -> 0; tier == 0 -> 2; else -> 3 }
+                        // PC 12250-12258：_lotDiv 3000（3 选）/ 2000（2 选）—— 只有 bad 档、
+                        // 或 normal 档 + swipe 才只给 2 个；good 档 tap 有 3 个候选。
+                        val lotMax = if (tier == 0 || (tier == 1 && act == 1)) 1 else 2
+                        val start = if (act == 0) 0 else minOf(off, arr.length() - 1)
+                        val end = minOf(arr.length() - 1, start + lotMax)
+                        val idx = if (end <= start) start else start + (Math.random() * (end - start + 1)).toInt()
+                        e = arr.optJSONObject(idx.coerceIn(0, arr.length() - 1))
+                    }
+                }
+            }
+        }
+        if (e == null) {
+            // 没有 lot 表时的退路：老逻辑直接找 group/common
+            for (g in listOf(group, "common")) {
+                val o = j.optJSONObject(g) ?: continue
+                val arr = o.optJSONArray(key) ?: o.optJSONArray(if (zone.startsWith("arm")) "arms" else "other")
+                if (arr != null && arr.length() > 0) {
+                    e = arr.optJSONObject((Math.random() * arr.length()).toInt()); break
+                }
+            }
+        }
+        val data = e ?: return
+        val raw = data.optString("text", "")
+        val text = raw.replace(Regex("@[a-zA-Z][0-9]+"), "").replace(Regex("  +"), " ").trim()
+        if (text.isEmpty()) return
+        val voice = data.optString("voice", "")
+        val vfrm = data.optInt("vfrm", 0)
+        val tlen = data.optInt("tlen", 0)
+        // PC printText（12115）：fontSpd=(tlen+1)*24/vfrm px/帧 ⇒ 每字 = 16.67*vfrm/(tlen+1) ms，
+        // 整句正好跟语音同长（旧实现固定 48ms/字，比语音快 4–5 倍）。
+        val charMs = if (vfrm > 0 && tlen > 0) 16.67 * vfrm / (tlen + 1) else 120.0
+        val ms = (charMs * (tlen + 1)).coerceIn(900.0, 20000.0).toInt()
+        lastFukiVoice = voice
+        val mouth = mouthCsv(voice)
+        skinWeb?.evaluateJavascript(
+            "window.__dyn && (__dyn.reactStart(), __dyn.fuki(" + org.json.JSONObject.quote(raw) + "," + ms +
+                "," + mouth + "," + vfrm + "," + charMs + "))", null)
+        log("skinship: fuki zone=" + zone + " act=" + act + " src=" + src + " " + group + "/" + key +
+            " suit=" + skinSuit + " v=" + voice + " ms=" + ms + " charMs=" + "%.0f".format(charMs) +
+            " mouth=" + (mouth.length - 2) + " text=" + text)
+        if (voice.isNotEmpty()) {
+            val g = voiceGen
+            pool.execute { runCatching { playVoice(voice, null, "", g) } }
+        }
+        // PC kickFuki：isReaction = true；文字/语音结束后再等 ToStandbyWait(150 帧=2.5s) 才 endReaction。
+        skinReacting = true
+        skinReactEnd?.let { ui.removeCallbacks(it) }
+        val voiceMs = if (vfrm > 0) vfrm * 16.67 else 3000.0
+        val end = Runnable {
+            if (skinReacting) endSkinReaction("timeout")
+        }
+        skinReactEnd = end
+        ui.postDelayed(end, (voiceMs + 2500.0).toLong())
+    }
+
+    /**
+     * PC endReaction（override.nut:12063-12091）：清文本、停语音、复位表情时间线、回到待机。
+     * 触摸事件进来时也会先调它（PC 11300：反应中按下 = 结束反应，不抽新台词）。
+     */
+    private fun endSkinReaction(why: String) {
+        if (!skinReacting) return
+        skinReacting = false
+        skinReactEnd?.let { ui.removeCallbacks(it) }
+        skinReactEnd = null
+        voiceGen++                       // 掐掉还在播的台词
+        runCatching { AudioPlayer.stopVoice() }
+        try {
+            skinWeb?.evaluateJavascript("window.__dyn && (__dyn.fuki(''), __dyn.reactEnd())", null)
+        } catch (t: Throwable) { log("skinship: reactEnd js err " + t.message) }
+        log("skinship: react end (" + why + ")")
+    }
+
     private fun showSkinWeb(show: Boolean) {
         val web = skinWeb
         if (!show) {
             web?.visibility = android.view.View.GONE
             return
         }
+        // 首次触摸可能发生在 poll 之前；先按设备 density 置一个正确值（页面 bounds 是 CSS px）。
+        skinWebDpr = resources.displayMetrics.density
+        // 调试包开放 WebView 远程调试（chrome://inspect / adb 取 __dyn.state()），便于验收。
+        try {
+            if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                android.webkit.WebView.setWebContentsDebuggingEnabled(true)
+        } catch (t: Throwable) {}
         if (web == null) {
             val w = android.webkit.WebView(this)
             w.setBackgroundColor(0x00000000)
@@ -3480,6 +3892,7 @@ class MainActivity : AppCompatActivity() {
             w.webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
                     msg?.let { android.util.Log.i("PMEmote", "web: " + it.message()) }
+                    if (msg?.message() == "curtain:se") ui.post { extraSe("curtain", "page curtain hide") }
                     return true
                 }
             }
@@ -3488,24 +3901,116 @@ class MainActivity : AppCompatActivity() {
             val likeNow = Flow.num("isla").toInt()
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
             val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
+            skinTier = tierNow
             // --es webparams "&hidpi=0&mesh=1"：调试用，覆盖页面的渲染分辨率/网格细分（真机 A/B 测用）
             val webParams = intent?.getStringExtra("webparams") ?: ""
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=0" + webParams + "&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
+            // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
+            // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
             // 角色区不在这里拦：交给 tapAt 判（tapAt 里再按包围盒转回页面，见 skinshipCharacterZone）。
+            // 双指缩放：PC 的 ZoomDef 0.70 / ZoomMin 0.505 / ZoomMax 1.07（比例 0.72..1.53）。
+            // 页面 __dyn.zoom 负责 clamp；这里只把 scaleFactor 递过去。
+            val scaleDetector = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
+                    skinCamLastFocusY = detector.focusY
+                    return true
+                }
+                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                    // B：相机缩放 + 纵向平移；角色/背景共用。
+                    skinCamScale = (skinCamScale * detector.scaleFactor).coerceIn(0.72f, 1.43f)
+                    val h = w.height.coerceAtLeast(1)
+                    if (skinCamLastFocusY >= 0f) {
+                        val dyStage = (detector.focusY - skinCamLastFocusY) * 544f / h
+                        skinCamDy = (skinCamDy + dyStage).coerceIn(-160f, 160f)
+                    }
+                    skinCamLastFocusY = detector.focusY
+                    applySkinCamera()
+                    return true
+                }
+                override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
+                    skinCamLastFocusY = -1f
+                    // 缩放后角色包围盒变了，重扫一次给命中用。
+                    ui.postDelayed({ if (inSkinship) pollSkinWebBounds(w, 0) }, 350)
+                }
+            })
             w.setOnTouchListener { _, e ->
+                scaleDetector.onTouchEvent(e)
+                // 左下角退出：700ms 长按；短按/滑动不退出。
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
+                    val sx = e.x / w.width.coerceAtLeast(1) * 960f
+                    val sy = e.y / w.height.coerceAtLeast(1) * 544f
+                    if (renderer.skinshipCloseHit(sx, sy)) {
+                        closeHolding = true
+                        renderer.startSkinshipClose()
+                        // 进度环由 GL 用数据素材（ringmr/レイヤ1 + 子层细线弧）画，页面 SVG 已废弃
+                        val r = Runnable {
+                            if (closeHolding && inSkinship && !skinClosing) {
+                                closeHolding = false
+                                skinClosing = true
+                                extraSe("cancel", "skinship close hold complete")
+                                ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
+                                log("skinship: close hold complete")
+                            }
+                        }
+                        closeHoldRunnable = r
+                        // on 103 帧 ≈ 1.72s；1800ms 正好回到起点后退出。
+                        // --ei closeholdms 可拉长（验收截图用，默认仍是 1800）。
+                        ui.postDelayed(r, closeHoldMs)
+                        return@setOnTouchListener true
+                    }
+                }
+                if ((e.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                        e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) && closeHolding) {
+                    closeHolding = false
+                    closeHoldRunnable?.let { ui.removeCallbacks(it) }
+                    closeHoldRunnable = null
+                    // 环由 GL 用数据素材画（stencil 掩膜），页面 SVG 已废弃
+                    renderer.cancelSkinshipClose()
+                    return@setOnTouchListener true
+                }
+
+                // 2026-11-04：除了把事件转给 GL（R/L、换装格、close），还要把 down/move/up 转给页面 —
+                // PC 的 フリック 跟手（override.nut:11916-11978）靠 move 事件算方向和强度。
+                // 页面自己用 __native.bounds() 判定"按在角色上"，按在 UI 上不会开始跟踪。
+                val ph = when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> "down"
+                    android.view.MotionEvent.ACTION_MOVE -> "move"
+                    android.view.MotionEvent.ACTION_UP -> "up"
+                    android.view.MotionEvent.ACTION_CANCEL -> "cancel"
+                    else -> null
+                }
+                // 双指缩放期间不要把第二根手指当成 フリック 的 move；单指才转给页面。
+                if (ph != null && e.pointerCount <= 1) {
+                    val d = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
+                    val nowMs = System.currentTimeMillis()
+                    if (ph != "move" || nowMs - lastSkinPointerAt >= 16L) {
+                        if (ph == "move") lastSkinPointerAt = nowMs
+                        try {
+                            w.evaluateJavascript(
+                                "window.__dyn&&__dyn.pointer('" + ph + "'," + (e.x / d) + "," + (e.y / d) + ")",
+                                null
+                            )
+                        } catch (t: Throwable) {
+                            log("skinship: pointer js err " + t.message)
+                        }
+                    }
+                }
+
                 view.dispatchTouchEvent(e)
                 true
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             skinWeb = w
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
-            pollSkinWebBounds(w, 0)
         }
-        web?.visibility = android.view.View.VISIBLE
-        web?.bringToFront()
+        // 复用分支（退出再进）也必须重扫：原来只在创建时 poll 一次，重进/换姿势后命中矩形是旧的。
+        val shown = skinWeb
+        shown?.visibility = android.view.View.VISIBLE
+        shown?.bringToFront()
+        if (shown != null) pollSkinWebBounds(shown, 0)
     }
 
     /**
@@ -3513,7 +4018,9 @@ class MainActivity : AppCompatActivity() {
      * web 模式下 `skinshipCharRect()` 没有 PNG 也没有几何帧，只能靠它做命中。
      */
     private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int) {
-        if (tries > 20) {
+        // 冷启动 28MB 模型 + wasm 初始化可能 >10s；原来 20×500ms 后就永久放弃，
+        // 会让 skinshipCharRect 一直为空（点角色不进 __native.touch）。放宽到 60s。
+        if (tries > 120) {
             log("skinship: web 角色包围盒取不到（charaBounds 为空？）")
             return
         }
@@ -3528,29 +4035,62 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 val o = org.json.JSONObject(s)
-                val dpr = o.optDouble("dpr", resources.displayMetrics.density.toDouble()).toFloat()
-                if (dpr > 0f) skinWebDpr = dpr
-                val l = (o.getDouble("left") * dpr).toFloat()
-                val t = (o.getDouble("top") * dpr).toFloat()
-                val r = (o.getDouble("right") * dpr).toFloat()
-                val b = (o.getDouble("bottom") * dpr).toFloat()
+                // 页面的 bounds 是 **CSS px**（页面内部已按 PAGE_DPR 除过）；
+                // CSS px → 屏幕 px 必须乘 displayMetrics.density，不能用页面 dpr（?hidpi=0/1.5 时会整倍错位）。
+                val density = resources.displayMetrics.density
+                skinWebDpr = density
+                val l = (o.getDouble("left") * density).toFloat()
+                val t = (o.getDouble("top") * density).toFloat()
+                val r = (o.getDouble("right") * density).toFloat()
+                val b = (o.getDouble("bottom") * density).toFloat()
                 val a = renderer.screenToStage(l, t)
                 val c = renderer.screenToStage(r, b)
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
                 log("skinship: web 角色包围盒 stage=" + a[0].toInt() + "," + a[1].toInt() +
-                        " - " + c[0].toInt() + "," + c[1].toInt() + " dpr=" + dpr)
+                        " - " + c[0].toInt() + "," + c[1].toInt() + " density=" + density)
             } catch (e: Throwable) {
                 log("skinship: 包围盒解析失败 " + e.message)
             }
         }
     }
 
+    /**
+     * 退出房间时**销毁** WebView（不是只 GONE）。
+     * 实测：房间 PSS 402 MB、退回标题仍 400 MB（Graphics 275 MB 常驻）。
+     * 页面侧没有可用的 teardown（EmotePlayer.destroy 本身是坏的），销毁 WebView 才会释放渲染进程。
+     * 代价：下次进房重建并重载 28 MB（2–3 s）。
+     */
+    private fun destroySkinWeb() {
+        val w = skinWeb ?: return
+        try { w.evaluateJavascript("window.__dyn && __dyn.unload && __dyn.unload()", null) } catch (t: Throwable) {}
+        try { (w.parent as? android.view.ViewGroup)?.removeView(w) } catch (t: Throwable) {}
+        try { w.destroy() } catch (t: Throwable) {}
+        skinWeb = null
+        try { renderer.clearSkinshipWebCharRect() } catch (t: Throwable) {}
+        log("skinship: webview destroyed")
+    }
+
     private fun closeSkinship() {
         inSkinship = false
-        showSkinWeb(false)
+        skinClosing = false
+        closeHolding = false
+        closeHoldRunnable?.let { ui.removeCallbacks(it) }
+        closeHoldRunnable = null
+        renderer.cancelSkinshipClose()
+        skinCamScale = 1f
+        skinBgScale = 1f
+        skinCamDy = 0f
+        skinReacting = false
+        skinReactEnd?.let { ui.removeCallbacks(it) }
+        skinReactEnd = null
+        skinTouchZone = null
+        skinHoldGen++
+        renderer.resetSkinshipCamera()
+        destroySkinWeb()
         ui.removeCallbacks(skinTick)
         renderer.clearScreen()
         renderer.setTitle("menu", fromExtra = true)
+        AudioPlayer.stopBgm(300)
         startTitleBgm()
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()

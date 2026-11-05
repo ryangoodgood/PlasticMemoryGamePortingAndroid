@@ -1,5 +1,8 @@
 # skinship 渲染现状（E-mote / アイラの部屋）
 
+> ⚠️ **2026-11-04 起：角色改走「原版 4 件（driver/body/head/diff）+ 官方引擎自己装配」**，见
+> [skinship-官方引擎集成.md](skinship-官方引擎集成.md) §11；本文的合并包/几何导出描述只对回退有意义。
+>
 > ⚠️ **2026-11-03 起：角色渲染已改走「官方 E-mote 3.9 引擎（WebGL/wasm）+ 透明 WebView」**
 > 路线，见 [skinship-官方引擎集成.md](skinship-官方引擎集成.md)。本文描述的 **eluna 预导出几何**
 > 那条路作为回退保留（`MainActivity.USE_WEBGL_CHARACTER = false`），内容仍有效，但不再默认启用。

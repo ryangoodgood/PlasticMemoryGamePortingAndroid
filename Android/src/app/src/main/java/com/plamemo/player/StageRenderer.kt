@@ -215,6 +215,10 @@ class StageRenderer(
     private var uTex = 0; private var uUV = 0; private var uAlpha = 0; private var uColor = 0
     private var uRot = 0; private var uPivot = 0
     private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
+    private var uCut = 0
+    private var uWedgeC = 0
+    private var uWedgeP = 0
+    private var uWedgeOn = 0
     private val maskTex = HashMap<String, Int>()
     @Volatile private var maskName = ""
     @Volatile private var maskVague = 64
@@ -274,8 +278,24 @@ class StageRenderer(
         uniform float uUseMask;    // 1 = 这张贴图按 uMask 做逐像素淡出
         uniform float uProgress;   // 0..1
         uniform float uVague;      // 引擎 trans.vague，默认 64
+        uniform float uCut;        // 1 = stencil 遮罩通道：alpha<0.02 的碎片直接丢弃（不写 stencil）
+        uniform vec2 uWedgeC;      // 进度环的圆心（舞台 px）
+        uniform float uWedgeP;     // 0..1 顺时针进度（0 = 正上方）
+        uniform float uWedgeOn;
+        uniform highp vec2 uStage; // 与顶点着色器同名：精度必须一致（否则 link FAIL: precision mismatch）
         void main(){
             vec4 c = texture2D(uTex, vUV);
+            if (uCut > 0.5 && c.a < 0.02) discard;
+            if (uWedgeOn > 0.5) {
+                // 素材细线环 + 角度裁切：PC 的两个掩膜层按数据角度转，观感是两段速度不一的；
+                // 这里改成匀速（103 帧一圈），环仍是资源里的那两条细线弧（0096/0093）。
+                vec2 sp = vScr * uStage;
+                vec2 d = sp - uWedgeC;
+                float ang = atan(d.y, d.x) + 1.5707963;
+                float u = ang / 6.2831853;
+                u = u - floor(u);
+                if (u > uWedgeP) discard;
+            }
             float a = uAlpha;
             if (uUseMask > 0.5) {
                 // 遮罩图是灰度图：值越小越先透出（map18/map01 就是竖条/横条）
@@ -287,7 +307,9 @@ class StageRenderer(
     """.trimIndent()
 
     override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
-        android.util.Log.i("Plamemo", "onSurfaceCreated")
+        val stBits = IntArray(1)
+        GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stBits, 0)
+        android.util.Log.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
         program = build(vs, fs)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
@@ -304,6 +326,12 @@ class StageRenderer(
         uUseMask = GLES20.glGetUniformLocation(program, "uUseMask")
         uProgress = GLES20.glGetUniformLocation(program, "uProgress")
         uVague = GLES20.glGetUniformLocation(program, "uVague")
+        uCut = GLES20.glGetUniformLocation(program, "uCut")
+        uWedgeC = GLES20.glGetUniformLocation(program, "uWedgeC")
+        uWedgeP = GLES20.glGetUniformLocation(program, "uWedgeP")
+        uWedgeOn = GLES20.glGetUniformLocation(program, "uWedgeOn")
+        GLES20.glUniform1f(uCut, 0f)
+        GLES20.glUniform1f(uWedgeOn, 0f)
         whiteTex = makeWhite()
         runCatching {
             val bmp = assets.open("webp/motion/pm_main.psb.m/tex-texture.webp").use { BitmapFactory.decodeStream(it) }
@@ -989,7 +1017,8 @@ class StageRenderer(
     }
 
     private fun drawQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
-                         x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float) {
+                         x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float,
+                         cut: Float = 0f, wcX: Float = 0f, wcY: Float = 0f, wedgeP: Float = -1f) {
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uRot, rotSin, rotCos)
         GLES20.glUniform2f(uPivot, rotPx, rotPy)
@@ -999,6 +1028,14 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, sx / texW, sy / texH, sw / texW, sh / texH)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
+        GLES20.glUniform1f(uCut, cut)
+        if (wedgeP >= 0f) {
+            GLES20.glUniform1f(uWedgeOn, 1f)
+            GLES20.glUniform2f(uWedgeC, wcX, wcY)
+            GLES20.glUniform1f(uWedgeP, wedgeP)
+        } else {
+            GLES20.glUniform1f(uWedgeOn, 0f)
+        }
         GLES20.glUniform1f(uAlpha, 1f)
         GLES20.glUniform4f(uColor, r, g, b, a)
         quad.position(0)
@@ -5431,6 +5468,56 @@ class StageRenderer(
     /** 换装模式的开合：-1 = 没在动，0 = 正在开，1 = 正在关 */
     @Volatile private var skinCostumeAnim = -1
     private var skinCostumeT0 = 0L
+    /** PC pollingExitButton：按下关闭时先播 close_button/decide（13 帧），再退出。 */
+    @Volatile private var skinCloseHold = false
+    private var skinCloseT0 = 0L
+    private var skinRingDbg = 0
+    // 可见 X 的固定中心（文字「抜ける」不参与定位）
+    private val SKIN_CLOSE_X = 86f
+    private val SKIN_CLOSE_Y = 452f
+
+    /** 按住才显示 close_button/on（103 帧圆环），走完接 decide；松手 cancel。 */
+    fun startSkinshipClose() {
+        skinCloseHold = true
+        skinCloseT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("PMEmote", "close button hold start")
+    }
+
+    fun cancelSkinshipClose() {
+        skinCloseHold = false
+    }
+
+    /**
+     * 退出按钮的进度环：**资源里的两条细线弧**（0096 + 0093 = 一个完整细线圆）+ 匀速角度裁切。
+     *
+     * PC 的 `close_button/on` 用两个 stencil 掩膜层（ringmr/レイヤ1）按数据角度旋转，
+     * 但两个掩膜的角速度不同（180°/43f → 270°/24f），观感是"两段跳"（用户 2026-11-05 反馈）。
+     * 这里保留同两份素材、改成 103 帧匀速扫一圈（与 PC 的总时长一致），用户要的就是"均匀转"。
+     */
+    private fun drawCloseRing(doc: MotionDoc, ring: List<MotionDoc.Part>, progress: Float) {
+        val base = ring.firstOrNull { (it.label == "ring" || it.label == "ringl") && it.opa > 0.004f } ?: return
+        resetRot(); setBlend(0)
+        var n = 0
+        for (iconId in listOf("0096", "0093")) {
+            val ic = doc.icon(base.tex, iconId) ?: continue
+            val pg = motionPage("pm_skinship", base.tex); if (pg == 0) continue
+            val (pw, ph) = motionPageSize["pm_skinship/" + base.tex] ?: (1024 to 1024)
+            val w = ic.w * base.sx; val h = ic.h * base.sy
+            val x = base.cx - ic.ox * base.sx; val y = base.cy - ic.oy * base.sy
+            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                x, y, w, h, 1f, 1f, 1f, base.opa, 0f, base.cx, base.cy, progress)
+            n++
+        }
+        if (skinRingDbg in 1..3) {
+            skinRingDbg++
+            android.util.Log.i("PMEmote", "skinship: close ring drawn n=" + n +
+                " center=" + base.cx.toInt() + "," + base.cy.toInt() + " p=" + progress)
+        }
+    }
+
+
+    /** 可见 X 的屏幕中心（实测 stage 86,381）；part 原点会偏到文字上，不能直接用。 */
+    fun skinshipCloseButtonCenter(): FloatArray = floatArrayOf(86f, 452f)
 
     fun setSkinshipCostume(b: Boolean) {
         if (b == skinCostume && skinCostumeAnim < 0) return
@@ -5440,7 +5527,8 @@ class StageRenderer(
         skinCostumeAnim = if (b) 0 else 1
         skinPanFrom = skinPanP
         skinPanTo = if (b) 1f else 0f
-        skinPanT0 = skinCostumeT0
+        // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
+        skinPanT0 = skinCostumeT0 + 267L
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
         android.util.Log.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
     }
@@ -5448,7 +5536,9 @@ class StageRenderer(
     /** 每帧推进平移缓动（PC 的 easeOutSin，帧率 60）。 */
     private fun updateSkinPan() {
         if (skinPanT0 == 0L) return
-        val t = ((android.os.SystemClock.uptimeMillis() - skinPanT0) / 16.7f).coerceAtMost(SKIN_PAN_FRAMES)
+        val dt = android.os.SystemClock.uptimeMillis() - skinPanT0
+        if (dt < 0) { skinPanP = skinPanFrom; return }
+        val t = (dt / 16.7f).coerceIn(0f, SKIN_PAN_FRAMES)
         val q = t / SKIN_PAN_FRAMES
         val e = Math.sin(q * Math.PI / 2.0).toFloat()        // easeOutSin：q=0→0，q=1→1
         skinPanP = skinPanFrom + (skinPanTo - skinPanFrom) * e
@@ -5470,6 +5560,29 @@ class StageRenderer(
     /** 角色当前的中心 x（480 = PC 的 x=0；换装模式再左移） */
     private fun skinCharCx(): Float = 480f + SKIN_PAN_PX * skinPanP
     private fun skinBgDx(): Float = SKIN_PAN_BG_PX * skinPanP
+
+    /** 相机：背景和角色共用 zoom + 纵向平移（角色在页面侧同步，见 MainActivity.applySkinCamera） */
+    @Volatile private var skinCamScale = 1f
+    /** 背景单独一轨（PC ZoomMin/Max [1] = 0.955..1.07） */
+    @Volatile private var skinBgScale = 1f
+    @Volatile private var skinCamDy = 0f
+
+    fun setSkinshipCamera(charScale: Float, bgScale: Float, dy: Float) {
+        // PC 双轨（override.nut:12466-12520）：角色 0.505..1.0、背景 0.955..1.07，两者比例各自 clamp。
+        skinCamScale = charScale.coerceIn(0.72f, 1.43f)
+        skinBgScale = bgScale.coerceIn(0.955f, 1.07f)
+        val maxDy = ((544f * 1.09f * skinBgScale - 544f) / 2f).coerceAtLeast(0f)
+        skinCamDy = dy.coerceIn(-maxDy, maxDy)
+    }
+
+    /** 角色缩放比例（页面 __dyn.camera 用；也是触摸 swipe 阈值 5px×zoom 的 zoom） */
+    fun skinshipCameraScale(): Float = skinCamScale
+
+    fun resetSkinshipCamera() {
+        skinCamScale = 1f
+        skinBgScale = 1f
+        skinCamDy = 0f
+    }
 
     fun closeSkinship() { clearScreen() }
 
@@ -5515,13 +5628,28 @@ class StageRenderer(
     // 上限 limit 仍按 PC 判据来自存档 isla（>=21→2、>=8→1、否则 0）。
     @Volatile private var skinLikeLimit = 0     // = likabilityMax（存档 isla 决定，0..2）
     @Volatile private var skinLikeCur = 0       // = koukando（本次进房间的当前值，0..limit）
+    @Volatile private var skinAffectionUnlocked = 0  // 已解锁的最高档（isla：>=21→2、>=8→1、否则 0）
     private val SKIN_GAUGE_DX = -392f           // skinship_mode/normal 里那条实例层的 coord
     private val SKIN_GAUGE_DY = -204f
 
     fun setSkinshipAffection(tier: Int) {
         skinLikeLimit = tier.coerceIn(0, 2)
+        skinAffectionUnlocked = tier.coerceIn(0, 2)
         skinLikeCur = 0
         skinUiT0 = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 选三张脸中的第 i 档；未解锁忽略。 */
+    fun selectSkinshipAffection(i: Int): Int {
+        if (i !in 0..skinAffectionUnlocked) {
+            android.util.Log.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
+            return skinLikeLimit
+        }
+        skinLikeLimit = i
+        skinLikeCur = 0
+        skinUiT0 = android.os.SystemClock.uptimeMillis()
+        android.util.Log.i("PMEmote", "affection tier -> " + i)
+        return i
     }
 
     /** 面板 UI 的"现在"（帧）：嵌套实例（koukando_onoff → normal → base）要靠它推进到可见那一帧 */
@@ -5630,29 +5758,28 @@ class StageRenderer(
         // 于是底条被裁得一点不剩 —— 这就是"日志里有 part、屏幕上看不见"的原因。
         // 我们自己按 cur/limit 裁，所以先把数据自带的那个 clip 摘掉。
         for (q in bar) q.clip = null
-        val faceName = when (cur) { 0 -> "icon_warui"; 1 -> "icon_hutsuu"; else -> "icon_yoi" }
-        val face = if (d.stateNames("好感度調節").contains(faceName))
-            d.parts("好感度調節", faceName, t, emptyMap()) else emptyList()
-        if (bar.isEmpty() && face.isEmpty()) return
+        if (bar.isEmpty()) return
         shiftSkinParts(bar, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
-        shiftSkinParts(face, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
-        // 底条 = 刻度点（0..limit，点距 54）：整条照画，脸的**位置**才是当前值。
-        // 依据同一条数据：normal 的 icon_warui 层在 t=0/1/2 时 coord = −54 / 0 / +54，
-        // 即「脸挪到第 cur 个点上」；三张脸只是不同档位的表情。
-        // （数据给底条挂的 type=7 裁剪窗在 limit=0 时是空的 —— 这就是之前「有 part、屏幕上没有」的原因）
-        // 刻度点数 = limit+1（点距 54，整条以 gauge 原点 88 为中心）：
-        //   lim=0 → 1 点（脸就在中间）；lim=1 → 2 点（±27）；lim=2 → 3 点（−54/0/+54，与数据 coord 一致）
+        // 底条 = 刻度点（0..limit），整条照画；三张脸作为左上角的三个选项。
+        // 全部用数据自带的 icon_warui / icon_hutsuu / icon_yoi，不画 C/B/A。
         val halfSpan = 27f + 54f * lim * 0.5f
-        shiftSkinParts(face, (cur - lim / 2f) * 54f, 0f)
-        // 注意：裁剪必须挂在 **part 自己** 的 clip 上 —— drawMotionParts 每个部件都会
-        // applyClip(p.clip)，外面套一层 glScissor 会被它（null）立刻取消，等于没裁。
         val br = skinPartsRect(d, bar)
         if (br != null) {
             val rect = floatArrayOf(88f - halfSpan, br[1] - 2f, halfSpan * 2f, br[3] + 4f)
             for (q in bar) q.clip = rect
         }
         drawSkinParts(bar, 1f)
-        drawSkinParts(face, 1f)
+        val faceNames = arrayOf("icon_warui", "icon_hutsuu", "icon_yoi")
+        for (i in 0..2) {
+            if (!d.stateNames("好感度調節").contains(faceNames[i])) continue
+            val face = d.parts("好感度調節", faceNames[i], t, emptyMap())
+            if (face.isEmpty()) continue
+            val fb = skinPartsRect(d, face) ?: continue
+            val tx = 28f + i * 56f
+            val ty = 42f
+            shiftSkinParts(face, tx - (fb[0] + fb[2] / 2f), ty - (fb[1] + fb[3] / 2f))
+            drawSkinParts(face, if (i <= skinAffectionUnlocked) 1f else 0.35f)
+        }
     }
 
     /** 触摸特效：闪光（3 个加法图标）+ 星屑（touch_effect/star），都放触点 */
@@ -5897,6 +6024,8 @@ class StageRenderer(
         if (r - l < 8f || b - t < 8f) return
         skinWebCharRect = floatArrayOf(l, t, r - l, b - t)
     }
+    /** WebView 销毁时清掉缓存矩形，避免下一次进房拿旧位置做命中。 */
+    fun clearSkinshipWebCharRect() { skinWebCharRect = null }
 
     /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
     private fun skinshipCharRect(): FloatArray? {
@@ -5919,16 +6048,21 @@ class StageRenderer(
         return floatArrayOf(dx, dy, meta[2] * zoom, meta[3] * zoom)
     }
 
-    /** 返回 "head" / "arm" / "body" / null（PC 的 touchList 简化：按角色矩形分带） */
+    /** 返回 "head" / "arm_l" / "arm_r" / "body" / "legs" / null（PC touchList 的近似分带） */
     fun skinshipCharacterZone(x: Float, y: Float): String? {
         val r = skinshipCharRect() ?: return null
         val relX = (x - r[0]) / r[2]
         val relY = (y - r[1]) / r[3]
         if (relX < 0.10f || relX > 0.90f || relY < 0.03f || relY > 0.97f) return null
         return when {
-            relY < 0.26f -> "head"
-            relY < 0.55f -> "arm"
-            else -> "body"
+            relY < 0.32f -> "head"
+            relY < 0.55f -> when {
+                relX < 0.36f -> "arm_l"
+                relX > 0.64f -> "arm_r"
+                else -> "body"
+            }
+            relY < 0.75f -> "body"
+            else -> "legs"
         }
     }
 
@@ -6432,18 +6566,37 @@ class StageRenderer(
         if (skinBgTex > 0) {
             // PC 的房间比整张贴图更"近"：放大 1.09 并略微左移（按 PC 截图里窗框位置反推）
             val bs = 1.09f
-            val bw = 960f * bs
-            val bh = 544f * bs
+            val baseW = 960f * bs
+            val baseH = 544f * bs
             // 换装时背景跟人物一起左移（PC 的 kickEmtMove 同时缓动 objEmt 与 objBg）
+            val baseX = (960f - baseW) / 2f - 3f + skinBgDx()
+            val baseY = (544f - baseH) / 2f
+            // 相机绕舞台中心缩放 + 纵向平移；角色页面用同一个 zoom/dy。
+            val cx = 480f
+            val cy = 272f
+            val bx = cx + (baseX - cx) * skinBgScale
+            val by = cy + (baseY - cy) * skinBgScale + skinCamDy
+            val bw = baseW * skinBgScale
+            val bh = baseH * skinBgScale
             drawQuad(skinBgTex, 960f, 544f, 0f, 0f, 960f, 544f,
-                (960f - bw) / 2f - 3f + skinBgDx(), (544f - bh) / 2f, bw, bh, 1f, 1f, 1f, 1f)
+                bx, by, bw, bh, 1f, 1f, 1f, 1f)
         } else {
         val bg = motion("pm_skinship_bg")
         if (bg != null) {
             val k = 960f / bg.w
             val dy = (544f - bg.h * k) / 2f
             val bp = bg.parts("testBG", "stand", 0f, emptyMap())
-            if (bp.isNotEmpty()) drawMotionParts("pm_skinship_bg", bp, k, dy, 1f)
+            if (bp.isNotEmpty()) {
+                // 相机 fallback：parts 先按舞台中心缩放/平移，再用 k2/dy2 画。
+                val cam = skinBgScale
+                val k2 = k * cam
+                if (cam != 1f) {
+                    val shiftX = 480f * (1f - cam) / k2
+                    shiftSkinParts(bp, shiftX, 0f)
+                }
+                val dy2 = (dy - 272f) * cam + 272f + skinCamDy
+                drawMotionParts("pm_skinship_bg", bp, k2, dy2, 1f)
+            }
         }
         }
         val d = motion("pm_skinship") ?: return
@@ -6474,14 +6627,72 @@ class StageRenderer(
             else -> if (skinCostume) {
                 // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
                 // 再画 icon_uniformNN 会多出一个居中的大图标。
-                add("costume_select_mode", "normal")
+                // 面板 normal 要用**推进的时钟**：getUniformNo 的 17 层是 0→15 的滚数动画，
+                // t 恒 0 时永远停在 0（截图里的「獲得衣装数 0」）。
+                val pt = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
+                add("costume_select_mode", "normal", pt)
             } else {
                 // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
                 add("skinship_mode", "normal")
             }
         }
-        add("close_button", "on")
+        // 退出按钮默认隐藏；按住左下角才播 close_button/on（103 帧圆环），
+        // on 走完接 decide，回到原位触发退出；松手 cancelSkinshipClose() 隐藏。
+        var closeRing: List<MotionDoc.Part> = emptyList()
+        var closeBtn: List<MotionDoc.Part> = emptyList()
+        var closeText: List<MotionDoc.Part> = emptyList()
+        var closeProg = 0f
+        if (skinCloseHold) {
+            // on 只有 103 帧：按住超过 1.72s 就停在最后一帧（否则环会突然消失）
+            val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
+            closeProg = (age / 103f).coerceIn(0f, 1f)
+            val allClose = d.parts("close_button", "on", age.coerceAtLeast(0.1f))
+            // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
+            closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
+            // 文字与按钮分开，按「环 → 按钮 → 文字」的层序画（以前文字被按钮盖住）
+            closeBtn = allClose.filter { it.label == "batsu_button" }
+            closeText = allClose.filter { it.label == "setsumei" }
+            if (closeBtn.isNotEmpty() || closeText.isNotEmpty()) {
+                // 只按 X 的 bbox 中心对齐；不要用整体中心，否则「抜ける」出现时 X 会被推上去。
+                var ccx = SKIN_CLOSE_X; var ccy = SKIN_CLOSE_Y
+                if (closeBtn.isNotEmpty()) {
+                    val br = skinPartsRect(d, closeBtn)
+                    if (br != null) { ccx = br[0] + br[2] / 2f; ccy = br[1] + br[3] / 2f }
+                    else {
+                        var sx = 0f; var sy = 0f
+                        for (q in closeBtn) { sx += q.cx; sy += q.cy }
+                        ccx = sx / closeBtn.size; ccy = sy / closeBtn.size
+                    }
+                }
+                val dx = SKIN_CLOSE_X - ccx
+                val dy = SKIN_CLOSE_Y - ccy
+                shiftSkinParts(closeBtn, dx, dy)
+                shiftSkinParts(closeText, dx, dy)
+                shiftSkinParts(closeRing, dx, dy)
+            }
+        }
+        // 衣装计数：getUniformNo 的 0→15 滚数实例接不上 number 变量，这里隐藏数据数字层，
+        // 按同一包围盒自绘「15」（PC allSeen 时 cosCt=15；DLC 未判）。
+        var countRect: FloatArray? = null
+        if (skinCostume) {
+            // 数字层图标是 0040..0055（0..5 的滚数），按图标认，不依赖 srcLayer。
+            val countParts = parts.filter { it.icon.length == 4 && it.icon >= "0040" && it.icon <= "0055" }
+            if (countParts.isNotEmpty()) {
+                countRect = skinPartsRect(d, countParts)
+                parts.removeAll(countParts)
+            }
+        }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+        if (closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
+        if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
+        if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
+        if (countRect != null) {
+            val s = "15"
+            val tw = textWidth(s)
+            val cx = countRect[0] + countRect[2] / 2f
+            val cy = countRect[1] + countRect[3] / 2f
+            drawTextRun(fontCodes, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f)
+        }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         drawSkinshipAffection(d)
         drawSkinshipUniformName(d)
@@ -6494,10 +6705,25 @@ class StageRenderer(
         return d.areaBoxes(obj, st, 0f, emptyMap()).any { x in it.x..(it.x + it.w) && y in it.y..(it.y + it.h) }
     }
 
-    /** 返回 "close" / "costume" / "skinship" / "uniform:N" / null */
+    /** 左下角长按退出的命中区（MainActivity 长按 700ms 才真退） */
+    fun skinshipCloseHit(x: Float, y: Float): Boolean =
+        x in (SKIN_CLOSE_X - 60f)..(SKIN_CLOSE_X + 60f) &&
+        y in (SKIN_CLOSE_Y - 45f)..(SKIN_CLOSE_Y + 45f)
+
+    /** 左上角三张数据脸：返回 0/1/2，命中不到返回 null。 */
+    fun skinshipTierHit(x: Float, y: Float): Int? {
+        for (i in 0..2) {
+            val cx = 28f + i * 56f
+            if (kotlin.math.abs(x - cx) <= 28f && kotlin.math.abs(y - 42f) <= 30f) return i
+        }
+        return null
+    }
+
+    /** 返回 "close" / "tier" / "costume" / "skinship" / "uniform:N" / null */
     fun skinshipHit(x: Float, y: Float): String? {
         val d = motion("pm_skinship") ?: return null
-        if (hitObj(d, "close_button", "on", x, y)) return "close"
+        if (skinshipCloseHit(x, y)) return "close"
+        skinshipTierHit(x, y)?.let { return "tier:" + it }
         if (skinCostume) {
             if (hitObj(d, "bt_skinshipmode", "on", x, y)) return "skinship"
             // 平板实测 costume 页左侧 L 在 stage x≈34
@@ -6506,10 +6732,13 @@ class StageRenderer(
             for (i in 1..15) {
                 if (hitObj(d, skinIcon(i), "icon", x, y)) return "uniform:" + i
             }
-            // 平板实测 grid：stage x≈505..765、y≈120..360，5 列 ×3 行
-            if (x in 500f..770f && y in 120f..365f) {
-                val col = ((x - 500f) / 54f).toInt().coerceIn(0, 4)
-                val row = ((y - 120f) / 82f).toInt().coerceIn(0, 2)
+            // 2026-11-04 重新标定（4 件路线、2000×1200、面板完全展开后截图）：
+            // 5×3 格中心 screen x≈1330/1470/1610/1750/1890、y≈567/688/810；
+            // screen→stage 约 ÷2.083 ⇒ 中心 stage x≈638/706/773/840/907、y≈272/330/389，
+            // 格距 67×58、左上角 (604,243)。旧值 (500..770 / 120..365) 偏左上，点视觉第 2 格会返回 uniform:9。
+            if (x in 600f..915f && y in 240f..450f) {
+                val col = ((x - 604f) / 67f).toInt().coerceIn(0, 4)
+                val row = ((y - 243f) / 58f).toInt().coerceIn(0, 2)
                 return "uniform:" + (row * 5 + col + 1)
             }
         } else {
@@ -7740,13 +7969,20 @@ class StageRenderer(
             val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
             val w = ic.w * p.sx * k
             val h = ic.h * p.sy * k
-            val x = (p.cx - ic.ox * p.sx) * k
-            val y = (p.cy - ic.oy * p.sy) * k + dyOff + dy
+            // 帧上的 ox/oy 是「图标锚点偏移」（原点 = 图标 originX/Y + ox/oy）；只有 pm_skinship 用到
+            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
+            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
+            val x = (p.cx - iox * p.sx) * k
+            val y = (p.cy - ioy * p.sy) * k + dyOff + dy
             cover += w * h * opa / (960f * 544f)          // EX24：撤黑判据的分子（真的画了才算）
             if (p.angle != 0f) {
                 val rad = Math.toRadians(p.angle.toDouble())
                 rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
-                rotPx = x + w / 2f; rotPy = y + h / 2f
+                // 旋转轴是**层锚点**（= 图标原点所在处），不是四边形中心。
+                // 证据：进度环的两个掩膜 0095/0094 的 origin 在圆心（1,21 / 21,21），按四边形中心转会
+                // 变成「绕圆外一点公转」，环是一跳一跳的（用户 2026-11-05 反馈「不是均匀转的」）。
+                rotPx = p.cx * k
+                rotPy = p.cy * k + dyOff + dy
             } else resetRot()
             setBlend(blendFor(p))
             applyClip(p.clip, k, dyOff + dy)
@@ -8176,7 +8412,15 @@ class StageRenderer(
         val p = GLES20.glCreateProgram()
         val vsId = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER).also { GLES20.glShaderSource(it, v); GLES20.glCompileShader(it) }
         val fsId = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER).also { GLES20.glShaderSource(it, f); GLES20.glCompileShader(it) }
+        // 编译/链接失败必须打出来：以前静默失败 ⇒ 整个舞台黑屏（用户只看到黑屏，日志里什么也没有）
+        val ok = IntArray(1)
+        GLES20.glGetShaderiv(vsId, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) android.util.Log.e("Plamemo", "vertex shader FAIL: " + GLES20.glGetShaderInfoLog(vsId))
+        GLES20.glGetShaderiv(fsId, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) android.util.Log.e("Plamemo", "fragment shader FAIL: " + GLES20.glGetShaderInfoLog(fsId))
         GLES20.glAttachShader(p, vsId); GLES20.glAttachShader(p, fsId); GLES20.glLinkProgram(p)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) android.util.Log.e("Plamemo", "program link FAIL: " + GLES20.glGetProgramInfoLog(p))
         return p
     }
 }

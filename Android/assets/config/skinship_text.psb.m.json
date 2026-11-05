@@ -1,0 +1,566 @@
+{
+  "bad": {
+    "hit_arm_l": [{
+        "text": "@m1别看我这样，@m65其实还是很有力量的哦。@m66毕竟是Giftia",
+        "tlen": 27,
+        "vfrm": 292,
+        "voice": "pmcl_001"
+      },{
+        "text": "@m9@d14那么戳我，开心吗？　@o19…那就行",
+        "tlen": 24,
+        "vfrm": 342,
+        "voice": "pmcl_002"
+      },{
+        "text": "@m4@d40你好像很困了哦。@o1不用勉强自己哦",
+        "tlen": 22,
+        "vfrm": 249,
+        "voice": "pmcl_003"
+      },{
+        "text": "@m3@d39喜欢瘦的？　@m13@d55还是胖乎乎的比较好？",
+        "tlen": 24,
+        "vfrm": 237,
+        "voice": "pmcl_004"
+      }],
+    "hit_arm_r": [{
+        "text": "@o21茶，喝完了吗？　@o23偶尔也想让你泡一下呢",
+        "tlen": 28,
+        "vfrm": 286,
+        "voice": "pmcr_001"
+      },{
+        "text": "@m6@d8呀！　@m9突然这么叫我、@d24心跳的好快…",
+        "tlen": 22,
+        "vfrm": 322,
+        "voice": "pmcr_002"
+      },{
+        "text": "@m6@d21蹭得太厉害的话、@m9@d7我会很困扰的啊…",
+        "tlen": 20,
+        "vfrm": 254,
+        "voice": "pmcr_003"
+      },{
+        "text": "@o28一起锻炼肌肉？　@m7@d50呃，我，@m12该@d10充电了…",
+        "tlen": 22,
+        "vfrm": 386,
+        "voice": "pmcr_004"
+      }],
+    "hit_body": [{
+        "text": "@o18你啊，真是对女孩子的心情，@o20一点都不了解",
+        "tlen": 25,
+        "vfrm": 303,
+        "voice": "pmcb_001"
+      },{
+        "text": "@o28@d45在、在摸哪里…？",
+        "tlen": 11,
+        "vfrm": 179,
+        "voice": "pmcb_002"
+      },{
+        "text": "@m61肚子、@o24并不疼哦？",
+        "tlen": 12,
+        "vfrm": 155,
+        "voice": "pmcb_003"
+      },{
+        "text": "@m1@d11这种事，@m39@d24满对扎克做的很多呢",
+        "tlen": 22,
+        "vfrm": 216,
+        "voice": "pmcb_004"
+      }],
+    "hit_head": [{
+        "text": "@m7@d13啊呜。@o18刚才，@o19好厉害…",
+        "tlen": 12,
+        "vfrm": 239,
+        "voice": "pmch_001"
+      },{
+        "text": "@d50眼镜，只在读字的时候才会戴",
+        "tlen": 21,
+        "vfrm": 226,
+        "voice": "pmch_002"
+      },{
+        "text": "@m5@d45诶，我睡过@m29@d50头了？　@m1@d54谢谢你提醒我",
+        "tlen": 23,
+        "vfrm": 352,
+        "voice": "pmch_003"
+      },{
+        "text": "@m54总觉得，@m24@d25与其说是恋人，@m9@d7更像是被当成小孩了啊",
+        "tlen": 24,
+        "vfrm": 358,
+        "voice": "pmch_004"
+      }],
+    "hit_legs": [{
+        "text": "@m6@d27我，@d7不太机灵…@m13@d20做事的时候",
+        "tlen": 19,
+        "vfrm": 252,
+        "voice": "pmct_001"
+      },{
+        "text": "@m44厕所，@d56刚刚才去的哦，@m9放心吧",
+        "tlen": 24,
+        "vfrm": 221,
+        "voice": "pmct_002"
+      },{
+        "text": "@o28那个，从刚才开始@m3@d41就气喘吁吁的，@m9@d7…没事吧？",
+        "tlen": 21,
+        "vfrm": 318,
+        "voice": "pmct_003"
+      },{
+        "text": "@o17要不要告诉香月呢@m49。……@m58开玩笑的",
+        "tlen": 18,
+        "vfrm": 273,
+        "voice": "pmct_004"
+      }]
+  },
+  "common": {
+    "arms": [{
+        "text": "@o16嗯嗯",
+        "tlen": 3,
+        "vfrm": 64,
+        "voice": "pme_001"
+      },{
+        "text": "@o7诶嘿嘿",
+        "tlen": 3,
+        "vfrm": 51,
+        "voice": "pme_002"
+      },{
+        "text": "@o6哇，吓了我一跳",
+        "tlen": 9,
+        "vfrm": 142,
+        "voice": "pme_003"
+      },{
+        "text": "@o22想牵手吗？",
+        "tlen": 8,
+        "vfrm": 116,
+        "voice": "pme_004"
+      },{
+        "text": "@o14别再淘气了",
+        "tlen": 11,
+        "vfrm": 158,
+        "voice": "pme_005"
+      },{
+        "text": "@o2嗯",
+        "tlen": 3,
+        "vfrm": 32,
+        "voice": "pme_006"
+      },{
+        "text": "@m11@d6哦哦——！",
+        "tlen": 4,
+        "vfrm": 69,
+        "voice": "pme_007"
+      },{
+        "text": "@m1@d36茶，@m2请慢用",
+        "tlen": 8,
+        "vfrm": 105,
+        "voice": "pme_008"
+      },{
+        "text": "@o23嗯嗯？",
+        "tlen": 3,
+        "vfrm": 38,
+        "voice": "pme_009"
+      },{
+        "text": "@m1@d60怎么了？",
+        "tlen": 6,
+        "vfrm": 66,
+        "voice": "pme_010"
+      }],
+    "other": [{
+        "text": "@o16嗯嗯",
+        "tlen": 3,
+        "vfrm": 64,
+        "voice": "pme_001"
+      },{
+        "text": "@o7诶嘿嘿",
+        "tlen": 3,
+        "vfrm": 51,
+        "voice": "pme_002"
+      },{
+        "text": "@o6哇，吓了我一跳",
+        "tlen": 9,
+        "vfrm": 142,
+        "voice": "pme_003"
+      },{
+        "text": "@o14别再淘气了",
+        "tlen": 11,
+        "vfrm": 158,
+        "voice": "pme_005"
+      },{
+        "text": "@o2嗯",
+        "tlen": 3,
+        "vfrm": 32,
+        "voice": "pme_006"
+      },{
+        "text": "@o23嗯嗯？",
+        "tlen": 3,
+        "vfrm": 38,
+        "voice": "pme_009"
+      },{
+        "text": "@m1@d60怎么了？",
+        "tlen": 6,
+        "vfrm": 66,
+        "voice": "pme_010"
+      }]
+  },
+  "good": {
+    "hit_arm_l": [{
+        "text": "@m9我、@m20@d56想…枕手腕",
+        "tlen": 10,
+        "vfrm": 272,
+        "voice": "pmal_001"
+      },{
+        "text": "@m1@d31嗯。我有好好听着哦。@o2再说说吧",
+        "tlen": 19,
+        "vfrm": 225,
+        "voice": "pmal_002"
+      },{
+        "text": "@m1@d43不用担心，@m2@d40我就在这里哦",
+        "tlen": 14,
+        "vfrm": 175,
+        "voice": "pmal_003"
+      },{
+        "text": "@m1@d34不冷哦。@m10@d50倒不如说…挺暖和的",
+        "tlen": 15,
+        "vfrm": 250,
+        "voice": "pmal_004"
+      },{
+        "text": "@m27@d43嗯？　@m38@d41怎么了？　@m1发生什么事了吗？",
+        "tlen": 18,
+        "vfrm": 251,
+        "voice": "pmal_005"
+      },{
+        "text": "@m1@d40谢谢你。@m2@d54一直，在我身边",
+        "tlen": 18,
+        "vfrm": 202,
+        "voice": "pmal_006"
+      }],
+    "hit_arm_r": [{
+        "text": "@o22啊，要续一杯茶？　@o23马上给您泡",
+        "tlen": 20,
+        "vfrm": 233,
+        "voice": "pmar_001"
+      },{
+        "text": "@o21诶？　讨论什么？　因为什么@o25都想跟你说",
+        "tlen": 22,
+        "vfrm": 292,
+        "voice": "pmar_002"
+      },{
+        "text": "@o21我知道了，@m11@d41你想挽胳膊。@o7呵呵…我也是♪",
+        "tlen": 21,
+        "vfrm": 308,
+        "voice": "pmar_003"
+      },{
+        "text": "@o7呵呵，@o13真是个爱撒娇的孩子呢♪",
+        "tlen": 13,
+        "vfrm": 162,
+        "voice": "pmar_004"
+      },{
+        "text": "@m29@d55这样，@m25@d54很安心呢",
+        "tlen": 14,
+        "vfrm": 218,
+        "voice": "pmar_005"
+      },{
+        "text": "@m20那个、@m57@d7想牵手",
+        "tlen": 11,
+        "vfrm": 249,
+        "voice": "pmar_006"
+      }],
+    "hit_body": [{
+        "text": "@o6那里，并没有@m6什么开关@o3的说…",
+        "tlen": 21,
+        "vfrm": 316,
+        "voice": "pmab_001"
+      },{
+        "text": "@o15@d57是对喜欢的孩子，爱护的很周到的类型？　@o8是、是吗",
+        "tlen": 29,
+        "vfrm": 422,
+        "voice": "pmab_002"
+      },{
+        "text": "@m10@d31……嗯。@m56@d35不讨厌哦",
+        "tlen": 12,
+        "vfrm": 119,
+        "voice": "pmab_003"
+      },{
+        "text": "@m9@d19嗯，比起这样，@m13@d7还是给我做比较好吧",
+        "tlen": 27,
+        "vfrm": 353,
+        "voice": "pmab_004"
+      },{
+        "text": "这是、@m1@d39按摩？@s40　@r@m10@d50好吧@s80…。@s240@m1@d27那@r、@s250@m22@d9下次我来帮你吧！",
+        "tlen": 29,
+        "vfrm": 454,
+        "voice": "pmab_005"
+      },{
+        "text": "@m67错误——…。@o3好像会发出奇怪的声音…",
+        "tlen": 17,
+        "vfrm": 254,
+        "voice": "pmab_006"
+      }],
+    "hit_head": [{
+        "text": "@m20怎么了？　@m12@d50从干才开始，@m13一直盯着我看",
+        "tlen": 23,
+        "vfrm": 332,
+        "voice": "pmah_001"
+      },{
+        "text": "@o23嗯？　什么？　………@m1@d6…诶、@o22什么啊～？",
+        "tlen": 19,
+        "vfrm": 282,
+        "voice": "pmah_002"
+      },{
+        "text": "@o9头发，@m10@d41可以摸一下哦",
+        "tlen": 11,
+        "vfrm": 170,
+        "voice": "pmah_003"
+      },{
+        "text": "@m1@d16男人的手，@m49@d23好大啊",
+        "tlen": 12,
+        "vfrm": 206,
+        "voice": "pmah_004"
+      },{
+        "text": "@m47@d7摸摸、想要更多…",
+        "tlen": 11,
+        "vfrm": 110,
+        "voice": "pmah_005"
+      },{
+        "text": "@m1@d36非常@m10@d54温柔的感觉呢",
+        "tlen": 13,
+        "vfrm": 151,
+        "voice": "pmah_006"
+      }],
+    "hit_legs": [{
+        "text": "@m6@d27厕所？　@m9@d25现在，没事了",
+        "tlen": 16,
+        "vfrm": 293,
+        "voice": "pmat_001"
+      },{
+        "text": "@m9@d54那样的地方，@o10@d65不能碰哦…",
+        "tlen": 17,
+        "vfrm": 280,
+        "voice": "pmat_002"
+      },{
+        "text": "@o5哼，笨蛋…",
+        "tlen": 6,
+        "vfrm": 166,
+        "voice": "pmat_003"
+      },{
+        "text": "@m1@d18难道…@o23你想枕在我腿上？　是@m22@d24的吧？",
+        "tlen": 23,
+        "vfrm": 281,
+        "voice": "pmat_004"
+      },{
+        "text": "@m30@d54好痒啊…。@m4@d55好痒。@m9@d17喂？",
+        "tlen": 20,
+        "vfrm": 354,
+        "voice": "pmat_005"
+      },{
+        "text": "@m29@d36不知道为什么，感觉好难过@。m9@d38奇怪的心情…",
+        "tlen": 23,
+        "vfrm": 369,
+        "voice": "pmat_006"
+      }]
+  },
+  "normal": {
+    "hit_arm_l": [{
+        "text": "@o9什么啊？　@o21@d64没事只是想叫我？　@m9@d18真是的。",
+        "tlen": 21,
+        "vfrm": 338,
+        "voice": "pmbl_001"
+      },{
+        "text": "@m1@d43嗯？　肚子饿了吗？　@m21@d18那，出去买点吃的吧",
+        "tlen": 23,
+        "vfrm": 305,
+        "voice": "pmbl_002"
+      },{
+        "text": "@m21@d17没事的。@m1不会再像以前一样，@m11@d61把衣服撕坏的",
+        "tlen": 22,
+        "vfrm": 271,
+        "voice": "pmbl_003"
+      },{
+        "text": "@m1@d40我的指甲，怎么样？　@m1@d17漂亮吧？　@m2@d42诶嘿嘿。@m11@d30对吧",
+        "tlen": 22,
+        "vfrm": 367,
+        "voice": "pmbl_004"
+      },{
+        "text": "@m10这就是@d36恋人的感觉呀。@m2@d16嘿嘿",
+        "tlen": 22,
+        "vfrm": 312,
+        "voice": "pmbl_005"
+      }],
+    "hit_arm_r": [{
+        "text": "@m1@d40怎么了？　想泡香草茶吗？　@o23…交给我吧！",
+        "tlen": 26,
+        "vfrm": 276,
+        "voice": "pmbr_001"
+      },{
+        "text": "@o23太缠人的话，@o17@d12我也会咻咻地生气的",
+        "tlen": 24,
+        "vfrm": 219,
+        "voice": "pmbr_002"
+      },{
+        "text": "@o21@d13诶，有灰吗？　@m2@d37谢谢你帮我掸掉",
+        "tlen": 22,
+        "vfrm": 320,
+        "voice": "pmbr_003"
+      },{
+        "text": "@o21我力气大吗？　@o24怎么样，@o15哈～、嘿嘿嘿～！　@o1嗯，完全不行…",
+        "tlen": 27,
+        "vfrm": 697,
+        "voice": "pmbr_004"
+      },{
+        "text": "@o21皮肤很光滑吗？　@o26是吗？　@m2@d16呵呵，@m11@d3那可以再摸摸哦",
+        "tlen": 27,
+        "vfrm": 407,
+        "voice": "pmbr_005"
+      }],
+    "hit_body": [{
+        "text": "@m29@d54嗯、@m2呵呵、@o12好痒啊！",
+        "tlen": 17,
+        "vfrm": 227,
+        "voice": "pmbb_001_re"
+      },{
+        "text": "@o18啊、那边的按钮@o14不能取下来哦",
+        "tlen": 19,
+        "vfrm": 193,
+        "voice": "pmbb_002"
+      },{
+        "text": "@m3@d33呜啊，@m9@d3请不要在恶作剧了。@o14哼！",
+        "tlen": 20,
+        "vfrm": 255,
+        "voice": "pmbb_003"
+      },{
+        "text": "@o19那个…什么…@o1嗯嗯，没有什么",
+        "tlen": 18,
+        "vfrm": 348,
+        "voice": "pmbb_004"
+      },{
+        "text": "@o18艾露那种的，@m20体型比较好吗？@m9@d18？　…真的吗？　@m2@d36好吧",
+        "tlen": 29,
+        "vfrm": 543,
+        "voice": "pmbb_005"
+      }],
+    "hit_head": [{
+        "text": "@m1难道@d43，无聊了？　@m2@d59呵呵，真像个孩子啊",
+        "tlen": 18,
+        "vfrm": 313,
+        "voice": "pmbh_001"
+      },{
+        "text": "@m44@d35啊啊、不行啊、@m3不要解我的头发啊…！",
+        "tlen": 18,
+        "vfrm": 224,
+        "voice": "pmbh_002"
+      },{
+        "text": "@m21@d51如果那样做的话，@m11@d17我还要把再它系回去呢",
+        "tlen": 27,
+        "vfrm": 282,
+        "voice": "pmbh_003"
+      },{
+        "text": "@o4@d65天天这样做@o8、会养成习惯的吧",
+        "tlen": 13,
+        "vfrm": 205,
+        "voice": "pmbh_004"
+      },{
+        "text": "@o23诶嘿嘿，@o7嗯，打起精神了！",
+        "tlen": 12,
+        "vfrm": 168,
+        "voice": "pmbh_005"
+      }],
+    "hit_legs": [{
+        "text": "@o18那、那个…是不是，@m9@d7看了什么奇怪的说明书了？",
+        "tlen": 22,
+        "vfrm": 350,
+        "voice": "pmbt_001"
+      },{
+        "text": "@m11内裤、@d30会露出来的",
+        "tlen": 11,
+        "vfrm": 120,
+        "voice": "pmbt_002"
+      },{
+        "text": "@m7@d57呜、@d54好像露出来了…！　@m11@d3怎么会呢，开玩笑的。@m2@d63嘿嘿",
+        "tlen": 25,
+        "vfrm": 334,
+        "voice": "pmbt_003"
+      },{
+        "text": "@m5@d27充电吗，@m6@d25还没事的…",
+        "tlen": 15,
+        "vfrm": 264,
+        "voice": "pmbt_004"
+      },{
+        "text": "@o10@d21你的手，好凉啊…",
+        "tlen": 13,
+        "vfrm": 166,
+        "voice": "pmbt_005"
+      }]
+  },
+  "special": {
+    "ag": [{
+        "text": "夏日祭@m1@d7还想再去呢。@m10@d55两个人能在一起看烟花就好了",
+        "tlen": 25,
+        "vfrm": 336,
+        "voice": "pmd_001"
+      },{
+        "text": "@m21@d3你也应该穿浴衣吧。@m11@d24和我一起！",
+        "tlen": 19,
+        "vfrm": 227,
+        "voice": "pmd_002"
+      }],
+    "ah": [{
+        "text": "@m6@d56虽然很羞耻，@m29@d16但是挺好的…看起来",
+        "tlen": 15,
+        "vfrm": 272,
+        "voice": "pmd_003"
+      },{
+        "text": "@o2嗯，去洗澡吧@m15@d3，要互相泼水哦！",
+        "tlen": 16,
+        "vfrm": 157,
+        "voice": "pmd_004"
+      }],
+    "ai": [{
+        "text": "@m1@d40好，@m2@d24到测体温的时间了哦～",
+        "tlen": 14,
+        "vfrm": 198,
+        "voice": "pmd_005"
+      },{
+        "text": "@m1@d40要打针喽。@o22没事的，@m1@d34不疼不疼@m2嘿嘿",
+        "tlen": 23,
+        "vfrm": 368,
+        "voice": "pmd_006"
+      }],
+    "al": [{
+        "text": "@m35@d7兔子的叫声是什么样的？　@o24嗯——，咻——咻——？",
+        "tlen": 27,
+        "vfrm": 408,
+        "voice": "pmd_007"
+      },{
+        "text": "@m1@d50我、@m25@d20毛茸茸哒…",
+        "tlen": 9,
+        "vfrm": 203,
+        "voice": "pmd_008"
+      }],
+    "am": [{
+        "text": "@m1@d62欢迎光临，@o22请让我带您到座位上♪",
+        "tlen": 20,
+        "vfrm": 204,
+        "voice": "pmd_009_re"
+      },{
+        "text": "@o23要再来一杯香草茶吗？",
+        "tlen": 19,
+        "vfrm": 144,
+        "voice": "pmd_010"
+      }],
+    "an": [{
+        "text": "@m3@d17嘿、@m6@d8呀、@m21@d6呵！　@o25感觉自己变强了！",
+        "tlen": 27,
+        "vfrm": 335,
+        "voice": "pmd_011"
+      },{
+        "text": "@m9@d37呐。这个衣服，@m4@d54在哪里买的？",
+        "tlen": 18,
+        "vfrm": 255,
+        "voice": "pmd_012"
+      }],
+    "ao": [{
+        "text": "@m11@d8发球得分！",
+        "tlen": 8,
+        "vfrm": 76,
+        "voice": "pmd_013"
+      },{
+        "text": "@m13@d20Fi、Fifteen@m29@d55……LOVE",
+        "tlen": 14,
+        "vfrm": 184,
+        "voice": "pmd_014"
+      }]
+  }
+}
