@@ -114,3 +114,9 @@ Android/eluna-jni/jniLibs/
 
 # 15 套遍历的截图证据（每次跑都变，不入库）
 Android/tools/_accept_suits/
+
+# 临时截图/模拟器/实验分片（一次性证据，不入库）
+_avd/
+_ex*_shots/
+_tmp_*
+_*.png
