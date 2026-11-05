@@ -120,3 +120,13 @@ _avd/
 _ex*_shots/
 _tmp_*
 _*.png
+
+# 根目录大数据/中间产物（PSV 解包、合并包、音频预览）
+voice/
+sound/
+merge_full/
+_ex52/
+_ex53/
+_ex51/*.wav
+_ex51/*.at9
+_ex51/*.png
