@@ -5690,6 +5690,9 @@ class StageRenderer(
     private var skinUiT0 = 0L
 
     fun skinshipIsCostume(): Boolean = skinCostume
+    /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
+    @Volatile private var skinSelUniform = 1
+    fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
     fun skinshipAffectionTier(): Int = skinLikeLimit
     fun skinshipAffectionValue(): Int = skinLikeCur
 
@@ -6636,6 +6639,22 @@ class StageRenderer(
         )
     }
 
+    /** 换装面板选中格：PC 的红色虚线框（数据里没有这层，只能自绘；位置与格子一致） */
+    private fun drawSelectFrame() {
+        val idx = (skinSelUniform - 1).coerceIn(0, 14)
+        val cx = 642f + (idx % 5) * 69f
+        val cy = 276f + (idx / 5) * 75f
+        val w = 62f; val h = 68f
+        val x = cx - w / 2f; val y = cy - h / 2f
+        val r = 0.86f; val g = 0.08f; val b = 0.16f; val a = 0.95f
+        val on = 7f; val off = 5f
+        setBlend(0)
+        var t = 0f
+        while (t < w) { val seg = minOf(on, w - t); drawSolid(x + t, y, seg, 2f, r, g, b, a); drawSolid(x + t, y + h - 2f, seg, 2f, r, g, b, a); t += on + off }
+        t = 0f
+        while (t < h) { val seg = minOf(on, h - t); drawSolid(x, y + t, 2f, seg, r, g, b, a); drawSolid(x + w - 2f, y + t, 2f, seg, r, g, b, a); t += on + off }
+    }
+
     /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
     private fun drawSkinshipCurtain(d: MotionDoc, prog: Float) {
         val ic = d.icon("tex#001", "0059") ?: return
@@ -6849,6 +6868,7 @@ class StageRenderer(
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
+        if (skinCostume) drawSelectFrame()
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
     }

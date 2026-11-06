@@ -86,11 +86,12 @@ function setFrame(scale, dx, dy, ms){
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
       _scanCache = null; _scanAt = 0;
-      if(k < 1) _frameAnim = requestAnimationFrame(step);
+      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { baseCoordY = player.coord[1]; charDy = 0; }
     }
     _frameAnim = requestAnimationFrame(step);
   } else {
     applyFrame();
+    if (player) { baseCoordY = player.coord[1]; charDy = 0; }
   }
 }
 function zoomBy(f){
@@ -186,7 +187,17 @@ window.__native = {
                bottom: (c[1] + b.bottom * s + h / 2) * inv,
                dpr: PAGE_DPR, src: "charaBounds" };
     }
-    return scanBounds();
+    var sc = scanBounds();
+    if (sc) return sc;
+    // 4 件模型没有 charaBounds，canvas 也不能再取 2d 上下文 ⇒ 用模型包围盒推算：
+    // 之前整模在 s=0.72 时量到 stage 324,-16 - 635,521，换算模型坐标约 x[-216,215] y[-400,346]
+    var s2 = player.scale, c2 = player.coord, w2 = player.canvas.width, h2 = player.canvas.height;
+    var inv2 = 1 / PAGE_DPR;
+    var x0 = (c2[0] + (-216) * s2 + w2 / 2) * inv2;
+    var x1 = (c2[0] + ( 215) * s2 + w2 / 2) * inv2;
+    var y0 = (c2[1] + (-400) * s2 + h2 / 2) * inv2;
+    var y1 = (c2[1] + ( 346) * s2 + h2 / 2) * inv2;
+    return { left: x0, top: y0, right: x1, bottom: y1, dpr: PAGE_DPR, src: "modelBox" };
   },
   touch: function(x, y){
     console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1));
@@ -330,7 +341,7 @@ function swapSuit(code){
     if (ld2) ld2.style.display = "none";
     _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
     nextPoseAt = performance.now() + 7000;
-    if (baseCoordY === null && player && player.coord) { baseCoordY = player.coord[1]; charDy = 0; }
+    if (player && player.coord) { baseCoordY = player.coord[1]; charDy = 0; }
     console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
                 " diff=" + player.diffTimelineLabels.length +
                 " bounds=" + JSON.stringify(window.__native.bounds()));

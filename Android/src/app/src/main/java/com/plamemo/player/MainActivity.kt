@@ -1436,6 +1436,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.setSkinshipCostume(true)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
+                    renderer.setSkinshipSelectedUniform(1)
                     renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
                         same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
                     // PC kickEmtMove(1)：面板打开时回到默认位（把之前拖动产生的偏移清掉）
@@ -1465,7 +1466,7 @@ class MainActivity : AppCompatActivity() {
                     val webClose = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.508,0,182,650)", null)
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.736,0,182,650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -1479,6 +1480,7 @@ class MainActivity : AppCompatActivity() {
                     // PC decideCostume：第一次点只改焦点 + 弹气泡；再点**同一格**才真正换。
                     if (n != skinSelUniform) {
                         skinSelUniform = n
+                        renderer.setSkinshipSelectedUniform(n)
                         extraSe("ok", "uniform " + n + " select")
                         renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
                         log("skinship: uniform " + n + " selected (再点一次才换)")
