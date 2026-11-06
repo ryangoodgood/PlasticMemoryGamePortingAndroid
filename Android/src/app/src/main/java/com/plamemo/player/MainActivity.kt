@@ -1448,6 +1448,8 @@ class MainActivity : AppCompatActivity() {
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
                     // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
                     view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 280)
+                    // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
+                    view.postDelayed({ if (inSkinship) pushPanelSnapshotToPage() }, 800)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
@@ -1475,6 +1477,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.panelImageHide && __dyn.panelImageHide()", null) } catch (t2: Throwable) {}
+                    renderer.setSkinshipPanelHidden(false)
                     view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 280)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
@@ -1499,6 +1503,7 @@ class MainActivity : AppCompatActivity() {
                         renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
                         log("skinship: uniform " + n + " selected (再点一次才换)")
                         view.requestRender()
+                        view.postDelayed({ if (inSkinship) pushPanelSnapshotToPage() }, 120)
                     } else {
                         renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
                         extraSe("ok", "uniform " + n)
@@ -3324,6 +3329,33 @@ class MainActivity : AppCompatActivity() {
     // ===== 触摸状态机（PC override.nut:11155-11348）=====
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
+    /** 面板快照（方案 A）：GL 面板读回成 PNG，贴到页面上层（UI 永远在角色之上） */
+    private fun pushPanelSnapshotToPage() {
+        renderer.requestPanelSnapshot()
+    }
+
+    private fun onPanelSnapshotBmp(bmp: android.graphics.Bitmap) {
+        val web = skinWeb ?: return
+        val bytes = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
+        bmp.recycle()
+        val url = "data:image/png;base64," + android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP)
+        // 面板在舞台的矩形（与 StageRenderer.capturePanelRect 一致）
+        val dpr = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
+        val vw = ((web.width) / dpr)
+        val vh = ((web.height) / dpr)
+        val k = minOf(vw / 960f, vh / 544f)
+        val ox = (vw - 960f * k) / 2f
+        val oy = (vh - 544f * k) / 2f
+        val cssX = ox + 560f * k
+        val cssY = oy + 210f * k
+        try {
+            web.evaluateJavascript("window.__dyn && __dyn.panelImage(" + org.json.JSONObject.quote(url) +
+                "," + cssX + "," + cssY + "," + (400f * k) + "," + (280f * k) + ")", null)
+            renderer.setSkinshipPanelHidden(true)
+        } catch (t: Throwable) { log("skinship: panel snapshot js err " + t.message) }
+    }
+
     private var skinDragging = false
     private var lastCamSentScale = -1f
     private var lastCamSentDy = Float.MIN_VALUE
@@ -4144,6 +4176,7 @@ class MainActivity : AppCompatActivity() {
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             skinWeb = w
+            renderer.onPanelSnapshot = { bmp -> ui.post { onPanelSnapshotBmp(bmp) } }
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
         }
         // 复用分支（退出再进）也必须重扫：原来只在创建时 poll 一次，重进/换姿势后命中矩形是旧的。
