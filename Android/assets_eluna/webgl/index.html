@@ -69,6 +69,8 @@ function applyFrame(){
   var c = player.coord; c[0]=FRAME_X*PAGE_DPR; c[1]=(FRAME_Y + CAM_Y)*PAGE_DPR; player.coord=c;
   // 人物移动/缩放后包围盒必须重扫；否则 scanBounds 的 1s 缓存会把旧位置返回给原生命中。
   _scanCache = null; _scanAt = 0;
+  // 基准必须跟着刷新，否则缩放/相机之后第一次拖动会跳到旧基准
+  baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0;
 }
 // ms>0 时按 easeOutSin 缓动（PC 的 kickEmtMove 是 40 帧）；R/L 换装模式切换用 650ms。
 function setFrame(scale, dx, dy, ms){
@@ -171,7 +173,14 @@ var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
 
 var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
 var charDy = 0, charDx = 0, baseCoordX = null, baseCoordY = null;
-function applyCharOffset(){ if (player && baseCoordY !== null) { player.coord[0] = (baseCoordX === null ? player.coord[0] : baseCoordX + charDx); player.coord[1] = baseCoordY + charDy; } }
+function applyCharOffset(){
+  if (!player) return;
+  if (baseCoordX === null || baseCoordY === null) {
+    baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
+  }
+  // charDx/Dy 是 CSS px，_coord 是 device px ⇒ 必须乘 DPR
+  player.setCoord(baseCoordX + charDx * PAGE_DPR, baseCoordY + charDy * PAGE_DPR, 0, 0);
+}
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
 window.__native = {
@@ -207,6 +216,8 @@ window.__native = {
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
+  // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
+  cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
   // 原生用它把屏幕点反解成模型坐标，再查 hit_zones.json 的 8 个命中矩形。
   suitBusy: function(){ return !!suitBusy; },
@@ -255,6 +266,7 @@ window.__dyn = {
     if (dx) charDx = Math.max(-320, Math.min(320, charDx + dx));
     if (dy) charDy = Math.max(-520, Math.min(320, charDy + dy));
     applyCharOffset();
+    console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
     return [charDx, charDy];
   },
   charDy: function(){ return charDy; },
@@ -602,11 +614,8 @@ function fxPointer(phase, x, y){
     fxPlace(_swRing, x, y, Math.min(1.8, 0.8 + d / 120), 0.8);
   } else {
     if (_swRing){ _swRing.style.opacity = 0; }
-    // 只有"拖动过"才播放松手爆闪（PC 的 swipe_release_effect）；单击不播，避免多出效果
-    if (_swStart && y !== undefined) {
-      var ddx = x - _swStart.x, ddy = y - _swStart.y;
-      if (ddx * ddx + ddy * ddy > 400) fxBurst(x, y);
-    }
+    // 点击/松手都用 PC 的爆闪（swipe_release_effect 那三张：0060/0082/0081）
+    if (_swStart && y !== undefined) fxBurst(x, y);
     _swStart = null;
   }
 }

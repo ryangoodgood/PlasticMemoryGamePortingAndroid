@@ -6732,6 +6732,8 @@ class StageRenderer(
                 pressing && skinBtnPressWhich == 2 -> 4f
                 skinChanging -> 0f
                 else -> 1f })
+        // R/L 的 press 要跨过"切面板"那一刻：按下的 160ms 内不让 disabled 覆盖
+        val pressHold = pressing
         // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
         // 页面那边的 #curtain 已停用（它在 WebView 里，永远盖住 GL 面板）。
         val curtainTarget = if (skinChanging) 1f else 0f
@@ -6865,9 +6867,7 @@ class StageRenderer(
                     " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
             })
         }
-        // 选中表情的蓝框（koukando_cursor）：数据里是 30 帧淡出的一次性动画，
-        // 但 PC 静置画面里环是常亮的（截图可见），所以把它的 opa/缩放钉回第 0 帧。
-        for (q in parts) if (q.label == "koukando_cursor") { q.opa = 1f; q.sx = 1f; q.sy = 1f }
+        // 选中表情的蓝框（koukando_cursor）：数据里就是切换时的一次性动画（30 帧淡出），按数据播。
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)

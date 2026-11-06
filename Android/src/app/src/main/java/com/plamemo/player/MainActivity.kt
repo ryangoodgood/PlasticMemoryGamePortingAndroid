@@ -298,6 +298,7 @@ class MainActivity : AppCompatActivity() {
                             val dx0 = e.x - downX
                             if (kotlin.math.abs(dy0) > 18f || kotlin.math.abs(dx0) > 18f) {
                                 skinDragging = true
+                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX
                                 skinDragLastY = downY
                                 log("skinship: drag start " + dy0.toInt())
@@ -1437,7 +1438,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "costume" -> {
                     renderer.pressSkinshipButton(1)
-                    renderer.setSkinshipCostume(true)
+                    // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 150)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
@@ -1467,7 +1469,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    renderer.setSkinshipCostume(false)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 150)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({
