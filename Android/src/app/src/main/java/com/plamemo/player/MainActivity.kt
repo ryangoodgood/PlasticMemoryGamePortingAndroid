@@ -366,6 +366,11 @@ class MainActivity : AppCompatActivity() {
                                                     null)
                                             } catch (t: Throwable) {}
                                         }
+                                        // PC touch_effect（数据自带 3 层环 + 粒子发射器）
+                                        run {
+                                            val pfx = renderer.screenToStage(e.x, e.y)
+                                            renderer.startSkinshipTouchFx(pfx[0], pfx[1])
+                                        }
                                         renderer.bumpSkinshipAffection()
                                         log("skinship: tap " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
                                     }
@@ -1439,7 +1444,7 @@ class MainActivity : AppCompatActivity() {
                 hit == "costume" -> {
                     renderer.pressSkinshipButton(1)
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 150)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 200)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
@@ -1469,7 +1474,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 150)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 200)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({

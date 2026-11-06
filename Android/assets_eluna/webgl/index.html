@@ -600,7 +600,7 @@ function fxPlace(el, x, y, scale, opa){
   el.style.transform = "translate(-50%,-50%) scale(" + scale + ")";
 }
 // 拖动中：0060 环跟着手指，随位移略微放大（PC swipe_effect 是原地循环的一段环动画）
-function fxPointer(phase, x, y){
+function fxPointer(phase, x, y){ if (true) return;
   if (phase === "down"){
     _swStart = { x: x, y: y };
     if (!_swRing) _swRing = fxEl("swring", "data/fx/0060.png");

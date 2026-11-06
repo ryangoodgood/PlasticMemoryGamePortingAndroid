@@ -5681,6 +5681,7 @@ class StageRenderer(
         // 切脸只改"当前值"（koukando），**不动上限**（koukando_limit = 解锁档）：
         // 三个点是"解锁 A/B/C 哪几个"，切脸不能把它们改少（EX120 用户要求）。
         skinLikeCur = i
+        skinLikeT0 = android.os.SystemClock.uptimeMillis()
         skinUiT0 = android.os.SystemClock.uptimeMillis()
         android.util.Log.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")")
         return i
@@ -5688,11 +5689,20 @@ class StageRenderer(
 
     /** 面板 UI 的"现在"（帧）：嵌套实例（koukando_onoff → normal → base）要靠它推进到可见那一帧 */
     private var skinUiT0 = 0L
+    /** 上次切换好感度档位的时刻（蓝框一次性淡出用） */
+    private var skinLikeT0 = 0L
 
     fun skinshipIsCostume(): Boolean = skinCostume
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
+    /** 点击特效：PC 的 touch_effect/touch_effect（41 帧，3 层 0060 + 粒子）画在按下的位置 */
+    @Volatile private var skinTouchFxX = -1f
+    @Volatile private var skinTouchFxY = -1f
+    @Volatile private var skinTouchFxT0 = 0L
+    fun startSkinshipTouchFx(x: Float, y: Float) {
+        skinTouchFxX = x; skinTouchFxY = y; skinTouchFxT0 = android.os.SystemClock.uptimeMillis()
+    }
     /** 按 R/L 时按钮先播 press（select=4），PC 的 bt_* over/press 状态 */
     @Volatile private var skinBtnPressT0 = 0L
     @Volatile private var skinBtnPressWhich = 0   // 1=R 2=L
@@ -5786,6 +5796,19 @@ class StageRenderer(
     }
 
     /** 触摸特效：闪光（3 个加法图标）+ 星屑（touch_effect/star），都放触点 */
+    /** PC 点击特效（touch_effect/touch_effect）：41 帧，画在按下点 */
+    private fun drawSkinTouchEffect(d: MotionDoc) {
+        if (skinTouchFxT0 == 0L) return
+        val age = ((android.os.SystemClock.uptimeMillis() - skinTouchFxT0) / 16.7f)
+        if (age > 41f) return
+        if (!d.hasObject("touch_effect")) return
+        val parts = d.parts("touch_effect", "touch_effect", age).filter { !it.emitter }
+        if (parts.isEmpty()) return
+        val b = skinPartsRect(d, parts) ?: return
+        shiftSkinParts(parts, skinTouchFxX - (b[0] + b[2] / 2f), skinTouchFxY - (b[1] + b[3] / 2f))
+        drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+    }
+
     private fun drawSkinshipTouchFx(d: MotionDoc) {
         val t0 = skinFxStart
         if (t0 <= 0L) return
@@ -6722,14 +6745,17 @@ class StageRenderer(
         }
         // 按钮的 select：0=off（opa 100，约 39% 半透明）、1=on、2=over、3=out、4=press。
         // 以前一个都没传 ⇒ 永远画成 off，L/R 一直"变透明"（用户看到的就是这个）。
-        val pressing = (android.os.SystemClock.uptimeMillis() - skinBtnPressT0) < 160L && skinBtnPressWhich != 0
+        val pressAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
+        val pressing = pressAge < 200L && skinBtnPressWhich != 0
+        // PC：按下先 over（变亮，huchi/white 叠加）再 press（变暗）
+        val pressSel = if (pressAge < 90L) 2f else 4f
         val btSel = mapOf(
             "bt_costumeselectmode" to when {
-                pressing && skinBtnPressWhich == 1 -> 4f
+                pressing && skinBtnPressWhich == 1 -> pressSel
                 skinCostume || skinChanging -> 0f
                 else -> 1f },
             "bt_skinshipmode" to when {
-                pressing && skinBtnPressWhich == 2 -> 4f
+                pressing && skinBtnPressWhich == 2 -> pressSel
                 skinChanging -> 0f
                 else -> 1f })
         // R/L 的 press 要跨过"切面板"那一刻：按下的 160ms 内不让 disabled 覆盖
@@ -6867,7 +6893,14 @@ class StageRenderer(
                     " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
             })
         }
-        // 选中表情的蓝框（koukando_cursor）：数据里就是切换时的一次性动画（30 帧淡出），按数据播。
+        // 选中表情的蓝框（koukando_cursor）：切换时闪一次、30 帧淡出。
+        // 实例时钟会被面板每帧重建，拿不到真实 age ⇒ 用"上次切脸时刻"自己算淡出。
+        val cursorAge = ((android.os.SystemClock.uptimeMillis() - skinLikeT0) / 16.7f)
+        if (cursorAge > 30f) parts.removeAll { it.label == "koukando_cursor" }
+        else {
+            val k = (1f - cursorAge / 30f).coerceIn(0f, 1f)
+            for (q in parts) if (q.label == "koukando_cursor") q.opa = q.opa * k
+        }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
@@ -6884,6 +6917,7 @@ class StageRenderer(
         if (skinCostume) drawSelectFrame(d)
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
+        drawSkinTouchEffect(d)
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
