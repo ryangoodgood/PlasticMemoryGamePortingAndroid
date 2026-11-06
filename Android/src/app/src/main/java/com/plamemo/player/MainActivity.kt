@@ -1447,7 +1447,8 @@ class MainActivity : AppCompatActivity() {
                     // 97.5 舞台 px 左移：screen = 97.5 × stageScale，再 /density 换成 CSS px。
                     // 旧值 -101.6 只对 2000×1200/density2 成立，这里按当前 view 推导。
                     val stageScale = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(1f)
-                    val dx = -97.5f * stageScale / resources.displayMetrics.density
+                    // PC kickEmtMove(-1) 的目标是 listOfsBase[0].x = StartOffsetX[0] = -130（舞台单位）
+                    val dx = -130f * stageScale / resources.displayMetrics.density
                     // PC 的时序：按 R → 面板 show（26 帧）→ 等 16 帧 → kickEmtMove（40 帧 easeOutSin）。
                     // 这里 267ms 后开始 650ms 缓动，和 StageRenderer 的 skinPanP 同步；不再瞬移。
                     val webOpen = skinWeb

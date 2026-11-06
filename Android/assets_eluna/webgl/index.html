@@ -6,7 +6,8 @@
 <script src="driver/emoteplayer.js"></script>
 <style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
 /* 舞台是 16:9 里 960x544 居中，上下各留 2.7778vh 黑边；角色只画在舞台内，不要画到黑边上 */
-canvas{position:fixed;top:0;left:0;background:transparent;clip-path:inset(2.7778vh 0 2.7778vh 0);}
+canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background:transparent;}
+#stageclip{position:fixed;left:0;right:0;top:2.7778vh;bottom:2.7778vh;overflow:hidden;pointer-events:none;}
 #loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
   letter-spacing:.18em;z-index:7;pointer-events:none;}
@@ -39,7 +40,7 @@ canvas{position:fixed;top:0;left:0;background:transparent;clip-path:inset(2.7778
        opacity:0;z-index:9;
 </style>
 </head><body onload="start()">
-<canvas id="canvas"></canvas>
+<div id="stageclip"><canvas id="canvas"></canvas></div>
 <div id="curtain"></div>
 <div id="fuki"></div>
 <div id="touchcur"></div>
@@ -250,15 +251,8 @@ window.__dyn = {
   },
   // #5 单指上下拖：给角色一个纵向偏移（页面像素）
   dragChar: function(dy){
-    var prev = charDy;
-    charDy += dy;
+    charDy = Math.max(-520, Math.min(320, charDy + dy));
     if (player && baseCoordY !== null) player.coord[1] = baseCoordY + charDy;
-    // 限位：脚底不能进下面的黑边（PC 最下位置时鞋底离舞台底还有 ~8px）
-    try {
-      var b = window.__native.bounds();
-      var stageBottom = (window.innerHeight * 544 / 600) + (window.innerHeight - window.innerHeight * 544 / 600) / 2;
-      if (b && b.bottom > stageBottom - 8) { charDy = prev; player.coord[1] = baseCoordY + charDy; }
-    } catch(e) {}
     return charDy;
   },
   charDy: function(){ return charDy; },

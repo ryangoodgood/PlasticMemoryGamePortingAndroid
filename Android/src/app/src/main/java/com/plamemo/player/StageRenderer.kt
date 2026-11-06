@@ -6639,20 +6639,22 @@ class StageRenderer(
         )
     }
 
-    /** 换装面板选中格：PC 的红色虚线框（数据里没有这层，只能自绘；位置与格子一致） */
-    private fun drawSelectFrame() {
+    /**
+     * 换装面板选中格：PC 用的是 cursor/normal 里那 7 个 62×65 的红色虚线框精灵（0051..0057），
+     * 按帧轮播 = “蚂蚁线”动画。之前我们把这些层过滤掉了，才以为是自绘。
+     */
+    private fun drawSelectFrame(d: MotionDoc) {
         val idx = (skinSelUniform - 1).coerceIn(0, 14)
         val cx = 642f + (idx % 5) * 69f
         val cy = 276f + (idx / 5) * 75f
-        val w = 62f; val h = 68f
-        val x = cx - w / 2f; val y = cy - h / 2f
-        val r = 0.86f; val g = 0.08f; val b = 0.16f; val a = 0.95f
-        val on = 7f; val off = 5f
-        setBlend(0)
-        var t = 0f
-        while (t < w) { val seg = minOf(on, w - t); drawSolid(x + t, y, seg, 2f, r, g, b, a); drawSolid(x + t, y + h - 2f, seg, 2f, r, g, b, a); t += on + off }
-        t = 0f
-        while (t < h) { val seg = minOf(on, h - t); drawSolid(x, y + t, 2f, seg, r, g, b, a); drawSolid(x + w - 2f, y + t, 2f, seg, r, g, b, a); t += on + off }
+        val frame = ((android.os.SystemClock.uptimeMillis() / 83L) % 7L).toInt()
+        val iconId = "005" + (1 + frame)
+        val ic = d.icon("tex#001", iconId) ?: return
+        val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
+        val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
+        resetRot(); setBlend(0)
+        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+            cx - ic.ox, cy - ic.oy, ic.w, ic.h, 1f, 1f, 1f, 1f)
     }
 
     /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
@@ -6868,7 +6870,7 @@ class StageRenderer(
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
-        if (skinCostume) drawSelectFrame()
+        if (skinCostume) drawSelectFrame(d)
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
     }
