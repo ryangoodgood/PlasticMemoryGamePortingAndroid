@@ -6820,6 +6820,9 @@ class StageRenderer(
                     " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
             })
         }
+        // 选中表情的蓝框（koukando_cursor）：数据里是"换档时闪一下"的特效，
+        // 正常显示不该存在（用户反馈：静置时还挂着）。这里直接不画。
+        parts.removeAll { it.label == "koukando_cursor" }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         if (skinCloseHold) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)

@@ -294,6 +294,19 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_MOVE -> {
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
                         if (renderer.skinshipOpen() && skinTouchZone != null) {
+                            // #5 单指上下拖：超过阈值就变成拖动角色，松手不再当 tap/swipe
+                            val dyStage = e.y - downY
+                            if (!skinDragging && kotlin.math.abs(dyStage) > 14f) {
+                                skinDragging = true
+                                skinDragLastY = e.y
+                                log("skinship: drag start " + dyStage.toInt())
+                            }
+                            if (skinDragging) {
+                                val d = (e.y - skinDragLastY) / skinWebDpr
+                                skinDragLastY = e.y
+                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + d + ")", null) } catch (t2: Throwable) {}
+                                return@setOnTouchListener true
+                            }
                             val pm = renderer.screenToStage(e.x, e.y)
                             val z2 = renderer.skinshipCharacterZone(pm[0], pm[1])
                             if (z2 != skinTouchZone) {
@@ -317,6 +330,13 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.skinshipOpen()) {
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
+                            if (skinDragging) {
+                                skinDragging = false
+                                skinTouchZone = null
+                                skinHoldGen++
+                                log("skinship: drag end")
+                                return@setOnTouchListener true
+                            }
                             skinHoldGen++
                             if (zDown != null) {
                                 val zUp = renderer.skinshipCharacterZone(pb[0], pb[1])
@@ -1405,7 +1425,9 @@ class MainActivity : AppCompatActivity() {
                 hit != null && hit.startsWith("tier:") -> {
                     val t = hit.substringAfter("tier:").toIntOrNull() ?: 0
                     val now = renderer.selectSkinshipAffection(t)
-                    log("skinship affection tier -> " + now)
+                    log("skinship affection face -> " + now)
+                    // 表情与人物状态绑定：脸 → tierName（好感度A/B/C 待機ポーズ）
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + now + ")", null) } catch (t2: Throwable) {}
                 }
                 hit == "costume" -> {
                     renderer.setSkinshipCostume(true)
@@ -1445,13 +1467,17 @@ class MainActivity : AppCompatActivity() {
                     val n = hit.substringAfter(':').toIntOrNull() ?: 0
                     extraSe("ok", "uniform " + n)
                     // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
-                    renderer.showSkinshipUniformName(n, p[0], p[1])
+                    // PC 的气泡是独立的 motFuki（fukidashi），位置固定 fukiPos=(-76,128)
+                    renderer.showSkinshipUniformName(n, 404f, 400f)
                     log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
                     // 2026-11-04：真实换装。n 是 1-based。
                     // ⚠️ 面板第 14/15 格不是字母序：PC 的 cosSufList 末尾是 ao(チャイナドレス) 再 an(テニスウェア)，
                     // 用 "a"+('a'+n-1) 会把这套错位（EX115 的 15 套遍历抓出来的）。
                     val code = SUIT_ORDER.getOrElse(n - 1) { "aa" }
-                    if (code in PACKAGED_SUITS) {
+                    // PC decideCostume：_cosStat==1 && crntCos != _focus 才换 —— 同一套不重载
+                    if (code == skinSuit) {
+                        log("skinship: suit " + code + " 已是当前套，跳过")
+                    } else if (code in PACKAGED_SUITS) {
                         // 页面负责 PC 的 curtain 帘子：show 0.5s → 换模型 → 停 0.9s → hide 0.55s。
                         skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
                         // 帘子拉下期间把面板/L 按钮藏起来（否则从半透明帘子里透出来）
@@ -3272,6 +3298,8 @@ class MainActivity : AppCompatActivity() {
     // ===== 触摸状态机（PC override.nut:11155-11348）=====
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
+    private var skinDragging = false
+    private var skinDragLastY = 0f
     private var skinTouchDownX = 0f
     private var skinTouchDownY = 0f
     private var skinTouchDownAt = 0L

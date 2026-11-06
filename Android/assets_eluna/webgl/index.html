@@ -6,7 +6,7 @@
 <script src="driver/emoteplayer.js"></script>
 <style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
 canvas{position:fixed;top:0;left:0;background:transparent;}
-#loading{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+#loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
   letter-spacing:.18em;z-index:7;pointer-events:none;}
 /* PC 换装帘子：pm_skinship 的 curtain（蓝色渐变 + 剪影），从上方拉下再拉上 */
@@ -167,6 +167,7 @@ var TCH_MUL = [
 var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
 
 var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
+var charDy = 0, baseCoordY = null;
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
 window.__native = {
@@ -225,6 +226,23 @@ window.__dyn = {
   changeSuit: function(code){ changeSuit(code); return code; },
   suit: function(code){ swapSuit(code); return currentSuit; },
   pose: function(n){ playPose(n|0); return curPose; },
+  // 好感度脸(0=warui,1=hutsuu,2=yoi) → 角色状态：tierName 决定 好感度C/B/A 待機ポーズ
+  setTier: function(t){
+    t = Math.max(0, Math.min(2, t|0));
+    if (t === tier) return tier;
+    tier = t; tierName = TIER_NAME[tier] || TIER_NAME[0];
+    playPose(curPose);
+    nextPoseAt = performance.now() + POSE_WAIT_MS[0];
+    console.log("tier -> " + tier + " (" + tierName + ")");
+    return tier;
+  },
+  // #5 单指上下拖：给角色一个纵向偏移（页面像素）
+  dragChar: function(dy){
+    charDy += dy;
+    if (player && baseCoordY !== null) player.coord[1] = baseCoordY + charDy;
+    return charDy;
+  },
+  charDy: function(){ return charDy; },
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   flick: function(dx, dy){
     var b = window.__native.bounds() || { left: innerWidth*0.3, right: innerWidth*0.7, top: 0, bottom: innerHeight };
@@ -299,6 +317,7 @@ function swapSuit(code){
     if (ld2) ld2.style.display = "none";
     _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
     nextPoseAt = performance.now() + 7000;
+    if (baseCoordY === null && player && player.coord) { baseCoordY = player.coord[1]; charDy = 0; }
     console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
                 " diff=" + player.diffTimelineLabels.length +
                 " bounds=" + JSON.stringify(window.__native.bounds()));
