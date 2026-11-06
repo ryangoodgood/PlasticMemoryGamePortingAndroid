@@ -292,21 +292,24 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
+                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume()) {
+                            val dy0 = e.y - downY
+                            val dx0 = e.x - downX
+                            if (kotlin.math.abs(dy0) > 18f && kotlin.math.abs(dy0) > kotlin.math.abs(dx0) * 1.2f) {
+                                skinDragging = true
+                                skinDragLastY = downY
+                                log("skinship: drag start " + dy0.toInt())
+                            }
+                        }
+                        if (renderer.skinshipOpen() && skinDragging) {
+                            val d = (e.y - skinDragLastY) / skinWebDpr
+                            skinDragLastY = e.y
+                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + d + ")", null) } catch (t2: Throwable) {}
+                            return@setOnTouchListener true
+                        }
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
                         if (renderer.skinshipOpen() && skinTouchZone != null) {
-                            // #5 单指上下拖：超过阈值就变成拖动角色，松手不再当 tap/swipe
-                            val dyStage = e.y - downY
-                            if (!skinDragging && kotlin.math.abs(dyStage) > 14f) {
-                                skinDragging = true
-                                skinDragLastY = e.y
-                                log("skinship: drag start " + dyStage.toInt())
-                            }
-                            if (skinDragging) {
-                                val d = (e.y - skinDragLastY) / skinWebDpr
-                                skinDragLastY = e.y
-                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + d + ")", null) } catch (t2: Throwable) {}
-                                return@setOnTouchListener true
-                            }
                             val pm = renderer.screenToStage(e.x, e.y)
                             val z2 = renderer.skinshipCharacterZone(pm[0], pm[1])
                             if (z2 != skinTouchZone) {

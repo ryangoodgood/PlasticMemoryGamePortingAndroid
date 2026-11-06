@@ -5448,7 +5448,6 @@ class StageRenderer(
 
     /** false = skinship_mode（摸头/好感度 overlay），true = costume_select_mode（换装） */
     @Volatile private var skinCostume = false
-    fun skinshipIsCostume(): Boolean = skinCostume
 
     // ===== 换装模式的开合动画（全部来自数据/PC 代码，不是截图对的）=====
     // · 面板：pm_skinship 的 costume_select_mode 自己带 show/hide ——
@@ -5690,6 +5689,7 @@ class StageRenderer(
     /** 面板 UI 的"现在"（帧）：嵌套实例（koukando_onoff → normal → base）要靠它推进到可见那一帧 */
     private var skinUiT0 = 0L
 
+    fun skinshipIsCostume(): Boolean = skinCostume
     fun skinshipAffectionTier(): Int = skinLikeLimit
     fun skinshipAffectionValue(): Int = skinLikeCur
 
@@ -6784,7 +6784,7 @@ class StageRenderer(
             // 环走满后 PC 播 close_button/decide（13 帧）：按钮闪一下 + 高亮放大淡出
             val decAge = if (skinCloseDecideT0 > 0L)
                 ((android.os.SystemClock.uptimeMillis() - skinCloseDecideT0) / 16.7f) else -1f
-            val deciding = decAge >= 0f && decAge < 13f
+            val deciding = decAge >= 0f   // 一旦进入 decide 就一直画它（直到退出），不能回退到 on 再冒细线
             val allClose = if (deciding) d.parts("close_button", "decide", decAge)
                            else d.parts("close_button", "on", age.coerceAtLeast(0.1f))
             // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
@@ -6895,9 +6895,10 @@ class StageRenderer(
             // 5×3 格中心 screen x≈1330/1470/1610/1750/1890、y≈567/688/810；
             // screen→stage 约 ÷2.083 ⇒ 中心 stage x≈638/706/773/840/907、y≈272/330/389，
             // 格距 67×58、左上角 (604,243)。旧值 (500..770 / 120..365) 偏左上，点视觉第 2 格会返回 uniform:9。
-            if (x in 600f..915f && y in 240f..450f) {
-                val col = ((x - 604f) / 67f).toInt().coerceIn(0, 4)
-                val row = ((y - 243f) / 58f).toInt().coerceIn(0, 2)
+            // 格子按数据算：selectwindow(292,60)+(-130,-56) 起步，间距 69×75，中心 (642,276)
+            if (x in 600f..980f && y in 232f..470f) {
+                val col = Math.round((x - 642f) / 69f).coerceIn(0, 4)
+                val row = Math.round((y - 276f) / 75f).coerceIn(0, 2)
                 return "uniform:" + (row * 5 + col + 1)
             }
         } else {
