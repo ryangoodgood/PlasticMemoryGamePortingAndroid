@@ -3205,6 +3205,12 @@ class MainActivity : AppCompatActivity() {
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setSkinshipCostume(false)
+        // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
+        renderer.kickSkinshipEnter()
+        // PC loadEmtBgData：!fromAdv && 7<=hour<19 → 正午背景；WebGL 路线下背景是 GL 画的 motion 对象
+        val bgHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        renderer.setSkinshipBgNoon(bgHour in 7..18)
+        log("skinship: bg noon=" + (bgHour in 7..18) + " (hour=" + bgHour + ")")
         // 好感度档位（PC override.nut:11488-11526）：isla >= 21 → 良い、>= 8 → 普通、否则 悪い。
         // 左上角那条 好感度調節 就是按这个档位画底条长度 + 换脸。
         val like = Flow.num("isla").toInt()

@@ -5530,6 +5530,10 @@ class StageRenderer(
         // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
         skinPanT0 = skinCostumeT0 + 267L
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
+        if (!b && skinCostumeAnim == 1) {
+            // 回到房间：PC changeSkinshipMode 末尾还会 MotionPanelLayer.show(skinship_mode) —— 面板再滑入一次
+            skinEnterT0 = android.os.SystemClock.uptimeMillis() + 400L
+        }
         android.util.Log.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
     }
 
@@ -5633,6 +5637,18 @@ class StageRenderer(
     private val SKIN_GAUGE_DY = -204f
     /** 实例落点 = 物件中心 (480,272) + coord(-392,-204) */
     private var skinAffDbg = 0
+    private var skinIntroDbg = 0
+    /** 进房间 / 从换装返回时播 skinship_mode/show（21 帧）的起点 */
+    @Volatile private var skinEnterT0 = 0L
+    /** PC loadEmtBgData：7<=hour<19 用正午背景（pm_skinship_bg_noon），否则夜（pm_skinship_bg） */
+    @Volatile private var skinBgNoon = false
+
+    fun setSkinshipBgNoon(b: Boolean) { skinBgNoon = b }
+
+    /** 开始播面板的 show（进房 / 从换装模式回来时调用） */
+    fun kickSkinshipEnter() {
+        skinEnterT0 = android.os.SystemClock.uptimeMillis()
+    }
     private val SKIN_GAUGE_X = 88f
     private val SKIN_GAUGE_Y = 68f
 
@@ -6627,7 +6643,8 @@ class StageRenderer(
             drawQuad(skinBgTex, 960f, 544f, 0f, 0f, 960f, 544f,
                 bx, by, bw, bh, 1f, 1f, 1f, 1f)
         } else {
-        val bg = motion("pm_skinship_bg")
+        val bgName = if (skinBgNoon) "pm_skinship_bg_noon" else "pm_skinship_bg"
+        val bg = motion(bgName)
         if (bg != null) {
             val k = 960f / bg.w
             val dy = (544f - bg.h * k) / 2f
@@ -6641,7 +6658,7 @@ class StageRenderer(
                     shiftSkinParts(bp, shiftX, 0f)
                 }
                 val dy2 = (dy - 272f) * cam + 272f + skinCamDy
-                drawMotionParts("pm_skinship_bg", bp, k2, dy2, 1f)
+                drawMotionParts(bgName, bp, k2, dy2, 1f)
             }
         }
         }
@@ -6676,7 +6693,24 @@ class StageRenderer(
                 if (animT < 21f) add("costume_select_mode", "hide", animT)
                 else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams) }
             }
-            else -> if (skinCostume) {
+            else -> if (!skinCostume && skinEnterT0 > 0L &&
+                (android.os.SystemClock.uptimeMillis() - skinEnterT0) in 0L..350L) {
+                // PC 进房间播 skinship_mode/show（21 帧 ≈ 350ms）：
+                //   calendar / koukando_onoff 从 x=-568 滑到 -392，bt（R 按钮）在 t=13..18 淡入，
+                //   mask 是黑色整屏遮罩 —— 它会闪一下，这里滤掉不画。
+                val et = ((android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f).coerceAtLeast(0f)
+                if (skinIntroDbg < 2) { skinIntroDbg++; android.util.Log.i("PMEmote", "skinship: intro show t=" + et) }
+                val before = parts.size
+                add("skinship_mode", "show", et, gaugeParams)
+                val it2 = parts.listIterator(before)
+                while (it2.hasNext()) {
+                    val q = it2.next()
+                    if (q.label == "mask" || q.srcLayer == "mask") it2.remove()
+                }
+            } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
+                skinEnterT0 = 0L
+                add("skinship_mode", "normal", 0f, gaugeParams)
+            } else if (skinCostume) {
                 // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
                 // 再画 icon_uniformNN 会多出一个居中的大图标。
                 // 面板 normal 要用**推进的时钟**：getUniformNo 的 17 层是 0→15 的滚数动画，
