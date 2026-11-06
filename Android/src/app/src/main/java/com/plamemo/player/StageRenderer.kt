@@ -6785,21 +6785,15 @@ class StageRenderer(
             parts.addAll(d.parts(obj, st, t, params, sel))
         }
         // 按钮的 select：0/1=on、2=press(只有 icon)、3=out(只有 icon)、4=over(亮闪)、5=off(禁用)。
-        // over 自己就是 16 帧动画：t=0 高亮(huchi 0062×2 + white 0063)、t=9/15 淡出、t=14 icon 淡出。
-        // ⇒ PC 的"先变亮再变暗"就是 over 这一条动画本身；中途切到 press(2) 会把闪切成硬跳（用户看到的"闪烁"）。
-        // 所以按下后**保持 select=4** 直到面板切换（16 帧 ≈ 267ms），让 over 自己走完。
+        // over 是 16 帧动画（t=0 高亮 huchi 0062×2 + white 0063、t=9/15 淡出、t=14 icon 淡出）。
+        // ⚠ 但面板这些嵌套实例的 instanceClock 每帧被重建（拿不到真实 age，见上面 koukando_cursor 的注释），
+        //   直接把 select 切到 4 只会把 over 钉在 t=0 —— 屏幕上是一块永远不消失的白斑（用户说"特效不对"）。
+        // 所以按钮本体保持 on(1)，over 的"闪"由下面按 pressAge 自己采样后叠画。
         val pressAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
-        val pressing = pressAge < 2600L && skinBtnPressWhich != 0
-        val pressSel = 4f
+        val pressing = pressAge < 280L && skinBtnPressWhich != 0
         val btSel = mapOf(
-            "bt_costumeselectmode" to when {
-                pressing && skinBtnPressWhich == 1 -> pressSel
-                skinCostume || skinChanging -> 5f
-                else -> 1f },
-            "bt_skinshipmode" to when {
-                pressing && skinBtnPressWhich == 2 -> pressSel
-                skinChanging -> 5f
-                else -> 1f })
+            "bt_costumeselectmode" to if (skinCostume || skinChanging) 5f else 1f,
+            "bt_skinshipmode" to if (skinChanging) 5f else 1f)
         // R/L 的 press 要跨过"切面板"那一刻：按下的 160ms 内不让 disabled 覆盖
         val pressHold = pressing
         // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
@@ -6944,6 +6938,18 @@ class StageRenderer(
             for (q in parts) if (q.label == "koukando_cursor") q.opa = q.opa * k
         }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+        // R/L 按下：按 pressAge 播按钮**自己的 over**（huchi+white），16 帧内自己淡出；
+        // 面板切换在 280ms（≈16.7 帧），刚好接在闪完之后，不会中途跳状态。
+        if (pressing) {
+            val obj = if (skinBtnPressWhich == 1) "bt_costumeselectmode" else "bt_skinshipmode"
+            val ag = (pressAge / 16.7f).coerceIn(0f, 15.9f)
+            val flash = d.parts(obj, "over", ag).filter { it.label == "huchi" || it.label == "white" }
+            if (flash.isNotEmpty()) {
+                val bx = if (skinBtnPressWhich == 1) 900f else 60f
+                shiftSkinParts(flash, bx - 480f, 4f)
+                drawMotionParts("pm_skinship", flash, 1f, 0f, 1f)
+            }
+        }
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
         if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)

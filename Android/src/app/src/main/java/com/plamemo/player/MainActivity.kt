@@ -1447,7 +1447,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.pressSkinshipButton(1)
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
                     // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 2600)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 280)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
@@ -1476,7 +1476,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 2600)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 280)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({
