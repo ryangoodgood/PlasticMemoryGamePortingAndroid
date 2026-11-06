@@ -1431,6 +1431,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "costume" -> {
                     renderer.setSkinshipCostume(true)
+                    // PC kickEmtMove(1)：面板打开时回到默认位（把之前拖动产生的偏移清掉）
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.resetChar && __dyn.resetChar()", null) } catch (t2: Throwable) {}
                     pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
                     // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
                     // 官方引擎路线的角色在页面里，位置只能从这边推：-130×0.75 舞台 px → ÷2.0833 → CSS px。
@@ -1468,7 +1470,8 @@ class MainActivity : AppCompatActivity() {
                     extraSe("ok", "uniform " + n)
                     // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
                     // PC 的气泡是独立的 motFuki（fukidashi），位置固定 fukiPos=(-76,128)
-                    renderer.showSkinshipUniformName(n, 404f, 400f)
+                    renderer.showSkinshipUniformName(n, 404f, 400f,
+                        same = (SUIT_ORDER.getOrElse(n - 1) { "aa" } == skinSuit))
                     log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
                     // 2026-11-04：真实换装。n 是 1-based。
                     // ⚠️ 面板第 14/15 格不是字母序：PC 的 cosSufList 末尾是 ao(チャイナドレス) 再 an(テニスウェア)，
@@ -3958,7 +3961,9 @@ class MainActivity : AppCompatActivity() {
             // --ei like N 可强制。档位决定待机姿势组（好感度A/B/C待機ポーズ0N）。
             val likeNow = Flow.num("isla").toInt()
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
-            val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
+            // 用户要求：**进入时人物是"最低那一档"**（好感度C）。isla 只决定"解锁到哪一档"（刻度点 / 可点到哪张脸），
+            // 人物姿势从 C 起步，点脸再由 __dyn.setTier 抬上去。
+            val tierNow = 0
             skinTier = tierNow
             // --es webparams "&hidpi=0&mesh=1"：调试用，覆盖页面的渲染分辨率/网格细分（真机 A/B 测用）
             val webParams = intent?.getStringExtra("webparams") ?: ""
@@ -4009,6 +4014,9 @@ class MainActivity : AppCompatActivity() {
                                 closeHolding = false
                                 skinClosing = true
                                 extraSe("cancel", "skinship close hold complete")
+                                // 环走满 → 按钮闪一下（close_button/decide，13 帧 ≈ 217ms）
+                                renderer.startSkinshipCloseDecide()
+                                view.requestRender()
                                 ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
                                 log("skinship: close hold complete")
                             }

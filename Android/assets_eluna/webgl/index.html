@@ -243,6 +243,11 @@ window.__dyn = {
     return charDy;
   },
   charDy: function(){ return charDy; },
+  resetChar: function(){
+    charDy = 0;
+    if (player && baseCoordY !== null) player.coord[1] = baseCoordY;
+    return 0;
+  },
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   flick: function(dx, dy){
     var b = window.__native.bounds() || { left: innerWidth*0.3, right: innerWidth*0.7, top: 0, bottom: innerHeight };

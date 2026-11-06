@@ -5471,6 +5471,10 @@ class StageRenderer(
     /** PC pollingExitButton：按下关闭时先播 close_button/decide（13 帧），再退出。 */
     @Volatile private var skinCloseHold = false
     private var skinCloseT0 = 0L
+    /** 松手判定通过后播 close_button/decide（13 帧的闪光） */
+    @Volatile private var skinCloseDecideT0 = 0L
+
+    fun startSkinshipCloseDecide() { skinCloseDecideT0 = android.os.SystemClock.uptimeMillis() }
     private var skinRingDbg = 0
     // 可见 X 的固定中心（文字「抜ける」不参与定位）
     private val SKIN_CLOSE_X = 86f
@@ -5721,6 +5725,8 @@ class StageRenderer(
 
     /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
     @Volatile private var skinNameIdx = -1
+    /** 气泡里选中的那套 == 当前套：PC decideCostume 的 crntCos == _focus，此时不显示确认圆钮 */
+    @Volatile private var skinNameSameSuit = false
     @Volatile private var skinNameStart = 0L
     private val SKIN_NAME_MS = 2600L
 
@@ -5728,7 +5734,8 @@ class StageRenderer(
     private var skinNameX = 480f
     private var skinNameY = 272f
 
-    fun showSkinshipUniformName(idx1: Int, x: Float, y: Float) {
+    fun showSkinshipUniformName(idx1: Int, x: Float, y: Float, same: Boolean = false) {
+        skinNameSameSuit = same
         skinNameIdx = (idx1 - 1).coerceIn(0, 14)
         skinNameX = x
         skinNameY = y
@@ -5862,18 +5869,20 @@ class StageRenderer(
         if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("normal")) return
         // 只画气泡（popup + 里面的名字）；`1`..`7` 是光标那套图层，它的坐标是给鼠标位置用的，
         // 跟着气泡一起平移会在屏幕顶上留下一个虚线框（实测）。
-        val all = d.parts("cursor", "normal", 0f, mapOf("costume" to skinNameIdx.toFloat()))
-        val parts = all.filter { it.label != "1" && it.label != "2" && it.label != "3" &&
+        // circle/bt_circle 的 parameter param（0..1）决定圆钮画不画：PC 只在"选中 != 当前套"时置 1
+        val all = d.parts("cursor", "normal", 0f, mapOf(
+            "costume" to skinNameIdx.toFloat(),
+            "param" to if (skinNameSameSuit) 0f else 1f))
+        var parts = all.filter { it.label != "1" && it.label != "2" && it.label != "3" &&
             it.label != "4" && it.label != "5" && it.label != "6" && it.label != "7" }
+        // PC 的确认圆钮是 popup 的子层 bt_circle；**同一套**不需要确认，直接不画
+        if (skinNameSameSuit) parts = parts.filter { it.label != "bt_circle" }
         if (parts.isEmpty()) return
-        val pb = skinPartsRect(d, parts)
-        if (pb != null) {
-            // 顶排格子放在下方，其余放上方 —— 别把角色的脸占掉
-            if (skinNameY < 200f) {
-                shiftSkinParts(parts, skinNameX - (pb[0] + pb[2] / 2f), skinNameY + 60f - pb[1])
-            } else {
-                shiftSkinParts(parts, skinNameX - (pb[0] + pb[2] / 2f), skinNameY - 24f - (pb[1] + pb[3]))
-            }
+        // PC motFuki.setCoord(fukiPos) 是"整块以该点为中心"（fukidashi 的 origin 在中心）
+        val shell = parts.filter { it.label == "popup" }.ifEmpty { parts }
+        val sb = skinPartsRect(d, shell)
+        if (sb != null) {
+            shiftSkinParts(parts, skinNameX - (sb[0] + sb[2] / 2f), skinNameY - (sb[1] + sb[3] / 2f))
         } else {
             placeSkinParts(d, parts, skinNameX, skinNameY, 0f)
         }
@@ -6776,9 +6785,14 @@ class StageRenderer(
             val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
             // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）
             closeProg = (age / 102f).coerceIn(0f, 1f)
-            val allClose = d.parts("close_button", "on", age.coerceAtLeast(0.1f))
+            // 环走满后 PC 播 close_button/decide（13 帧）：按钮闪一下 + 高亮放大淡出
+            val decAge = if (skinCloseDecideT0 > 0L)
+                ((android.os.SystemClock.uptimeMillis() - skinCloseDecideT0) / 16.7f) else -1f
+            val deciding = decAge >= 0f && decAge < 13f
+            val allClose = if (deciding) d.parts("close_button", "decide", decAge)
+                           else d.parts("close_button", "on", age.coerceAtLeast(0.1f))
             // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
-            closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
+            if (!deciding) closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
             // 文字与按钮分开，按「环 → 按钮 → 文字」的层序画（以前文字被按钮盖住）
             closeBtn = allClose.filter { it.label == "batsu_button" }
             closeText = allClose.filter { it.label == "setsumei" }
@@ -6824,7 +6838,7 @@ class StageRenderer(
         // 正常显示不该存在（用户反馈：静置时还挂着）。这里直接不画。
         parts.removeAll { it.label == "koukando_cursor" }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
-        if (skinCloseHold) drawCloseRing(d, closeRing, closeProg)
+        if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
         if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
         if (countRect != null) {
