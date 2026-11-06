@@ -77,6 +77,9 @@ function setFrame(scale, dx, dy, ms){
   if(!player) return;
   BASE_SCALE = scale; FRAME_X = dx; FRAME_Y = dy;
   if(ms && ms > 0){
+    // 从当前位置开始缓动（拖动偏移并入基准，避免"先跳回默认位再移动"）
+    baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0;
+    frameAnimating = true;
     var fromS = player.scale / PAGE_DPR, fromX = player.coord[0] / PAGE_DPR, fromY = player.coord[1] / PAGE_DPR;
     var toS = scale * ZOOM, toY = dy + CAM_Y, t0 = performance.now();
     cancelAnimationFrame(_frameAnim);
@@ -89,7 +92,7 @@ function setFrame(scale, dx, dy, ms){
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
       _scanCache = null; _scanAt = 0;
-      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
+      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { frameAnimating = false; baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
     }
     _frameAnim = requestAnimationFrame(step);
   } else {
@@ -173,13 +176,18 @@ var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
 
 var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
 var charDy = 0, charDx = 0, baseCoordX = null, baseCoordY = null;
+var frameAnimating = false;
 function applyCharOffset(){
-  if (!player) return;
-  if (baseCoordX === null || baseCoordY === null) {
-    baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
-  }
-  // charDx/Dy 是 CSS px，_coord 是 device px ⇒ 必须乘 DPR
-  player.setCoord(baseCoordX + charDx * PAGE_DPR, baseCoordY + charDy * PAGE_DPR, 0, 0);
+  if (!player || frameAnimating) return;
+  try {
+    if (baseCoordX === null || baseCoordY === null) {
+      baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
+    }
+    // charDx/Dy 是 CSS px，_coord 是 device px ⇒ 必须乘 DPR
+    var nx = baseCoordX + charDx * PAGE_DPR, ny = baseCoordY + charDy * PAGE_DPR;
+    if (typeof player.setCoord === "function") player.setCoord(nx, ny, 0, 0);
+    else player.coord = [nx, ny];
+  } catch(e) {}
 }
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
@@ -215,7 +223,7 @@ window.__native = {
     reactToTouch();
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
-  pointer: function(phase, x, y){ flickPointer(phase, x, y); },
+  pointer: function(phase, x, y){ if (phase === "down") fxStars(x, y); flickPointer(phase, x, y); },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
   cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
@@ -263,8 +271,8 @@ window.__dyn = {
   },
   // #5 单指上下拖：给角色一个纵向偏移（页面像素）
   dragChar: function(dx, dy){
-    if (dx) charDx = Math.max(-320, Math.min(320, charDx + dx));
-    if (dy) charDy = Math.max(-520, Math.min(320, charDy + dy));
+    if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
+    if (dy) charDy = Math.max(-150, Math.min(150, charDy + dy));
     applyCharOffset();
     console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
     return [charDx, charDy];
@@ -556,7 +564,7 @@ function playPose(n){
   console.log("pose -> " + n + " (" + lab + ")");
 }
 function standbyTick(){
-  applyCharOffset();
+  try { applyCharOffset(); } catch(e) {}
   // PC pollingStandby（override.nut:12048）：反应期间不轮换姿势。
   if (ready && rotOn && !reacting){
     var now = performance.now();
@@ -600,6 +608,26 @@ function fxPlace(el, x, y, scale, opa){
   el.style.transform = "translate(-50%,-50%) scale(" + scale + ")";
 }
 // 拖动中：0060 环跟着手指，随位移略微放大（PC swipe_effect 是原地循环的一段环动画）
+// 点击粒子：素材用数据里的 touch_effect/star（tex#001/0061，15x15），在页面上层散射
+function fxStars(x, y){
+  var n = 12;
+  for (var i = 0; i < n; i++){
+    (function(){
+      var el = document.createElement("img");
+      el.src = "data/fx/0061.png";
+      el.style.cssText = "position:fixed;width:15px;height:15px;left:" + x + "px;top:" + y + "px;" +
+        "transform:translate(-50%,-50%);pointer-events:none;z-index:12;will-change:transform,opacity;";
+      document.body.appendChild(el);
+      var a = Math.random() * Math.PI * 2, sp = 30 + Math.random() * 70;
+      var dx = Math.cos(a) * sp, dy = Math.sin(a) * sp;
+      var sc = 0.6 + Math.random() * 0.9;
+      el.animate([
+        { transform: "translate(-50%,-50%) scale(" + (sc * 0.4) + ")", opacity: 1 },
+        { transform: "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px)) scale(" + sc + ")", opacity: 0 }
+      ], { duration: 420 + Math.random() * 220, easing: "cubic-bezier(.2,.6,.3,1)" }).onfinish = function(){ el.remove(); };
+    })();
+  }
+}
 function fxPointer(phase, x, y){ if (true) return;
   if (phase === "down"){
     _swStart = { x: x, y: y };

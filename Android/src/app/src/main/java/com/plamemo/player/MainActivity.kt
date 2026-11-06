@@ -310,6 +310,8 @@ class MainActivity : AppCompatActivity() {
                             skinDragLastX = e.x
                             skinDragLastY = e.y
                             try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + ddx + "," + ddy + ")", null) } catch (t2: Throwable) {}
+                            // 背景视差：舞台 px = CSS px × (960/1000, 544/600)
+                            renderer.addSkinshipPan(ddx * 0.96f, ddy * 0.9067f)
                             return@setOnTouchListener true
                         }
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
@@ -1444,14 +1446,14 @@ class MainActivity : AppCompatActivity() {
                 hit == "costume" -> {
                     renderer.pressSkinshipButton(1)
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 200)
+                    // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 280)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
                     renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
                         same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
-                    // PC kickEmtMove(1)：面板打开时回到默认位（把之前拖动产生的偏移清掉）
-                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.resetChar && __dyn.resetChar()", null) } catch (t2: Throwable) {}
+                    // 面板打开：交给 setFrame 从当前位置缓动到默认位（不要先 resetChar 瞬跳）
                     pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
                     // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
                     // 官方引擎路线的角色在页面里，位置只能从这边推：-130×0.75 舞台 px → ÷2.0833 → CSS px。
@@ -1474,7 +1476,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 200)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 280)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({

@@ -5693,6 +5693,17 @@ class StageRenderer(
     private var skinLikeT0 = 0L
 
     fun skinshipIsCostume(): Boolean = skinCostume
+    /**
+     * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
+     * 拖动时把人物的舞台位移增量喂进来，背景按 0.38 跟随（PC 的 updateEmtPos 同时改两条轨）。
+     */
+    private var skinBgPanX = 0f
+    private var skinBgPanY = 0f
+    fun addSkinshipPan(dxStage: Float, dyStage: Float) {
+        skinBgPanX += dxStage * 0.38f
+        skinBgPanY += dyStage * 0.38f
+    }
+    fun resetSkinshipPan() { skinBgPanX = 0f; skinBgPanY = 0f }
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
@@ -5702,6 +5713,36 @@ class StageRenderer(
     @Volatile private var skinTouchFxT0 = 0L
     fun startSkinshipTouchFx(x: Float, y: Float) {
         skinTouchFxX = x; skinTouchFxY = y; skinTouchFxT0 = android.os.SystemClock.uptimeMillis()
+        // 同时撒一把粒子（数据 touch_effect/touch_effect 的 レイヤ1 是 type=4 发射器，
+        // 它的 particleMotionList 指向 touch_effect/star —— 这里按同一素材做轻量实现）
+        val rnd = java.util.Random()
+        repeat(12) {
+            val a = (rnd.nextFloat() * Math.PI * 2).toFloat()
+            val sp = 1.2f + rnd.nextFloat() * 2.6f
+            skinPx.add(floatArrayOf(x, y, Math.cos(a.toDouble()).toFloat() * sp, Math.sin(a.toDouble()).toFloat() * sp,
+                0f, 18f + rnd.nextFloat() * 6f, 0.6f + rnd.nextFloat() * 0.7f))
+        }
+    }
+    /** 点击粒子：[x,y,vx,vy,age,life,scale] */
+    private val skinPx = ArrayList<FloatArray>()
+
+    private fun drawSkinParticles(d: MotionDoc) {
+        if (skinPx.isEmpty()) return
+        val ic = d.icon("tex#001", "0061") ?: run { skinPx.clear(); return }
+        val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
+        val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
+        val it = skinPx.iterator()
+        while (it.hasNext()) {
+            val q = it.next()
+            q[0] += q[2]; q[1] += q[3]; q[2] *= 0.94f; q[3] *= 0.94f; q[4] += 1f
+            if (q[4] >= q[5]) { it.remove(); continue }
+            val k = 1f - q[4] / q[5]
+            val sc = q[6] * (0.6f + 0.8f * (1f - k))
+            resetRot(); setBlend(17)
+            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                q[0] - ic.ox * sc, q[1] - ic.oy * sc, ic.w * sc, ic.h * sc, 1f, 1f, 1f, k)
+        }
+        setBlend(0)
     }
     /** 按 R/L 时按钮先播 press（select=4），PC 的 bt_* over/press 状态 */
     @Volatile private var skinBtnPressT0 = 0L
@@ -6703,8 +6744,8 @@ class StageRenderer(
             val baseW = 960f * bs
             val baseH = 544f * bs
             // 换装时背景跟人物一起左移（PC 的 kickEmtMove 同时缓动 objEmt 与 objBg）
-            val baseX = (960f - baseW) / 2f - 3f + skinBgDx()
-            val baseY = (544f - baseH) / 2f
+            val baseX = (960f - baseW) / 2f - 3f + skinBgDx() + skinBgPanX
+            val baseY = (544f - baseH) / 2f + skinBgPanY
             // 相机绕舞台中心缩放 + 纵向平移；角色页面用同一个 zoom/dy。
             val cx = 480f
             val cy = 272f
@@ -6746,17 +6787,18 @@ class StageRenderer(
         // 按钮的 select：0=off（opa 100，约 39% 半透明）、1=on、2=over、3=out、4=press。
         // 以前一个都没传 ⇒ 永远画成 off，L/R 一直"变透明"（用户看到的就是这个）。
         val pressAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
-        val pressing = pressAge < 200L && skinBtnPressWhich != 0
-        // PC：按下先 over（变亮，huchi/white 叠加）再 press（变暗）
-        val pressSel = if (pressAge < 90L) 2f else 4f
+        val pressing = pressAge < 280L && skinBtnPressWhich != 0
+        // bt 的 select 帧位（data）：0/1=on、2=press(暗)、3=out、4=over(亮：huchi 0062×2 + white 0063)、5=off(禁用)
+        // PC：按下 setVariable("state",4)=over 先变亮，抬起/越过再 press(2) 变暗 —— 顺序不能反。
+        val pressSel = if (pressAge < 160L) 4f else 2f
         val btSel = mapOf(
             "bt_costumeselectmode" to when {
                 pressing && skinBtnPressWhich == 1 -> pressSel
-                skinCostume || skinChanging -> 0f
+                skinCostume || skinChanging -> 5f
                 else -> 1f },
             "bt_skinshipmode" to when {
                 pressing && skinBtnPressWhich == 2 -> pressSel
-                skinChanging -> 0f
+                skinChanging -> 5f
                 else -> 1f })
         // R/L 的 press 要跨过"切面板"那一刻：按下的 160ms 内不让 disabled 覆盖
         val pressHold = pressing
@@ -6817,17 +6859,17 @@ class StageRenderer(
                 }
             } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
                 skinEnterT0 = 0L
-                add("skinship_mode", "normal", 0f, gaugeParams)
+                add("skinship_mode", "normal", 0f, gaugeParams, btSel)
             } else if (skinCostume) {
                 // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
                 // 再画 icon_uniformNN 会多出一个居中的大图标。
                 // 面板 normal 要用**推进的时钟**：getUniformNo 的 17 层是 0→15 的滚数动画，
                 // t 恒 0 时永远停在 0（截图里的「獲得衣装数 0」）。
                 val pt = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
-                add("costume_select_mode", "normal", pt)
+                add("costume_select_mode", "normal", pt, emptyMap(), btSel)
             } else {
                 // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
-                add("skinship_mode", "normal", 0f, gaugeParams)
+                add("skinship_mode", "normal", 0f, gaugeParams, btSel)
             }
         }
         // 退出按钮默认隐藏；按住左下角才播 close_button/on（103 帧圆环），
@@ -6918,6 +6960,7 @@ class StageRenderer(
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
         drawSkinTouchEffect(d)
+        drawSkinParticles(d)
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
