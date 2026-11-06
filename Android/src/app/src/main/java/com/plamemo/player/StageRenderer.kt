@@ -6683,12 +6683,18 @@ class StageRenderer(
         }
         val d = motion("pm_skinship") ?: return
         val parts = ArrayList<MotionDoc.Part>()
-        fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap()) {
+        fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
+                sel: Map<String, Float> = emptyMap()) {
             if (!d.hasObject(obj)) return
             val st = if (d.stateNames(obj).contains(state)) state
                      else d.stateNames(obj).firstOrNull() ?: "normal"
-            parts.addAll(d.parts(obj, st, t, params))
+            parts.addAll(d.parts(obj, st, t, params, sel))
         }
+        // 按钮的 select：0=off（opa 100，约 39% 半透明）、1=on、2=over、3=out、4=press。
+        // 以前一个都没传 ⇒ 永远画成 off，L/R 一直"变透明"（用户看到的就是这个）。
+        val btSel = mapOf(
+            "bt_costumeselectmode" to if (skinCostume || skinChanging) 0f else 1f,
+            "bt_skinshipmode" to if (skinChanging) 0f else 1f)
         // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
         // 页面那边的 #curtain 已停用（它在 WebView 里，永远盖住 GL 面板）。
         val curtainTarget = if (skinChanging) 1f else 0f
@@ -6723,12 +6729,12 @@ class StageRenderer(
         val animT = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
         when (skinCostumeAnim) {
             0 -> {      // 正在打开
-                if (animT < 26f) add("costume_select_mode", "show", animT)
-                else { skinCostumeAnim = -1; add("costume_select_mode", "normal") }
+                if (animT < 26f) add("costume_select_mode", "show", animT, emptyMap(), btSel)
+                else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
             }
             1 -> {      // 正在收起
-                if (animT < 21f) add("costume_select_mode", "hide", animT)
-                else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams) }
+                if (animT < 21f) add("costume_select_mode", "hide", animT, emptyMap(), btSel)
+                else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams, btSel) }
             }
             else -> if (!skinCostume && skinEnterT0 > 0L &&
                 (android.os.SystemClock.uptimeMillis() - skinEnterT0) in 0L..350L) {
@@ -6738,7 +6744,7 @@ class StageRenderer(
                 val et = ((android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f).coerceAtLeast(0f)
                 if (skinIntroDbg < 2) { skinIntroDbg++; android.util.Log.i("PMEmote", "skinship: intro show t=" + et) }
                 val before = parts.size
-                add("skinship_mode", "show", et, gaugeParams)
+                add("skinship_mode", "show", et, gaugeParams, btSel)
                 val it2 = parts.listIterator(before)
                 while (it2.hasNext()) {
                     val q = it2.next()
