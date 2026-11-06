@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：2026-11-05，对应 **EX116**。
+> 最后整理：2026-11-06，对应 **EX117**。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES 画。
 > 本文只保留“当前状态 + 去哪看”，旧过程在 [skinship迭代日志.md](skinship迭代日志.md)、[../工作记录.md](../工作记录.md)。
@@ -20,9 +20,9 @@
 
 | 项 | 值 |
 |---|---|
-| 文件 | `pm-player-full-EX116.apk` |
+| 文件 | `pm-player-full-EX117.apk` |
 | 大小 | 1,513,104,685 B（1.51 GB） |
-| MD5 | `9F7B1B716268A780BF70DD7F498FE802` |
+| MD5 | `3C7E65E52B6DBE528AE75F3D6723309E` |
 | 内容 | movie 603.7 MB / voice 331 MB / sound 97.7 MB / webgl 约 270 MB |
 
 ## 2. 当前完成度（2026-11-05）
@@ -44,7 +44,7 @@
 - 衣装计数 15（隐藏数据 0040–0055 数字层，自绘）。
 - 退出：默认隐藏；**按住左下角**才显示固定按钮 + **数据素材细线进度环**（素材 `0096`+`0093` 拼成整圆，shader 角度裁切匀速扫，103 帧 ≈1.72s），1.8 s 后退标题；松手立即隐藏。
   文字「抜ける」用数据帧的 `ox/oy`（锚点偏移）落在 X 下方，层序 环→X→文字。
-- 好感度：左上角三张**数据自带脸** `icon_warui/hutsuu/yoi`；B/A 按 `isla>=8/21` 解锁，未解锁降透明度；点脸切换。
+- 好感度：按 PC 变量链画（`koukando_visible/koukando/koukando_limit` → 面板实例 → `normal`），**只显示当前那一张脸 + 刻度点**；点三个槽位选档，`isla` 未解锁的档不生效（EX117）。
 - sysse 四条全部 **PSV HE-VAG**：cursor 4,916 / ok 36,388 / cancel 12,196 / curtain 75,812 B（48 kHz mono PCM16）。
 
 ### 2.3 音频

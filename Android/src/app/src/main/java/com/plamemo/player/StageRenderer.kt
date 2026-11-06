@@ -5631,6 +5631,10 @@ class StageRenderer(
     @Volatile private var skinAffectionUnlocked = 0  // 已解锁的最高档（isla：>=21→2、>=8→1、否则 0）
     private val SKIN_GAUGE_DX = -392f           // skinship_mode/normal 里那条实例层的 coord
     private val SKIN_GAUGE_DY = -204f
+    /** 实例落点 = 物件中心 (480,272) + coord(-392,-204) */
+    private var skinAffDbg = 0
+    private val SKIN_GAUGE_X = 88f
+    private val SKIN_GAUGE_Y = 68f
 
     fun setSkinshipAffection(tier: Int) {
         skinLikeLimit = tier.coerceIn(0, 2)
@@ -5645,10 +5649,12 @@ class StageRenderer(
             android.util.Log.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
             return skinLikeLimit
         }
+        // PC 的 koukando 是"当前值"、koukando_limit 是上限；触屏上用"点槽位 = 选档"，
+        // 选中后脸就停在该槽（cur=limit=i），再摸角色也不会越过这条线。
         skinLikeLimit = i
-        skinLikeCur = 0
+        skinLikeCur = i
         skinUiT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("PMEmote", "affection tier -> " + i)
+        android.util.Log.i("PMEmote", "affection tier -> " + i + " (cur=limit=" + i + ")")
         return i
     }
 
@@ -5721,65 +5727,23 @@ class StageRenderer(
         return floatArrayOf(l, t, r - l, b - t)
     }
 
-    /** 把一批部件的坐标整体平移（数据里这些 UI 对象没有 position，由宿主面板摆位） */
+    /**
+     * 把一批部件的坐标整体平移（数据里这些 UI 对象没有 position，由宿主面板摆位）。
+     * ⚠️ 裁剪窗（type=7 的 `clip`）也是**舞台坐标**，必须一起平移 ——
+     * 否则部件挪了、窗口留在原地，整块内容会被裁没（好感度的刻度条就是这样消失的）。
+     */
     private fun shiftSkinParts(parts: List<MotionDoc.Part>, dx: Float, dy: Float) {
         if (dx == 0f && dy == 0f) return
-        for (q in parts) { q.cx += dx; q.cy += dy }
+        for (q in parts) {
+            q.cx += dx; q.cy += dy
+            q.clip?.let { c -> c[0] += dx; c[1] += dy }
+        }
     }
 
     /** 画一批部件（统一走 pm_skinship 的图集） */
     private fun drawSkinParts(parts: List<MotionDoc.Part>, alpha: Float) {
         if (parts.isEmpty() || alpha <= 0.004f) return
         drawMotionParts("pm_skinship", parts, 1f, 0f, alpha)
-    }
-
-    /**
-     * 好感度条：直接画数据里的 `好感度調節/normal`，两个参数一起给 ——
-     * koukando（0..2，换脸 + 脸的横向偏移）、koukando_limit（0..2，底条长度）。
-     * 整体平移到实例 coord（-392,-204），坐标口径与数据一致，不缩放。
-     */
-    private fun drawSkinshipAffection(d: MotionDoc) {
-        if (!d.hasObject("好感度調節")) return
-        if (!d.stateNames("好感度調節").contains("normal")) return
-        val cur = skinLikeCur.coerceIn(0, 2)
-        val lim = skinLikeLimit.coerceIn(0, 2)
-        // t 必须**单调推进**：koukando_onoff 那层在 t=1 才把状态换成 normal（实例时钟从 curNow 起算），
-        // 给常量 t 会让整条实例链冻在 t=0（底条永远不出现 —— 上一版就是这样）。
-        // 换脸 / 底条长度由参数 koukando / koukando_limit 定，不依赖这个 t。
-        val t = if (skinUiT0 > 0L)
-            ((android.os.SystemClock.uptimeMillis() - skinUiT0) / 16.7f).coerceAtLeast(2f)
-        else 2f
-        // 底条（koukando_base 状态里的 koukandobase/0101）单独取：它的 type=7 clip 在数据里只在
-        // t=0/1/2 给三个微小窗口（-55/-33/-1），直接画什么都看不见 ⇒ 这里自己按 cur/limit 裁切，
-        // 观感就是"点一下长一格"。脸仍按 koukando 选三态之一（数据里 icon_warui/hutsuu/yoi）。
-        val bar = d.parts("好感度調節", "koukando_base", t,
-            mapOf("koukando_limit" to lim.toFloat()))
-        // 关键：数据给这条底条挂了一个 type=7 的裁剪窗（遮罩），它在 limit=0 时窗口是"空"，
-        // 于是底条被裁得一点不剩 —— 这就是"日志里有 part、屏幕上看不见"的原因。
-        // 我们自己按 cur/limit 裁，所以先把数据自带的那个 clip 摘掉。
-        for (q in bar) q.clip = null
-        if (bar.isEmpty()) return
-        shiftSkinParts(bar, SKIN_GAUGE_DX, SKIN_GAUGE_DY)
-        // 底条 = 刻度点（0..limit），整条照画；三张脸作为左上角的三个选项。
-        // 全部用数据自带的 icon_warui / icon_hutsuu / icon_yoi，不画 C/B/A。
-        val halfSpan = 27f + 54f * lim * 0.5f
-        val br = skinPartsRect(d, bar)
-        if (br != null) {
-            val rect = floatArrayOf(88f - halfSpan, br[1] - 2f, halfSpan * 2f, br[3] + 4f)
-            for (q in bar) q.clip = rect
-        }
-        drawSkinParts(bar, 1f)
-        val faceNames = arrayOf("icon_warui", "icon_hutsuu", "icon_yoi")
-        for (i in 0..2) {
-            if (!d.stateNames("好感度調節").contains(faceNames[i])) continue
-            val face = d.parts("好感度調節", faceNames[i], t, emptyMap())
-            if (face.isEmpty()) continue
-            val fb = skinPartsRect(d, face) ?: continue
-            val tx = 28f + i * 56f
-            val ty = 42f
-            shiftSkinParts(face, tx - (fb[0] + fb[2] / 2f), ty - (fb[1] + fb[3] / 2f))
-            drawSkinParts(face, if (i <= skinAffectionUnlocked) 1f else 0.35f)
-        }
     }
 
     /** 触摸特效：闪光（3 个加法图标）+ 星屑（touch_effect/star），都放触点 */
@@ -6683,12 +6647,18 @@ class StageRenderer(
         }
         val d = motion("pm_skinship") ?: return
         val parts = ArrayList<MotionDoc.Part>()
-        fun add(obj: String, state: String, t: Float = 0f) {
+        fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap()) {
             if (!d.hasObject(obj)) return
             val st = if (d.stateNames(obj).contains(state)) state
                      else d.stateNames(obj).firstOrNull() ?: "normal"
-            parts.addAll(d.parts(obj, st, t, emptyMap()))
+            parts.addAll(d.parts(obj, st, t, params))
         }
+        // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
+        // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
+        val gaugeParams = mapOf(
+            "koukando_visible" to 1f,
+            "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
+            "koukando_limit" to skinLikeLimit.coerceIn(0, 2).toFloat())
         // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
@@ -6704,7 +6674,7 @@ class StageRenderer(
             }
             1 -> {      // 正在收起
                 if (animT < 21f) add("costume_select_mode", "hide", animT)
-                else { skinCostumeAnim = -1; add("skinship_mode", "normal") }
+                else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams) }
             }
             else -> if (skinCostume) {
                 // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
@@ -6715,7 +6685,7 @@ class StageRenderer(
                 add("costume_select_mode", "normal", pt)
             } else {
                 // skinship_mode 自己带 bt_costumeselectmode（R），不要再叠加一个
-                add("skinship_mode", "normal")
+                add("skinship_mode", "normal", 0f, gaugeParams)
             }
         }
         // 退出按钮默认隐藏；按住左下角才播 close_button/on（103 帧圆环），
@@ -6776,7 +6746,7 @@ class StageRenderer(
             drawTextRun(fontCodes, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f)
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
-        drawSkinshipAffection(d)
+        // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
     }
@@ -6793,10 +6763,15 @@ class StageRenderer(
         y in (SKIN_CLOSE_Y - 45f)..(SKIN_CLOSE_Y + 45f)
 
     /** 左上角三张数据脸：返回 0/1/2，命中不到返回 null。 */
+    /**
+     * 好感度三个槽位（数据坐标）：`好感度調節/normal` 的脸在 koukando=0/1/2 时
+     * 落在 coord x = -54 / 0 / +54，整条实例在 skinship_mode 里是 (-392,-204)，
+     * 相对物件中心 (480,272) ⇒ 舞台 (34,68) / (88,68) / (142,68)。
+     */
     fun skinshipTierHit(x: Float, y: Float): Int? {
         for (i in 0..2) {
-            val cx = 28f + i * 56f
-            if (kotlin.math.abs(x - cx) <= 28f && kotlin.math.abs(y - 42f) <= 30f) return i
+            val cx = SKIN_GAUGE_X + (i - 1) * 54f
+            if (kotlin.math.abs(x - cx) <= 26f && kotlin.math.abs(y - SKIN_GAUGE_Y) <= 30f) return i
         }
         return null
     }
