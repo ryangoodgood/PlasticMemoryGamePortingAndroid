@@ -5497,13 +5497,13 @@ class StageRenderer(
     private fun drawCloseRing(doc: MotionDoc, ring: List<MotionDoc.Part>, progress: Float) {
         // 圆心固定（X 按钮中心）；图标固定 0096/0093。**不依赖数据子层什么时候出现** ——
         // ring 子层 t=15 才冒出来，用它当时钟会让弧"一出来就已经 15%"，用户看到的就是"不是从 0 度开始"。
-        val base = ring.firstOrNull() ?: return
+        val tex = ring.firstOrNull()?.tex ?: "tex#001"
         resetRot(); setBlend(0)
         var n = 0
         for (iconId in listOf("0096", "0093")) {
-            val ic = doc.icon(base.tex, iconId) ?: continue
-            val pg = motionPage("pm_skinship", base.tex); if (pg == 0) continue
-            val (pw, ph) = motionPageSize["pm_skinship/" + base.tex] ?: (1024 to 1024)
+            val ic = doc.icon(tex, iconId) ?: continue
+            val pg = motionPage("pm_skinship", tex); if (pg == 0) continue
+            val (pw, ph) = motionPageSize["pm_skinship/" + tex] ?: (1024 to 1024)
             val w = ic.w; val h = ic.h
             val x = SKIN_CLOSE_X - ic.ox
             val y = SKIN_CLOSE_Y - ic.oy
@@ -5514,7 +5514,7 @@ class StageRenderer(
         if (skinRingDbg in 1..3) {
             skinRingDbg++
             android.util.Log.i("PMEmote", "skinship: close ring drawn n=" + n +
-                " center=" + base.cx.toInt() + "," + base.cy.toInt() + " p=" + progress)
+                " center=" + SKIN_CLOSE_X.toInt() + "," + SKIN_CLOSE_Y.toInt() + " p=" + progress)
         }
     }
 
@@ -5647,6 +5647,9 @@ class StageRenderer(
     @Volatile private var skinBgNoon = false
     /** 换装帘拉下期间（页面 suitBusy）：面板与 L/R 按钮不画，整屏交给帘子 */
     @Volatile private var skinChanging = false
+    /** 换装帘在 GL 里的下沿进度 0..1（1=完全盖住）。GL 画在**面板下面**，所以帘子不会挡 UI */
+    private var curtainProg = 0f
+    private var curtainT0 = 0L
 
     fun setSkinshipChanging(b: Boolean) { skinChanging = b }
 
@@ -5672,12 +5675,11 @@ class StageRenderer(
             android.util.Log.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
             return skinLikeLimit
         }
-        // PC 的 koukando 是"当前值"、koukando_limit 是上限；触屏上用"点槽位 = 选档"，
-        // 选中后脸就停在该槽（cur=limit=i），再摸角色也不会越过这条线。
-        skinLikeLimit = i
+        // 切脸只改"当前值"（koukando），**不动上限**（koukando_limit = 解锁档）：
+        // 三个点是"解锁 A/B/C 哪几个"，切脸不能把它们改少（EX120 用户要求）。
         skinLikeCur = i
         skinUiT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("PMEmote", "affection tier -> " + i + " (cur=limit=" + i + ")")
+        android.util.Log.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")")
         return i
     }
 
@@ -6629,6 +6631,16 @@ class StageRenderer(
         )
     }
 
+    /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
+    private fun drawSkinshipCurtain(d: MotionDoc, prog: Float) {
+        val ic = d.icon("tex#001", "0059") ?: return
+        val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
+        val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
+        val y = -(1f - prog) * 544f
+        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+            0f, y, 960f, 544f, 1f, 1f, 1f, 1f)
+    }
+
     private fun drawSkinship() {
         uploadSkinshipCharacterIfNeeded()
         uploadSkinshipBackgroundIfNeeded()
@@ -6677,15 +6689,24 @@ class StageRenderer(
                      else d.stateNames(obj).firstOrNull() ?: "normal"
             parts.addAll(d.parts(obj, st, t, params))
         }
+        // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
+        // 页面那边的 #curtain 已停用（它在 WebView 里，永远盖住 GL 面板）。
+        val curtainTarget = if (skinChanging) 1f else 0f
+        val cnow = android.os.SystemClock.uptimeMillis()
+        if (curtainT0 == 0L) curtainT0 = cnow
+        val cdt = ((cnow - curtainT0) / 1000f).coerceIn(0f, 0.1f)
+        curtainT0 = cnow
+        if (curtainProg != curtainTarget) {
+            val speed = if (curtainTarget > curtainProg) 1f / 0.5f else 1f / 0.55f
+            val step = speed * cdt
+            curtainProg = if (curtainTarget > curtainProg)
+                (curtainProg + step).coerceAtMost(curtainTarget)
+            else (curtainProg - step).coerceAtLeast(curtainTarget)
+        }
+        if (curtainProg > 0.002f) drawSkinshipCurtain(d, curtainProg)
+
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
         // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
-        // 选中环（koukando_cursor, icon 0100）在数据里是"30 帧淡出"的一次性动画：
-        // 换档时闪一下就没。PC 静置画面里它是常亮的，这里把 opa/缩放钉回首帧。
-        val cursorFix = { q: List<MotionDoc.Part> ->
-            for (p2 in q) if (p2.label == "koukando_cursor") {
-                p2.opa = 1f; p2.sx = 1f; p2.sy = 1f
-            }
-        }
         val gaugeParams = mapOf(
             "koukando_visible" to 1f,
             "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
@@ -6694,11 +6715,8 @@ class StageRenderer(
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
         else drawSkinshipCharacter()
-        // 换装帘拉下期间：面板/L 按钮全部不画（否则会从帘子的半透明里透出来，看起来"帘子没挡住"）
-        if (skinChanging) {
-            resetRot(); setBlend(0)
-            return
-        }
+        // 注意：帘子是在**面板之前**画的（见 drawSkinshipCurtain），所以帘子拉下时面板/L 仍然压在上面 ——
+        // 这正是用户要的「帘子别挡换装界面和 L 按钮」。
         // 换装面板的开合：数据自带 show（26 帧，selectwindow 668→292 滑入）与 hide（21 帧，滑回 668）。
         // PC 的时序：按 R → setVariable(state,4) 开面板 → wait 16 帧 → kickEmtMove 平移人物（override.nut:10664）。
         updateSkinPan()
@@ -6750,8 +6768,8 @@ class StageRenderer(
         if (skinCloseHold) {
             // on 只有 103 帧：按住超过 1.72s 就停在最后一帧（否则环会突然消失）
             val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
-            // PC on：t=13 起 ring 才开始扫，t=102 走满（89 帧）。环从 0° 开始，不能按 age/103。
-            closeProg = ((age - 13f) / 89f).coerceIn(0f, 1f)
+            // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）
+            closeProg = (age / 102f).coerceIn(0f, 1f)
             val allClose = d.parts("close_button", "on", age.coerceAtLeast(0.1f))
             // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
             closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
@@ -6788,7 +6806,6 @@ class StageRenderer(
                 parts.removeAll(countParts)
             }
         }
-        cursorFix(parts)
         if (skinAffDbg < 3) {
             val g2 = parts.filter { it.icon == "0101" || it.icon == "0100" || it.icon == "0098" || it.label == "koukando_base" }
             skinAffDbg++

@@ -4052,6 +4052,8 @@ class MainActivity : AppCompatActivity() {
         val w = skinWeb ?: return
         suitBusyPoll?.let { ui.removeCallbacks(it) }
         renderer.setSkinshipChanging(true)
+        // 帘子由 GL 画（在面板下面），页面里的角色先藏起来，换完再显示
+        w.evaluateJavascript("window.__native && __native.setCharHidden && __native.setCharHidden(true)", null)
         var tries = 0
         val run = object : Runnable {
             override fun run() {
@@ -4064,6 +4066,7 @@ class MainActivity : AppCompatActivity() {
                         ui.postDelayed(this, 250)
                     } else {
                         renderer.setSkinshipChanging(false)
+                        w.evaluateJavascript("window.__native && __native.setCharHidden && __native.setCharHidden(false)", null)
                         view.requestRender()
                         log("skinship: curtain " + (if (busy) "timeout" else "done") + " after " + tries + " polls")
                     }

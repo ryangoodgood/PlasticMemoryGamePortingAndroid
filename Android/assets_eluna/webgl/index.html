@@ -10,7 +10,7 @@ canvas{position:fixed;top:0;left:0;background:transparent;}
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
   letter-spacing:.18em;z-index:7;pointer-events:none;}
 /* PC 换装帘子：pm_skinship 的 curtain（蓝色渐变 + 剪影），从上方拉下再拉上 */
-#curtain{position:fixed;left:0;top:0;width:100%;height:100%;z-index:20;
+#curtain{display:none !important;position:fixed;left:0;top:0;width:100%;height:100%;z-index:20;
   background:url('data/curtain.png') center/100% 100% no-repeat;
   transform:translateY(-102%);z-index:20;pointer-events:none;will-change:transform;
   box-shadow:0 10px 30px rgba(0,0,0,.18);}
@@ -195,6 +195,7 @@ window.__native = {
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
   // 原生用它把屏幕点反解成模型坐标，再查 hit_zones.json 的 8 个命中矩形。
   suitBusy: function(){ return !!suitBusy; },
+  setCharHidden: function(b){ var c = document.getElementById('canvas'); if (c) c.style.visibility = b ? 'hidden' : 'visible'; },
   transform: function(){
     if (!ready || !player) return null;
     var c = player.coord, s = player.scale;
@@ -320,14 +321,12 @@ async function changeSuit(code){
 }
 async function changeSuitInner(code){
   if (!player || !ready) return false;
-  var c = document.getElementById("curtain");
-  if (c){ c.style.transition = "transform .5s cubic-bezier(.4,0,.2,1)"; c.style.transform = "translateY(0)"; await sleep(520); }
+  await sleep(520);
   var ok = false;
   try { ok = await swapSuit(code); } catch(e) { console.log("changeSuit err " + e); }
   await sleep(900);
   // PC changeCostume case3：新模型就绪、帘子开始 hide 的同一拍 sysse.play("curtain")
   try { console.log("curtain:se"); } catch(e) {}
-  if (c){ c.style.transition = "transform .55s cubic-bezier(.4,0,.2,1)"; c.style.transform = "translateY(-102%)"; }
   await sleep(600);
   return ok;
 }
