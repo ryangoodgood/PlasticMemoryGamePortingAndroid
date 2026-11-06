@@ -1447,7 +1447,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.pressSkinshipButton(1)
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
                     // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 280)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 2600)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
@@ -1476,7 +1476,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 280)
+                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 2600)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({
@@ -3740,9 +3740,10 @@ class MainActivity : AppCompatActivity() {
         val t = ((skinCamScale - 0.72f) / (1.43f - 0.72f)).coerceIn(0f, 1f)
         skinBgScale = 0.955f + t * (1.07f - 0.955f)
         skinCamDyModel = skinCamDyModel.coerceIn(-392f, 336f)
-        // 角色：模型 → 舞台（随 zoom 变）；背景按 PC 的比例区间折半（122/336 上、155/392 下）
+        // 角色：模型 → 舞台（随 zoom 变）；背景按 PC 的常数 0.38（KeyMoveStep 1.9/5.0），
+        // 不是端点比 122/336=0.363、155/392=0.395（子代理指出端点比只在上/下端点成立，中途会偏）
         val charStageDy = skinCamDyModel * modelToStage()
-        val bgRatio = if (skinCamDyModel >= 0f) 122f / 336f else 155f / 392f
+        val bgRatio = 0.38f
         val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
         renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
         val web = skinWeb ?: return

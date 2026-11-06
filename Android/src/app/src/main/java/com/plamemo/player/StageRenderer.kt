@@ -6784,13 +6784,13 @@ class StageRenderer(
                      else d.stateNames(obj).firstOrNull() ?: "normal"
             parts.addAll(d.parts(obj, st, t, params, sel))
         }
-        // 按钮的 select：0=off（opa 100，约 39% 半透明）、1=on、2=over、3=out、4=press。
-        // 以前一个都没传 ⇒ 永远画成 off，L/R 一直"变透明"（用户看到的就是这个）。
+        // 按钮的 select：0/1=on、2=press(只有 icon)、3=out(只有 icon)、4=over(亮闪)、5=off(禁用)。
+        // over 自己就是 16 帧动画：t=0 高亮(huchi 0062×2 + white 0063)、t=9/15 淡出、t=14 icon 淡出。
+        // ⇒ PC 的"先变亮再变暗"就是 over 这一条动画本身；中途切到 press(2) 会把闪切成硬跳（用户看到的"闪烁"）。
+        // 所以按下后**保持 select=4** 直到面板切换（16 帧 ≈ 267ms），让 over 自己走完。
         val pressAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
-        val pressing = pressAge < 280L && skinBtnPressWhich != 0
-        // bt 的 select 帧位（data）：0/1=on、2=press(暗)、3=out、4=over(亮：huchi 0062×2 + white 0063)、5=off(禁用)
-        // PC：按下 setVariable("state",4)=over 先变亮，抬起/越过再 press(2) 变暗 —— 顺序不能反。
-        val pressSel = if (pressAge < 160L) 4f else 2f
+        val pressing = pressAge < 2600L && skinBtnPressWhich != 0
+        val pressSel = 4f
         val btSel = mapOf(
             "bt_costumeselectmode" to when {
                 pressing && skinBtnPressWhich == 1 -> pressSel
