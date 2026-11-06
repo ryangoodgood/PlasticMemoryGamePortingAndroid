@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：2026-11-06，对应 **EX123**。
+> 最后整理：2026-11-06，对应 **EX124**。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES 画。
 > 本文只保留“当前状态 + 去哪看”，旧过程在 [skinship迭代日志.md](skinship迭代日志.md)、[../工作记录.md](../工作记录.md)。
@@ -20,9 +20,9 @@
 
 | 项 | 值 |
 |---|---|
-| 文件 | `pm-player-full-EX123.apk` |
+| 文件 | `pm-player-full-EX124.apk` |
 | 大小 | 1,513,104,684 B（1.51 GB） |
-| MD5 | `F280AA335A61C88F4FBA7CFF42E51CBE` |
+| MD5 | `3DC2CFC43CEA5921AB2160AB82B00A73` |
 | 内容 | movie 603.7 MB / voice 331 MB / sound 97.7 MB / webgl 约 270 MB |
 
 ## 2. 当前完成度（2026-11-05）

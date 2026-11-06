@@ -5878,14 +5878,10 @@ class StageRenderer(
         // PC 的确认圆钮是 popup 的子层 bt_circle；**同一套**不需要确认，直接不画
         if (skinNameSameSuit) parts = parts.filter { it.label != "bt_circle" }
         if (parts.isEmpty()) return
-        // PC motFuki.setCoord(fukiPos) 是"整块以该点为中心"（fukidashi 的 origin 在中心）
-        val shell = parts.filter { it.label == "popup" }.ifEmpty { parts }
-        val sb = skinPartsRect(d, shell)
-        if (sb != null) {
-            shiftSkinParts(parts, skinNameX - (sb[0] + sb[2] / 2f), skinNameY - (sb[1] + sb[3] / 2f))
-        } else {
-            placeSkinParts(d, parts, skinNameX, skinNameY, 0f)
-        }
+        // PC calUpdateCurMot：motCur/motFuki.setCoord(选中格的 getLeft/getTop) —— 即**整组原点落在格子上**，
+        // popup 自己带 (-101,53) 的相对偏移，所以气泡自然出现在格子左侧偏下。
+        // 采样时原点在 (480,272)，这里把整组平移到格子中心即可。
+        shiftSkinParts(parts, skinNameX - 480f, skinNameY - 272f)
         val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
         drawSkinParts(parts, a.coerceIn(0f, 1f))
     }
@@ -6655,7 +6651,7 @@ class StageRenderer(
         uploadSkinshipBackgroundIfNeeded()
         if (skinBgTex > 0) {
             // PC 的房间比整张贴图更"近"：放大 1.09 并略微左移（按 PC 截图里窗框位置反推）
-            val bs = 1.09f
+            val bs = 1.54f
             val baseW = 960f * bs
             val baseH = 544f * bs
             // 换装时背景跟人物一起左移（PC 的 kickEmtMove 同时缓动 objEmt 与 objBg）
@@ -6794,18 +6790,21 @@ class StageRenderer(
             // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
             if (!deciding) closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
             // 文字与按钮分开，按「环 → 按钮 → 文字」的层序画（以前文字被按钮盖住）
-            closeBtn = allClose.filter { it.label == "batsu_button" }
+            closeBtn = if (deciding) allClose.filter { it.label != "ring" && it.label != "ringl" && it.label != "setsumei" }
+                       else allClose.filter { it.label == "batsu_button" }
             closeText = allClose.filter { it.label == "setsumei" }
             if (closeBtn.isNotEmpty() || closeText.isNotEmpty()) {
                 // 只按 X 的 bbox 中心对齐；不要用整体中心，否则「抜ける」出现时 X 会被推上去。
                 var ccx = SKIN_CLOSE_X; var ccy = SKIN_CLOSE_Y
-                if (closeBtn.isNotEmpty()) {
-                    val br = skinPartsRect(d, closeBtn)
+                // 参考中心只按 X 按钮算（decide 时 closeBtn 里还有更大的 hilight，不能拿它当基准）
+                val btnRef = allClose.filter { it.label == "batsu_button" }.ifEmpty { closeBtn }
+                if (btnRef.isNotEmpty()) {
+                    val br = skinPartsRect(d, btnRef)
                     if (br != null) { ccx = br[0] + br[2] / 2f; ccy = br[1] + br[3] / 2f }
                     else {
                         var sx = 0f; var sy = 0f
-                        for (q in closeBtn) { sx += q.cx; sy += q.cy }
-                        ccx = sx / closeBtn.size; ccy = sy / closeBtn.size
+                        for (q in btnRef) { sx += q.cx; sy += q.cy }
+                        ccx = sx / btnRef.size; ccy = sy / btnRef.size
                     }
                 }
                 val dx = SKIN_CLOSE_X - ccx

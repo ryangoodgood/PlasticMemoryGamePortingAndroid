@@ -1431,6 +1431,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "costume" -> {
                     renderer.setSkinshipCostume(true)
+                    // PC：面板一打开默认选中第 1 格并显示气泡
+                    skinSelUniform = 1
+                    renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
+                        same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
                     // PC kickEmtMove(1)：面板打开时回到默认位（把之前拖动产生的偏移清掉）
                     try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.resetChar && __dyn.resetChar()", null) } catch (t2: Throwable) {}
                     pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
@@ -1445,7 +1449,7 @@ class MainActivity : AppCompatActivity() {
                     val webOpen = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.36," + dx + ",-70,650)", null)
+                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.736," + dx + ",182,650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -1458,7 +1462,7 @@ class MainActivity : AppCompatActivity() {
                     val webClose = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.36,0,-70,650)", null)
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.508,0,182,650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -1467,31 +1471,31 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit != null && hit.startsWith("uniform:") -> {
                     val n = hit.substringAfter(':').toIntOrNull() ?: 0
-                    extraSe("ok", "uniform " + n)
-                    // 数据里有制服名（cursor/uniform_name，15 层 a冬制服…oテニスウェア）
-                    // PC 的气泡是独立的 motFuki（fukidashi），位置固定 fukiPos=(-76,128)
-                    renderer.showSkinshipUniformName(n, 404f, 400f,
-                        same = (SUIT_ORDER.getOrElse(n - 1) { "aa" } == skinSuit))
-                    log("skinship: uniform " + n + " → " + UNIFORM_NAMES.getOrNull(n - 1))
-                    // 2026-11-04：真实换装。n 是 1-based。
-                    // ⚠️ 面板第 14/15 格不是字母序：PC 的 cosSufList 末尾是 ao(チャイナドレス) 再 an(テニスウェア)，
-                    // 用 "a"+('a'+n-1) 会把这套错位（EX115 的 15 套遍历抓出来的）。
                     val code = SUIT_ORDER.getOrElse(n - 1) { "aa" }
-                    // PC decideCostume：_cosStat==1 && crntCos != _focus 才换 —— 同一套不重载
-                    if (code == skinSuit) {
-                        log("skinship: suit " + code + " 已是当前套，跳过")
-                    } else if (code in PACKAGED_SUITS) {
-                        // 页面负责 PC 的 curtain 帘子：show 0.5s → 换模型 → 停 0.9s → hide 0.55s。
-                        skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
-                        // 帘子拉下期间把面板/L 按钮藏起来（否则从半透明帘子里透出来）
-                        watchSuitBusy()
-                        skinSuit = code
-                        log("skinship: suit → " + code)
-                        // 换套后页面会重建模型，包围盒要重扫（帘子+加载约 3–7s）
-                        val web = skinWeb
-                        if (web != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(web, 0) }, 8000)
+                    val same = (code == skinSuit)
+                    // PC decideCostume：第一次点只改焦点 + 弹气泡；再点**同一格**才真正换。
+                    if (n != skinSelUniform) {
+                        skinSelUniform = n
+                        extraSe("ok", "uniform " + n + " select")
+                        renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
+                        log("skinship: uniform " + n + " selected (再点一次才换)")
+                        view.requestRender()
                     } else {
-                        log("skinship: suit " + code + " 未打包（当前 " + PACKAGED_SUITS.joinToString("/") + "）")
+                        renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
+                        extraSe("ok", "uniform " + n)
+                        if (same) {
+                            log("skinship: suit " + code + " 已是当前套，跳过")
+                        } else if (code in PACKAGED_SUITS) {
+                            skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
+                            watchSuitBusy()
+                            skinSuit = code
+                            log("skinship: suit → " + code)
+                            val web = skinWeb
+                            if (web != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(web, 0) }, 8000)
+                        } else {
+                            log("skinship: suit " + code + " 未打包（当前 " + PACKAGED_SUITS.joinToString("/") + "）")
+                        }
+                        view.requestRender()
                     }
                 }
                 hit == null && renderer.skinshipCharacterZone(p[0], p[1]) != null -> {
@@ -3302,6 +3306,18 @@ class MainActivity : AppCompatActivity() {
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
     private var skinDragging = false
+    /** 换装面板当前选中的格子（1..15）。PC decideCostume：第一次点只改焦点，再点同一格才换 */
+    private var skinSelUniform = 1
+
+    /** 第 n 格（1..15）在舞台上的中心：selectwindow(292,60) + 子层 (-130,-56)+col*69/row*75 */
+    private fun skinCellX(n: Int): Float {
+        val idx = (n - 1).coerceIn(0, 14)
+        return 480f + 292f + (-130f + (idx % 5) * 69f)
+    }
+    private fun skinCellY(n: Int): Float {
+        val idx = (n - 1).coerceIn(0, 14)
+        return 272f + 60f + (-56f + (idx / 5) * 75f)
+    }
     private var skinDragLastY = 0f
     private var skinTouchDownX = 0f
     private var skinTouchDownY = 0f
@@ -3969,7 +3985,7 @@ class MainActivity : AppCompatActivity() {
             val webParams = intent?.getStringExtra("webparams") ?: ""
             // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
             // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.36&dx=0&dy=-70&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=182&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
