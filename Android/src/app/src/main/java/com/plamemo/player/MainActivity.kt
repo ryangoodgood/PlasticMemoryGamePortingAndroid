@@ -1451,8 +1451,7 @@ class MainActivity : AppCompatActivity() {
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
                     renderer.setSkinshipSelectedUniform(1)
-                    renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
-                        same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
+                    showCostumeFukiPage(1)
                     // 面板打开：交给 setFrame 从当前位置缓动到默认位（不要先 resetChar 瞬跳）
                     pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
                     // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
@@ -3330,6 +3329,27 @@ class MainActivity : AppCompatActivity() {
     private var skinSelUniform = 1
 
     /** 第 n 格（1..15）在舞台上的中心：selectwindow(292,60) + 子层 (-130,-56)+col*69/row*75 */
+    /** 换装名气泡改在页面 DOM 层画（在角色之上，不会被头发挡住）。舞台坐标 → 页面 CSS 坐标 */
+    private fun showCostumeFukiPage(n: Int) {
+        val name = UNIFORM_NAMES.getOrNull(n - 1) ?: ""
+        val sx = skinCellX(n)
+        val sy = skinCellY(n)
+        // 舞台(960x544) → 页面 CSS 坐标：页面铺满视口，舞台按 960:544 居中
+        val dpr = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
+        val vw = ((skinWeb?.width ?: 0) / dpr).toInt()
+        val vh = ((skinWeb?.height ?: 0) / dpr).toInt()
+        if (vw <= 0 || vh <= 0) return
+        val k = minOf(vw / 960f, vh / 544f)
+        val ox = (vw - 960f * k) / 2f
+        val oy = (vh - 544f * k) / 2f
+        val cssX = ox + sx * k - 18f * k     // 气泡尾巴在右边，往左让一点
+        val cssY = oy + sy * k
+        try {
+            skinWeb?.evaluateJavascript("window.__dyn && __dyn.costumeFuki(" +
+                org.json.JSONObject.quote(name) + "," + cssX + "," + cssY + ")", null)
+        } catch (t: Throwable) {}
+    }
+
     private fun skinCellX(n: Int): Float {
         val idx = (n - 1).coerceIn(0, 14)
         return 480f + 292f + (-130f + (idx % 5) * 69f)
@@ -4076,6 +4096,11 @@ class MainActivity : AppCompatActivity() {
                     return@setOnTouchListener true
                 }
 
+                // 点击粒子：任何位置（含 UI）按下都撒一把（页面层，画在角色之上）
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
+                    val d0 = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
+                    try { w.evaluateJavascript("window.__dyn && __dyn.stars && __dyn.stars(" + (e.x / d0) + "," + (e.y / d0) + ")", null) } catch (t2: Throwable) {}
+                }
                 // 2026-11-04：除了把事件转给 GL（R/L、换装格、close），还要把 down/move/up 转给页面 —
                 // PC 的 フリック 跟手（override.nut:11916-11978）靠 move 事件算方向和强度。
                 // 页面自己用 __native.bounds() 判定"按在角色上"，按在 UI 上不会开始跟踪。

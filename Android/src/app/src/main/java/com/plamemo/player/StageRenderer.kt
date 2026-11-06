@@ -5700,8 +5700,10 @@ class StageRenderer(
     private var skinBgPanX = 0f
     private var skinBgPanY = 0f
     fun addSkinshipPan(dxStage: Float, dyStage: Float) {
-        skinBgPanX += dxStage * 0.38f
-        skinBgPanY += dyStage * 0.38f
+        // 0.38 是 PC 人物/背景两条轨的比例；背景本身只比舞台高/宽一点点，
+        // 所以再夹一层，保证背景不会拉出黑边（motion 背景 1680×1193 按 960 宽 ≈ 681 高 ⇒ 上下各 ~68 px 余量）。
+        skinBgPanX = (skinBgPanX + dxStage * 0.38f).coerceIn(-60f, 60f)
+        skinBgPanY = (skinBgPanY + dyStage * 0.38f).coerceIn(-60f, 60f)
     }
     fun resetSkinshipPan() { skinBgPanX = 0f; skinBgPanY = 0f }
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
@@ -6770,7 +6772,9 @@ class StageRenderer(
                     val shiftX = 480f * (1f - cam) / k2
                     shiftSkinParts(bp, shiftX, 0f)
                 }
-                val dy2 = (dy - 272f) * cam + 272f + skinCamDy
+                // 平移：x 用 parts 位移（parts 坐标 × k2 后才落屏），y 直接加在 dyOff（舞台 px）
+                if (skinBgPanX != 0f) shiftSkinParts(bp, skinBgPanX / k2, 0f)
+                val dy2 = (dy - 272f) * cam + 272f + skinCamDy + skinBgPanY
                 drawMotionParts(bgName, bp, k2, dy2, 1f)
             }
         }
@@ -6937,17 +6941,22 @@ class StageRenderer(
             val k = (1f - cursorAge / 30f).coerceIn(0f, 1f)
             for (q in parts) if (q.label == "koukando_cursor") q.opa = q.opa * k
         }
+        // R/L 按下：**整条 over 状态**（icon1 + huchi×2 + white）替换按钮本体播放。
+        // 数据里 over 是 16 帧动画：icon1 在 t=14 淡出（R 的 icon=0019、L 的 icon=0018），
+        // huchi 在 t=9/15 淡出、white 在 t=9 淡出。只叠 huchi/white 的话 R/L 看起来一模一样，
+        // 所以这里把原按钮从 parts 里摘掉，再按 pressAge 画整条 over（含自己的 icon）。
+        val btnCx = when (skinBtnPressWhich) { 1 -> 900f; 2 -> 60f; else -> 0f }
+        if (pressing) {
+            parts.removeAll { kotlin.math.abs(it.cx - btnCx) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
+        }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
-        // R/L 按下：按 pressAge 播按钮**自己的 over**（huchi+white），16 帧内自己淡出；
-        // 面板切换在 280ms（≈16.7 帧），刚好接在闪完之后，不会中途跳状态。
         if (pressing) {
             val obj = if (skinBtnPressWhich == 1) "bt_costumeselectmode" else "bt_skinshipmode"
             val ag = (pressAge / 16.7f).coerceIn(0f, 15.9f)
-            val flash = d.parts(obj, "over", ag).filter { it.label == "huchi" || it.label == "white" }
-            if (flash.isNotEmpty()) {
-                val bx = if (skinBtnPressWhich == 1) 900f else 60f
-                shiftSkinParts(flash, bx - 480f, 4f)
-                drawMotionParts("pm_skinship", flash, 1f, 0f, 1f)
+            val over = d.parts(obj, "over", ag)
+            if (over.isNotEmpty()) {
+                shiftSkinParts(over, btnCx - 480f, 276f - 272f)
+                drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)

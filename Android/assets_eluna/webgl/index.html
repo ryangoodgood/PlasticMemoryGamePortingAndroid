@@ -17,6 +17,13 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background
   transform:translateY(-102%);z-index:20;pointer-events:none;will-change:transform;
   box-shadow:0 10px 30px rgba(0,0,0,.18);}
 /* 触摸对话气泡：白色圆角 + 尾巴，靠角色头部左侧；空间不够时翻到右侧 */
+#costumefuki{position:fixed;display:none;z-index:13;pointer-events:none;min-width:150px;
+  padding:26px 16px 12px;background:rgba(255,255,255,.97);border-radius:22px;
+  box-shadow:0 6px 22px rgba(0,0,0,.18);transform:translate(-100%,-50%);}
+#costumefuki:after{content:"";position:absolute;right:-12px;top:50%;margin-top:-8px;
+  border:8px solid transparent;border-left-color:rgba(255,255,255,.97);}
+#cfTitle{position:absolute;left:14px;top:6px;font:600 13px/1.2 "Microsoft YaHei",sans-serif;color:#39a7dc;}
+#cfName{font:600 18px/1.4 "Microsoft YaHei",sans-serif;color:#333;white-space:nowrap;}
 #fuki{position:fixed;display:none;max-width:320px;padding:12px 18px;background:rgba(255,255,255,.97);
   border-radius:18px;box-shadow:0 6px 22px rgba(0,0,0,.20);color:#333;
   font:16px/1.55 "Microsoft YaHei",sans-serif;z-index:11;pointer-events:none;
@@ -41,6 +48,7 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background
 </style>
 </head><body onload="start()">
 <div id="stageclip"><canvas id="canvas"></canvas></div>
+<div id="costumefuki"><div id="cfTitle">Information</div><div id="cfName"></div></div>
 <div id="curtain"></div>
 <div id="fuki"></div>
 <div id="touchcur"></div>
@@ -208,6 +216,8 @@ window.__native = {
     }
     var sc = scanBounds();
     if (sc) return sc;
+    var glb = scanBoundsGL();
+    if (glb) return glb;
     // 4 件模型没有 charaBounds，canvas 也不能再取 2d 上下文 ⇒ 用模型包围盒推算：
     // 之前整模在 s=0.72 时量到 stage 324,-16 - 635,521，换算模型坐标约 x[-216,215] y[-400,346]
     var s2 = player.scale, c2 = player.coord, w2 = player.canvas.width, h2 = player.canvas.height;
@@ -223,7 +233,8 @@ window.__native = {
     reactToTouch();
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
-  pointer: function(phase, x, y){ if (phase === "down") fxStars(x, y); flickPointer(phase, x, y); },
+  pointer: function(phase, x, y){ flickPointer(phase, x, y); },
+  stars: function(x, y){ fxStars(x, y); return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
   cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
@@ -247,6 +258,17 @@ window.__native = {
 
 // 调试/验收接口（桌面 cdp 用；不进正式交互路径）
 window.__dyn = {
+  costumeFuki: function(name, x, y){
+    var box = document.getElementById("costumefuki");
+    if (!box) return false;
+    if (!name){ box.style.display = "none"; return true; }
+    document.getElementById("cfName").textContent = name;
+    box.style.display = "block";
+    box.style.left = x + "px";
+    box.style.top = y + "px";
+    return true;
+  },
+  hideCostumeFuki: function(){ var b = document.getElementById("costumefuki"); if (b) b.style.display = "none"; return true; },
   unload: function(){ try { if (player) player.unloadData(); } catch(e) {} ready = false; },
   zoom: function(f){ return zoomBy(f); },
   camera: function(z, dy){ return setCamera(z, dy); },
@@ -271,8 +293,23 @@ window.__dyn = {
   },
   // #5 单指上下拖：给角色一个纵向偏移（页面像素）
   dragChar: function(dx, dy){
+    // 上下限按 bounds() + 舞台底算，不再写死：让"脚贴舞台底（看到全身）"到"头顶贴舞台顶"都能到达。
+    var h2 = window.innerHeight || 600;
+    var bar = h2 * 2.7778 / 100;              // 上下黑边（2.7778vh）
+    var stageTop = bar, stageBottom = h2 - bar;
+    var b = null;
+    try { b = window.__native.bounds(); } catch(e) {}
+    var lo = -620, hi = 160;
+    if (b && b.top != null){
+      var baseTop = b.top - charDy, baseBottom = b.bottom - charDy;   // 去掉当前 pan，回到初始
+      var toFeet = stageBottom - baseBottom;   // 移到脚贴底
+      var toHead = stageTop - baseTop;         // 移到头顶贴顶
+      lo = Math.min(toFeet, toHead) - 40;
+      hi = Math.max(toFeet, toHead) + 40;
+      lo = Math.min(lo, -620); hi = Math.max(hi, 160);               // 至少留出可拖空间（够把脚拖进画面）
+    }
     if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
-    if (dy) charDy = Math.max(-150, Math.min(150, charDy + dy));
+    if (dy) charDy = Math.max(lo, Math.min(hi, charDy + dy));
     applyCharOffset();
     console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
     return [charDx, charDy];
@@ -779,7 +816,37 @@ function startFpsLog(){
   }
   requestAnimationFrame(tick);
 }
-var _scanCache = null, _scanAt = 0;
+var _scanCache = null, _scanAt = 0, _glBounds = null, _glBoundsAt = 0;
+function scanBoundsGL(){
+  var now = Date.now();
+  if (_glBounds && now - _glBoundsAt < 800) return _glBounds;
+  try {
+    var c = document.getElementById("canvas");
+    if (!c) return null;
+    var gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+    if (!gl) return null;
+    var w = c.width, h = c.height;
+    var px = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    var minX = w, minY = h, maxX = -1, maxY = -1;
+    for (var y = 0; y < h; y += 2){
+      var row = y * w * 4;
+      for (var x = 0; x < w; x += 2){
+        if (px[row + x * 4 + 3] > 8){
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return null;
+    // readPixels 原点在左下：top 用 h-1-maxY
+    _glBounds = { left: minX / PAGE_DPR, top: (h - 1 - maxY) / PAGE_DPR,
+                  right: maxX / PAGE_DPR, bottom: (h - 1 - minY) / PAGE_DPR,
+                  dpr: PAGE_DPR, src: "glScan" };
+    _glBoundsAt = now;
+    return _glBounds;
+  } catch(e) { return null; }
+}
 function scanBounds(){
   var now = Date.now();
   if (_scanCache && now - _scanAt < 1000) return _scanCache;
