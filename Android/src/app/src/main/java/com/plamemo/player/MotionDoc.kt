@@ -82,7 +82,9 @@ class MotionDoc(src: String) {
          * 全库只有 `pm_skinship` 的 11 帧用到（`close_button` 的 `setsumei` 文字是 ox=-1/oy=-23，
          * 换装名 popup 是 -100/36）。不生效的话「抜ける」会比原版高 23 单位、压住按钮。
          */
-        val ox: Float = 0f, val oy: Float = 0f, val hasOxy: Boolean = false
+        val ox: Float = 0f, val oy: Float = 0f, val hasOxy: Boolean = false,
+        val fx: Float = 0f, val fy: Float = 0f
+
     )
     class Layer(
         val type: Int, val label: String,
@@ -170,6 +172,9 @@ class MotionDoc(src: String) {
          * `clip` 层的一帧 `{"coord":[120,10],"zx":23,"zy":13,"mask":98}` ⇒ 368×208 px @(1920,160)。
          */
         var clip: FloatArray? = null
+        /** 帧上的 fx/fy（1 = 水平/垂直翻转）；R 按钮 over 靠 fx=1 区分于 L */
+        var flipX = false
+        var flipY = false
         // type=4 粒子发射器（目标为空的部件）
         var emitter = false
         var pFmin = 3f; var pFmax = 5f        // 每次发射个数
@@ -501,7 +506,8 @@ class MotionDoc(src: String) {
             // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
             // 到下一帧（段首）才切换 —— 这正是 press 闪层「4 帧亮 / 4 帧灭」的节拍（见 [Content.color]）
             if (a.hasColor) a.color else 0, mesh,
-            if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy)
+            if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy,
+            a.fx, a.fy)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -771,6 +777,7 @@ class MotionDoc(src: String) {
                 p.bm = c.bm
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
                 p.ox = c.ox; p.oy = c.oy; p.hasOxy = c.hasOxy
+                p.flipX = c.fx != 0f; p.flipY = c.fy != 0f
                 p.clip = curClip
                 // 网格变形：bp 的 (u,v) 相对**本层矩形**归一化，矩形用 icon 的真实像素尺寸
                 // （originX/Y 是锚点，zx/zy 是本层缩放）。子层（page/text）继承同一份 mesh + 矩形，

@@ -5578,11 +5578,9 @@ class StageRenderer(
     @Volatile private var skinCamDy = 0f
 
     fun setSkinshipCamera(charScale: Float, bgScale: Float, dy: Float) {
-        // PC 双轨（override.nut:12466-12520）：角色 0.505..1.0、背景 0.955..1.07，两者比例各自 clamp。
+        // PC 双轨（12466-12520）：人物 zoom、背景 zoom 各自 clamp；背景位置由 bgOfsY*bgZoom 重算。
         skinCamScale = charScale.coerceIn(0.72f, 1.43f)
-        skinBgScale = bgScale.coerceIn(0.955f, 1.07f)
-        val maxDy = ((544f * 1.09f * skinBgScale - 544f) / 2f).coerceAtLeast(0f)
-        skinCamDy = dy.coerceIn(-maxDy, maxDy)
+        bgZoom = bgScale.coerceIn(0.955f, 1.07f)
     }
 
     /** 角色缩放比例（页面 __dyn.camera 用；也是触摸 swipe 阈值 5px×zoom 的 zoom） */
@@ -5697,15 +5695,28 @@ class StageRenderer(
      * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
      * 拖动时把人物的舞台位移增量喂进来，背景按 0.38 跟随（PC 的 updateEmtPos 同时改两条轨）。
      */
+    // ===== PC 双轨（override.nut:10831-10849 / updateEmtPos:12503-12521）=====
+    // listOfs[0] 人物 = 页面 coord/scale（charOfsY 由页面 charDy 承担）
+    // listOfs[1] 背景 = 这里的 bgOfsY / bgZoom；屏幕位置 y = ofs.y * ofs.zoom
+    // 初值：bg (-52, 79.08, 1.0)；房间模式 x 恒 0（10845-10849）
+    private var bgOfsY = 79.08f
+    private var bgZoom = 1.0f
     private var skinBgPanX = 0f
     private var skinBgPanY = 0f
+    /**
+     * 拖动：**同一输入推进两条轨**（PC islaMoveKey 12436-12464）。
+     * 人物：KeyMoveStep[0]=5，屏幕位移 = 5*charZoom；页面那边已经在动 charDy，这里只补背景轨。
+     * 背景：KeyMoveStep[1]=1.9，屏幕位移 = 1.9*bgZoom。
+     * 两条轨各自 clamp（人物 [-392,336] 由页面管，背景 [-155,122]）。
+     * dyStage 是舞台 px；charZoom 用页面的 0.736。
+     */
     fun addSkinshipPan(dxStage: Float, dyStage: Float) {
-        // 0.38 是 PC 人物/背景两条轨的比例；背景本身只比舞台高/宽一点点，
-        // 所以再夹一层，保证背景不会拉出黑边（motion 背景 1680×1193 按 960 宽 ≈ 681 高 ⇒ 上下各 ~68 px 余量）。
-        skinBgPanX = (skinBgPanX + dxStage * 0.38f).coerceIn(-60f, 60f)
-        skinBgPanY = (skinBgPanY + dyStage * 0.38f).coerceIn(-60f, 60f)
+        val charZoom = 0.736f
+        val modelDelta = dyStage / charZoom          // 舞台 px → PC 模型单位（ofs 口径）
+        bgOfsY = (bgOfsY + 1.9f * modelDelta / 5f).coerceIn(-155f, 122f)
+        // 房间模式背景 x 恒 0（10845-10849），横向拖动不动背景
     }
-    fun resetSkinshipPan() { skinBgPanX = 0f; skinBgPanY = 0f }
+    fun resetSkinshipPan() { bgOfsY = 79.08f; bgZoom = 1.0f }
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
@@ -6741,20 +6752,18 @@ class StageRenderer(
         uploadSkinshipCharacterIfNeeded()
         uploadSkinshipBackgroundIfNeeded()
         if (skinBgTex > 0) {
-            // PC 的房间比整张贴图更"近"：放大 1.09 并略微左移（按 PC 截图里窗框位置反推）
-            val bs = 1.54f
+            // PC 双轨：背景尺寸由自己的 zoom 决定，位置 = 舞台中心 + ofs.y*zoom（初值 79.08 已经在基线里）
+            val bs = bgZoom
             val baseW = 960f * bs
             val baseH = 544f * bs
-            // 换装时背景跟人物一起左移（PC 的 kickEmtMove 同时缓动 objEmt 与 objBg）
-            val baseX = (960f - baseW) / 2f - 3f + skinBgDx() + skinBgPanX
-            val baseY = (544f - baseH) / 2f + skinBgPanY
-            // 相机绕舞台中心缩放 + 纵向平移；角色页面用同一个 zoom/dy。
+            val baseX = (960f - baseW) / 2f - 3f + skinBgDx()
+            val baseY = (544f - baseH) / 2f + (bgOfsY - 79.08f) * bgZoom
             val cx = 480f
             val cy = 272f
-            val bx = cx + (baseX - cx) * skinBgScale
-            val by = cy + (baseY - cy) * skinBgScale + skinCamDy
-            val bw = baseW * skinBgScale
-            val bh = baseH * skinBgScale
+            val bx = cx + (baseX - cx)
+            val by = cy + (baseY - cy)
+            val bw = baseW
+            val bh = baseH
             drawQuad(skinBgTex, 960f, 544f, 0f, 0f, 960f, 544f,
                 bx, by, bw, bh, 1f, 1f, 1f, 1f)
         } else {
@@ -6765,16 +6774,15 @@ class StageRenderer(
             val dy = (544f - bg.h * k) / 2f
             val bp = bg.parts("testBG", "stand", 0f, emptyMap())
             if (bp.isNotEmpty()) {
-                // 相机 fallback：parts 先按舞台中心缩放/平移，再用 k2/dy2 画。
-                val cam = skinBgScale
+                // PC 双轨：背景轨自己的 zoom（0.955..1.07）绕舞台中心缩放；
+                // 位置 = (ofs.y - 79.08) * zoom（舞台 px，初值 79.08 已在基线里）；房间 x 恒 0。
+                val cam = bgZoom
                 val k2 = k * cam
                 if (cam != 1f) {
                     val shiftX = 480f * (1f - cam) / k2
                     shiftSkinParts(bp, shiftX, 0f)
                 }
-                // 平移：x 用 parts 位移（parts 坐标 × k2 后才落屏），y 直接加在 dyOff（舞台 px）
-                if (skinBgPanX != 0f) shiftSkinParts(bp, skinBgPanX / k2, 0f)
-                val dy2 = (dy - 272f) * cam + 272f + skinCamDy + skinBgPanY
+                val dy2 = (dy - 272f) * cam + 272f + (bgOfsY - 79.08f) * bgZoom
                 drawMotionParts(bgName, bp, k2, dy2, 1f)
             }
         }
@@ -8282,8 +8290,11 @@ class StageRenderer(
                     mr[0] * k, mr[1] * k + dyOff + dy, mr[2] * k, mr[3] * k,
                     mp, p.meshOwn, opa)
             }
+            var qx = x; var qy = y; var qw = w; var qh = h
+            if (p.flipX) { qx = x + w; qw = -w }
+            if (p.flipY) { qy = y + h; qh = -h }
             if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                x, y, w, h, 1f, 1f, 1f, opa)
+                qx, qy, qw, qh, 1f, 1f, 1f, opa)
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)

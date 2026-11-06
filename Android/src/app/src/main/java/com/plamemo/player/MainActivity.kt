@@ -3325,6 +3325,9 @@ class MainActivity : AppCompatActivity() {
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
     private var skinDragging = false
+    private var lastCamSentScale = -1f
+    private var lastCamSentDy = Float.MIN_VALUE
+    private var lastCamSentAt = 0L
     /** 换装面板当前选中的格子（1..15）。PC decideCostume：第一次点只改焦点，再点同一格才换 */
     private var skinSelUniform = 1
 
@@ -3767,6 +3770,14 @@ class MainActivity : AppCompatActivity() {
         val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
         renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
         val web = skinWeb ?: return
+        // 缩放卡顿：每个 scale 事件都发一次 evaluateJavascript 会明显掉帧 ⇒ 值没变或离上次不到 40ms 就不发
+        val nowMs = SystemClock.uptimeMillis()
+        val changed = kotlin.math.abs(skinCamScale - lastCamSentScale) > 0.0015f ||
+                      kotlin.math.abs(bgStageDy - lastCamSentDy) > 0.6f
+        if (!changed || nowMs - lastCamSentAt < 40L) return
+        lastCamSentScale = skinCamScale
+        lastCamSentDy = bgStageDy
+        lastCamSentAt = nowMs
         val cssY = charStageDy * (600f / 544f)
         try {
             web.evaluateJavascript(
