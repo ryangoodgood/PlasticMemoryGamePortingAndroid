@@ -1454,6 +1454,8 @@ class MainActivity : AppCompatActivity() {
                     if (code in PACKAGED_SUITS) {
                         // 页面负责 PC 的 curtain 帘子：show 0.5s → 换模型 → 停 0.9s → hide 0.55s。
                         skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
+                        // 帘子拉下期间把面板/L 按钮藏起来（否则从半透明帘子里透出来）
+                        watchSuitBusy()
                         skinSuit = code
                         log("skinship: suit → " + code)
                         // 换套后页面会重建模型，包围盒要重扫（帘子+加载约 3–7s）
@@ -3262,6 +3264,7 @@ class MainActivity : AppCompatActivity() {
     /** 纵向位移，**模型单位**（PC `ofs.y`，clamp MoveMin/Max [-392..336]），落到屏幕时才乘 zoom/scale */
     @Volatile private var skinCamDyModel = 0f
     private var skinCamLastFocusY = -1f
+    private var suitBusyPoll: Runnable? = null
     private var closeHoldRunnable: Runnable? = null
     private var closeHolding = false
     /** 长按退出的总时长（ms）。默认 1800 = PC on 103 帧 + 一拍；验收时可用 --ei closeholdms 拉长。 */
@@ -4044,6 +4047,33 @@ class MainActivity : AppCompatActivity() {
      * 页面就绪后取一次角色包围盒（CSS px），换成舞台坐标交给渲染器 ——
      * web 模式下 `skinshipCharRect()` 没有 PNG 也没有几何帧，只能靠它做命中。
      */
+    /** 换装帘期间：轮询页面的 suitBusy，结束才恢复面板 */
+    private fun watchSuitBusy() {
+        val w = skinWeb ?: return
+        suitBusyPoll?.let { ui.removeCallbacks(it) }
+        renderer.setSkinshipChanging(true)
+        var tries = 0
+        val run = object : Runnable {
+            override fun run() {
+                w.evaluateJavascript(
+                    "(window.__native && window.__native.suitBusy) ? window.__native.suitBusy() : false"
+                ) { js ->
+                    val busy = js != null && js.contains("true")
+                    tries++
+                    if (busy && tries < 70) {
+                        ui.postDelayed(this, 250)
+                    } else {
+                        renderer.setSkinshipChanging(false)
+                        view.requestRender()
+                        log("skinship: curtain " + (if (busy) "timeout" else "done") + " after " + tries + " polls")
+                    }
+                }
+            }
+        }
+        suitBusyPoll = run
+        ui.postDelayed(run, 120)
+    }
+
     private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int) {
         // 冷启动 28MB 模型 + wasm 初始化可能 >10s；原来 20×500ms 后就永久放弃，
         // 会让 skinshipCharRect 一直为空（点角色不进 __native.touch）。放宽到 60s。

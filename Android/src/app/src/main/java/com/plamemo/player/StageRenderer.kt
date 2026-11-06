@@ -5495,17 +5495,20 @@ class StageRenderer(
      * 这里保留同两份素材、改成 103 帧匀速扫一圈（与 PC 的总时长一致），用户要的就是"均匀转"。
      */
     private fun drawCloseRing(doc: MotionDoc, ring: List<MotionDoc.Part>, progress: Float) {
-        val base = ring.firstOrNull { (it.label == "ring" || it.label == "ringl") && it.opa > 0.004f } ?: return
+        // 圆心固定（X 按钮中心）；图标固定 0096/0093。**不依赖数据子层什么时候出现** ——
+        // ring 子层 t=15 才冒出来，用它当时钟会让弧"一出来就已经 15%"，用户看到的就是"不是从 0 度开始"。
+        val base = ring.firstOrNull() ?: return
         resetRot(); setBlend(0)
         var n = 0
         for (iconId in listOf("0096", "0093")) {
             val ic = doc.icon(base.tex, iconId) ?: continue
             val pg = motionPage("pm_skinship", base.tex); if (pg == 0) continue
             val (pw, ph) = motionPageSize["pm_skinship/" + base.tex] ?: (1024 to 1024)
-            val w = ic.w * base.sx; val h = ic.h * base.sy
-            val x = base.cx - ic.ox * base.sx; val y = base.cy - ic.oy * base.sy
+            val w = ic.w; val h = ic.h
+            val x = SKIN_CLOSE_X - ic.ox
+            val y = SKIN_CLOSE_Y - ic.oy
             drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                x, y, w, h, 1f, 1f, 1f, base.opa, 0f, base.cx, base.cy, progress)
+                x, y, w, h, 1f, 1f, 1f, 1f, 0f, SKIN_CLOSE_X, SKIN_CLOSE_Y, progress)
             n++
         }
         if (skinRingDbg in 1..3) {
@@ -5642,6 +5645,10 @@ class StageRenderer(
     @Volatile private var skinEnterT0 = 0L
     /** PC loadEmtBgData：7<=hour<19 用正午背景（pm_skinship_bg_noon），否则夜（pm_skinship_bg） */
     @Volatile private var skinBgNoon = false
+    /** 换装帘拉下期间（页面 suitBusy）：面板与 L/R 按钮不画，整屏交给帘子 */
+    @Volatile private var skinChanging = false
+
+    fun setSkinshipChanging(b: Boolean) { skinChanging = b }
 
     fun setSkinshipBgNoon(b: Boolean) { skinBgNoon = b }
 
@@ -6672,6 +6679,13 @@ class StageRenderer(
         }
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
         // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
+        // 选中环（koukando_cursor, icon 0100）在数据里是"30 帧淡出"的一次性动画：
+        // 换档时闪一下就没。PC 静置画面里它是常亮的，这里把 opa/缩放钉回首帧。
+        val cursorFix = { q: List<MotionDoc.Part> ->
+            for (p2 in q) if (p2.label == "koukando_cursor") {
+                p2.opa = 1f; p2.sx = 1f; p2.sy = 1f
+            }
+        }
         val gaugeParams = mapOf(
             "koukando_visible" to 1f,
             "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
@@ -6680,6 +6694,11 @@ class StageRenderer(
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
         else drawSkinshipCharacter()
+        // 换装帘拉下期间：面板/L 按钮全部不画（否则会从帘子的半透明里透出来，看起来"帘子没挡住"）
+        if (skinChanging) {
+            resetRot(); setBlend(0)
+            return
+        }
         // 换装面板的开合：数据自带 show（26 帧，selectwindow 668→292 滑入）与 hide（21 帧，滑回 668）。
         // PC 的时序：按 R → setVariable(state,4) 开面板 → wait 16 帧 → kickEmtMove 平移人物（override.nut:10664）。
         updateSkinPan()
@@ -6731,7 +6750,8 @@ class StageRenderer(
         if (skinCloseHold) {
             // on 只有 103 帧：按住超过 1.72s 就停在最后一帧（否则环会突然消失）
             val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
-            closeProg = (age / 103f).coerceIn(0f, 1f)
+            // PC on：t=13 起 ring 才开始扫，t=102 走满（89 帧）。环从 0° 开始，不能按 age/103。
+            closeProg = ((age - 13f) / 89f).coerceIn(0f, 1f)
             val allClose = d.parts("close_button", "on", age.coerceAtLeast(0.1f))
             // 环：只取子层位置（细线素材 0096/0093 由 drawCloseRing 自己摆）
             closeRing = allClose.filter { it.label == "ring" || it.label == "ringl" }
@@ -6768,8 +6788,17 @@ class StageRenderer(
                 parts.removeAll(countParts)
             }
         }
+        cursorFix(parts)
+        if (skinAffDbg < 3) {
+            val g2 = parts.filter { it.icon == "0101" || it.icon == "0100" || it.icon == "0098" || it.label == "koukando_base" }
+            skinAffDbg++
+            android.util.Log.i("PMEmote", "aff parts n=" + g2.size + " / all=" + parts.size + " " + g2.joinToString(",") {
+                it.label + "/" + it.icon + "/" + it.tex + "@" + it.cx.toInt() + "," + it.cy.toInt() +
+                    " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
+            })
+        }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
-        if (closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
+        if (skinCloseHold) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
         if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
         if (countRect != null) {

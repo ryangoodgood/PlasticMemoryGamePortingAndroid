@@ -194,6 +194,7 @@ window.__native = {
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
   // 原生用它把屏幕点反解成模型坐标，再查 hit_zones.json 的 8 个命中矩形。
+  suitBusy: function(){ return !!suitBusy; },
   transform: function(){
     if (!ready || !player) return null;
     var c = player.coord, s = player.scale;
@@ -312,7 +313,12 @@ function swapSuit(code){
 function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 // PC override.nut:11590-11643：curtain.show（20 帧）→ 换模型 → curtain.hide（21 帧）。
 // 中间按住的时间由模型加载决定；这里最少停 0.9s，加载慢就自然多停。
+var suitBusy = false;
 async function changeSuit(code){
+  suitBusy = true;
+  try { return await changeSuitInner(code); } finally { suitBusy = false; }
+}
+async function changeSuitInner(code){
   if (!player || !ready) return false;
   var c = document.getElementById("curtain");
   if (c){ c.style.transition = "transform .5s cubic-bezier(.4,0,.2,1)"; c.style.transform = "translateY(0)"; await sleep(520); }
