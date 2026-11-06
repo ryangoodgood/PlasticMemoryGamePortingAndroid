@@ -87,12 +87,12 @@ function setFrame(scale, dx, dy, ms){
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
       _scanCache = null; _scanAt = 0;
-      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { baseCoordY = player.coord[1]; charDy = 0; }
+      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
     }
     _frameAnim = requestAnimationFrame(step);
   } else {
     applyFrame();
-    if (player) { baseCoordY = player.coord[1]; charDy = 0; }
+    if (player) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
   }
 }
 function zoomBy(f){
@@ -170,7 +170,8 @@ var TCH_MUL = [
 var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
 
 var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
-var charDy = 0, baseCoordY = null;
+var charDy = 0, charDx = 0, baseCoordX = null, baseCoordY = null;
+function applyCharOffset(){ if (player && baseCoordY !== null) { player.coord[0] = (baseCoordX === null ? player.coord[0] : baseCoordX + charDx); player.coord[1] = baseCoordY + charDy; } }
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
 window.__native = {
@@ -250,15 +251,16 @@ window.__dyn = {
     return tier;
   },
   // #5 单指上下拖：给角色一个纵向偏移（页面像素）
-  dragChar: function(dy){
-    charDy = Math.max(-520, Math.min(320, charDy + dy));
-    if (player && baseCoordY !== null) player.coord[1] = baseCoordY + charDy;
-    return charDy;
+  dragChar: function(dx, dy){
+    if (dx) charDx = Math.max(-320, Math.min(320, charDx + dx));
+    if (dy) charDy = Math.max(-520, Math.min(320, charDy + dy));
+    applyCharOffset();
+    return [charDx, charDy];
   },
   charDy: function(){ return charDy; },
   resetChar: function(){
-    charDy = 0;
-    if (player && baseCoordY !== null) player.coord[1] = baseCoordY;
+    charDx = 0; charDy = 0;
+    applyCharOffset();
     return 0;
   },
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
@@ -335,7 +337,7 @@ function swapSuit(code){
     if (ld2) ld2.style.display = "none";
     _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
     nextPoseAt = performance.now() + 7000;
-    if (player && player.coord) { baseCoordY = player.coord[1]; charDy = 0; }
+    if (player && player.coord) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
     console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
                 " diff=" + player.diffTimelineLabels.length +
                 " bounds=" + JSON.stringify(window.__native.bounds()));
@@ -542,6 +544,7 @@ function playPose(n){
   console.log("pose -> " + n + " (" + lab + ")");
 }
 function standbyTick(){
+  applyCharOffset();
   // PC pollingStandby（override.nut:12048）：反应期间不轮换姿势。
   if (ready && rotOn && !reacting){
     var now = performance.now();
@@ -599,7 +602,11 @@ function fxPointer(phase, x, y){
     fxPlace(_swRing, x, y, Math.min(1.8, 0.8 + d / 120), 0.8);
   } else {
     if (_swRing){ _swRing.style.opacity = 0; }
-    if (_swStart && y !== undefined) fxBurst(x, y);
+    // 只有"拖动过"才播放松手爆闪（PC 的 swipe_release_effect）；单击不播，避免多出效果
+    if (_swStart && y !== undefined) {
+      var ddx = x - _swStart.x, ddy = y - _swStart.y;
+      if (ddx * ddx + ddy * ddy > 400) fxBurst(x, y);
+    }
     _swStart = null;
   }
 }

@@ -5693,6 +5693,10 @@ class StageRenderer(
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
+    /** 按 R/L 时按钮先播 press（select=4），PC 的 bt_* over/press 状态 */
+    @Volatile private var skinBtnPressT0 = 0L
+    @Volatile private var skinBtnPressWhich = 0   // 1=R 2=L
+    fun pressSkinshipButton(which: Int) { skinBtnPressWhich = which; skinBtnPressT0 = android.os.SystemClock.uptimeMillis() }
     fun skinshipAffectionTier(): Int = skinLikeLimit
     fun skinshipAffectionValue(): Int = skinLikeCur
 
@@ -6647,7 +6651,7 @@ class StageRenderer(
         val idx = (skinSelUniform - 1).coerceIn(0, 14)
         val cx = 642f + (idx % 5) * 69f
         val cy = 276f + (idx / 5) * 75f
-        val frame = ((android.os.SystemClock.uptimeMillis() / 83L) % 7L).toInt()
+        val frame = ((android.os.SystemClock.uptimeMillis() / 45L) % 7L).toInt()
         val iconId = "005" + (1 + frame)
         val ic = d.icon("tex#001", iconId) ?: return
         val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
@@ -6718,9 +6722,16 @@ class StageRenderer(
         }
         // 按钮的 select：0=off（opa 100，约 39% 半透明）、1=on、2=over、3=out、4=press。
         // 以前一个都没传 ⇒ 永远画成 off，L/R 一直"变透明"（用户看到的就是这个）。
+        val pressing = (android.os.SystemClock.uptimeMillis() - skinBtnPressT0) < 160L && skinBtnPressWhich != 0
         val btSel = mapOf(
-            "bt_costumeselectmode" to if (skinCostume || skinChanging) 0f else 1f,
-            "bt_skinshipmode" to if (skinChanging) 0f else 1f)
+            "bt_costumeselectmode" to when {
+                pressing && skinBtnPressWhich == 1 -> 4f
+                skinCostume || skinChanging -> 0f
+                else -> 1f },
+            "bt_skinshipmode" to when {
+                pressing && skinBtnPressWhich == 2 -> 4f
+                skinChanging -> 0f
+                else -> 1f })
         // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
         // 页面那边的 #curtain 已停用（它在 WebView 里，永远盖住 GL 面板）。
         val curtainTarget = if (skinChanging) 1f else 0f
@@ -6854,9 +6865,9 @@ class StageRenderer(
                     " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
             })
         }
-        // 选中表情的蓝框（koukando_cursor）：数据里是"换档时闪一下"的特效，
-        // 正常显示不该存在（用户反馈：静置时还挂着）。这里直接不画。
-        parts.removeAll { it.label == "koukando_cursor" }
+        // 选中表情的蓝框（koukando_cursor）：数据里是 30 帧淡出的一次性动画，
+        // 但 PC 静置画面里环是常亮的（截图可见），所以把它的 opa/缩放钉回第 0 帧。
+        for (q in parts) if (q.label == "koukando_cursor") { q.opa = 1f; q.sx = 1f; q.sy = 1f }
         if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)

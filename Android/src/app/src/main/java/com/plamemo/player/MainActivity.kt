@@ -296,16 +296,19 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume()) {
                             val dy0 = e.y - downY
                             val dx0 = e.x - downX
-                            if (kotlin.math.abs(dy0) > 18f && kotlin.math.abs(dy0) > kotlin.math.abs(dx0) * 1.2f) {
+                            if (kotlin.math.abs(dy0) > 18f || kotlin.math.abs(dx0) > 18f) {
                                 skinDragging = true
+                                skinDragLastX = downX
                                 skinDragLastY = downY
                                 log("skinship: drag start " + dy0.toInt())
                             }
                         }
                         if (renderer.skinshipOpen() && skinDragging) {
-                            val d = (e.y - skinDragLastY) / skinWebDpr
+                            val ddx = (e.x - skinDragLastX) / skinWebDpr
+                            val ddy = (e.y - skinDragLastY) / skinWebDpr
+                            skinDragLastX = e.x
                             skinDragLastY = e.y
-                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + d + ")", null) } catch (t2: Throwable) {}
+                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + ddx + "," + ddy + ")", null) } catch (t2: Throwable) {}
                             return@setOnTouchListener true
                         }
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
@@ -1433,6 +1436,7 @@ class MainActivity : AppCompatActivity() {
                     try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + now + ")", null) } catch (t2: Throwable) {}
                 }
                 hit == "costume" -> {
+                    renderer.pressSkinshipButton(1)
                     renderer.setSkinshipCostume(true)
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
@@ -1462,6 +1466,7 @@ class MainActivity : AppCompatActivity() {
                     view.requestRender()
                 }
                 hit == "skinship" -> {
+                    renderer.pressSkinshipButton(2)
                     renderer.setSkinshipCostume(false)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
@@ -3324,6 +3329,7 @@ class MainActivity : AppCompatActivity() {
         val idx = (n - 1).coerceIn(0, 14)
         return 272f + 60f + (-56f + (idx / 5) * 75f)
     }
+    private var skinDragLastX = 0f
     private var skinDragLastY = 0f
     private var skinTouchDownX = 0f
     private var skinTouchDownY = 0f
