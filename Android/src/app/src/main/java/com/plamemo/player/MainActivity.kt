@@ -3316,6 +3316,8 @@ class MainActivity : AppCompatActivity() {
     private var skinCharLoading = false
     /** 官方 E-mote 3.9 引擎（WebGL/wasm）承载角色：透明 WebView 叠在房间 GL 之上 */
     private var skinWeb: android.webkit.WebView? = null
+    /** EX149：叠在 WebView 之上的原生 Canvas 层（换装面板 / 选中框 / 衣装计数）。 */
+    private var skinOverlay: SkinshipUiOverlay? = null
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
@@ -4282,6 +4284,16 @@ class MainActivity : AppCompatActivity() {
                 true
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
+            // EX149：面板类 UI 交给叠在 WebView 之上的 Canvas 层（GL 在 SurfaceView 里，永远在窗口之下）
+            run {
+                if (skinOverlay == null) {
+                    skinOverlay = SkinshipUiOverlay(this, renderer)
+                    renderer.setSkinUiOverlay(true)
+                }
+                val ov = skinOverlay!!
+                if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
+                ov.bringToFront()
+            }
             skinWeb = w
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
         }
@@ -4289,6 +4301,8 @@ class MainActivity : AppCompatActivity() {
         val shown = skinWeb
         shown?.visibility = android.view.View.VISIBLE
         shown?.bringToFront()
+        // 每次进房 skinWeb 都会 bringToFront（顶到最上层），overlay 必须跟着再顶上去
+        if (shown != null) skinOverlay?.bringToFront()
         if (shown != null) pollSkinWebBounds(shown, 0)
     }
 
@@ -4396,6 +4410,9 @@ class MainActivity : AppCompatActivity() {
         try { (w.parent as? android.view.ViewGroup)?.removeView(w) } catch (t: Throwable) {}
         try { w.destroy() } catch (t: Throwable) {}
         skinWeb = null
+        skinOverlay?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        skinOverlay = null
+        try { renderer.setSkinUiOverlay(false) } catch (t: Throwable) {}
         try { renderer.clearSkinshipWebCharRect() } catch (t: Throwable) {}
         log("skinship: webview destroyed")
     }

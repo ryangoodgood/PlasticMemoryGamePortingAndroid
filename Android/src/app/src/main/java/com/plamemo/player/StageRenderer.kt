@@ -1,7 +1,16 @@
 package com.plamemo.player
 
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
@@ -6810,6 +6819,181 @@ class StageRenderer(
             cx - ic.ox, cy - ic.oy, ic.w, ic.h, 1f, 1f, 1f, 1f)
     }
 
+    // ===== EX149：方案 A —— 面板 / 选中框 / 衣装计数改画在原生 Canvas overlay 上 =====
+    // GLSurfaceView 是 SurfaceView，Surface 在窗口之下 ⇒ GL 画的 UI 永远被 WebView 里的角色盖住；
+    // 普通 View 与 WebView 在同一棵 RenderNode 树里，加在它之后即画在角色之上（spike-overlay-a 实测通过）。
+    // 这里只把「面板帧」的绘制结果缓存下来交给 SkinshipUiOverlay，GL 侧不再画这些部件。
+    @Volatile private var skinUiOverlayOn = false
+    @Volatile private var skinPanelCache: List<MotionDoc.Part> = emptyList()
+    @Volatile private var skinPanelCountRect: FloatArray? = null
+    @Volatile private var skinPanelFrameOn = false
+    /** 面板里被按下的 L 按钮的 over 层（也要画在 overlay 上，否则按钮会"闪一下消失"） */
+    @Volatile private var skinPanelOver: List<MotionDoc.Part> = emptyList()
+
+    fun setSkinUiOverlay(on: Boolean) {
+        skinUiOverlayOn = on
+        if (!on) { skinPanelCache = emptyList(); skinPanelCountRect = null; skinPanelFrameOn = false }
+    }
+
+    private val canvasPaint = Paint().apply { isFilterBitmap = true }
+    private val canvasTextPaint = Paint().apply { isFilterBitmap = true }
+    private val xferAdd = PorterDuffXfermode(PorterDuff.Mode.ADD)
+    private val xferMul = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    private val pageBmpCache = HashMap<String, Bitmap?>()
+    private val fontBmpCache = HashMap<String, Bitmap?>()
+
+    /** Canvas 用的纹理。GL 那条路必须 inPremultiplied=false（直通 alpha 进着色器），Canvas 相反要预乘。 */
+    private fun motionPageBitmap(pkg: String, name: String): Bitmap? {
+        val key = pkg + "/" + name
+        if (pageBmpCache.containsKey(key)) return pageBmpCache[key]
+        val b = try {
+            assets.open("motion/" + pkg + "/" + name + "-texture.png").use { BitmapFactory.decodeStream(it) }
+        } catch (t: Throwable) {
+            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key)
+            null
+        }
+        pageBmpCache[key] = b
+        return b
+    }
+
+    private fun fontBitmap(fontName: String, page: Int): Bitmap? {
+        val key = fontName + "#" + page
+        if (fontBmpCache.containsKey(key)) return fontBmpCache[key]
+        val b = try {
+            assets.open("webp/font/" + fontName + ".psb.m/[" + page + "]-[" + page + "].webp")
+                .use { BitmapFactory.decodeStream(it) }
+        } catch (t: Throwable) { null }
+        fontBmpCache[key] = b
+        return b
+    }
+
+    /**
+     * Canvas 版 [drawMotionParts]：坐标口径 / 图标锚点 / ox·oy / 翻转 / 裁剪窗与 GL 完全一致，
+     * 只画普通四边形（面板里没有 mesh，万一有就退化成 quad）。混合 16/17/19 → SRC_OVER / ADD / MULTIPLY。
+     */
+    private fun drawMotionPartsCanvas(c: Canvas, pkg: String, parts: List<MotionDoc.Part>,
+                                      k: Float, dyOff: Float, alpha: Float) {
+        if (alpha <= 0.004f || parts.isEmpty()) return
+        val doc = motion(pkg) ?: return
+        for (p in parts) {
+            val opa = p.opa * alpha
+            if (opa <= 0.004f) continue
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val bmp = motionPageBitmap(pkg, p.tex) ?: continue
+            val save = c.save()
+            val clip = p.clip
+            if (clip != null) {
+                val cw = clip[2] * k
+                val ch = clip[3] * k
+                if (cw > 0.5f && ch > 0.5f) {
+                    c.clipRect(clip[0] * k, clip[1] * k + dyOff,
+                        clip[0] * k + cw, clip[1] * k + ch + dyOff)
+                }
+            }
+            if (p.angle != 0f) c.rotate(p.angle, p.cx * k, p.cy * k + dyOff)
+            val w = ic.w * p.sx * k
+            val h = ic.h * p.sy * k
+            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
+            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
+            val x = (p.cx - iox * p.sx) * k
+            val y = (p.cy - ioy * p.sy) * k + dyOff
+            val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+            val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+            val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+            val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+            val dx0 = if (p.flipX) x + w else x
+            val dx1 = if (p.flipX) x else x + w
+            val dy0 = if (p.flipY) y + h else y
+            val dy1 = if (p.flipY) y else y + h
+            canvasPaint.alpha = (opa * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.xfermode = when (blendFor(p)) {
+                17 -> xferAdd
+                19 -> xferMul
+                else -> null
+            }
+            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(dx0, dy0, dx1, dy1), canvasPaint)
+            canvasPaint.xfermode = null
+            c.restoreToCount(save)
+        }
+    }
+
+    /** 红色虚线选中框（PC 素材 0051..0057 逐帧轮播，45ms/帧）的 Canvas 版。 */
+    private fun drawSelectFrameCanvas(c: Canvas) {
+        val d = motion("pm_skinship") ?: return
+        val idx = (skinSelUniform - 1).coerceIn(0, 14)
+        val cx = 642f + (idx % 5) * 69f
+        val cy = 276f + (idx / 5) * 75f
+        val frame = ((android.os.SystemClock.uptimeMillis() / 45L) % 7L).toInt()
+        val ic = d.icon("tex#001", "005" + (1 + frame)) ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+        val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+        val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+        val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+        val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+        canvasPaint.alpha = 255
+        canvasPaint.xfermode = null
+        c.drawBitmap(bmp, Rect(sl, st, sr, sb),
+            RectF(cx - ic.ox, cy - ic.oy, cx - ic.ox + ic.w, cy - ic.oy + ic.h), canvasPaint)
+    }
+
+    /** Canvas 版 [drawTextRun]：同一张字形图集，按 gl 的 (x,y,w,h) 取字形、按 adv 前进。 */
+    private fun drawTextRunCanvas(c: Canvas, fontName: String, s: String, x0: Float, yTop: Float,
+                                  r: Float, g: Float, b: Float, a: Float = 1f) {
+        var pen = x0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            var gl = fontCodes[key]
+            if (gl == null) {
+                if (isBlank(key)) { pen += bodySize / 2f; continue }
+                gl = fontCodes["？"] ?: fontCodes["?"]
+            }
+            if (gl == null) { pen += bodySize; continue }
+            val gx = gl[0]; val gy = gl[1]; val gw = gl[2]; val gh = gl[3]
+            val adv = if (gl[4] > 0) gl[4].toFloat() else gw.toFloat()
+            val page = if (gl.size > 7) gl[7] else 0
+            val bmp = fontBitmap(fontName, page)
+            if (bmp != null && gw > 0 && gh > 0) {
+                canvasTextPaint.reset()
+                canvasTextPaint.isFilterBitmap = true
+                canvasTextPaint.alpha = (a * 255f).toInt().coerceIn(0, 255)
+                canvasTextPaint.colorFilter = PorterDuffColorFilter(
+                    Color.rgb((r * 255f).toInt().coerceIn(0, 255), (g * 255f).toInt().coerceIn(0, 255),
+                        (b * 255f).toInt().coerceIn(0, 255)), PorterDuff.Mode.SRC_IN)
+                c.drawBitmap(bmp,
+                    Rect(gx, gy, (gx + gw).coerceAtMost(bmp.width), (gy + gh).coerceAtMost(bmp.height)),
+                    RectF(pen, yTop, pen + gw, yTop + gh), canvasTextPaint)
+            }
+            pen += adv
+        }
+    }
+
+    /**
+     * overlay 每帧调：把「面板帧」的缓存重画到 Canvas（**舞台坐标**，调用方已把 960×544 缩放/居中到屏幕）。
+     * 没有面板帧时什么都不画（房间态的 R 按钮/好感度仍在 GL 里）。
+     */
+    fun paintSkinshipPanel(c: Canvas) {
+        if (!skinUiOverlayOn) return
+        val parts = skinPanelCache
+        val over = skinPanelOver
+        val countRect = skinPanelCountRect
+        val frameOn = skinPanelFrameOn
+        if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn) return
+        if (parts.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 1f)
+        if (over.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", over, 1f, 0f, 1f)
+        if (countRect != null) {
+            val s = "15"
+            val tw = textWidth(s)
+            val cx = countRect[0] + countRect[2] / 2f
+            val cy = countRect[1] + countRect[3] / 2f
+            drawTextRunCanvas(c, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f, 1f)
+        }
+        if (frameOn) drawSelectFrameCanvas(c)
+    }
+
     /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
     private fun drawSkinshipCurtain(d: MotionDoc, prog: Float) {
         val ic = d.icon("tex#001", "0059") ?: return
@@ -6860,6 +7044,12 @@ class StageRenderer(
         }
         }
         val d = motion("pm_skinship") ?: return
+        // EX149：面板帧的绘制结果缓存给 overlay（paintSkinshipPanel），GL 侧不再画
+        skinPanelCache = emptyList()
+        skinPanelCountRect = null
+        skinPanelFrameOn = false
+        skinPanelOver = emptyList()
+        var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
                 sel: Map<String, Float> = emptyMap()) {
@@ -6914,11 +7104,12 @@ class StageRenderer(
         val animT = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
         when (skinCostumeAnim) {
             0 -> {      // 正在打开
+                panelFrame = true
                 if (animT < 26f) add("costume_select_mode", "show", animT, emptyMap(), btSel)
                 else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
             }
             1 -> {      // 正在收起
-                if (animT < 21f) add("costume_select_mode", "hide", animT, emptyMap(), btSel)
+                if (animT < 21f) { panelFrame = true; add("costume_select_mode", "hide", animT, emptyMap(), btSel) }
                 else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams, btSel) }
             }
             else -> if (!skinCostume && skinEnterT0 > 0L &&
@@ -6939,6 +7130,7 @@ class StageRenderer(
                 skinEnterT0 = 0L
                 add("skinship_mode", "normal", 0f, gaugeParams, btSel)
             } else if (skinCostume) {
+                panelFrame = true
                 // costume_select_mode 自己带窗口、15 格图标和 L 返回按钮；
                 // 再画 icon_uniformNN 会多出一个居中的大图标。
                 // 面板 normal 要用**推进的时钟**：getUniformNo 的 17 层是 0→15 的滚数动画，
@@ -7029,7 +7221,11 @@ class StageRenderer(
         if (pressing) {
             parts.removeAll { kotlin.math.abs(it.cx - btnCx) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
         }
-        if (parts.isNotEmpty()) drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+        if (parts.isNotEmpty()) {
+            // EX149：面板帧 → 交给 overlay 用 Canvas 画在角色之上；其余（房间 R 按钮/好感度）仍在 GL
+            if (panelFrame && skinUiOverlayOn) skinPanelCache = ArrayList(parts)
+            else drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
+        }
         if (pressing) {
             val obj = if (skinBtnPressWhich == 1) "bt_costumeselectmode" else "bt_skinshipmode"
             val ag = (pressAge / 16.7f).coerceIn(0f, 15.9f)
@@ -7044,18 +7240,23 @@ class StageRenderer(
                         q.flipX = !q.flipX
                     }
                 }
-                drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
+                // EX149：面板帧的 over 也交给 overlay（GL 在角色下面，画了看不见）
+                if (panelFrame && skinUiOverlayOn) skinPanelOver = over
+                else drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
         if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
         if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
         if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
         if (countRect != null) {
-            val s = "15"
-            val tw = textWidth(s)
-            val cx = countRect[0] + countRect[2] / 2f
-            val cy = countRect[1] + countRect[3] / 2f
-            drawTextRun(fontCodes, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f)
+            if (panelFrame && skinUiOverlayOn) skinPanelCountRect = countRect
+            else {
+                val s = "15"
+                val tw = textWidth(s)
+                val cx = countRect[0] + countRect[2] / 2f
+                val cy = countRect[1] + countRect[3] / 2f
+                drawTextRun(fontCodes, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f)
+            }
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
@@ -7068,7 +7269,9 @@ class StageRenderer(
         }
         // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
         val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
-        if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) drawSelectFrame(d)
+        if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) {
+            if (panelFrame && skinUiOverlayOn) skinPanelFrameOn = true else drawSelectFrame(d)
+        }
         // 气泡仍在**页面**画：GL 层在 WebView 角色下面，画在这里会被人物挡住（实测只露出白边）
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
