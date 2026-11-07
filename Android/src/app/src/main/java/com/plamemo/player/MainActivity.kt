@@ -4011,16 +4011,17 @@ class MainActivity : AppCompatActivity() {
             // --ei like N 可强制。档位决定待机姿势组（好感度A/B/C待機ポーズ0N）。
             val likeNow = Flow.num("isla").toInt()
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
-            // 用户要求：**进入时人物是"最低那一档"**（好感度C）。isla 只决定"解锁到哪一档"（刻度点 / 可点到哪张脸），
-            // 人物姿势从 C 起步，点脸再由 __dyn.setTier 抬上去。
-            val tierNow = 0
+            // 好感度档位（isla 决定：解锁到哪一档 / 刻度点 / 能点到哪张脸）
+            val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
             skinTier = tierNow
+            // 人物姿势**从最低档起步**（好感度C），点脸再由 __dyn.setTier 抬上去
+            val poseTier = 0
             // --es webparams "&hidpi=0&mesh=1"：调试用，覆盖页面的渲染分辨率/网格细分（真机 A/B 测用）
             val webParams = intent?.getStringExtra("webparams") ?: ""
             // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
             // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=182&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + tierNow + "&cb=" + System.currentTimeMillis())
-            log("skinship: webgl tier=" + tierNow + " (isla=" + likeNow + ")")
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=182&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
+            log("skinship: webgl poseTier=" + poseTier + " affectionTier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
             // 角色区不在这里拦：交给 tapAt 判（tapAt 里再按包围盒转回页面，见 skinshipCharacterZone）。
