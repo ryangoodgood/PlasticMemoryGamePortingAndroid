@@ -823,10 +823,15 @@ class MainActivity : AppCompatActivity() {
         // --ei skinship 1：跳过弹窗/卡片直接进アイラの部屋（截图与命中测试入口，与 extra/mscreen 同类）
         if (intent?.getIntExtra("skinship", 0) == 1) {
             intent?.getIntExtra("closeholdms", 0)?.let { if (it > 0) closeHoldMs = it.toLong() }
+            // --ei camms 16：页面相机下发最小间隔（16 = 60Hz 默认 / 66 = EX147 旧行为）
+            intent?.getIntExtra("camms", 0)?.let { if (it > 0) camMinSendMs = it.toLong() }
+            // --ei camdbg 1：每 2s 打印 evaluateJavascript 下发耗时
+            camDbg = (intent?.getIntExtra("camdbg", 0) ?: 0) == 1
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
-            log("skinship=1 → 直接进 アイラの部屋（closeHoldMs=" + closeHoldMs + " camzoom=" + camZ + "）")
+            log("skinship=1 → 直接进 アイラの部屋（closeHoldMs=" + closeHoldMs + " camzoom=" + camZ +
+                " camms=" + camMinSendMs + "）")
             if (camZ > 0 || camDy != 0) ui.postDelayed({
                 if (camZ > 0) skinCamScale = (camZ / 100f).coerceIn(0.72f, 1.43f)
                 if (camDy != 0) skinCamDyModel = camDy.toFloat()
@@ -834,6 +839,10 @@ class MainActivity : AppCompatActivity() {
                 log("skinship: debug camera zoom=" + skinCamScale + " dyModel=" + skinCamDyModel)
             }, 9000)
             ui.postDelayed({ openSkinship() }, 400)
+            // --ei camstress 1：页面/角色加载完（~9s，与 camzoom 同一时点）后自动跑 4s 60Hz 合成捏合
+            if ((intent?.getIntExtra("camstress", 0) ?: 0) == 1) {
+                ui.postDelayed({ startCamStress() }, 9000)
+            }
             return
         }
         // --ei fastboot 1：跳过两个弹窗与 PM_bootMV，直接到卡片（对位截图用）
@@ -3339,6 +3348,25 @@ class MainActivity : AppCompatActivity() {
     private var lastCamSentScale = -1f
     private var lastCamSentDy = Float.MIN_VALUE
     private var lastCamSentAt = 0L
+    /** 相机下发最小间隔（ms）。--ei camms N：16 = 60Hz（默认），66 = EX147 及以前的旧行为 */
+    private var camMinSendMs = 16L
+    /** --ei camdbg 1：每 ~2s 打一条 evaluateJavascript 下发耗时统计（只加日志，不改行为） */
+    private var camDbg = false
+    /** 下发计数（camstress 验收用：窗口内差值 = 实际下发次数） */
+    private var camSendCount = 0L
+    // 每 2s 清零的 evaluateJavascript 调用耗时窗口（us，主线程侧；JS 本身跑在 WebView 渲染线程）
+    private var camJsCount = 0L
+    private var camJsSumUs = 0L
+    private var camJsMinUs = Long.MAX_VALUE
+    private var camJsMaxUs = 0L
+    private var camStatsAt = 0L
+    // camstress 专用独立窗口（不与上面 2s 日志抢累加器）
+    @Volatile private var camStressActive = false
+    private var camStJsCount = 0L
+    private var camStJsSumUs = 0L
+    private var camStJsMinUs = Long.MAX_VALUE
+    private var camStJsMaxUs = 0L
+    private var camStJsList = ArrayList<Long>()
     /** 换装面板当前选中的格子（1..15）。PC decideCostume：第一次点只改焦点，再点同一格才换 */
     private var skinSelUniform = 1
 
@@ -3760,23 +3788,131 @@ class MainActivity : AppCompatActivity() {
         val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
         renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
         val web = skinWeb ?: return
-        // 缩放卡顿：每个 scale 事件都发一次 evaluateJavascript 会明显掉帧 ⇒ 值没变或离上次不到 40ms 就不发
+        // EX148 实测（camstress 4s @60Hz，BAH3-W59）：evaluateJavascript 主线程开销 avg≈0.14~0.18ms/次，
+        // 60Hz 下发时主线程帧间隔 p95 仍 16ms、gfxinfo janky 0%、页面 fps 不掉 ⇒ 旧的 66ms 节流没有必要。
         val nowMs = SystemClock.uptimeMillis()
+        maybeLogCamStats(nowMs)
+        // changed 只挡"几乎没动"的重复帧，不参与限频：
+        //   0.004 = 0.4% zoom（角色宽 ~300px ⇒ 约 1.2px，肉眼不可见）；
+        //   1.2   = 1.2 舞台 px 的纵向位移（544 高舞台上约 0.2%）。
+        // 限频单独由 camMinSendMs 管（EX148：可调，默认 16ms ≈ 60Hz；66 = 旧行为）。
         val changed = kotlin.math.abs(skinCamScale - lastCamSentScale) > 0.004f ||
                       kotlin.math.abs(bgStageDy - lastCamSentDy) > 1.2f
-        // 缩放期间把页面 camera 降到 ~15Hz：WebView 每改一次 scale 都要重新栅格化 2000×1200 的 canvas，
-        // 60Hz 下发一定掉帧；GL 背景侧仍是每帧更新（便宜），所以画面不会"卡住"
-        if (!changed || nowMs - lastCamSentAt < 66L) return
+        if (!changed || nowMs - lastCamSentAt < camMinSendMs) return
         lastCamSentScale = skinCamScale
         lastCamSentDy = bgStageDy
         lastCamSentAt = nowMs
         val cssY = charStageDy * (600f / 544f)
+        // 计时的是"主线程把 JS 递交给 WebView"的调用开销（evaluateJavascript 异步返回，
+        // 真正的 __dyn.camera 跑在 WebView 渲染线程）——掉帧首先看的就是这段主线程开销。
+        val t0 = System.nanoTime()
         try {
             web.evaluateJavascript(
                 "window.__dyn&&__dyn.camera(" + skinCamScale + "," + cssY + ")", null)
         } catch (t: Throwable) {
             log("skinship: camera js err " + t.message)
         }
+        val us = (System.nanoTime() - t0) / 1000L
+        camSendCount++
+        camJsCount++
+        camJsSumUs += us
+        if (us < camJsMinUs) camJsMinUs = us
+        if (us > camJsMaxUs) camJsMaxUs = us
+        if (camStressActive) {
+            camStJsCount++
+            camStJsSumUs += us
+            if (us < camStJsMinUs) camStJsMinUs = us
+            if (us > camStJsMaxUs) camStJsMaxUs = us
+            if (camStJsList.size < 4096) camStJsList.add(us)
+        }
+    }
+
+    /** 每 ~2s 一条：evaluateJavascript 下发耗时（us，主线程侧）。--ei camdbg 1 打开。 */
+    private fun maybeLogCamStats(nowMs: Long) {
+        if (!camDbg) return
+        if (camStatsAt == 0L) { camStatsAt = nowMs; return }
+        if (nowMs - camStatsAt < 2000L) return
+        val win = (nowMs - camStatsAt) / 1000.0
+        camStatsAt = nowMs
+        if (camJsCount == 0L) {
+            log("cam: evalJs 0 次/" + String.format(Locale.US, "%.1f", win) + "s（节流 " + camMinSendMs + "ms）")
+            return
+        }
+        val avg = camJsSumUs.toDouble() / camJsCount
+        log("cam: evalJs n=" + camJsCount + "/" + String.format(Locale.US, "%.1f", win) + "s (" +
+            String.format(Locale.US, "%.1f", camJsCount / win) + "/s) us min=" + camJsMinUs +
+            " avg=" + String.format(Locale.US, "%.1f", avg) + " max=" + camJsMaxUs +
+            " | camms=" + camMinSendMs)
+        camJsCount = 0L; camJsSumUs = 0L; camJsMinUs = Long.MAX_VALUE; camJsMaxUs = 0L
+    }
+
+    /**
+     * --ei camstress 1：进房后自动跑 4s 的 60Hz 合成捏合，走**真实链路**（直接改 skinCamScale
+     * 再调 applySkinCamera()，与 ScaleGestureDetector.onScale 完全同一条路），不依赖手指。
+     * zoom 在 0.72..1.43 之间往返（2s 一个来回，4s 两个来回）。
+     * 跑完打印：请求帧数/请求频率、实际下发次数（每秒）、单次下发耗时、掉帧（>20ms 的帧间隔）。
+     */
+    private fun startCamStress() {
+        if (!inSkinship) { log("camstress: 不在房间，跳过"); return }
+        val ch = android.view.Choreographer.getInstance()
+        val startNs = System.nanoTime()
+        val sendAtStart = camSendCount
+        val intervals = ArrayList<Long>(512)
+        val stage4 = IntArray(4)
+        var frames = 0
+        var lastFrameNs = 0L
+        camStJsCount = 0L; camStJsSumUs = 0L; camStJsMinUs = Long.MAX_VALUE
+        camStJsMaxUs = 0L; camStJsList = ArrayList<Long>(512)
+        camStressActive = true
+        log("camstress: start 4s @60Hz zoom 0.72..1.43 camms=" + camMinSendMs +
+            " tier=" + skinTier + " bg=" + skinBgScale)
+        val cb = object : android.view.Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!camStressActive) return
+                val el = (frameTimeNanos - startNs) / 1_000_000.0
+                if (el >= 4000.0) { finish(el); return }
+                if (lastFrameNs != 0L) {
+                    val iv = (frameTimeNanos - lastFrameNs) / 1_000_000L
+                    if (intervals.size < 512) intervals.add(iv)
+                }
+                lastFrameNs = frameTimeNanos
+                // 三角波：0→1→0（2s 一个来回）
+                val p = ((el % 2000.0) / 1000.0)
+                val tri = (if (p <= 1.0) p else 2.0 - p).toFloat()
+                skinCamScale = 0.72f + tri * (1.43f - 0.72f)
+                skinCamDyModel = (-392f + tri * (336f + 392f))   // 顺带把纵向也走一趟（真实捏合会带 focusY 变化）
+                frames++
+                stage4[(tri * 3.999f).toInt().coerceIn(0, 3)]++
+                applySkinCamera()
+                ch.postFrameCallback(this)
+            }
+
+            fun finish(el: Double) {
+                camStressActive = false
+                val sends = camSendCount - sendAtStart
+                val sec = el / 1000.0
+                val reqHz = frames / sec
+                val ints = intervals.sorted()
+                fun pct(p: Double): Long =
+                    if (ints.isEmpty()) 0L else ints[((ints.size - 1) * p).toInt().coerceIn(0, ints.size - 1)]
+                val jank = intervals.count { it > 20L }
+                val avgJs = if (camStJsCount == 0L) 0.0 else camStJsSumUs.toDouble() / camStJsCount
+                val jsP95 = if (camStJsList.isEmpty()) 0L else camStJsList.sorted()[((camStJsList.size - 1) * 0.95).toInt()]
+                log("camstress: done " + String.format(Locale.US, "%.2f", sec) + "s" +
+                    " frames=" + frames + " (" + String.format(Locale.US, "%.1f", reqHz) + "Hz)" +
+                    " sends=" + sends + " (" + String.format(Locale.US, "%.1f", sends / sec) + "/s)" +
+                    " camms=" + camMinSendMs)
+                log("camstress: frameInt ms p50=" + pct(0.50) + " p95=" + pct(0.95) +
+                    " max=" + (ints.lastOrNull() ?: 0L) + " janky(>20ms)=" + jank + "/" + intervals.size +
+                    " (" + String.format(Locale.US, "%.1f", if (intervals.isEmpty()) 0.0 else jank * 100.0 / intervals.size) + "%)" +
+                    " | zoomZone 0.72|1.0|1.2|1.43=" + stage4.joinToString(","))
+                log("camstress: evalJs us n=" + camStJsCount + " min=" + camStJsMinUs +
+                    " avg=" + String.format(Locale.US, "%.1f", avgJs) + " p95=" + jsP95 + " max=" + camStJsMaxUs +
+                    " | finalScale=" + String.format(Locale.US, "%.3f", skinCamScale) +
+                    " finalBg=" + String.format(Locale.US, "%.3f", skinBgScale))
+            }
+        }
+        ch.postFrameCallback(cb)
     }
 
     private fun loadSkinLotJson(): org.json.JSONObject? {
