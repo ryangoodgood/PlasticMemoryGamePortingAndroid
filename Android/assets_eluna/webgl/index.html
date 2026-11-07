@@ -17,14 +17,16 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background
   transform:translateY(-102%);z-index:20;pointer-events:none;will-change:transform;
   box-shadow:0 10px 30px rgba(0,0,0,.18);}
 /* 触摸对话气泡：白色圆角 + 尾巴，靠角色头部左侧；空间不够时翻到右侧 */
-#fuki{position:fixed;display:none;max-width:320px;padding:12px 18px;background:rgba(255,255,255,.97);
-  border-radius:18px;box-shadow:0 6px 22px rgba(0,0,0,.20);color:#333;
-  font:16px/1.55 "Microsoft YaHei",sans-serif;z-index:11;pointer-events:none;
+#fuki{position:fixed;display:none;max-width:360px;min-width:200px;padding:20px 26px;
+  background:rgba(255,255,255,.81);border-radius:22px;
+  box-shadow:0 6px 22px rgba(0,0,0,.18);
+  /* PC ExConsole：24pt、颜色 0xFF9B9BF0 */
+  color:#9b9bf0;font:700 24px/1.5 "Microsoft YaHei",sans-serif;z-index:11;pointer-events:none;
   white-space:pre-wrap;word-break:break-word;}
 #fuki::after{content:"";position:absolute;right:-9px;top:50%;margin-top:-9px;
-  border:9px solid transparent;border-left-color:rgba(255,255,255,.97);}
+  border:9px solid transparent;border-left-color:rgba(255,255,255,.81);}
 #fuki.left::after{right:auto;left:-9px;border-left-color:transparent;
-  border-right-color:rgba(255,255,255,.97);}
+  border-right-color:rgba(255,255,255,.81);}
 /* PC touch_cursor / swipe_effect 的 DOM 近似：GL 在 WebView 下面，画在 GL 会被角色盖住 */
 #touchcur{position:fixed;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;
   background:radial-gradient(circle at 35% 35%,rgba(255,255,255,.95),rgba(120,200,255,.35) 62%,transparent 72%);
@@ -504,18 +506,15 @@ function fuki(raw, ms, mouth, vfrm, charMs){
   el.textContent = full;                 // 先按全文量气泡尺寸，再逐字显示
   var vw = innerWidth, vh = innerHeight;
   var w = el.offsetWidth, h = el.offsetHeight;
-  var b = (window.__native && __native.bounds) ? __native.bounds() : null;
-  var left, top, side = "right";
-  if (b && b.right > b.left){
-    left = b.left - w - 16;
-    top = b.top + Math.min(120, (b.bottom - b.top) * 0.18);
-    if (left < 8){ left = b.right + 16; side = "left"; }
-    if (left + w > vw - 8) left = Math.max(8, vw - w - 8);
-    if (top < 8) top = 8;
-    if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
-  } else {
-    left = (vw - w) / 2; top = vh * 0.18;
-  }
+  // PC：motFuki.setCoord(fukiPos=(-76,128))，气泡层中心在对象内 (+75.6,+54) ⇒ 舞台 (479.6,454)
+  var k = Math.min(vw / 960, vh / 544), ox0 = (vw - 960 * k) / 2, oy0 = (vh - 544 * k) / 2;
+  var cx = ox0 + 479.6 * k, cy = oy0 + 454 * k;
+  var left = cx - w, top = cy - h / 2;      // 尾巴在右边、指向角色
+  var side = "right";
+  if (left < 8){ left = cx + 6; side = "left"; }
+  if (top < 8) top = 8;
+  if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
+  if (left + w > vw - 8) left = Math.max(8, vw - w - 8);
   el.style.left = left + "px"; el.style.top = top + "px";
   if (side === "left") el.className = "left";
   el.textContent = "";

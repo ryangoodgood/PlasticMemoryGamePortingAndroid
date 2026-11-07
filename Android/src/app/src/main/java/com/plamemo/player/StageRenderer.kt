@@ -5796,6 +5796,24 @@ class StageRenderer(
     }
 
     /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
+    // ===== 说话气泡（PC: motFuki = MotionPicture(chara="fukidashi")，fukiPos=(-76,128)、opacity 207）=====
+    private var fukiText = ""
+    private var fukiT0 = 0L
+    private var fukiHideT0 = 0L
+    private var fukiCharMs = 60L
+    private var fukiDbg = 0
+
+    /** 显示一句台词；charMs = 每字毫秒（PC 侧是 (tlen+1)*24/vfrm） */
+    fun showSkinshipFuki(text: String, charMs: Long = 60L) {
+        fukiText = text.replace("\n", "")
+        fukiT0 = android.os.SystemClock.uptimeMillis()
+        fukiHideT0 = 0L
+        fukiCharMs = charMs.coerceIn(20L, 200L)
+    }
+
+    fun hideSkinshipFuki() { if (fukiHideT0 == 0L) fukiHideT0 = android.os.SystemClock.uptimeMillis() }
+    fun skinshipFukiShowing(): Boolean = fukiText.isNotEmpty() && fukiHideT0 == 0L
+
     @Volatile private var skinNameIdx = -1
     /** 气泡里选中的那套 == 当前套：PC decideCostume 的 crntCos == _focus，此时不显示确认圆钮 */
     @Volatile private var skinNameSameSuit = false
@@ -6725,6 +6743,59 @@ class StageRenderer(
      * 换装面板选中格：PC 用的是 cursor/normal 里那 7 个 62×65 的红色虚线框精灵（0051..0057），
      * 按帧轮播 = “蚂蚁线”动画。之前我们把这些层过滤掉了，才以为是自绘。
      */
+    /**
+     * 说话气泡（PC SkinshipFunction）：motFuki = MotionPicture(chara="fukidashi")，
+     * setCoord(fukiPos = (-76,128))、setOpacity(207)；状态 show(17 帧) → normal → hide(13 帧)，
+     * 文字由 ExConsole(24pt, color 0xFF9B9BF0) 按气泡内矩形逐字输出。
+     */
+    private fun drawSkinshipFuki(d: MotionDoc) {
+        if (fukiText.isEmpty()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val age = now - fukiT0
+        var st = "normal"
+        var t = 0f
+        if (fukiHideT0 > 0L) {
+            val hAge = (now - fukiHideT0) / 16.7f
+            if (hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            st = "hide"; t = hAge
+        } else if (age < 17 * 16.7f) {
+            st = "show"; t = age / 16.7f
+        }
+        val parts = d.parts("fukidashi", st, t)
+        if (fukiDbg++ < 8) android.util.Log.i("Plamemo", "fuki draw st=" + st + " t=" + t.toInt() + " parts=" + parts.size +
+            " text=" + fukiText.length + " age=" + age)
+        if (parts.isNotEmpty()) {
+            if (fukiDbg < 4) {
+                val q = parts[0]
+                val ic = d.icon(q.tex, q.icon)
+                android.util.Log.i("Plamemo", "fuki geo tex=" + q.tex + " icon=" + q.icon + " cx=" + q.cx + " cy=" + q.cy +
+                    " sx=" + q.sx + " icon=" + (ic?.let { "w=" + it.w + " h=" + it.h + " ox=" + it.ox + " oy=" + it.oy } ?: "null"))
+            }
+            shiftSkinParts(parts, -76f, 128f)          // fukiPos
+            drawMotionParts("pm_skinship", parts, 1f, 0f, 207f / 255f)
+        }
+        if (st != "show") {
+            // 文字区：气泡底 0017（407×115）内缩一点；逐字显示
+            val n = ((age / fukiCharMs).toInt()).coerceIn(0, fukiText.length)
+            if (n <= 0) return
+            val shown = fukiText.substring(0, n)
+            val left = 480f - 76f - 203f + 24f
+            val top = 272f + 128f - 57f + 18f
+            val maxW = 407f - 48f
+            var line = StringBuilder(); var y = top
+            for (ch in shown) {
+                if (ch == '\n') { drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f); line = StringBuilder(); y += 30f; continue }
+                line.append(ch)
+                if (textWidth(line.toString()) > maxW) {
+                    line.deleteCharAt(line.length - 1)
+                    drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f)
+                    line = StringBuilder(); line.append(ch); y += 30f
+                }
+            }
+            if (line.isNotEmpty()) drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f)
+        }
+    }
+
     private fun drawSelectFrame(d: MotionDoc) {
         val idx = (skinSelUniform - 1).coerceIn(0, 14)
         val cx = 642f + (idx % 5) * 69f
@@ -6998,6 +7069,7 @@ class StageRenderer(
         // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
         val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
         if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) drawSelectFrame(d)
+        // 气泡仍在**页面**画：GL 层在 WebView 角色下面，画在这里会被人物挡住（实测只露出白边）
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
         drawSkinTouchEffect(d)

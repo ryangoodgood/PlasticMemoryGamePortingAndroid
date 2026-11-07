@@ -3918,6 +3918,8 @@ class MainActivity : AppCompatActivity() {
         val ms = (charMs * (tlen + 1)).coerceIn(900.0, 20000.0).toInt()
         lastFukiVoice = voice
         val mouth = mouthCsv(voice)
+        // 气泡：PC 是 motFuki(chara="fukidashi", fukiPos=(-76,128), opacity 207) + ExConsole(24pt, #9B9BF0)。
+        // 角色在 WebView 里、永远压在 GL 之上 ⇒ 气泡只能画在页面层（外观/文字/速度照 PC 参数）。
         skinWeb?.evaluateJavascript(
             "window.__dyn && (__dyn.reactStart(), __dyn.fuki(" + org.json.JSONObject.quote(raw) + "," + ms +
                 "," + mouth + "," + vfrm + "," + charMs + "))", null)
@@ -3951,6 +3953,7 @@ class MainActivity : AppCompatActivity() {
         voiceGen++                       // 掐掉还在播的台词
         runCatching { AudioPlayer.stopVoice() }
         try {
+            renderer.hideSkinshipFuki()
             skinWeb?.evaluateJavascript("window.__dyn && (__dyn.fuki(''), __dyn.reactEnd())", null)
         } catch (t: Throwable) { log("skinship: reactEnd js err " + t.message) }
         log("skinship: react end (" + why + ")")
