@@ -6980,7 +6980,9 @@ class StageRenderer(
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
-        if (skinCostume) drawSelectFrame(d)
+        // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
+        val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
+        if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) drawSelectFrame(d)
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
         drawSkinTouchEffect(d)

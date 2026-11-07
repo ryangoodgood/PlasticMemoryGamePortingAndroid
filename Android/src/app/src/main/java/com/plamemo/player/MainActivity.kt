@@ -3762,9 +3762,11 @@ class MainActivity : AppCompatActivity() {
         val web = skinWeb ?: return
         // 缩放卡顿：每个 scale 事件都发一次 evaluateJavascript 会明显掉帧 ⇒ 值没变或离上次不到 40ms 就不发
         val nowMs = SystemClock.uptimeMillis()
-        val changed = kotlin.math.abs(skinCamScale - lastCamSentScale) > 0.0015f ||
-                      kotlin.math.abs(bgStageDy - lastCamSentDy) > 0.6f
-        if (!changed || nowMs - lastCamSentAt < 40L) return
+        val changed = kotlin.math.abs(skinCamScale - lastCamSentScale) > 0.004f ||
+                      kotlin.math.abs(bgStageDy - lastCamSentDy) > 1.2f
+        // 缩放期间把页面 camera 降到 ~15Hz：WebView 每改一次 scale 都要重新栅格化 2000×1200 的 canvas，
+        // 60Hz 下发一定掉帧；GL 背景侧仍是每帧更新（便宜），所以画面不会"卡住"
+        if (!changed || nowMs - lastCamSentAt < 66L) return
         lastCamSentScale = skinCamScale
         lastCamSentDy = bgStageDy
         lastCamSentAt = nowMs
