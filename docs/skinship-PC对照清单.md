@@ -69,7 +69,7 @@
 | BGM | ✅ `bgmList`：mode0 `pm_bgm021`、mode2 `pm_bgm027`（10379/10650/10702） | ✅ EX92（全量）：进房 `pm_bgm027`、R `pm_bgm021`、L/退房恢复；瘦包无 sound 包 |
 | 昼夜背景 | ✅ `loadEmtBgData` 10757：`!fromAdv && 7<=hour<19` → noon，否则夜 | ✅ EX92：20 点实测夜背景 `skinship_bg.png` |
 | 日历 | ✅ `calendar_visible/mumber/week`（`fromAdv` 入口） | ❌ 当前标题入口只走好感度；接剧情入口才需要 |
-| 好感度 | ✅ `koukando`/`koukando_limit`；PC 键盘 Z/X | ✅ 触屏映射成「摸一下 +1」，脸/条按 0..limit |
+| 好感度 | ✅ `koukando`/`koukando_limit`；PC 键盘 **←/→（pad 32/16）**~~Z/X~~（2026-11-08 更正，见 [键位清单.md](键位清单.md)） | ✅ 触屏映射成「摸一下 +1」，脸/条按 0..limit；**没有 -1**（PC 的 ←） |
 | 触摸光标 | ✅ `touch_cursor` + `updateTchCur` 10943 | ⚠️ EX93 页面 DOM 白圈跟随手指（近似，不是原版 touch_cursor 贴图） |
 | 滑动特效 | ✅ `swipe_effect` + `swipe_release_effect` 11215/11743 | ⚠️ EX93 页面 DOM 蓝色拖尾（近似，不是原版 swipe_effect 九帧） |
 | 关闭按钮 `on/decide` | ✅ `pollingExitButton` 10880 | ✅ EX94：固定右上角「抜ける」；tap → `decide` 13 帧 → 260ms 后退回标题（原数据 `close_button/on` t=0 是隐藏的，按 0,0 也点不到，已修） |
@@ -121,7 +121,8 @@
 
 ## 4. 触屏端不需要照搬
 
-- 键盘 Z/X 好感度、方向键/WASD 移动、鼠标滚轮缩放、手柄 analog：已有触摸/捏合替代。
+- ~~键盘 Z/X 好感度~~、方向键/WASD 移动、~~鼠标滚轮缩放~~、手柄 analog：已有触摸/捏合替代。
+  （2026-11-08 更正：好感度是 **←/→**（pad 32/16）；「鼠标滚轮缩放」在 33 个 .nut 里 `getMouseWheel` **0 次**、无出处，按存疑处理 —— 见 [键位清单.md](键位清单.md) §6）
 - `Dbg*` 调试窗口、`dispKeyAssign`、`debugMode`。
 - `fromAdv` 日历：当前房间从标题进，PC 也走 `koukando`；只有以后接剧情入口才需要。
 - `checkTouchPanelEnable`：Android 恒 true。
