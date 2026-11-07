@@ -259,7 +259,7 @@ window.__dyn = {
   closeArcStart: function(ms, x, y){ closeArcStart(ms, x, y); },
   closeArcCancel: function(){ closeArcCancel(); },
   fuki: function(text, ms, mouth, vfrm, charMs){ fuki(text, ms, mouth, vfrm, charMs); return true; },
-  reactStart: function(){ reacting = true; _reactUntil = Date.now() + 20000; return true; },
+  reactStart: function(){ reacting = true; _reactUntil = Date.now() + 2500; return true; },   // PC ToStandbyWait 150 帧
   reactEnd: function(){ endReact(); return true; },
   reacting: function(){ return reacting; },
   changeSuit: function(code){ changeSuit(code); return code; },
@@ -270,9 +270,12 @@ window.__dyn = {
     t = Math.max(0, Math.min(2, t|0));
     if (t === tier) return tier;
     tier = t; tierName = TIER_NAME[tier] || TIER_NAME[0];
-    playPose(curPose);
-    nextPoseAt = performance.now() + POSE_WAIT_MS[0];
-    console.log("tier -> " + tier + " (" + tierName + ")");
+    // PC endReaction/setTier 都走 getStandbyTimeline(_init=true)：袋全重置、wait 重新随机、随机新姿势
+    bag = []; bagCt = 0; prevBagIdx = -1; bagBase = 5;
+    var n = pickPoseIndex();
+    playPose(n);
+    nextPoseAt = performance.now() + POSE_WAIT_MS[Math.floor(Math.random() * POSE_WAIT_MS.length)];
+    console.log("tier -> " + tier + " (" + tierName + ") pose " + n);
     return tier;
   },
   // #5 单指上下拖：给角色一个纵向偏移（页面像素）
@@ -335,7 +338,9 @@ window.__dyn = {
 // main: playTimeline(label, PARALLEL)
 // diff: playTimeline(label, PARALLEL|DIFFERENCE) + blendRatio 0→ratio
 function playMain(label){ player.playTimeline(label, 1); }
+var lastDiff = null;
 function playDiff(label, ratio, ms){
+  lastDiff = label;
   try {
     if (player.isTimelinePlaying(label)) {
       player.setTimelineBlendRatio(label, ratio, ms || 0);
@@ -747,12 +752,13 @@ function reactToTouch(){
   var lab = TOUCH_GESTURES[Math.floor(Math.random() * TOUCH_GESTURES.length)];
   try {
     player.playTimeline(lab, 3);
+    lastDiff = lab;              // PC 记的是"最后播的 diffVal"，复位/停 diff 时用它
     reacting = true;
-    _reactUntil = now + 1200;
+    _reactUntil = now + 667;     // PC EndReactionWait 40 帧
     console.log("touch react -> " + lab);
     clearTimeout(_reactTimer);
     // 兜底：原生会按 voice+ToStandbyWait 调 __dyn.reactEnd()，这里只防原生没挂上时永远卡住。
-    _reactTimer = setTimeout(function(){ if (reacting) endReact(); }, 15000);
+    _reactTimer = setTimeout(function(){ if (reacting) endReact(); }, 2500);   // PC ToStandbyWait 150 帧
   } catch(e) { console.log("touch react err " + e); }
 }
 // PC endReaction：清文本/停语音由原生做；页面负责复位表情 + 待机循环满权重 + 下一姿势。
@@ -761,10 +767,11 @@ function endReact(){
   reacting = false;
   _reactUntil = 0;
   clearTimeout(_reactTimer);
-  try { player.stopTimeline(TOUCH_GESTURES[0]); } catch(e) {}
+  try { player.stopTimeline(lastDiff || TOUCH_GESTURES[0]); } catch(e) {}
   try { player.playTimeline(RESET_LABEL, 1); } catch(e) { console.log("reset tl err " + e); }
   playDiff(LOOP_LABEL, 1.0, 0);
-  // 复位后立刻取下一个袋抽姿势（PC endReaction 里就是 playStandbyTimeline(getStandbyTimeline())）
+  // PC endReaction → getStandbyTimeline(_init=true)：袋全重置（prev=-1，允许立刻重复）、wait 重随机
+  bag = []; bagCt = 0; prevBagIdx = -1; bagBase = 5;
   var n = pickPoseIndex();
   playPose(n);
   nextPoseAt = performance.now() + POSE_WAIT_MS[Math.floor(Math.random() * POSE_WAIT_MS.length)];
@@ -858,11 +865,15 @@ function scanBounds(){
                  dpr: PAGE_DPR, src: "alphaScan" };
   return _scanCache;
 }
-var EYE_OPEN = 0, EYE_SHUT = 14;
+// 各档姿势自己的 face_eye_open：A=4.5 / B=2 / C=0（skinship_param/姿势时间线），眨眼后要恢复它
+var TIER_EYE = [0, 2, 4.5];
+var EYE_SHUT = 14;
 function doBlink(){
+  var open = TIER_EYE[tier] === undefined ? 0 : TIER_EYE[tier];
   try { player.setVariable("face_eye_open", EYE_SHUT, 0); } catch(e) {}
-  setTimeout(function(){ try { player.setVariable("face_eye_open", EYE_OPEN, 0); } catch(e) {} }, 110);
-  setTimeout(doBlink, 2600 + Math.random() * 4200);
+  setTimeout(function(){ try { player.setVariable("face_eye_open", open, 0); } catch(e) {} }, 110);
+  // PC 引擎 eyeControl：blinkFrameCount=16、间隔 30-180 帧（0.5~3s）
+  setTimeout(doBlink, 500 + Math.random() * 2500);
 }
 
 var _started = false;
@@ -900,9 +911,11 @@ function start(){
   CLAMP_HEAD = qs("clamp", usingParts ? "0" : "1") === "1";
   rotOn = qs("rot", usingParts ? "1" : "0") === "1";
   blinkOn = qs("blink", "0") === "1";
-  var initial = parseInt(qs("pose", "0"), 10) || 0;
-  if (initial < 0 || initial > 4) initial = 0;
+  // PC createEmtObj（override.nut:12316）是**随机**取一个待机姿势，不是固定 0
+  var initial = parseInt(qs("pose", "r"), 10);
+  if (isNaN(initial) || initial < 0 || initial > 4) initial = Math.floor(Math.random() * 5);
   curPose = initial;
+  prevBagIdx = initial;     // 袋首排除"上一姿势"（PC _init 时 prev=-1，但首帧之后就是它）
 
   // 引擎只在 loadData() 内部 playTimeline，所以 main / diff 必须加载前填好
   var hasMain = qs("main", "1") === "1";
