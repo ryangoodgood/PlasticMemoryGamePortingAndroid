@@ -6988,6 +6988,13 @@ class StageRenderer(
         }
         // ---- 面板之上的附件（PC 同款显示顺序：好感度条 → 换装名 → 触摸特效）----
         // 好感度组件已由 skinship_mode 面板自己的实例链画出（gaugeParams），不再单独叠加
+        // L 按钮（bt_skinshipmode）要等面板完全弹出才出现：数据 show 里它 t=18 才淡入，
+        // 但如果 show 状态被跳过（例如 anim 已经结束）就会一按 R 就冒出 L —— 这里兜一道时间闸。
+        if (skinCostume) {
+            val openMs0 = android.os.SystemClock.uptimeMillis() - skinCostumeT0
+            // 嵌套实例里 L 的部件 label 是 icon1（不是 bt），按**位置**过滤更稳：L 在舞台左侧 ~60
+            if (openMs0 < 460L) parts.removeAll { it.cx < 220f }
+        }
         // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
         val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
         if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) drawSelectFrame(d)
