@@ -66,7 +66,10 @@ var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷
 function applyFrame(){
   if(!player) return;
   player.scale = BASE_SCALE * ZOOM * PAGE_DPR;
-  var c = player.coord; c[0]=FRAME_X*PAGE_DPR; c[1]=(FRAME_Y + CAM_Y)*PAGE_DPR; player.coord=c;
+  var c = player.coord;
+  c[0]=(FRAME_X + charDx)*PAGE_DPR;
+  c[1]=(FRAME_Y + CAM_Y + charDy)*PAGE_DPR;
+  player.coord=c;
   // 人物移动/缩放后包围盒必须重扫；否则 scanBounds 的 1s 缓存会把旧位置返回给原生命中。
   _scanCache = null; _scanAt = 0;
   // 基准必须跟着刷新，否则缩放/相机之后第一次拖动会跳到旧基准
@@ -92,12 +95,12 @@ function setFrame(scale, dx, dy, ms){
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
       _scanCache = null; _scanAt = 0;
-      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { frameAnimating = false; baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
+      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { frameAnimating = false; }
     }
     _frameAnim = requestAnimationFrame(step);
   } else {
     applyFrame();
-    if (player) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
+    if (player) { charDx = 0; charDy = 0; }
   }
 }
 function zoomBy(f){
@@ -111,9 +114,6 @@ function setCamera(z, dy){
   ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   CAM_Y = dy || 0;
   applyFrame();
-  // applyFrame 直接写 coord ⇒ 拖动偏移必须归零并把基准同步到现在，否则
-  // applyCharOffset 每帧会把角色拽回旧基准，缩放时看着一抖一抖。
-  if (player) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
   return { zoom: ZOOM, y: CAM_Y };
 }
 var _closeArcRaf = 0;
@@ -181,13 +181,11 @@ var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
 var charDy = 0, charDx = 0, baseCoordX = null, baseCoordY = null;
 var frameAnimating = false;
 function applyCharOffset(){
+  // coord 只有一条公式：FRAME(居中/换装左移) + CAM(缩放平移) + 拖动偏移
   if (!player || frameAnimating) return;
   try {
-    if (baseCoordX === null || baseCoordY === null) {
-      baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
-    }
-    // charDx/Dy 是 CSS px，_coord 是 device px ⇒ 必须乘 DPR
-    var nx = baseCoordX + charDx * PAGE_DPR, ny = baseCoordY + charDy * PAGE_DPR;
+    var nx = (FRAME_X + charDx) * PAGE_DPR;
+    var ny = (FRAME_Y + CAM_Y + charDy) * PAGE_DPR;
     if (typeof player.setCoord === "function") player.setCoord(nx, ny, 0, 0);
     else player.coord = [nx, ny];
   } catch(e) {}
@@ -383,7 +381,7 @@ function swapSuit(code){
     if (ld2) ld2.style.display = "none";
     _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
     nextPoseAt = performance.now() + 7000;
-    if (player && player.coord) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
+    if (player && player.coord) { charDx = 0; charDy = 0; }
     console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
                 " diff=" + player.diffTimelineLabels.length +
                 " bounds=" + JSON.stringify(window.__native.bounds()));

@@ -6965,6 +6965,14 @@ class StageRenderer(
             val over = d.parts(obj, "over", ag)
             if (over.isNotEmpty()) {
                 shiftSkinParts(over, btnCx - 480f, 276f - 272f)
+                // R 的 over 在数据里只有 huchi/white 带 fx=1（那两个是径向光晕、镜像看不出来），
+                // 用户看到的是"R 和 L 一样" ⇒ 这里把 R 整组（含 icon）绕按钮中心镜像。
+                if (skinBtnPressWhich == 1) {
+                    for (q in over) {
+                        q.cx = 2f * btnCx - q.cx
+                        q.flipX = !q.flipX
+                    }
+                }
                 drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
