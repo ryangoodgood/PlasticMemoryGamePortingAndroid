@@ -17,13 +17,6 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background
   transform:translateY(-102%);z-index:20;pointer-events:none;will-change:transform;
   box-shadow:0 10px 30px rgba(0,0,0,.18);}
 /* 触摸对话气泡：白色圆角 + 尾巴，靠角色头部左侧；空间不够时翻到右侧 */
-#costumefuki{position:fixed;display:none;z-index:13;pointer-events:none;min-width:150px;
-  padding:26px 16px 12px;background:rgba(255,255,255,.97);border-radius:22px;
-  box-shadow:0 6px 22px rgba(0,0,0,.18);transform:translate(-100%,-50%);}
-#costumefuki:after{content:"";position:absolute;right:-12px;top:50%;margin-top:-8px;
-  border:8px solid transparent;border-left-color:rgba(255,255,255,.97);}
-#cfTitle{position:absolute;left:14px;top:6px;font:600 13px/1.2 "Microsoft YaHei",sans-serif;color:#39a7dc;}
-#cfName{font:600 18px/1.4 "Microsoft YaHei",sans-serif;color:#333;white-space:nowrap;}
 #fuki{position:fixed;display:none;max-width:320px;padding:12px 18px;background:rgba(255,255,255,.97);
   border-radius:18px;box-shadow:0 6px 22px rgba(0,0,0,.20);color:#333;
   font:16px/1.55 "Microsoft YaHei",sans-serif;z-index:11;pointer-events:none;
@@ -48,8 +41,6 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background
 </style>
 </head><body onload="start()">
 <div id="stageclip"><canvas id="canvas"></canvas></div>
-<img id="panelsnap" style="position:fixed;display:none;pointer-events:none;z-index:11;">
-<div id="costumefuki"><div id="cfTitle">Information</div><div id="cfName"></div></div>
 <div id="curtain"></div>
 <div id="fuki"></div>
 <div id="touchcur"></div>
@@ -236,14 +227,6 @@ window.__native = {
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   stars: function(x, y){ fxStars(x, y); return true; },
-  panelImage: function(url, x, y, w, h){
-    var el = document.getElementById("panelsnap");
-    if (!el) return false;
-    el.src = url; el.style.left = x + "px"; el.style.top = y + "px";
-    el.style.width = w + "px"; el.style.height = h + "px"; el.style.display = "block";
-    return true;
-  },
-  panelImageHide: function(){ var el = document.getElementById("panelsnap"); if (el) { el.style.display = "none"; el.src = ""; } return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
   cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
@@ -267,17 +250,6 @@ window.__native = {
 
 // 调试/验收接口（桌面 cdp 用；不进正式交互路径）
 window.__dyn = {
-  costumeFuki: function(name, x, y){
-    var box = document.getElementById("costumefuki");
-    if (!box) return false;
-    if (!name){ box.style.display = "none"; return true; }
-    document.getElementById("cfName").textContent = name;
-    box.style.display = "block";
-    box.style.left = x + "px";
-    box.style.top = y + "px";
-    return true;
-  },
-  hideCostumeFuki: function(){ var b = document.getElementById("costumefuki"); if (b) b.style.display = "none"; return true; },
   unload: function(){ try { if (player) player.unloadData(); } catch(e) {} ready = false; },
   zoom: function(f){ return zoomBy(f); },
   camera: function(z, dy){ return setCamera(z, dy); },

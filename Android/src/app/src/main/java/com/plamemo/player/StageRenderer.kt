@@ -371,35 +371,6 @@ class StageRenderer(
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
     }
 
-    /** 面板快照：把 960×544 舞台里面板那块读回来（RGBA，上下翻转成 Bitmap） */
-    private fun capturePanelRect(): android.graphics.Bitmap? {
-        val s = viewS; if (s <= 0f) return null
-        val stX = 560f; val stY = 210f; val stW = 400f; val stH = 280f
-        val px = (stX * s + viewX).toInt()
-        val py = ((544f - (stY + stH)) * s + viewY).toInt()
-        val pw = (stW * s).toInt(); val ph = (stH * s).toInt()
-        if (pw <= 0 || ph <= 0) return null
-        val buf = java.nio.ByteBuffer.allocateDirect(pw * ph * 4)
-        GLES20.glReadPixels(px, py, pw, ph, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
-        val bmp = android.graphics.Bitmap.createBitmap(pw, ph, android.graphics.Bitmap.Config.ARGB_8888)
-        buf.rewind()
-        val row = ByteArray(pw * 4)
-        for (y in 0 until ph) {
-            buf.get(row)
-            val yy = ph - 1 - y
-            var x = 0
-            while (x < pw) {
-                val r = row[x * 4].toInt() and 0xFF
-                val g2 = row[x * 4 + 1].toInt() and 0xFF
-                val b2 = row[x * 4 + 2].toInt() and 0xFF
-                val a = row[x * 4 + 3].toInt() and 0xFF
-                bmp.setPixel(x, yy, (a shl 24) or (r shl 16) or (g2 shl 8) or b2)
-                x++
-            }
-        }
-        return bmp
-    }
-
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
         surfW = w; surfH = h
         val s = minOf(w / 960f, h / 544f)
@@ -5750,16 +5721,6 @@ class StageRenderer(
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
 
-    // ===== 方案 A：把面板区域读回成位图，交给页面贴在上层（UI 就永远在角色之上）=====
-    /** 下一帧画完后拍一张面板区域的快照 */
-    @Volatile private var panelSnapReq = false
-    /** 快照已贴到页面 ⇒ GL 不再画面板（避免两层重复） */
-    @Volatile private var skinPanelHidden = false
-    var onPanelSnapshot: ((android.graphics.Bitmap) -> Unit)? = null
-
-    fun requestPanelSnapshot() { panelSnapReq = true }
-    fun setSkinshipPanelHidden(b: Boolean) { skinPanelHidden = b }
-    fun skinshipPanelHidden(): Boolean = skinPanelHidden
     /** 点击特效：PC 的 touch_effect/touch_effect（41 帧，3 层 0060 + 粒子）画在按下的位置 */
     @Volatile private var skinTouchFxX = -1f
     @Volatile private var skinTouchFxY = -1f
@@ -7024,10 +6985,6 @@ class StageRenderer(
         drawSkinshipTouchFx(d)
         drawSkinTouchEffect(d)
         drawSkinParticles(d)
-        if (panelSnapReq) {
-            panelSnapReq = false
-            capturePanelRect()?.let { bmp -> onPanelSnapshot?.invoke(bmp) }
-        }
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
