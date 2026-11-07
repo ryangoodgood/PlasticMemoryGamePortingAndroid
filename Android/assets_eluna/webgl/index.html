@@ -111,6 +111,9 @@ function setCamera(z, dy){
   ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   CAM_Y = dy || 0;
   applyFrame();
+  // applyFrame 直接写 coord ⇒ 拖动偏移必须归零并把基准同步到现在，否则
+  // applyCharOffset 每帧会把角色拽回旧基准，缩放时看着一抖一抖。
+  if (player) { baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0; }
   return { zoom: ZOOM, y: CAM_Y };
 }
 var _closeArcRaf = 0;

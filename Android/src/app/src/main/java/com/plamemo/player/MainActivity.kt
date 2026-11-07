@@ -3272,7 +3272,16 @@ class MainActivity : AppCompatActivity() {
         val like = Flow.num("isla").toInt()
         // --ei like N：调试入口，直接指定上限档位（0/1/2），用来验三条底条 + 三张脸
         val forced = intent?.getIntExtra("like", -1) ?: -1
-        val tier = if (forced in 0..2) forced else if (like >= 21) 2 else if (like >= 8) 1 else 0
+        // 没有存档（game 里没有 isla）时按"全解锁"处理 —— PC 里 isla 是存档进度，
+        // 移植版没导存档时恒为 0，会让好感度永远只有一档。
+        val hasSave = Flow.game.containsKey("isla")
+        val tier = when {
+            forced in 0..2 -> forced
+            !hasSave -> 2
+            like >= 21 -> 2
+            like >= 8 -> 1
+            else -> 0
+        }
         renderer.setSkinshipAffection(tier)
         skinSuit = "aa"
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
@@ -4012,7 +4021,14 @@ class MainActivity : AppCompatActivity() {
             val likeNow = Flow.num("isla").toInt()
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
             // 好感度档位（isla 决定：解锁到哪一档 / 刻度点 / 能点到哪张脸）
-            val tierNow = if (forcedTier in 0..2) forcedTier else if (likeNow >= 21) 2 else if (likeNow >= 8) 1 else 0
+            val hasSave2 = Flow.game.containsKey("isla")
+            val tierNow = when {
+                forcedTier in 0..2 -> forcedTier
+                !hasSave2 -> 2
+                likeNow >= 21 -> 2
+                likeNow >= 8 -> 1
+                else -> 0
+            }
             skinTier = tierNow
             // 人物姿势**从最低档起步**（好感度C），点脸再由 __dyn.setTier 抬上去
             val poseTier = 0
