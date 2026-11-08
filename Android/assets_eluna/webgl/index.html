@@ -4,8 +4,7 @@
 <script>var EmoteModule = { TOTAL_MEMORY: 512*1024*1024 };</script>
 <script src="driver/FreeMoteDriver.js"></script>
 <script src="driver/emoteplayer.js"></script>
-<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;}
-/* 舞台是 16:9 里 960x544 居中，上下各留 2.7778vh 黑边；角色只画在舞台内，不要画到黑边上 */
+<style>/* 舞台是 16:9 里 960x544 居中，上下各留 2.7778vh 黑边；角色只画在舞台内，不要画到黑边上 */
 canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background:transparent;}
 #stageclip{position:fixed;left:0;right:0;top:2.7778vh;bottom:2.7778vh;overflow:hidden;pointer-events:none;}
 #loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
@@ -67,13 +66,17 @@ var BASE_SCALE = 0.36, FRAME_X = 0, FRAME_Y = -70, ZOOM = 1.0, CAM_Y = 0, _frame
 var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷ ZoomDef 0.70 = 0.72..1.43
 function applyFrame(){
   if(!player) return;
+  var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
+  var _os = player.scale;
   player.scale = BASE_SCALE * ZOOM * PAGE_DPR;
   var c = player.coord;
   c[0]=(FRAME_X + charDx)*PAGE_DPR;
   c[1]=(FRAME_Y + CAM_Y + charDy)*PAGE_DPR;
   player.coord=c;
-  // 人物移动/缩放后包围盒必须重扫；否则 scanBounds 的 1s 缓存会把旧位置返回给原生命中。
-  _scanCache = null; _scanAt = 0;
+  // EX169（A7）：位移就平移缓存、缩放就作废重扫 —— 不再一律 null（那会掉到 modelBox）
+  if (_os !== player.scale) { _scanCache = null; _scanAt = 0; }
+  else _shiftScanCache(_ox, _oy, c[0], c[1]);
+  window.__glBounds = null; window.__glBoundsAt = 0;
   // 基准必须跟着刷新，否则缩放/相机之后第一次拖动会跳到旧基准
   baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0;
 }
@@ -94,9 +97,10 @@ function setFrame(scale, dx, dy, ms){
       var s = fromS + (toS - fromS) * e;
       var x = fromX + (dx - fromX) * e;
       var y = fromY + (toY - fromY) * e;
+      var _oc2 = player.coord, _ox2 = _oc2[0], _oy2 = _oc2[1];
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
-      _scanCache = null; _scanAt = 0;
+      _shiftScanCache(_ox2, _oy2, c[0], c[1]);
       if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { frameAnimating = false; }
     }
     _frameAnim = requestAnimationFrame(step);
@@ -186,10 +190,14 @@ function applyCharOffset(){
   // coord 只有一条公式：FRAME(居中/换装左移) + CAM(缩放平移) + 拖动偏移
   if (!player || frameAnimating) return;
   try {
+    var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
     var nx = (FRAME_X + charDx) * PAGE_DPR;
     var ny = (FRAME_Y + CAM_Y + charDy) * PAGE_DPR;
     if (typeof player.setCoord === "function") player.setCoord(nx, ny, 0, 0);
     else player.coord = [nx, ny];
+    // EX169（A7）：拖动只是位移 ⇒ 把上次的像素包围盒平移过去，别丢成 modelBox
+    var _nc = player.coord;
+    if (_nc) _shiftScanCache(_ox, _oy, _nc[0], _nc[1]);
   } catch(e) {}
 }
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
@@ -293,7 +301,9 @@ window.__dyn = {
       var toHead = stageTop - baseTop;         // 移到头顶贴顶
       lo = Math.min(toFeet, toHead) - 40;
       hi = Math.max(toFeet, toHead) + 40;
-      lo = Math.min(lo, -620); hi = Math.max(hi, 160);               // 至少留出可拖空间（够把脚拖进画面）
+      // EX169（A7）：bounds 已是真实像素；但角色**溢出画布**时 bottom 会被截到画布底，
+      // 换算出的可拖范围只有 ±几十 px（实测 -74..+40），所以仍保留安全区间，避免拖不动。
+      lo = Math.min(lo, -620); hi = Math.max(hi, 160);
     }
     if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
     if (dy) charDy = Math.max(lo, Math.min(hi, charDy + dy));
@@ -805,6 +815,17 @@ function startFpsLog(){
   requestAnimationFrame(tick);
 }
 var _scanCache = null, _scanAt = 0, _glBounds = null, _glBoundsAt = 0;
+// EX169（A7）：坐标/缩放变了以后，把上一次的像素包围盒按位移平移过去 —— 这一帧还没重扫时也能给出准确值，
+// 而不是掉到 modelBox（近似值会让命中/夹取算错）。
+function _shiftScanCache(oldX, oldY, newX, newY){
+  if (!_scanCache) return;
+  var dx = (newX - oldX) / PAGE_DPR, dy = (newY - oldY) / PAGE_DPR;
+  _scanCache = { left: _scanCache.left + dx, top: _scanCache.top + dy,
+                 right: _scanCache.right + dx, bottom: _scanCache.bottom + dy,
+                 dpr: PAGE_DPR, src: "alphaScan+shift" };
+  // 注意：**不**把 _scanAt 清零 —— 纯位移后平移过的值本来就是对的，
+  // 清零会让拖动时每个事件都重跑一次 getImageData（2000×1200，几十 ms）⇒ 掉帧。
+}
 function scanBoundsGL(){
   var now = Date.now();
   if (_glBounds && now - _glBoundsAt < 800) return _glBounds;
@@ -827,7 +848,6 @@ function scanBoundsGL(){
       }
     }
     if (maxX < 0) return null;
-    // readPixels 原点在左下：top 用 h-1-maxY
     _glBounds = { left: minX / PAGE_DPR, top: (h - 1 - maxY) / PAGE_DPR,
                   right: maxX / PAGE_DPR, bottom: (h - 1 - minY) / PAGE_DPR,
                   dpr: PAGE_DPR, src: "glScan" };
@@ -856,7 +876,9 @@ function scanBounds(){
       }
     }
   }
-  if (maxX < 0) return null;
+  // EX169：这一帧画布还是空的（换装重载的瞬间）就**复用上一次的成功结果**，
+  // 不要再掉到 modelBox（那会让命中和夹取用一套近似值）
+  if (maxX < 0) return _scanCache || null;
   _scanAt = now;
   _scanCache = { left: minX / PAGE_DPR, top: minY / PAGE_DPR, right: maxX / PAGE_DPR, bottom: maxY / PAGE_DPR,
                  dpr: PAGE_DPR, src: "alphaScan" };
