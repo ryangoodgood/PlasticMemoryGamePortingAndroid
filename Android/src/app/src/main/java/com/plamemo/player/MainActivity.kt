@@ -250,7 +250,11 @@ class MainActivity : AppCompatActivity() {
                             skinTouchOutMs = 0L; skinTouchOutAt = 0L
                             // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
                             skinDownOnClose = renderer.skinshipCloseHit(pd[0], pd[1])
-                            if (z != null) {
+                            // EX181：按在退出键上时，这段手势**只**给退出键用 —— 不抽台词、不撒粒子、不拖动，
+                            // 免得触点特效/反应让角色看起来"瞬移"
+                            if (skinDownOnClose) {
+                                skinTouchZone = null
+                            } else if (z != null) {
                                 renderer.playSkinshipTouchFx(pd[0], pd[1])   // PC：down 就播 touch_effect
                                 if (skinReacting) {
                                     // PC 11300：反应中按下 = 先结束反应，这一下不再抽新台词
@@ -294,6 +298,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        if (skinDownOnClose) return@setOnTouchListener true
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
                         if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume() && !skinDownOnClose) {
                             val dy0 = e.y - downY
@@ -354,6 +359,7 @@ class MainActivity : AppCompatActivity() {
                         // ① アイラの部屋：PC checkInputTouch 的松手分支（override.nut:11256-11286）
                         //    同区松手 → 位移 > 5px×zoom 判 swipe(act=1)，否则 tap(act=0)；不同区/已取消 → 什么都不做。
                         if (renderer.skinshipOpen()) {
+                            if (skinDownOnClose) { skinDownOnClose = false; skinTouchZone = null; return@setOnTouchListener true }
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
                             if (skinDragging) {

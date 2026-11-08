@@ -5545,10 +5545,10 @@ class StageRenderer(
         // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
         skinPanT0 = skinCostumeT0 + 267L
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
-        if (!b && skinCostumeAnim == 1) {
-            // 回到房间：PC changeSkinshipMode 末尾还会 MotionPanelLayer.show(skinship_mode) —— 面板再滑入一次
-            skinEnterT0 = android.os.SystemClock.uptimeMillis() + 400L
-        }
+        // EX182：**不再**在收起面板后重播 skinship_mode/show ——
+        // PC 末尾确实会 MotionPanelLayer.show(skinship_mode)，但那是整套面板的重新入场；
+        // 我们这里 R 键/好感度已经在画，再滑一次就变成"先消失再滑进来"，用户看到的是重绘两次。
+        if (!b) skinEnterT0 = 0L
         android.util.Log.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
     }
 
@@ -5784,6 +5784,7 @@ class StageRenderer(
     /** 按 R/L 时按钮先播 press（select=4），PC 的 bt_* over/press 状态 */
     @Volatile private var skinBtnPressT0 = 0L
     @Volatile private var skinBtnPressWhich = 0   // 1=R 2=L
+    private var skinBtnPressDbg = 0
     fun pressSkinshipButton(which: Int) { skinBtnPressWhich = which; skinBtnPressT0 = android.os.SystemClock.uptimeMillis() }
     fun skinshipAffectionTier(): Int = skinLikeLimit
     fun skinshipAffectionValue(): Int = skinLikeCur
@@ -6991,17 +6992,18 @@ class StageRenderer(
             val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
             val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
             val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
-            val dx0 = if (p.flipX) x + w else x
-            val dx1 = if (p.flipX) x else x + w
-            val dy0 = if (p.flipY) y + h else y
-            val dy1 = if (p.flipY) y else y + h
+            // EX182：翻转必须用 canvas 镜像，不能把 dst 矩形的左右/上下对调 ——
+            // 对调后 Skia 得到空矩形，**整块什么都不画**（R 键按下特效消失就是这个原因）。
+            if (p.flipX || p.flipY) {
+                c.scale(if (p.flipX) -1f else 1f, if (p.flipY) -1f else 1f, p.cx * k, p.cy * k + dyOff)
+            }
             canvasPaint.alpha = (opa * 255f).toInt().coerceIn(0, 255)
             canvasPaint.xfermode = when (blendFor(p)) {
                 17 -> xferAdd
                 19 -> xferMul
                 else -> null
             }
-            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(dx0, dy0, dx1, dy1), canvasPaint)
+            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(x, y, x + w, y + h), canvasPaint)
             canvasPaint.xfermode = null
             c.restoreToCount(save)
         }
@@ -7310,11 +7312,16 @@ class StageRenderer(
                 else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams, btSel) }
             }
             else -> if (!skinCostume && skinEnterT0 > 0L &&
-                (android.os.SystemClock.uptimeMillis() - skinEnterT0) in 0L..350L) {
+                // EX181：原来只判 0..350，而收起面板时 skinEnterT0 设在 **+400ms**（未来），
+                // 于是收起后到 show 开始前这 400ms 什么 UI 都不画 —— R 键和好感度先"消失"再
+                // 随 show 滑进来，看起来就是重绘两次/闪一下。这里改成：未来时间也走这一支，
+                // et 用 coerceAtLeast(0) 停在 t=0（=刚进房间的静止画面），UI 不会空。
+                (android.os.SystemClock.uptimeMillis() - skinEnterT0) in Long.MIN_VALUE..350L) {
                 // PC 进房间播 skinship_mode/show（21 帧 ≈ 350ms）：
                 //   calendar / koukando_onoff 从 x=-568 滑到 -392，bt（R 按钮）在 t=13..18 淡入，
                 //   mask 是黑色整屏遮罩 —— 它会闪一下，这里滤掉不画。
-                val et = ((android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f).coerceAtLeast(0f)
+                val rawEt = (android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f
+                val et = rawEt.coerceIn(0f, 21f)   // 未来时间 → 停在 t=0，UI 一直在
                 if (skinIntroDbg < 2) { skinIntroDbg++; android.util.Log.i("PMEmote", "skinship: intro show t=" + et) }
                 val before = parts.size
                 add("skinship_mode", "show", et, gaugeParams, btSel)
@@ -7430,14 +7437,8 @@ class StageRenderer(
             val over = d.parts(obj, "over", ag)
             if (over.isNotEmpty()) {
                 shiftSkinParts(over, btnCx - 480f, 276f - 272f)
-                // R 的 over 在数据里只有 huchi/white 带 fx=1（那两个是径向光晕、镜像看不出来），
-                // 用户看到的是"R 和 L 一样" ⇒ 这里把 R 整组（含 icon）绕按钮中心镜像。
-                if (skinBtnPressWhich == 1) {
-                    for (q in over) {
-                        q.cx = 2f * btnCx - q.cx
-                        q.flipX = !q.flipX
-                    }
-                }
+                // EX182：**不再镜像 R 的 over** —— icon 0019 本身就是 R 按钮（右侧箭头），
+                // 镜像会把箭头翻成向左（截图里就是「«」），成了 L 的样子。
                 // EX149/EX165：over 一律交给 overlay（GL 在角色下面，画了看不见）
                 if (skinUiOverlayOn) skinUiWork.over = over
                 else drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
