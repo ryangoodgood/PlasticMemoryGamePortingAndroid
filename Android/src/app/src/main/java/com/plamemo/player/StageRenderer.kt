@@ -5995,7 +5995,10 @@ class StageRenderer(
         // 采样时原点在 (480,272)，这里把整组平移到格子中心即可。
         shiftSkinParts(parts, skinNameX - 480f, skinNameY - 272f)
         val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
-        drawSkinParts(parts, a.coerceIn(0f, 1f))
+        val a2 = a.coerceIn(0f, 1f)
+        // EX165：换装名气泡也搬到 overlay（GL 在角色下面，会被头发挡住）
+        if (skinUiOverlayOn) { skinNameCache = parts; skinNameAlpha = a2 }
+        else drawSkinParts(parts, a2)
     }
 
     /** 换装名按包围盒摆放（w>0：左上角→(x,y)、宽→w；w<=0：按中心→(x,y)） */
@@ -6829,6 +6832,11 @@ class StageRenderer(
     @Volatile private var skinPanelFrameOn = false
     /** 面板里被按下的 L 按钮的 over 层（也要画在 overlay 上，否则按钮会"闪一下消失"） */
     @Volatile private var skinPanelOver: List<MotionDoc.Part> = emptyList()
+    /** 换装名气泡（cursor/normal）的部件与淡出 alpha —— 一起搬到 overlay */
+    @Volatile private var skinNameCache: List<MotionDoc.Part> = emptyList()
+    @Volatile private var skinNameAlpha = 0f
+    /** 换装帘进度（0..1）：0 = 没拉下；>0 时由 overlay 画在**面板之下**、角色之上 */
+    @Volatile private var skinCurtainProg = 0f
 
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
@@ -6981,7 +6989,26 @@ class StageRenderer(
         val over = skinPanelOver
         val countRect = skinPanelCountRect
         val frameOn = skinPanelFrameOn
-        if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn) return
+        val name = skinNameCache
+        val nameA = skinNameAlpha
+        val curtain = skinCurtainProg
+        if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() && curtain <= 0.002f) return
+        // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
+        if (curtain > 0.002f) {
+            val doc = motion("pm_skinship")
+            val ic = doc?.icon("tex#001", "0059")
+            val bmp = motionPageBitmap("pm_skinship", "tex#001")
+            if (ic != null && bmp != null) {
+                val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+                val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+                val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+                val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+                val y = -(1f - curtain) * 544f
+                canvasPaint.alpha = 255
+                canvasPaint.xfermode = null
+                c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(0f, y, 960f, y + 544f), canvasPaint)
+            }
+        }
         if (parts.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 1f)
         if (over.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", over, 1f, 0f, 1f)
         if (countRect != null) {
@@ -6992,6 +7019,8 @@ class StageRenderer(
             drawTextRunCanvas(c, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f, 1f)
         }
         if (frameOn) drawSelectFrameCanvas(c)
+        // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名
+        if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
     }
 
     /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
@@ -7049,6 +7078,9 @@ class StageRenderer(
         skinPanelCountRect = null
         skinPanelFrameOn = false
         skinPanelOver = emptyList()
+        skinNameCache = emptyList()
+        skinNameAlpha = 0f
+        skinCurtainProg = 0f
         var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
@@ -7084,7 +7116,11 @@ class StageRenderer(
                 (curtainProg + step).coerceAtMost(curtainTarget)
             else (curtainProg - step).coerceAtLeast(curtainTarget)
         }
-        if (curtainProg > 0.002f) drawSkinshipCurtain(d, curtainProg)
+        // EX165：帘子上 overlay（画在面板之下、角色之上）—— 这样角色不用再靠 setCharHidden 藏起来
+        if (curtainProg > 0.002f) {
+            if (skinUiOverlayOn) skinCurtainProg = curtainProg
+            else drawSkinshipCurtain(d, curtainProg)
+        }
 
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
         // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
@@ -7222,8 +7258,9 @@ class StageRenderer(
             parts.removeAll { kotlin.math.abs(it.cx - btnCx) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
         }
         if (parts.isNotEmpty()) {
-            // EX149：面板帧 → 交给 overlay 用 Canvas 画在角色之上；其余（房间 R 按钮/好感度）仍在 GL
-            if (panelFrame && skinUiOverlayOn) skinPanelCache = ArrayList(parts)
+            // EX165：**所有**房间 UI（面板帧 + 房间态 R 按钮/好感度）都交给 overlay 画在角色之上；
+            // overlay 关掉时退回 GL（保留可回退路径）
+            if (skinUiOverlayOn) skinPanelCache = ArrayList(parts)
             else drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         }
         if (pressing) {
@@ -7240,8 +7277,8 @@ class StageRenderer(
                         q.flipX = !q.flipX
                     }
                 }
-                // EX149：面板帧的 over 也交给 overlay（GL 在角色下面，画了看不见）
-                if (panelFrame && skinUiOverlayOn) skinPanelOver = over
+                // EX149/EX165：over 一律交给 overlay（GL 在角色下面，画了看不见）
+                if (skinUiOverlayOn) skinPanelOver = over
                 else drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
