@@ -255,14 +255,6 @@ class MainActivity : AppCompatActivity() {
                                     endSkinReaction("touch")
                                     skinTouchZone = null
                                 } else {
-                                    // A5：400ms 长按进「角色移动模式」（只动角色，不连带背景视差）
-                                    val mgen = ++skinMoveGen
-                                    ui.postDelayed({
-                                        if (mgen == skinMoveGen && skinTouchZone == z && !skinDragging) {
-                                            skinCharMoveMode = true
-                                            log("skinship: 长按 → 角色移动模式（只动角色）")
-                                        }
-                                    }, 400)
                                     val gen = ++skinHoldGen
                                     ui.postDelayed({
                                         if (gen == skinHoldGen && skinTouchZone == z && !skinReacting) {
@@ -318,9 +310,9 @@ class MainActivity : AppCompatActivity() {
                             skinDragLastX = e.x
                             skinDragLastY = e.y
                             try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + ddx + "," + ddy + ")", null) } catch (t2: Throwable) {}
-                            // 背景视差：舞台 px = CSS px × (960/1000, 544/600)
-                            // A5：长按后的「角色移动模式」只动角色，背景保持不动（PC islaMoveKey 语义）
-                            if (!skinCharMoveMode) renderer.addSkinshipPan(ddx * 0.96f, ddy * 0.9067f)
+                            // EX177（A5 改）：单指拖动 = **直接四向移动角色**（PC islaMoveKey 的触屏等价，不再要长按）；
+                            // 背景只做 0.18 的轻微视差（原来 1.0 跟满，拖起来像在推整个房间）
+                            renderer.addSkinshipPan(ddx * 0.17f, ddy * 0.16f)
                             return@setOnTouchListener true
                         }
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
@@ -348,8 +340,6 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.skinshipOpen()) {
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
-                            skinMoveGen++
-                            if (skinCharMoveMode) { skinCharMoveMode = false; log("skinship: 角色移动模式结束") }
                             if (skinDragging) {
                                 skinDragging = false
                                 skinTouchZone = null
@@ -386,7 +376,8 @@ class MainActivity : AppCompatActivity() {
                                             val pfx = renderer.screenToStage(e.x, e.y)
                                             renderer.startSkinshipTouchFx(pfx[0], pfx[1])
                                         }
-                                        renderer.bumpSkinshipAffection()
+                                        // EX177：PC 的触摸**不改好感度**（override.nut:11079-11102 只有 ←/→ 会改）——
+                                        // 档位只由左上角三张脸决定，删掉移动端自造的「摸一下 +1」
                                         log("skinship: tap " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
                                     }
                                 } else {
@@ -3352,9 +3343,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var skinCamDyModel = 0f
     private var skinCamLastFocusY = -1f
     private var suitBusyPoll: Runnable? = null
-    /** A5（EX175）：长按角色 400ms 进「角色移动模式」—— 单指只动角色，不动背景（PC islaMoveKey 的触屏等价） */
-    @Volatile private var skinCharMoveMode = false
-    private var skinMoveGen = 0
+
     private var closeHoldRunnable: Runnable? = null
     private var closeHolding = false
     /** 长按退出的总时长（ms）。默认 1800 = PC on 103 帧 + 一拍；验收时可用 --ei closeholdms 拉长。 */
@@ -4432,8 +4421,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSkinship() {
-        skinMoveGen++
-        skinCharMoveMode = false
         inSkinship = false
         skinClosing = false
         closeHolding = false

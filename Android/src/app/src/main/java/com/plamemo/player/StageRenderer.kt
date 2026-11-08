@@ -5751,7 +5751,7 @@ class StageRenderer(
 
     /** overlay 模式：只推进星屑年龄并给 overlay 拍快照（GL 那份不画，避免双层） */
     private fun stepSkinParticlesOnly() {
-        if (skStars.isEmpty()) { skinFxStars = emptyList(); return }
+        if (skStars.isEmpty()) { skinUiWork.fxStars = emptyList(); return }
         val snap = ArrayList<FloatArray>(skStars.size)
         val it = skStars.iterator()
         while (it.hasNext()) {
@@ -5760,7 +5760,7 @@ class StageRenderer(
             st.x += st.vx; st.y += st.vy; st.age += 1f
             if (st.age >= st.life) it.remove()
         }
-        skinFxStars = snap
+        skinUiWork.fxStars = snap
     }
 
     private fun drawSkinParticles(d: MotionDoc) {
@@ -5815,8 +5815,6 @@ class StageRenderer(
     @Volatile private var skinSwipeT0 = 0L
     @Volatile private var skinSwipeX = 0f
     @Volatile private var skinSwipeY = 0f
-    @Volatile private var skinSwipeParts: List<MotionDoc.Part> = emptyList()
-    @Volatile private var skinSwipeAlpha = 1f
 
     fun startSkinshipSwipeFx(x: Float, y: Float) {
         val d = motion("pm_skinship") ?: return
@@ -5953,7 +5951,7 @@ class StageRenderer(
         val b = skinPartsRect(d, parts) ?: return
         shiftSkinParts(parts, skinSwipeX - (b[0] + b[2] / 2f), skinSwipeY - (b[1] + b[3] / 2f))
         val a = if (age > ms - 150f) ((ms + 120f - age) / 150f).coerceIn(0f, 1f) else 1f
-        if (skinUiOverlayOn) { skinSwipeParts = parts; skinSwipeAlpha = a }
+        if (skinUiOverlayOn) { skinUiWork.swipe = parts; skinUiWork.swipeA = a }
         else drawSkinParts(parts, a)
     }
     private fun drawSkinshipTouchFx(d: MotionDoc) {
@@ -5999,7 +5997,7 @@ class StageRenderer(
             shiftSkinParts(flash, skinFxX - sx / flash.size, skinFxY - sy / flash.size)
             val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
             // EX171（A4）：闪光/星屑都搬到 overlay（GL 在角色下面，白制服上几乎看不见）
-            if (skinUiOverlayOn) { skinFxFlash = flash; skinFxFlashAlpha = a }
+            if (skinUiOverlayOn) { skinUiWork.fxFlash = flash; skinUiWork.fxFlashA = a }
             else drawSkinParts(flash, a)
         }
 
@@ -6066,7 +6064,7 @@ class StageRenderer(
         val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
         val a2 = a.coerceIn(0f, 1f)
         // EX165：换装名气泡也搬到 overlay（GL 在角色下面，会被头发挡住）
-        if (skinUiOverlayOn) { skinNameCache = parts; skinNameAlpha = a2 }
+        if (skinUiOverlayOn) { skinUiWork.name = parts; skinUiWork.nameA = a2 }
         else drawSkinParts(parts, a2)
     }
 
@@ -6896,28 +6894,35 @@ class StageRenderer(
     // 普通 View 与 WebView 在同一棵 RenderNode 树里，加在它之后即画在角色之上（spike-overlay-a 实测通过）。
     // 这里只把「面板帧」的绘制结果缓存下来交给 SkinshipUiOverlay，GL 侧不再画这些部件。
     @Volatile private var skinUiOverlayOn = false
-    @Volatile private var skinPanelCache: List<MotionDoc.Part> = emptyList()
-    @Volatile private var skinPanelCountRect: FloatArray? = null
-    @Volatile private var skinPanelFrameOn = false
-    /** 面板里被按下的 L 按钮的 over 层（也要画在 overlay 上，否则按钮会"闪一下消失"） */
-    @Volatile private var skinPanelOver: List<MotionDoc.Part> = emptyList()
-    /** 换装名气泡（cursor/normal）的部件与淡出 alpha —— 一起搬到 overlay */
-    @Volatile private var skinNameCache: List<MotionDoc.Part> = emptyList()
-    @Volatile private var skinNameAlpha = 0f
-    /** 换装帘进度（0..1）：0 = 没拉下；>0 时由 overlay 画在**面板之下**、角色之上 */
-    @Volatile private var skinCurtainProg = 0f
-    /** 左下角退出环进度（0..1）+ X 按钮/文字部件 —— 一起搬 overlay */
-    @Volatile private var skinRingProg = 0f
-    @Volatile private var skinCloseBtn: List<MotionDoc.Part> = emptyList()
-    @Volatile private var skinCloseText: List<MotionDoc.Part> = emptyList()
-    /** 触点特效（touch_effect）：闪光部件 + 星屑快照（x,y,age,scale），一并交给 overlay */
-    @Volatile private var skinFxFlash: List<MotionDoc.Part> = emptyList()
-    @Volatile private var skinFxFlashAlpha = 1f
-    @Volatile private var skinFxStars: List<FloatArray> = emptyList()
-
+    /**
+     * overlay 的整帧状态：**双缓冲**。GL 线程每帧 new 一个 work、帧末一次性发布；
+     * UI 线程只读已发布的 snapshot。原来各字段在帧首清空、帧中陆续写入，
+     * UI 线程一旦在中间读就会看到"UI 全没了" ⇒ 这就是闪烁的来源。
+     */
+    private class SkinUiFrame {
+        var parts: List<MotionDoc.Part> = emptyList()
+        var over: List<MotionDoc.Part> = emptyList()
+        var countRect: FloatArray? = null
+        var frameOn = false
+        var name: List<MotionDoc.Part> = emptyList()
+        var nameA = 0f
+        var curtain = 0f
+        var ring = 0f
+        var closeBtn: List<MotionDoc.Part> = emptyList()
+        var closeText: List<MotionDoc.Part> = emptyList()
+        var fxFlash: List<MotionDoc.Part> = emptyList()
+        var fxFlashA = 0f
+        var fxStars: List<FloatArray> = emptyList()
+        var swipe: List<MotionDoc.Part> = emptyList()
+        var swipeA = 0f
+    }
+    @Volatile private var skinUi = SkinUiFrame()
+    private var skinUiWork = SkinUiFrame()
+    @Volatile private var uiPaintFrames = 0
+    @Volatile private var uiEmptyFrames = 0
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
-        if (!on) { skinPanelCache = emptyList(); skinPanelCountRect = null; skinPanelFrameOn = false }
+        if (!on) { skinUi = SkinUiFrame(); skinUiWork = SkinUiFrame() }
     }
 
     private val canvasPaint = Paint().apply { isFilterBitmap = true }
@@ -7093,22 +7098,31 @@ class StageRenderer(
      */
     fun paintSkinshipPanel(c: Canvas) {
         if (!skinUiOverlayOn) return
-        val parts = skinPanelCache
-        val over = skinPanelOver
-        val countRect = skinPanelCountRect
-        val frameOn = skinPanelFrameOn
-        val name = skinNameCache
-        val nameA = skinNameAlpha
-        val curtain = skinCurtainProg
-        val fxFlash = skinFxFlash
-        val fxFlashA = skinFxFlashAlpha
-        val fxStars = skinFxStars
-        val ringProg = skinRingProg
-        val closeBtn = skinCloseBtn
-        val closeText = skinCloseText
+        // EX177 闪烁自检：统计 overlay 帧里"没东西可画"的比例（正常应≈0）
+        uiPaintFrames++
+        // EX177：只读**已发布的整帧快照**（双缓冲）—— 不会看到"清空到一半"的中间态
+        val f0 = skinUi
+        val parts = f0.parts
+        val over = f0.over
+        val countRect = f0.countRect
+        val frameOn = f0.frameOn
+        val name = f0.name
+        val nameA = f0.nameA
+        val curtain = f0.curtain
+        val fxFlash = f0.fxFlash
+        val fxFlashA = f0.fxFlashA
+        val fxStars = f0.fxStars
+        val ringProg = f0.ring
+        val closeBtn = f0.closeBtn
+        val closeText = f0.closeText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
             curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
-            fxFlash.isEmpty() && fxStars.isEmpty() && skinSwipeParts.isEmpty()) return
+            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty()) {
+            uiEmptyFrames++
+            if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
+            return
+        }
+        if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
         if (curtain > 0.002f) {
             val doc = motion("pm_skinship")
@@ -7142,8 +7156,8 @@ class StageRenderer(
         // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名 → 触点特效（最上层）
         if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
         // EX173（A4 后半）：松手特效 swipe_release_effect 的 3 层图标
-        val sw = skinSwipeParts
-        if (sw.isNotEmpty() && skinSwipeAlpha > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", sw, 1f, 0f, skinSwipeAlpha)
+        val sw = f0.swipe
+        if (sw.isNotEmpty() && f0.swipeA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", sw, 1f, 0f, f0.swipeA)
         // EX171（A4）：touch_effect 的闪光（数据里的 3 个加法图标）
         if (fxFlash.isNotEmpty() && fxFlashA > 0.004f) {
             drawMotionPartsCanvas(c, "pm_skinship", fxFlash, 1f, 0f, fxFlashA)
@@ -7225,20 +7239,9 @@ class StageRenderer(
         }
         }
         val d = motion("pm_skinship") ?: return
-        // EX149：面板帧的绘制结果缓存给 overlay（paintSkinshipPanel），GL 侧不再画
-        skinPanelCache = emptyList()
-        skinPanelCountRect = null
-        skinPanelFrameOn = false
-        skinPanelOver = emptyList()
-        skinNameCache = emptyList()
-        skinNameAlpha = 0f
-        skinCurtainProg = 0f
-        skinRingProg = 0f
-        skinCloseBtn = emptyList()
-        skinCloseText = emptyList()
-        skinFxFlash = emptyList()
-        skinFxStars = emptyList()
-        skinSwipeParts = emptyList()
+        // EX177：双缓冲 —— 本帧写到 work，帧末一次性发布（UI 线程永远读到完整的一帧）
+        val work = SkinUiFrame()
+        skinUiWork = work
         var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
@@ -7276,7 +7279,7 @@ class StageRenderer(
         }
         // EX165：帘子上 overlay（画在面板之下、角色之上）—— 这样角色不用再靠 setCharHidden 藏起来
         if (curtainProg > 0.002f) {
-            if (skinUiOverlayOn) skinCurtainProg = curtainProg
+            if (skinUiOverlayOn) skinUiWork.curtain = curtainProg
             else drawSkinshipCurtain(d, curtainProg)
         }
 
@@ -7418,7 +7421,7 @@ class StageRenderer(
         if (parts.isNotEmpty()) {
             // EX165：**所有**房间 UI（面板帧 + 房间态 R 按钮/好感度）都交给 overlay 画在角色之上；
             // overlay 关掉时退回 GL（保留可回退路径）
-            if (skinUiOverlayOn) skinPanelCache = ArrayList(parts)
+            if (skinUiOverlayOn) skinUiWork.parts = ArrayList(parts)
             else drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         }
         if (pressing) {
@@ -7436,22 +7439,22 @@ class StageRenderer(
                     }
                 }
                 // EX149/EX165：over 一律交给 overlay（GL 在角色下面，画了看不见）
-                if (skinUiOverlayOn) skinPanelOver = over
+                if (skinUiOverlayOn) skinUiWork.over = over
                 else drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
         // EX167：退出环 + X + 「抜ける」也搬到 overlay（GL 在角色下面，腿/裙可能压住）
         if (skinCloseHold && closeRing.isNotEmpty()) {
-            if (skinUiOverlayOn) skinRingProg = closeProg else drawCloseRing(d, closeRing, closeProg)
+            if (skinUiOverlayOn) skinUiWork.ring = closeProg else drawCloseRing(d, closeRing, closeProg)
         }
         if (closeBtn.isNotEmpty()) {
-            if (skinUiOverlayOn) skinCloseBtn = closeBtn else drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
+            if (skinUiOverlayOn) skinUiWork.closeBtn = closeBtn else drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
         }
         if (closeText.isNotEmpty()) {
-            if (skinUiOverlayOn) skinCloseText = closeText else drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
+            if (skinUiOverlayOn) skinUiWork.closeText = closeText else drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
         }
         if (countRect != null) {
-            if (panelFrame && skinUiOverlayOn) skinPanelCountRect = countRect
+            if (panelFrame && skinUiOverlayOn) skinUiWork.countRect = countRect
             else {
                 val s = "15"
                 val tw = textWidth(s)
@@ -7472,7 +7475,7 @@ class StageRenderer(
         // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
         val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
         if (skinCostume && skinCostumeAnim < 0 && panelOpenMs > 460L) {
-            if (panelFrame && skinUiOverlayOn) skinPanelFrameOn = true else drawSelectFrame(d)
+            if (panelFrame && skinUiOverlayOn) skinUiWork.frameOn = true else drawSelectFrame(d)
         }
         // 气泡仍在**页面**画：GL 层在 WebView 角色下面，画在这里会被人物挡住（实测只露出白边）
         drawSkinshipUniformName(d)
@@ -7480,6 +7483,8 @@ class StageRenderer(
         updateSwipeFx(d)
         drawSkinTouchEffect(d)
         if (skinUiOverlayOn) stepSkinParticlesOnly() else drawSkinParticles(d)
+        // 整帧写完才发布快照（原子引用赋值）
+        if (skinUiOverlayOn) skinUi = work
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
