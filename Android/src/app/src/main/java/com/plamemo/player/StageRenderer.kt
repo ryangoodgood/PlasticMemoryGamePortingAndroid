@@ -6837,6 +6837,10 @@ class StageRenderer(
     @Volatile private var skinNameAlpha = 0f
     /** 换装帘进度（0..1）：0 = 没拉下；>0 时由 overlay 画在**面板之下**、角色之上 */
     @Volatile private var skinCurtainProg = 0f
+    /** 左下角退出环进度（0..1）+ X 按钮/文字部件 —— 一起搬 overlay */
+    @Volatile private var skinRingProg = 0f
+    @Volatile private var skinCloseBtn: List<MotionDoc.Part> = emptyList()
+    @Volatile private var skinCloseText: List<MotionDoc.Part> = emptyList()
 
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
@@ -6925,6 +6929,37 @@ class StageRenderer(
         }
     }
 
+    /**
+     * Canvas 版退出环：素材 0096+0093 = 一个细线整圆，用**扇形裁剪**仿 GL 的 uWedge 匀速扫角。
+     * 角度从正上方（-90°）顺时针扫 progress×360°，和 GL / 数据的总时长（103 帧）一致。
+     */
+    private fun drawCloseRingCanvas(c: Canvas, progress: Float) {
+        if (progress <= 0.001f) return
+        val doc = motion("pm_skinship") ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+        val save = c.save()
+        val rr = 96f
+        val oval = RectF(SKIN_CLOSE_X - rr, SKIN_CLOSE_Y - rr, SKIN_CLOSE_X + rr, SKIN_CLOSE_Y + rr)
+        val path = android.graphics.Path()
+        path.moveTo(SKIN_CLOSE_X, SKIN_CLOSE_Y)
+        path.arcTo(oval, -90f, progress * 360f, false)
+        path.close()
+        c.clipPath(path)
+        for (iconId in listOf("0096", "0093")) {
+            val ic = doc.icon("tex#001", iconId) ?: continue
+            val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+            val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+            val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+            val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+            canvasPaint.alpha = 255
+            canvasPaint.xfermode = null
+            c.drawBitmap(bmp, Rect(sl, st, sr, sb),
+                RectF(SKIN_CLOSE_X - ic.ox, SKIN_CLOSE_Y - ic.oy,
+                      SKIN_CLOSE_X - ic.ox + ic.w, SKIN_CLOSE_Y - ic.oy + ic.h), canvasPaint)
+        }
+        c.restoreToCount(save)
+    }
+
     /** 红色虚线选中框（PC 素材 0051..0057 逐帧轮播，45ms/帧）的 Canvas 版。 */
     private fun drawSelectFrameCanvas(c: Canvas) {
         val d = motion("pm_skinship") ?: return
@@ -6992,7 +7027,11 @@ class StageRenderer(
         val name = skinNameCache
         val nameA = skinNameAlpha
         val curtain = skinCurtainProg
-        if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() && curtain <= 0.002f) return
+        val ringProg = skinRingProg
+        val closeBtn = skinCloseBtn
+        val closeText = skinCloseText
+        if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
+            curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty()) return
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
         if (curtain > 0.002f) {
             val doc = motion("pm_skinship")
@@ -7019,6 +7058,10 @@ class StageRenderer(
             drawTextRunCanvas(c, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f, 1f)
         }
         if (frameOn) drawSelectFrameCanvas(c)
+        // 左下角退出：环 → X → 「抜ける」（PC 同序）
+        if (ringProg > 0.001f) drawCloseRingCanvas(c, ringProg)
+        if (closeBtn.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeBtn, 1f, 0f, 1f)
+        if (closeText.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeText, 1f, 0f, 1f)
         // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名
         if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
     }
@@ -7081,6 +7124,9 @@ class StageRenderer(
         skinNameCache = emptyList()
         skinNameAlpha = 0f
         skinCurtainProg = 0f
+        skinRingProg = 0f
+        skinCloseBtn = emptyList()
+        skinCloseText = emptyList()
         var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
@@ -7282,9 +7328,16 @@ class StageRenderer(
                 else drawMotionParts("pm_skinship", over, 1f, 0f, 1f)
             }
         }
-        if (skinCloseHold && closeRing.isNotEmpty()) drawCloseRing(d, closeRing, closeProg)
-        if (closeBtn.isNotEmpty()) drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
-        if (closeText.isNotEmpty()) drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
+        // EX167：退出环 + X + 「抜ける」也搬到 overlay（GL 在角色下面，腿/裙可能压住）
+        if (skinCloseHold && closeRing.isNotEmpty()) {
+            if (skinUiOverlayOn) skinRingProg = closeProg else drawCloseRing(d, closeRing, closeProg)
+        }
+        if (closeBtn.isNotEmpty()) {
+            if (skinUiOverlayOn) skinCloseBtn = closeBtn else drawMotionParts("pm_skinship", closeBtn, 1f, 0f, 1f)
+        }
+        if (closeText.isNotEmpty()) {
+            if (skinUiOverlayOn) skinCloseText = closeText else drawMotionParts("pm_skinship", closeText, 1f, 0f, 1f)
+        }
         if (countRect != null) {
             if (panelFrame && skinUiOverlayOn) skinPanelCountRect = countRect
             else {
