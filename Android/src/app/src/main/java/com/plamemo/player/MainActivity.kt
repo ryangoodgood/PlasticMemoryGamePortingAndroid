@@ -248,6 +248,8 @@ class MainActivity : AppCompatActivity() {
                             skinTouchZone = z
                             skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
                             skinTouchOutMs = 0L; skinTouchOutAt = 0L
+                            // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
+                            skinDownOnClose = renderer.skinshipCloseHit(pd[0], pd[1])
                             if (z != null) {
                                 renderer.playSkinshipTouchFx(pd[0], pd[1])   // PC：down 就播 touch_effect
                                 if (skinReacting) {
@@ -293,10 +295,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
-                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume()) {
+                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume() && !skinDownOnClose) {
                             val dy0 = e.y - downY
                             val dx0 = e.x - downX
-                            if (kotlin.math.abs(dy0) > 18f || kotlin.math.abs(dx0) > 18f) {
+                            // EX179：18px 太灵敏 —— 手指抖一下就被判成拖动（会把点按/长按都吞掉）
+                            if (kotlin.math.abs(dy0) > 40f || kotlin.math.abs(dx0) > 40f) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX
@@ -309,10 +312,23 @@ class MainActivity : AppCompatActivity() {
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
                             skinDragLastX = e.x
                             skinDragLastY = e.y
-                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.dragChar && __dyn.dragChar(" + ddx + "," + ddy + ")", null) } catch (t2: Throwable) {}
-                            // EX177（A5 改）：单指拖动 = **直接四向移动角色**（PC islaMoveKey 的触屏等价，不再要长按）；
-                            // 背景只做 0.18 的轻微视差（原来 1.0 跟满，拖起来像在推整个房间）
-                            renderer.addSkinshipPan(ddx * 0.17f, ddy * 0.16f)
+                            // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
+                            try {
+                                skinWeb?.evaluateJavascript(
+                                    "(window.__dyn && __dyn.dragChar) ? __dyn.dragChar(" + ddx + "," + ddy + ") : null"
+                                ) { js ->
+                                    try {
+                                        val raw = js?.trim()?.trim('"')
+                                        val a = raw?.takeIf { it.startsWith("[") }?.let { org.json.JSONArray(it) }
+                                        if (a != null && a.length() >= 2) {
+                                            val ax = a.getDouble(0).toFloat()
+                                            val ay = a.getDouble(1).toFloat()
+                                            if (ax != 0f || ay != 0f) renderer.addSkinshipPan(ax * 0.17f, ay * 0.16f)
+                                        }
+                                    } catch (t3: Throwable) { }
+                                }
+                            } catch (t2: Throwable) {}
+                            // EX177（A5 改）：单指拖动 = 直接四向移动角色（PC islaMoveKey 的触屏等价）
                             return@setOnTouchListener true
                         }
                         // PC 11173-11184：离开命中区连续 30 帧（≈500ms）就取消这次触摸，松手不再触发
@@ -3343,6 +3359,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var skinCamDyModel = 0f
     private var skinCamLastFocusY = -1f
     private var suitBusyPoll: Runnable? = null
+    /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
+    @Volatile private var skinDownOnClose = false
 
     private var closeHoldRunnable: Runnable? = null
     private var closeHolding = false
