@@ -6042,6 +6042,8 @@ class StageRenderer(
      * （override.nut:9878 `setTop/setLeft` ← 按钮矩形）。这里按「工具提示」的语义锚：
      * 把**气泡外壳**的右下角放在触点左上方（气泡本来就在光标左侧），光标画在触点。
      */
+    // (气泡实现见 drawSkinshipFuki 的 Canvas 版)
+
     private fun drawSkinshipUniformName(d: MotionDoc) {
         if (!skinCostume || skinNameIdx !in 0..14) return
         val age = android.os.SystemClock.uptimeMillis() - skinNameStart
@@ -6828,6 +6830,54 @@ class StageRenderer(
      * setCoord(fukiPos = (-76,128))、setOpacity(207)；状态 show(17 帧) → normal → hide(13 帧)，
      * 文字由 ExConsole(24pt, color 0xFF9B9BF0) 按气泡内矩形逐字输出。
      */
+    /** EX186（③）：气泡的 Canvas 版 —— 壳用 pm_skinship/fukidashi（0017，407×115），文字照 PC 参数排版 */
+    private fun drawFukiCanvas(c: Canvas) {
+        if (fukiText.isEmpty()) return
+        val d = motion("pm_skinship") ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        val age = now - fukiT0
+        var st = "normal"
+        var t = 0f
+        if (fukiHideT0 > 0L) {
+            val hAge = ((now - fukiHideT0) / 16.7f)
+            if (hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            st = "hide"; t = hAge
+        } else if (age < 17 * 16.7f) {
+            st = "show"; t = age / 16.7f
+        }
+        val parts = d.parts("fukidashi", st, t)
+        if (parts.isNotEmpty()) {
+            shiftSkinParts(parts, -76f, 128f)          // PC fukiPos
+            drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
+        }
+        if (st == "show") return
+        val n = ((age / fukiCharMs).toInt()).coerceIn(0, fukiText.length)
+        if (n <= 0) return
+        // 先排版再画：气泡壳 407×115、中心 (479.6,454) ⇒ 文字区大致 y 396..512，块内垂直居中
+        val shown = fukiText.substring(0, n)
+        val maxW = 407f - 52f
+        val lines = ArrayList<String>()
+        var line = StringBuilder()
+        for (ch in shown) {
+            if (ch == '\n') { lines.add(line.toString()); line = StringBuilder(); continue }
+            line.append(ch)
+            if (textWidth(line.toString()) > maxW) {
+                line.deleteCharAt(line.length - 1)
+                lines.add(line.toString())
+                line = StringBuilder(); line.append(ch)
+            }
+        }
+        if (line.isNotEmpty()) lines.add(line.toString())
+        if (lines.isEmpty()) return
+        val lineH = 30f
+        val blockH = lines.size * lineH
+        val left = 480f - 76f - 203f + 26f
+        val firstBaseline = 454f - blockH / 2f + 22f
+        for ((i, s2) in lines.withIndex()) {
+            drawTextRunCanvas(c, "textfont24", s2, left, firstBaseline + i * lineH, 0.61f, 0.61f, 0.94f, 1f)
+        }
+    }
+
     private fun drawSkinshipFuki(d: MotionDoc) {
         if (fukiText.isEmpty()) return
         val now = android.os.SystemClock.uptimeMillis()
@@ -7166,6 +7216,8 @@ class StageRenderer(
         }
         // EX171（A4）：星屑 —— 每个粒子按自己的年龄采样 `touch_effect/star`，居中画在粒子上
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
+        // EX186（③）：数据气泡（最上层，Canvas 版）
+        drawFukiCanvas(c)
     }
 
     /** 星屑：逐粒子按年龄取 star 的部件，居中绘制（与 GL 版同口径：opa×scale） */

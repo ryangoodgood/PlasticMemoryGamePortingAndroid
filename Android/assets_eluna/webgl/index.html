@@ -287,6 +287,7 @@ window.__native = {
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   stars: function(x, y){ fxStars(x, y); return true; },
   setPageSwipeFx: function(b){ setPageSwipeFx(b); return true; },
+  fukiHide: function(){ var el = document.getElementById('fuki'); if (el) el.style.display = 'none'; return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
   cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2

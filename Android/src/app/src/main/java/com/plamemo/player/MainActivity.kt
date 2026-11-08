@@ -4087,9 +4087,11 @@ class MainActivity : AppCompatActivity() {
         val mouth = mouthCsv(voice)
         // 气泡：PC 是 motFuki(chara="fukidashi", fukiPos=(-76,128), opacity 207) + ExConsole(24pt, #9B9BF0)。
         // 角色在 WebView 里、永远压在 GL 之上 ⇒ 气泡只能画在页面层（外观/文字/速度照 PC 参数）。
+        // EX186（③）：气泡改由原生 overlay 用游戏素材（pm_skinship/fukidashi）+ 自己的文字排版画；
+        // 页面那套 CSS 气泡停用（旧版本保存在分支 ui/fuki-css）。仍需要 reactStart 让角色做反应。
+        renderer.showSkinshipFuki(text, charMs.toLong())
         skinWeb?.evaluateJavascript(
-            "window.__dyn && (__dyn.reactStart(), __dyn.fuki(" + org.json.JSONObject.quote(raw) + "," + ms +
-                "," + mouth + "," + vfrm + "," + charMs + "))", null)
+            "window.__dyn && (__dyn.reactStart(), __dyn.fukiHide && __dyn.fukiHide())", null)
         log("skinship: fuki zone=" + zone + " act=" + act + " src=" + src + " " + group + "/" + key +
             " suit=" + skinSuit + " v=" + voice + " ms=" + ms + " charMs=" + "%.0f".format(charMs) +
             " mouth=" + (mouth.length - 2) + " text=" + text)
