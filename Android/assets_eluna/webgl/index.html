@@ -186,6 +186,7 @@ var POSE_WAIT_MS = [5000, 7000, 9000];   // StandbyWait 300/420/540 帧 @60fps
 var tier = 0, tierName = "", curPose = 0, rotOn = true, blinkOn = false;
 var charDy = 0, charDx = 0, baseCoordX = null, baseCoordY = null;
 var frameAnimating = false;
+var _dragLogCt = 0;
 function applyCharOffset(){
   // coord 只有一条公式：FRAME(居中/换装左移) + CAM(缩放平移) + 拖动偏移
   if (!player || frameAnimating) return;
@@ -310,7 +311,9 @@ window.__dyn = {
     if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
     if (dy) charDy = Math.max(lo, Math.min(hi, charDy + dy));
     applyCharOffset();
-    console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
+    // EX179：拖动是热路径 —— 原来每个 MOVE 都 console.log（跨进程桥），实测拖起来发涩；改成每 20 次记一条
+    _dragLogCt = (_dragLogCt | 0) + 1;
+    if (_dragLogCt % 20 === 0) console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
     // EX179：返回**实际生效**的位移（夹到边界后可能是 0）—— 原生据此决定背景还跟不跟
     return [charDx - _ox, charDy - _oy];
   },
