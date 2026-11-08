@@ -357,6 +357,8 @@ class MainActivity : AppCompatActivity() {
                                     val act = if (dx * dx + dy * dy > th * th) 1 else 0
                                     showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
                                     if (act == 1) {
+                                        // EX173（A4 后半）：甩动松手播数据的 swipe_release_effect（3 层图标 + 60 粒）
+                                        renderer.startSkinshipSwipeFx(skinTouchDownX, skinTouchDownY)
                                         renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
                                         log("skinship: swipe " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
                                     } else {

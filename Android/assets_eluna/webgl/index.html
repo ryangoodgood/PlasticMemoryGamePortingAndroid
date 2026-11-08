@@ -238,6 +238,7 @@ window.__native = {
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   stars: function(x, y){ fxStars(x, y); return true; },
+  setPageSwipeFx: function(b){ setPageSwipeFx(b); return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
   cancelFlick: function(){ try { flick.tracking = false; _swStart = null; if (_swRing) _swRing.style.opacity = 0; } catch(e) {} },
   // 模型空间变换（与 bounds() 完全同一套公式）：canvas_px = coord + model*scale + canvas/2
@@ -681,7 +682,10 @@ function fxPointer(phase, x, y){ if (true) return;
   }
 }
 // 松手：PC swipe_release_effect —— 三张图从 0.25..0.5 放大到 1.4..1.6、加法、160→0（10–15 帧）
+var _pageSwipeFx = false;  // EX173：房间里的甩动特效改由原生 overlay 画（数据 swipe_release_effect），页面这套默认关
+function setPageSwipeFx(b){ _pageSwipeFx = !!b; }
 function fxBurst(x, y){
+  if (!_pageSwipeFx) return;
   var specs = [["0060", 0.5, 1.4, 16], ["0082", 0.5, 1.4, 15], ["0081", 0.25, 1.6, 15]];
   for (var i = 0; i < specs.length; i++){
     (function(sp){

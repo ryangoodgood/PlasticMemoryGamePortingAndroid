@@ -5796,6 +5796,40 @@ class StageRenderer(
         return true
     }
 
+    /** 通用星屑爆发（EX173）：count 个粒子、固定速率、缩放区间 —— 参数来自数据的 prt */
+    private fun spawnStarBurst(x: Float, y: Float, count: Int, speed: Float, scMin: Float, scMax: Float, life: Float) {
+        val rnd = java.util.Random()
+        repeat(count) {
+            val a = rnd.nextFloat() * 6.28318f
+            skStars.add(SkStar().apply {
+                this.x = x; this.y = y
+                vx = Math.cos(a.toDouble()).toFloat() * speed
+                vy = Math.sin(a.toDouble()).toFloat() * speed
+                sc = scMin + rnd.nextFloat() * (scMax - scMin)
+                this.life = life
+            })
+        }
+    }
+
+    /** 甩动松手特效（swipe_release_effect）：3 层图标 + 3 个发射器（20+20+20 粒） */
+    @Volatile private var skinSwipeT0 = 0L
+    @Volatile private var skinSwipeX = 0f
+    @Volatile private var skinSwipeY = 0f
+    @Volatile private var skinSwipeParts: List<MotionDoc.Part> = emptyList()
+    @Volatile private var skinSwipeAlpha = 1f
+
+    fun startSkinshipSwipeFx(x: Float, y: Float) {
+        val d = motion("pm_skinship") ?: return
+        skinSwipeX = x; skinSwipeY = y; skinSwipeT0 = android.os.SystemClock.uptimeMillis()
+        val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
+        // 数据 swipe_release_effect 的 3 个 type=4：
+        // L3 20 粒 v1.6667 z1..2 ／ L4 20 粒 v3 z0.1..0.4 ／ L5 20 粒 v0.75 z0.2..0.6
+        spawnStarBurst(x, y, 20, 1.6667f, 1f, 2f, life)
+        spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
+        spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
+        android.util.Log.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + skStars.size)
+    }
+
     /** 触摸特效：点在角色身上的位置炸一下 */
     @Volatile private var skinFxStart = 0L
     private var skinFxX = 0f
@@ -5905,6 +5939,23 @@ class StageRenderer(
         drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
     }
 
+    /** 松手特效（EX173）：`swipe_release_effect` 的 3 层图标按年龄播放，整组平移到松手点 */
+    private fun updateSwipeFx(d: MotionDoc) {
+        val t0 = skinSwipeT0
+        if (t0 <= 0L) return
+        val age = (android.os.SystemClock.uptimeMillis() - t0).toFloat()
+        val total = d.stateLastTime("swipe_effect", "swipe_release_effect").let { if (it > 0f) it else 31f }
+        val ms = total * 16.7f
+        if (age < 0f || age > ms + 120f) { skinSwipeT0 = 0L; return }
+        if (!d.hasObject("swipe_effect")) return
+        val parts = d.parts("swipe_effect", "swipe_release_effect", age / 16.7f).filter { !it.emitter }
+        if (parts.isEmpty()) return
+        val b = skinPartsRect(d, parts) ?: return
+        shiftSkinParts(parts, skinSwipeX - (b[0] + b[2] / 2f), skinSwipeY - (b[1] + b[3] / 2f))
+        val a = if (age > ms - 150f) ((ms + 120f - age) / 150f).coerceIn(0f, 1f) else 1f
+        if (skinUiOverlayOn) { skinSwipeParts = parts; skinSwipeAlpha = a }
+        else drawSkinParts(parts, a)
+    }
     private fun drawSkinshipTouchFx(d: MotionDoc) {
         val t0 = skinFxStart
         if (t0 <= 0L) return
@@ -7057,7 +7108,7 @@ class StageRenderer(
         val closeText = skinCloseText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
             curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
-            fxFlash.isEmpty() && fxStars.isEmpty()) return
+            fxFlash.isEmpty() && fxStars.isEmpty() && skinSwipeParts.isEmpty()) return
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
         if (curtain > 0.002f) {
             val doc = motion("pm_skinship")
@@ -7090,6 +7141,9 @@ class StageRenderer(
         if (closeText.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeText, 1f, 0f, 1f)
         // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名 → 触点特效（最上层）
         if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
+        // EX173（A4 后半）：松手特效 swipe_release_effect 的 3 层图标
+        val sw = skinSwipeParts
+        if (sw.isNotEmpty() && skinSwipeAlpha > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", sw, 1f, 0f, skinSwipeAlpha)
         // EX171（A4）：touch_effect 的闪光（数据里的 3 个加法图标）
         if (fxFlash.isNotEmpty() && fxFlashA > 0.004f) {
             drawMotionPartsCanvas(c, "pm_skinship", fxFlash, 1f, 0f, fxFlashA)
@@ -7184,6 +7238,7 @@ class StageRenderer(
         skinCloseText = emptyList()
         skinFxFlash = emptyList()
         skinFxStars = emptyList()
+        skinSwipeParts = emptyList()
         var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
@@ -7422,6 +7477,7 @@ class StageRenderer(
         // 气泡仍在**页面**画：GL 层在 WebView 角色下面，画在这里会被人物挡住（实测只露出白边）
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
+        updateSwipeFx(d)
         drawSkinTouchEffect(d)
         if (skinUiOverlayOn) stepSkinParticlesOnly() else drawSkinParticles(d)
     }
