@@ -5749,6 +5749,20 @@ class StageRenderer(
     /** 点击粒子：[x,y,vx,vy,age,life,scale] */
     private val skinPx = ArrayList<FloatArray>()
 
+    /** overlay 模式：只推进星屑年龄并给 overlay 拍快照（GL 那份不画，避免双层） */
+    private fun stepSkinParticlesOnly() {
+        if (skStars.isEmpty()) { skinFxStars = emptyList(); return }
+        val snap = ArrayList<FloatArray>(skStars.size)
+        val it = skStars.iterator()
+        while (it.hasNext()) {
+            val st = it.next()
+            snap.add(floatArrayOf(st.x, st.y, st.age, st.sc))
+            st.x += st.vx; st.y += st.vy; st.age += 1f
+            if (st.age >= st.life) it.remove()
+        }
+        skinFxStars = snap
+    }
+
     private fun drawSkinParticles(d: MotionDoc) {
         if (skinPx.isEmpty()) return
         val ic = d.icon("tex#001", "0061") ?: run { skinPx.clear(); return }
@@ -5903,15 +5917,17 @@ class StageRenderer(
             skStars.clear()
             val rnd = java.util.Random()
             val base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
-            repeat(12) {
+            // EX171（A4）：照数据的 prt 生成 —— touch_effect L3: fmin=fmax=20、v=1.6667、
+            // amax=360 amin=0（整圈）、zmin=2 zmax=1（缩放 1..2）
+            repeat(20) {
                 val a = rnd.nextFloat() * 6.28318f
-                val sp = 1.1f + rnd.nextFloat() * 2.6f
+                val sp = 1.6667f
                 skStars.add(SkStar().apply {
                     x = skinFxX; y = skinFxY
                     vx = Math.cos(a.toDouble()).toFloat() * sp
                     vy = Math.sin(a.toDouble()).toFloat() * sp
-                    sc = 0.45f + rnd.nextFloat() * 0.55f
-                    life = base * (0.75f + rnd.nextFloat() * 0.6f)
+                    sc = 1f + rnd.nextFloat() * 1f
+                    life = base
                 })
             }
             if (skinFxDbg < 8) {
@@ -5931,7 +5947,9 @@ class StageRenderer(
             for (q in flash) { sx += q.cx; sy += q.cy }
             shiftSkinParts(flash, skinFxX - sx / flash.size, skinFxY - sy / flash.size)
             val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
-            drawSkinParts(flash, a)
+            // EX171（A4）：闪光/星屑都搬到 overlay（GL 在角色下面，白制服上几乎看不见）
+            if (skinUiOverlayOn) { skinFxFlash = flash; skinFxFlashAlpha = a }
+            else drawSkinParts(flash, a)
         }
 
         // 星屑：每个粒子画 `touch_effect/star` 在该年龄的样子
@@ -6841,6 +6859,10 @@ class StageRenderer(
     @Volatile private var skinRingProg = 0f
     @Volatile private var skinCloseBtn: List<MotionDoc.Part> = emptyList()
     @Volatile private var skinCloseText: List<MotionDoc.Part> = emptyList()
+    /** 触点特效（touch_effect）：闪光部件 + 星屑快照（x,y,age,scale），一并交给 overlay */
+    @Volatile private var skinFxFlash: List<MotionDoc.Part> = emptyList()
+    @Volatile private var skinFxFlashAlpha = 1f
+    @Volatile private var skinFxStars: List<FloatArray> = emptyList()
 
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
@@ -7027,11 +7049,15 @@ class StageRenderer(
         val name = skinNameCache
         val nameA = skinNameAlpha
         val curtain = skinCurtainProg
+        val fxFlash = skinFxFlash
+        val fxFlashA = skinFxFlashAlpha
+        val fxStars = skinFxStars
         val ringProg = skinRingProg
         val closeBtn = skinCloseBtn
         val closeText = skinCloseText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
-            curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty()) return
+            curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
+            fxFlash.isEmpty() && fxStars.isEmpty()) return
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
         if (curtain > 0.002f) {
             val doc = motion("pm_skinship")
@@ -7062,8 +7088,37 @@ class StageRenderer(
         if (ringProg > 0.001f) drawCloseRingCanvas(c, ringProg)
         if (closeBtn.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeBtn, 1f, 0f, 1f)
         if (closeText.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeText, 1f, 0f, 1f)
-        // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名
+        // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名 → 触点特效（最上层）
         if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
+        // EX171（A4）：touch_effect 的闪光（数据里的 3 个加法图标）
+        if (fxFlash.isNotEmpty() && fxFlashA > 0.004f) {
+            drawMotionPartsCanvas(c, "pm_skinship", fxFlash, 1f, 0f, fxFlashA)
+        }
+        // EX171（A4）：星屑 —— 每个粒子按自己的年龄采样 `touch_effect/star`，居中画在粒子上
+        if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
+    }
+
+    /** 星屑：逐粒子按年龄取 star 的部件，居中绘制（与 GL 版同口径：opa×scale） */
+    private fun drawStarsCanvas(c: Canvas, stars: List<FloatArray>) {
+        val d = motion("pm_skinship") ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+        for (st in stars) {
+            val x = st[0]; val y = st[1]; val age = st[2]; val sc = st[3]
+            val sub = try { d.parts("touch_effect", "star", age) } catch (t: Throwable) { emptyList() }
+            for (q in sub) {
+                val ic = d.icon(q.tex, q.icon) ?: continue
+                val w = ic.w * q.sx * sc
+                val h = ic.h * q.sy * sc
+                if (w <= 0.5f || h <= 0.5f) continue
+                val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+                val stt = ic.top.toInt().coerceIn(0, bmp.height - 1)
+                val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+                val sb = (ic.top + ic.h).toInt().coerceIn(stt + 1, bmp.height)
+                canvasPaint.alpha = ((q.opa * sc).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                canvasPaint.xfermode = null
+                c.drawBitmap(bmp, Rect(sl, stt, sr, sb), RectF(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f), canvasPaint)
+            }
+        }
     }
 
     /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
@@ -7127,6 +7182,8 @@ class StageRenderer(
         skinRingProg = 0f
         skinCloseBtn = emptyList()
         skinCloseText = emptyList()
+        skinFxFlash = emptyList()
+        skinFxStars = emptyList()
         var panelFrame = false
         val parts = ArrayList<MotionDoc.Part>()
         fun add(obj: String, state: String, t: Float = 0f, params: Map<String, Float> = emptyMap(),
@@ -7366,7 +7423,7 @@ class StageRenderer(
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
         drawSkinTouchEffect(d)
-        drawSkinParticles(d)
+        if (skinUiOverlayOn) stepSkinParticlesOnly() else drawSkinParticles(d)
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {
