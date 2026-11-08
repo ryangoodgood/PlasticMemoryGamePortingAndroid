@@ -120,18 +120,34 @@ function zoomBy(f){
 // 做法：先用 CSS transform 预缩放画布（合成层，几乎免费），等 zoom 停稳 90ms 再真正 applyFrame 一次。
 // 平移（dy 变、z 不变）不受影响，仍即时 applyFrame。
 var _camAppliedZ = null, _camPreviewK = 1, _camSettleTimer = 0;
-function _camPreviewApply(k){
+// EX185（平移卡顿）：拖动同样改成 CSS translate 预览，停稳 80ms 再 applyCharOffset 一次；
+// 这样一次拖动只重渲染 E-mote 1 次（原来每个 MOVE 都重渲染）。
+var _dragPrevX = 0, _dragPrevY = 0, _dragSettleTimer = 0;
+function _canvasTransform(){
   var c = document.getElementById("canvas");
   if (!c) return;
-  _camPreviewK *= k;
+  var t = "";
+  if (_dragPrevX || _dragPrevY)
+    t += "translate(" + _dragPrevX.toFixed(2) + "px," + _dragPrevY.toFixed(2) + "px) ";
+  if (Math.abs(_camPreviewK - 1) > 0.00001)
+    t += "scale(" + _camPreviewK.toFixed(5) + ") ";
   c.style.transformOrigin = "50% 50%";
-  c.style.transform = "scale(" + _camPreviewK.toFixed(5) + ")";
+  c.style.transform = t;
+}
+function _dragCommit(){
+  _dragSettleTimer = 0;
+  applyCharOffset();          // 真正落到 coord（这一次才会重渲染）
+  _dragPrevX = 0; _dragPrevY = 0;
+  _canvasTransform();
+}
+function _camPreviewApply(k){
+  _camPreviewK *= k;
+  _canvasTransform();
 }
 function _camCommit(){
   _camSettleTimer = 0;
-  var c = document.getElementById("canvas");
-  if (c) c.style.transform = "";
   _camPreviewK = 1;
+  _canvasTransform();
   _camAppliedZ = ZOOM;
   applyFrame();
 }
@@ -343,7 +359,11 @@ window.__dyn = {
     var _ox = charDx, _oy = charDy;
     if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
     if (dy) charDy = Math.max(lo, Math.min(hi, charDy + dy));
-    applyCharOffset();
+    // EX185：拖动期间只做 CSS  translate 预览（不重渲染）；停稳 80ms 才 applyCharOffset
+    _dragPrevX = charDx; _dragPrevY = charDy;
+    _canvasTransform();
+    if (_dragSettleTimer) clearTimeout(_dragSettleTimer);
+    _dragSettleTimer = setTimeout(_dragCommit, 80);
     // EX179：拖动是热路径 —— 原来每个 MOVE 都 console.log（跨进程桥），实测拖起来发涩；改成每 20 次记一条
     _dragLogCt = (_dragLogCt | 0) + 1;
     if (_dragLogCt % 20 === 0) console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
@@ -353,6 +373,7 @@ window.__dyn = {
   charDy: function(){ return charDy; },
   resetChar: function(){
     charDx = 0; charDy = 0;
+    _dragPrevX = 0; _dragPrevY = 0; _canvasTransform();
     applyCharOffset();
     return 0;
   },
