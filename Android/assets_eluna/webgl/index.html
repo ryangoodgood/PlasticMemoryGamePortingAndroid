@@ -116,9 +116,40 @@ function zoomBy(f){
 }
 // 相机：背景和角色共用 zoom + y 平移；UI（R/L、close）不参与。
 // dy 是 CSS 像素，正数 = 相机/画面往下。
+// EX183（缩放卡顿）：连续快速改 zoom 时**不**每帧重渲染 E-mote（wasm 一帧约 20ms，60Hz 喂它只能到 50fps）。
+// 做法：先用 CSS transform 预缩放画布（合成层，几乎免费），等 zoom 停稳 90ms 再真正 applyFrame 一次。
+// 平移（dy 变、z 不变）不受影响，仍即时 applyFrame。
+var _camAppliedZ = null, _camPreviewK = 1, _camSettleTimer = 0;
+function _camPreviewApply(k){
+  var c = document.getElementById("canvas");
+  if (!c) return;
+  _camPreviewK *= k;
+  c.style.transformOrigin = "50% 50%";
+  c.style.transform = "scale(" + _camPreviewK.toFixed(5) + ")";
+}
+function _camCommit(){
+  _camSettleTimer = 0;
+  var c = document.getElementById("canvas");
+  if (c) c.style.transform = "";
+  _camPreviewK = 1;
+  _camAppliedZ = ZOOM;
+  applyFrame();
+}
 function setCamera(z, dy){
   ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   CAM_Y = dy || 0;
+  if (_camAppliedZ !== null && Math.abs(ZOOM - _camAppliedZ) > 0.0008){
+    // 缩放中：只做 CSS 预缩放，把重渲染推迟到停稳
+    _camPreviewApply(ZOOM / (_camAppliedZ * _camPreviewK));
+    if (_camSettleTimer) clearTimeout(_camSettleTimer);
+    _camSettleTimer = setTimeout(_camCommit, 90);
+    return { zoom: ZOOM, y: CAM_Y, preview: 1 };
+  }
+  if (_camSettleTimer) { clearTimeout(_camSettleTimer); _camSettleTimer = 0; }
+  var c2 = document.getElementById("canvas");
+  if (c2) c2.style.transform = "";
+  _camPreviewK = 1;
+  _camAppliedZ = ZOOM;
   applyFrame();
   return { zoom: ZOOM, y: CAM_Y };
 }
@@ -266,6 +297,8 @@ window.__dyn = {
   unload: function(){ try { if (player) player.unloadData(); } catch(e) {} ready = false; },
   zoom: function(f){ return zoomBy(f); },
   camera: function(z, dy){ return setCamera(z, dy); },
+  // 预缩放状态（调试/验收用）
+  camState: function(){ return { appliedZ: _camAppliedZ, previewK: _camPreviewK, settle: _camSettleTimer ? 1 : 0, zoom: ZOOM }; },
   closeArcStart: function(ms, x, y){ closeArcStart(ms, x, y); },
   closeArcCancel: function(){ closeArcCancel(); },
   fuki: function(text, ms, mouth, vfrm, charMs){ fuki(text, ms, mouth, vfrm, charMs); return true; },
