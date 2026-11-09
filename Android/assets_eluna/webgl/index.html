@@ -395,10 +395,12 @@ window.__dyn = {
     charDx += (dx || 0);
     charDy += (dy || 0);
     if (_dragMode === 1) {
-      // 方案①：固定范围（屏幕宽 40% / 高 45%）—— 用户选的松版
-      var mx = (window.innerWidth || 600) * 0.40, my = (window.innerHeight || 400) * 0.45;
+      // 方案①：固定范围，纵向**非对称** —— 往上放得更多（能拖到看脚），往下收一些（别只剩个头）
+      // 横向 ±40% 屏宽；纵向 上 -80% 屏高 / 下 +45% 屏高
+      var W1 = window.innerWidth || 600, H1 = window.innerHeight || 400;
+      var mx = W1 * 0.40, upY = -H1 * 0.80, downY = H1 * 0.45;
       charDx = Math.max(-mx, Math.min(mx, charDx));
-      charDy = Math.max(-my, Math.min(my, charDy));
+      charDy = Math.max(upY, Math.min(downY, charDy));
     } else if (_dragMode === 2) {
       // 方案②：按包围盒保底 —— 角色**中心**留在屏内 15%~85%（随取景/缩放自适应）
       var W = window.innerWidth || 600, H = window.innerHeight || 400;
