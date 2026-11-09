@@ -865,9 +865,7 @@ class MainActivity : AppCompatActivity() {
             if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
             // --ei charclip 0：角色整屏绘制（不裁到 16:9 舞台），默认 1 保留裁剪
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
-            // --ei frame 1：取景回到 PC 特写（0.72/205）；默认全身（0.38/-52）
-            applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
-            // --ei frame 1：取景回到 PC 特写（0.72/205）；默认全身（0.38/-52）
+            // 默认 PC 特写（角色比屏幕大、一部分在屏外）；--ei frame 1 = 全身取景（0.38/-52）
             applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
@@ -3384,11 +3382,14 @@ class MainActivity : AppCompatActivity() {
     private var closeDecideDbg = false
     /** 角色是否裁到 16:9 舞台。**默认关（整屏绘制，拖动时头/发不再被切）**；`--ei charclip 1` 恢复旧裁剪 */
     private var charClipWanted = false
-    /** 取景：默认「全身」（0.38 / -52，头顶到靴子都在屏内）；`--ei frame 1` = PC 特写（0.72 / 205，只到裙摆） */
-    private var skinFrameS = 0.38f
-    private var skinFrameDy = -52
-    private fun applyFramePreset(closeUp: Boolean) {
-        if (closeUp) { skinFrameS = 0.720f; skinFrameDy = 205 } else { skinFrameS = 0.38f; skinFrameDy = -52 }
+    /**
+     * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
+     * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
+     */
+    private var skinFrameS = 0.720f
+    private var skinFrameDy = 205
+    private fun applyFramePreset(fullBody: Boolean) {
+        if (fullBody) { skinFrameS = 0.38f; skinFrameDy = -52 } else { skinFrameS = 0.720f; skinFrameDy = 205 }
     }
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
