@@ -306,7 +306,8 @@ class MainActivity : AppCompatActivity() {
                             // EX179：18px 太灵敏 —— 手指抖一下就被判成拖动（会把点按/长按都吞掉）
                             // 2026-11-09：拖动改成 1:1 跟手后，阈值也从 40px 降到 8px ——
                             // 否则手指先走 40px 人物不动，越过阈值那一下会跳。
-                            if (kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) {
+                            val sincePinch = SystemClock.uptimeMillis() - pinchEndedAt
+                            if ((kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) && sincePinch > 250L) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX
@@ -3417,6 +3418,8 @@ class MainActivity : AppCompatActivity() {
     /** 纵向位移，**模型单位**（PC `ofs.y`，clamp MoveMin/Max [-392..336]），落到屏幕时才乘 zoom/scale */
     @Volatile private var skinCamDyModel = 0f
     private var skinCamLastFocusY = -1f
+    /** 捏合结束时刻：之后 250ms 内不把单指移动当拖动 */
+    @Volatile private var pinchEndedAt = 0L
     private var suitBusyPoll: Runnable? = null
     /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
     @Volatile private var skinDownOnClose = false
@@ -4290,6 +4293,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
                     skinCamLastFocusY = -1f
+                    // 2026-11-09：捏合结束这一刻，抬起一根手指后剩下的那根如果继续动，
+                    // 会被当成“单指拖动”把人物挪走（用户报的“缩放完成一瞬间人物位置会变”）。
+                    // 记一个时间戳，250ms 内不进入拖动。
+                    pinchEndedAt = SystemClock.uptimeMillis()
                     // 缩放后角色包围盒变了，重扫一次给命中用。
                     ui.postDelayed({ if (inSkinship) pollSkinWebBounds(w, 0) }, 350)
                 }

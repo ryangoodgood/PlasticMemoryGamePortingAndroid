@@ -67,6 +67,9 @@ function qs(k, d){ var m = location.search.match(new RegExp("[?&]" + k + "=([^&]
 // 取景/缩放：scale 是基准倍率（0.36），ZOOM 是玩家缩放系数（PC 的 ZoomDef 0.70 → min 0.505/max 1.07 的比例 0.72..1.53）。
 var BASE_SCALE = 0.36, FRAME_X = 0, FRAME_Y = -70, ZOOM = 1.0, CAM_Y = 0, _frameAnim = 0;
 var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷ ZoomDef 0.70 = 0.72..1.43
+// 2026-11-09：位置跳变探针 —— coord 单帧变化超过 12 设备 px 就打一条 web: COORDJUMP，
+// 用来定位“缩放完成 / 按取消键一瞬间人物位置变”到底是谁在改 coord。
+var _prevCoordX = null, _prevCoordY = null;
 function applyFrame(){
   if(!player) return;
   var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
@@ -80,6 +83,15 @@ function applyFrame(){
   if (_os !== player.scale) { _scanCache = null; _scanAt = 0; }
   else _shiftScanCache(_ox, _oy, c[0], c[1]);
   window.__glBounds = null; window.__glBoundsAt = 0;
+  // 跳变探针：coord 单帧位移 > 12 设备 px 就报一条（正常待机远小于这个值）
+  if (_prevCoordX !== null) {
+    var ddx = player.coord[0] - _prevCoordX, ddy = player.coord[1] - _prevCoordY;
+    if (Math.abs(ddx) > 12 || Math.abs(ddy) > 12)
+      console.log("COORDJUMP d=" + ddx.toFixed(1) + "," + ddy.toFixed(1) +
+        " coord=" + player.coord[0].toFixed(1) + "," + player.coord[1].toFixed(1) +
+        " ZOOM=" + ZOOM.toFixed(3) + " CAM_Y=" + CAM_Y.toFixed(1) + " FRAME_Y=" + FRAME_Y);
+  }
+  _prevCoordX = player.coord[0]; _prevCoordY = player.coord[1];
   // 基准跟着刷新，保证缩放/相机之后第一次拖动不会跳到旧基准。
   // 2026-11-09：这里**不再清零 charDx/charDy** —— 以前 applyFrame 把偏移烘进 coord 又清零，
   // 之后 standbyTick 每帧调 applyCharOffset（按 FRAME 重算）就会把角色弹回默认位，
