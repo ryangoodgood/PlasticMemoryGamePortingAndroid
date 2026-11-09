@@ -307,7 +307,9 @@ class MainActivity : AppCompatActivity() {
                             // 2026-11-09：拖动改成 1:1 跟手后，阈值也从 40px 降到 8px ——
                             // 否则手指先走 40px 人物不动，越过阈值那一下会跳。
                             val sincePinch = SystemClock.uptimeMillis() - pinchEndedAt
-                            if ((kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) && sincePinch > 250L) {
+                            // pinchLatch：捏合期间 + 剩余手指未抬起，一律不拖（用户要求）
+                            if ((kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) &&
+                                !pinchLatch && sincePinch > 250L) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX
@@ -3420,6 +3422,8 @@ class MainActivity : AppCompatActivity() {
     private var skinCamLastFocusY = -1f
     /** 捏合结束时刻：之后 250ms 内不把单指移动当拖动 */
     @Volatile private var pinchEndedAt = 0L
+    /** 捏合闩锁：捏合开始置位，直到**所有手指都离开**才清除（期间一律禁止拖动） */
+    @Volatile private var pinchLatch = false
     private var suitBusyPoll: Runnable? = null
     /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
     @Volatile private var skinDownOnClose = false
@@ -4277,6 +4281,8 @@ class MainActivity : AppCompatActivity() {
             val scaleDetector = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
                     skinCamLastFocusY = detector.focusY
+                    // 2026-11-09：一旦进入捏合就闩住拖动，直到所有手指离开（用户要求）
+                    pinchLatch = true
                     return true
                 }
                 override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
@@ -4380,7 +4386,11 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
-                        e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) skinDownOnUi = false
+                        e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                    skinDownOnUi = false
+                    // 「所有手指都离开」才解锁拖动（ACTION_UP 时 pointerCount 已含将要抬起的那根）
+                    pinchLatch = false
+                }
                 view.dispatchTouchEvent(e)
                 true
             }
@@ -4535,16 +4545,20 @@ class MainActivity : AppCompatActivity() {
         closeHoldRunnable?.let { ui.removeCallbacks(it) }
         closeHoldRunnable = null
         renderer.cancelSkinshipClose()
-        skinCamScale = 1f
-        skinBgScale = 1f
-        skinCamDyModel = 0f
         skinReacting = false
         skinReactEnd?.let { ui.removeCallbacks(it) }
         skinReactEnd = null
         skinTouchZone = null
         skinHoldGen++
-        renderer.resetSkinshipCamera()
+        // 2026-11-09（用户反馈“退出时人物/画面位移”）：**先销毁 WebView 再复位相机**。
+        // 原来先 `skinCamScale=1 / resetSkinshipCamera()` 再 destroy —— 那几帧里 GL 背景已经跳回
+        // 默认缩放，而角色还在 WebView 里按旧 zoom 显示，画面上看就是“退出瞬间跳一下”。
+        // 进房时 openSkinship() 会把相机重置，所以这里不复位也不会带脏状态。
         destroySkinWeb()
+        skinCamScale = 1f
+        skinBgScale = 1f
+        skinCamDyModel = 0f
+        renderer.resetSkinshipCamera()
         ui.removeCallbacks(skinTick)
         renderer.clearScreen()
         renderer.setTitle("menu", fromExtra = true)
