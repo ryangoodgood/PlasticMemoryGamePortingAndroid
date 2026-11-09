@@ -250,7 +250,15 @@ function applyCharOffset(){
 }
 var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
+// 2026-11-09：角色画布裁剪开关（--ei charclip 0 = 不裁到 16:9 舞台，整屏绘制）
+var _clipOn = true;
 window.__native = {
+  setClip: function(on){
+    _clipOn = !!on;
+    var e = document.getElementById('stageclip');
+    if (e){ e.style.top = _clipOn ? '2.7778vh' : '0'; e.style.bottom = _clipOn ? '2.7778vh' : '0'; }
+    return _clipOn ? 1 : 0;
+  },
   ready: function(){ return ready; },
   setFrame: setFrame,
   bounds: function(){
@@ -342,7 +350,8 @@ window.__dyn = {
   dragChar: function(dx, dy){
     // 上下限按 bounds() + 舞台底算，不再写死：让"脚贴舞台底（看到全身）"到"头顶贴舞台顶"都能到达。
     var h2 = window.innerHeight || 600;
-    var bar = h2 * 2.7778 / 100;              // 上下黑边（2.7778vh）
+    // 2026-11-09：--ei charclip 0 时不再裁到 16:9 舞台，角色可以画到整屏（黑边里也能出头发/脚）
+    var bar = _clipOn ? h2 * 2.7778 / 100 : 0;  // 上下黑边（2.7778vh，可关）
     var stageTop = bar, stageBottom = h2 - bar;
     var b = null;
     try { b = window.__native.bounds(); } catch(e) {}

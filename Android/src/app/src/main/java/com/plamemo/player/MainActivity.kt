@@ -367,6 +367,9 @@ class MainActivity : AppCompatActivity() {
                                 skinTouchZone = null
                                 skinHoldGen++
                                 log("skinship: drag end")
+                                // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
+                                // 否则下一次点按会用拖动前的旧 cx/cy 反解，越拖越点不准。
+                                skinWeb?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 150) }
                                 return@setOnTouchListener true
                             }
                             skinHoldGen++
@@ -860,6 +863,8 @@ class MainActivity : AppCompatActivity() {
             if (closeDecideDbg) renderer.setCloseDecideFreeze(true)
             // --ei overdbg 1：R 的按下光晕常驻（截"光晕镜像"对照用）
             if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
+            // --ei charclip 0：角色整屏绘制（不裁到 16:9 舞台），默认 1 保留裁剪
+            charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -3355,6 +3360,8 @@ class MainActivity : AppCompatActivity() {
     private var uiOverlayWanted = true
     /** --ei decidedbg 1：停在 decide 闪光帧（截"方框"排查用） */
     private var closeDecideDbg = false
+    /** 角色是否裁到 16:9 舞台。**默认关（整屏绘制，拖动时头/发不再被切）**；`--ei charclip 1` 恢复旧裁剪 */
+    private var charClipWanted = false
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
@@ -4383,6 +4390,8 @@ class MainActivity : AppCompatActivity() {
                         renderer.setSkinshipChanging(false)
                         view.requestRender()
                         log("skinship: curtain " + (if (busy) "timeout" else "done") + " after " + tries + " polls")
+                        // 2026-11-09：换模型改了 coord/scale ⇒ 命中的模型变换要重取，否则拖完/换完点不到
+                        ui.postDelayed({ if (inSkinship) pollSkinWebBounds(w, 0) }, 200)
                     }
                 }
             }
@@ -4420,6 +4429,9 @@ class MainActivity : AppCompatActivity() {
                 val a = renderer.screenToStage(l, t)
                 val c = renderer.screenToStage(r, b)
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
+                // 裁剪策略随进房/重进而定（页面重新加载会把 setClip 复位）
+                w.evaluateJavascript("(window.__native && __native.setClip) ? __native.setClip(" +
+                    (if (charClipWanted) "true" else "false") + ") : null", null)
                 // 同时抓模型变换：8 区精确命中要把屏幕点反解到模型坐标（模型 → canvas 的公式在页面里）
                 w.evaluateJavascript(
                     "(window.__native && window.__native.transform) ? window.__native.transform() : null"
