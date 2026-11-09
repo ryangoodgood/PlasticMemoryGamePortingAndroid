@@ -5499,6 +5499,11 @@ class StageRenderer(
     fun startSkinshipClose() {
         skinCloseHold = true
         skinCloseT0 = android.os.SystemClock.uptimeMillis()
+        // 2026-11-09：**必须清掉上一轮的 decide 时间戳**。原来只在 cancelSkinshipClose 里清 hold，
+        // skinCloseDecideT0 会带着上一次退出时的值活到下一次进房 ⇒ `deciding` 一开始就是 true，
+        // 于是环不画（closeRing 留空）、只画 decide 的收尾帧（opa 已 0）——
+        // 用户看到的就是「二次进房后退出键按不出来」（其实长按 1.8s 仍会退出）。
+        skinCloseDecideT0 = 0L
         android.util.Log.i("PMEmote", "close button hold start")
     }
 
