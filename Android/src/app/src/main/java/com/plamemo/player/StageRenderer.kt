@@ -7222,7 +7222,10 @@ class StageRenderer(
         val oval = RectF(SKIN_CLOSE_X - rr, SKIN_CLOSE_Y - rr, SKIN_CLOSE_X + rr, SKIN_CLOSE_Y + rr)
         val path = android.graphics.Path()
         path.moveTo(SKIN_CLOSE_X, SKIN_CLOSE_Y)
-        path.arcTo(oval, -90f, progress * 360f, false)
+        // 2026-11-09：`arcTo` 的 sweep 给满 360° 时 Skia 会得到退化路径（clip 变空）⇒ 环在
+        // progress→1 的那一帧**整个消失**。默认 1.8s 长按里，最后 0.1s 正好是 1.0，看起来就是
+        // “环只有一开始有、快满的时候反而没有”。夹到 359.9° 就一直是可见的整圈。
+        path.arcTo(oval, -90f, (progress * 360f).coerceIn(0.1f, 359.9f), false)
         path.close()
         c.clipPath(path)
         for (iconId in listOf("0096", "0093")) {

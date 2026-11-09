@@ -395,8 +395,8 @@ window.__dyn = {
     charDx += (dx || 0);
     charDy += (dy || 0);
     if (_dragMode === 1) {
-      // 方案①：固定范围（屏幕宽 25% / 高 35%）
-      var mx = (window.innerWidth || 600) * 0.25, my = (window.innerHeight || 400) * 0.35;
+      // 方案①：固定范围（屏幕宽 40% / 高 45%）—— 用户选的松版
+      var mx = (window.innerWidth || 600) * 0.40, my = (window.innerHeight || 400) * 0.45;
       charDx = Math.max(-mx, Math.min(mx, charDx));
       charDy = Math.max(-my, Math.min(my, charDy));
     } else if (_dragMode === 2) {

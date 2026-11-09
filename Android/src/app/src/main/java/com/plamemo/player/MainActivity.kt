@@ -912,7 +912,7 @@ class MainActivity : AppCompatActivity() {
             // 信箱黑边盖黑幕（默认开）；--ei barmask 0 可关（A/B）
             barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
             // --ei draglimit 0/1/2：人物位移限制（0 不限 = 当前行为；1 固定范围；2 包围盒保底）
-            dragLimitMode = intent?.getIntExtra("draglimit", 0) ?: 0
+            dragLimitMode = intent?.getIntExtra("draglimit", 1) ?: 1
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -3471,8 +3471,8 @@ class MainActivity : AppCompatActivity() {
     private var charClipWanted = false
     /** 信箱黑边要不要在角色之上盖黑幕（默认开；`--ei barmask 0` 关） */
     private var barMaskWanted = true
-    /** --ei draglimit：0 不限（默认）/ 1 固定范围 / 2 包围盒保底 */
-    private var dragLimitMode = 0
+    /** --ei draglimit：**默认 1 = 固定范围（A 方案松版：屏宽 40% / 屏高 45%）**；0 不限 / 2 包围盒保底 */
+    private var dragLimitMode = 1
     /** 进房会话号：每次进/退房 +1，用来丢弃上一会话残留的异步回调（交叉检查·可疑 9） */
     @Volatile private var skinSessionGen = 0
     /**
