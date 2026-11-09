@@ -16,7 +16,9 @@ import org.json.JSONObject
  */
 class MotionDoc(src: String) {
 
-    class Icon(val left: Float, val top: Float, val w: Float, val h: Float, val ox: Float, val oy: Float)
+    class Icon(val left: Float, val top: Float, val w: Float, val h: Float, val ox: Float, val oy: Float,
+           /** attr: 2 = 贴图没有 alpha 通道（整块不透明，黑底加法光晕，如 0092） */
+           val attr: Int = 0)
 
     /**
      * 顶层 `easing` 的一条曲线：**自然三次样条**。
@@ -327,7 +329,8 @@ class MotionDoc(src: String) {
         val ic = pages[page]?.optJSONObject("icon")?.optJSONObject(icon)?.let {
             Icon(it.optDouble("left", 0.0).toFloat(), it.optDouble("top", 0.0).toFloat(),
                 it.optDouble("width", 0.0).toFloat(), it.optDouble("height", 0.0).toFloat(),
-                it.optDouble("originX", 0.0).toFloat(), it.optDouble("originY", 0.0).toFloat())
+                it.optDouble("originX", 0.0).toFloat(), it.optDouble("originY", 0.0).toFloat(),
+                it.optInt("attr", 0))
         }
         iconCache[key] = ic
         return ic
@@ -454,7 +457,8 @@ class MotionDoc(src: String) {
             if ((mask and 0x200) != 0) c.optInt("color", 0) else 0,
             meshOf(c),
             c.optDouble("ox", 0.0).toFloat(), c.optDouble("oy", 0.0).toFloat(),
-            c.has("ox") || c.has("oy")
+            c.has("ox") || c.has("oy"),
+            c.optDouble("fx", 0.0).toFloat(), c.optDouble("fy", 0.0).toFloat()
         )
     }
 

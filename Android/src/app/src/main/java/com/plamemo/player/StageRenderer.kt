@@ -5477,6 +5477,13 @@ class StageRenderer(
     @Volatile private var skinCostumeAnim = -1
     private var skinCostumeT0 = 0L
     /** PC pollingExitButton：按下关闭时先播 close_button/decide（13 帧），再退出。 */
+    private var pressDbg = 0
+    private var closeDbg = 0
+    @Volatile private var overDbg = false
+    /** --ei overdbg 1：让 R 的 over 常驻在 ag=1（截"光晕镜像"用） */
+    fun setOverDbg(b: Boolean) { overDbg = b }
+    @Volatile private var closeDecideFreeze = false
+    fun setCloseDecideFreeze(b: Boolean) { closeDecideFreeze = b }
     @Volatile private var skinCloseHold = false
     private var skinCloseT0 = 0L
     /** 松手判定通过后播 close_button/decide（13 帧的闪光） */
@@ -6871,10 +6878,19 @@ class StageRenderer(
         if (lines.isEmpty()) return
         val lineH = 30f
         val blockH = lines.size * lineH
-        val left = 480f - 76f - 203f + 26f
-        val firstBaseline = 454f - blockH / 2f + 22f
+        // 2026-11-09（③）：以前 left = 480-76-203+26 = 227 —— 把 fukiPos 的 -76 和壳半宽 203
+        // 一起减了一次，文字被推到壳**左外侧**（实机截图里第一行直接压在气泡边框外）。
+        // 现在直接用壳在当前帧的实际包围盒（parts 已经 shift 过 fukiPos）算文字区：
+        // 左右内缩 26、垂直按块高居中，壳换尺寸/换位置都自动跟。
+        val fr = skinPartsRect(d, parts)
+        val sx0 = fr?.get(0) ?: (480f - 203f)
+        val sy0 = fr?.get(1) ?: (454f - 115f / 2f)
+        val sw = fr?.get(2) ?: 407f
+        val sh = fr?.get(3) ?: 115f
+        val left = sx0 + 26f
+        val firstTop = sy0 + (sh - blockH) / 2f
         for ((i, s2) in lines.withIndex()) {
-            drawTextRunCanvas(c, "textfont24", s2, left, firstBaseline + i * lineH, 0.61f, 0.61f, 0.94f, 1f)
+            drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, 1f)
         }
     }
 
@@ -6974,6 +6990,10 @@ class StageRenderer(
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
         if (!on) { skinUi = SkinUiFrame(); skinUiWork = SkinUiFrame() }
+        // 重进房间 / A/B 切换后必须允许第一帧重绘一次
+        uiDrawnOnce = false
+        uiLastPubSig = 0
+        uiStaticSig = 0
     }
 
     private val canvasPaint = Paint().apply { isFilterBitmap = true }
@@ -6981,6 +7001,35 @@ class StageRenderer(
     private val xferAdd = PorterDuffXfermode(PorterDuff.Mode.ADD)
     private val xferMul = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
     private val pageBmpCache = HashMap<String, Bitmap?>()
+    /** attr=2（无 alpha）贴图的亮度→alpha 版本，按 tex/icon 缓存 */
+    private val lumaBmpCache = HashMap<String, Bitmap?>()
+
+    private fun lumaIconBitmap(pkg: String, tex: String, iconId: String, ic: MotionDoc.Icon): Bitmap? {
+        val key = pkg + "/" + tex + "/" + iconId
+        if (lumaBmpCache.containsKey(key)) return lumaBmpCache[key]
+        var out: Bitmap? = null
+        val page = motionPageBitmap(pkg, tex)
+        val w = ic.w.toInt(); val h = ic.h.toInt()
+        if (page != null && w > 0 && h > 0 && ic.left >= 0 && ic.top >= 0 &&
+            ic.left + w <= page.width && ic.top + h <= page.height) {
+            val src = Bitmap.createBitmap(page, ic.left.toInt(), ic.top.toInt(), w, h)
+            val px = IntArray(w * h)
+            src.getPixels(px, 0, w, 0, 0, w, h)
+            for (i in px.indices) {
+                val v = px[i]
+                val r = (v shr 16) and 0xFF
+                val g = (v shr 8) and 0xFF
+                val b = v and 0xFF
+                val a = maxOf(r, g, b)
+                px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(px, 0, w, 0, 0, w, h)
+            out = bmp
+        }
+        lumaBmpCache[key] = out
+        return out
+    }
     private val fontBmpCache = HashMap<String, Bitmap?>()
 
     /** Canvas 用的纹理。GL 那条路必须 inPremultiplied=false（直通 alpha 进着色器），Canvas 相反要预乘。 */
@@ -7048,12 +7097,21 @@ class StageRenderer(
                 c.scale(if (p.flipX) -1f else 1f, if (p.flipY) -1f else 1f, p.cx * k, p.cy * k + dyOff)
             }
             canvasPaint.alpha = (opa * 255f).toInt().coerceIn(0, 255)
-            canvasPaint.xfermode = when (blendFor(p)) {
-                17 -> xferAdd
-                19 -> xferMul
+            // 2026-11-09（⑥）：attr=2 的贴图（close_button/decide 的 0092）没有 alpha 通道，
+            // 是黑底 + 亮圆盘、靠加法混合出光晕的写法。overlay 是透明层：加法会把黑底也变成
+            // 一整块不透明黑（实机就是退出键周围那个黑方框）。这里先把亮度转成 alpha、按普通混合画。
+            val bm2 = if (blendFor(p) == 17 && ic.attr == 2) lumaIconBitmap(pkg, p.tex, p.icon, ic) else null
+            canvasPaint.xfermode = when {
+                bm2 != null -> null
+                blendFor(p) == 17 -> xferAdd
+                blendFor(p) == 19 -> xferMul
                 else -> null
             }
-            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(x, y, x + w, y + h), canvasPaint)
+            if (bm2 != null) {
+                c.drawBitmap(bm2, null, RectF(x, y, x + w, y + h), canvasPaint)
+            } else {
+                c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(x, y, x + w, y + h), canvasPaint)
+            }
             canvasPaint.xfermode = null
             c.restoreToCount(save)
         }
@@ -7191,15 +7249,10 @@ class StageRenderer(
                 c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(0f, y, 960f, y + 544f), canvasPaint)
             }
         }
-        if (parts.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 1f)
+        // 2026-11-09（①②）：静态层（房间 UI / 面板 / 衣装计数）走**离屏缓存**，
+        // 只在部件表变化时重建一次；稳态每帧只贴一张 Bitmap，不再逐部件重画。
+        paintSkinUiStatic(c, parts, countRect)
         if (over.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", over, 1f, 0f, 1f)
-        if (countRect != null) {
-            val s = "15"
-            val tw = textWidth(s)
-            val cx = countRect[0] + countRect[2] / 2f
-            val cy = countRect[1] + countRect[3] / 2f
-            drawTextRunCanvas(c, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f, 1f)
-        }
         if (frameOn) drawSelectFrameCanvas(c)
         // 左下角退出：环 → X → 「抜ける」（PC 同序）
         if (ringProg > 0.001f) drawCloseRingCanvas(c, ringProg)
@@ -7218,6 +7271,84 @@ class StageRenderer(
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
         // EX186（③）：数据气泡（最上层，Canvas 版）
         drawFukiCanvas(c)
+    }
+
+    // ===== 2026-11-09（①②）：overlay 静态层缓存 + 变化驱动重绘 =====
+    // 背景：overlay 之前每帧无条件 postInvalidateOnAnimation，房间稳态也要把几十个部件全画一遍
+    // （2000×1200 硬件 Canvas、UI 线程），这是 EX149 之后"平移/缩放发涩"的回归源。
+    // 现在：① 静态层（parts + 衣装计数）缓存在离屏 Bitmap，签名不变就只贴图；
+    //       ② 只有"真的在动"的时候才要求重绘（环/打字/粒子/按钮按下/帘子/面板动画）。
+    private var uiStaticBmp: Bitmap? = null
+    private var uiStaticSig: Int = 0
+    private var uiStaticDraws = 0          // 重建次数（日志自检）
+    private var uiLastPubSig: Int = 0
+    private var uiDrawnOnce = false
+    @Volatile private var uiInvalidate: (() -> Unit)? = null
+
+    /** overlay 用：内容变化时才让 View 重绘（由 GL 线程在帧末调用） */
+    fun setSkinUiInvalidator(f: (() -> Unit)?) { uiInvalidate = f }
+
+    /** 静态层的签名：部件表的位置/透明度/图标 + 衣装计数矩形 */
+    private fun skinUiStaticSig(parts: List<MotionDoc.Part>, countRect: FloatArray?): Int {
+        var sig = parts.size * 31 + (countRect?.let { (it[0] * 8).toInt() * 31 + (it[1] * 8).toInt() } ?: 0)
+        for (p in parts) {
+            sig = sig * 31 + p.icon.hashCode()
+            sig = sig * 31 + (p.cx * 8f).toInt()
+            sig = sig * 31 + (p.cy * 8f).toInt()
+            sig = sig * 31 + (p.opa * 255f).toInt()
+            sig = sig * 31 + (p.sx * 100f).toInt()
+            sig = sig * 31 + (if (p.flipX) 1 else 2)
+        }
+        return sig
+    }
+
+    private fun paintSkinUiStatic(c: Canvas, parts: List<MotionDoc.Part>, countRect: FloatArray?) {
+        if (parts.isEmpty() && countRect == null) return
+        val sig = skinUiStaticSig(parts, countRect)
+        var bmp = uiStaticBmp
+        if (bmp == null) {
+            // 2× 舞台分辨率（1920×1088）：贴回舞台时几乎 1:1，不会糊；≈8 MB
+            bmp = Bitmap.createBitmap(1920, 1088, Bitmap.Config.ARGB_8888)
+            uiStaticBmp = bmp
+            uiStaticSig = 0
+        }
+        if (sig != uiStaticSig) {
+            val cc = Canvas(bmp)
+            cc.drawColor(0, PorterDuff.Mode.CLEAR)
+            cc.scale(2f, 2f)
+            drawMotionPartsCanvas(cc, "pm_skinship", parts, 1f, 0f, 1f)
+            if (countRect != null) {
+                val s = "15"
+                val tw = textWidth(s)
+                val cx = countRect[0] + countRect[2] / 2f
+                val cy = countRect[1] + countRect[3] / 2f
+                drawTextRunCanvas(cc, "textfont24", s, cx - tw / 2f, cy - 12f, 0.16f, 0.16f, 0.20f, 1f)
+            }
+            uiStaticSig = sig
+            uiStaticDraws++
+            if (uiStaticDraws % 60 == 1) android.util.Log.i("PMEmote", "overlay static rebuilds=" + uiStaticDraws)
+        }
+        canvasPaint.alpha = 255
+        canvasPaint.xfermode = null
+        c.drawBitmap(bmp, null, RectF(0f, 0f, 960f, 544f), canvasPaint)
+    }
+
+    /** 帧末：判断这一帧是否需要让 overlay 重绘（变化驱动，取代无条件 invalidate） */
+    private fun kickSkinUiIfChanged(w: SkinUiFrame) {
+        val dyn = w.over.isNotEmpty() || w.ring > 0.001f || w.closeBtn.isNotEmpty() ||
+                w.closeText.isNotEmpty() || w.frameOn || w.name.isNotEmpty() ||
+                w.curtain > 0.002f || w.fxFlash.isNotEmpty() || w.fxStars.isNotEmpty() ||
+                w.swipe.isNotEmpty() || fukiText.isNotEmpty()
+        val sig = skinUiStaticSig(w.parts, w.countRect)
+        val any = w.parts.isNotEmpty() || dyn || w.countRect != null
+        if (any && (dyn || sig != uiLastPubSig || !uiDrawnOnce)) {
+            uiDrawnOnce = true
+            uiInvalidate?.invoke()
+        } else if (!any && uiDrawnOnce) {
+            uiDrawnOnce = false
+            uiInvalidate?.invoke()
+        }
+        uiLastPubSig = sig
     }
 
     /** 星屑：逐粒子按年龄取 star 的部件，居中绘制（与 GL 版同口径：opa×scale） */
@@ -7410,8 +7541,10 @@ class StageRenderer(
             // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）
             closeProg = (age / 102f).coerceIn(0f, 1f)
             // 环走满后 PC 播 close_button/decide（13 帧）：按钮闪一下 + 高亮放大淡出
-            val decAge = if (skinCloseDecideT0 > 0L)
+            var decAge = if (skinCloseDecideT0 > 0L)
                 ((android.os.SystemClock.uptimeMillis() - skinCloseDecideT0) / 16.7f) else -1f
+            // --ei decidedbg 1：把 decide 的采样时间钉在第 3 帧（闪光最亮），方便截图看"方框"
+            if (closeDecideFreeze && decAge >= 0f) decAge = 3f
             val deciding = decAge >= 0f   // 一旦进入 decide 就一直画它（直到退出），不能回退到 on 再冒细线
             val allClose = if (deciding) d.parts("close_button", "decide", decAge)
                            else d.parts("close_button", "on", age.coerceAtLeast(0.1f))
@@ -7421,6 +7554,12 @@ class StageRenderer(
             closeBtn = if (deciding) allClose.filter { it.label != "ring" && it.label != "ringl" && it.label != "setsumei" }
                        else allClose.filter { it.label == "batsu_button" }
             closeText = allClose.filter { it.label == "setsumei" }
+            // 2026-11-09（⑥）：decide 的 "方框" 排查 —— 打一次各层的 bm / 实际混合 / 透明度
+            if (deciding && closeDbg++ < 2) {
+                android.util.Log.i("PMEmote", "close decide parts " + closeBtn.joinToString(",") {
+                    it.label + "/" + it.icon + "/bm" + it.bm + "→" + blendFor(it) + "/opa" + (it.opa * 255f).toInt()
+                })
+            }
             if (closeBtn.isNotEmpty() || closeText.isNotEmpty()) {
                 // 只按 X 的 bbox 中心对齐；不要用整体中心，否则「抜ける」出现时 X 会被推上去。
                 var ccx = SKIN_CLOSE_X; var ccy = SKIN_CLOSE_Y
@@ -7483,10 +7622,21 @@ class StageRenderer(
             if (skinUiOverlayOn) skinUiWork.parts = ArrayList(parts)
             else drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
         }
+        if (overDbg && !pressing) {
+            val o2 = d.parts("bt_costumeselectmode", "over", 1f)
+            shiftSkinParts(o2, 900f - 480f, 276f - 272f)
+            if (skinUiOverlayOn) skinUiWork.over = o2 else drawMotionParts("pm_skinship", o2, 1f, 0f, 1f)
+        }
         if (pressing) {
             val obj = if (skinBtnPressWhich == 1) "bt_costumeselectmode" else "bt_skinshipmode"
             val ag = (pressAge / 16.7f).coerceIn(0f, 15.9f)
             val over = d.parts(obj, "over", ag)
+            // 2026-11-09（④）：一次按下打一行，用来确认 over 各层的 fx（R 的 huchi/white 应为 1）
+            if (over.isNotEmpty() && pressDbg++ < 2) {
+                android.util.Log.i("PMEmote", "btn over " + obj + " ag=" + ag.toInt() + " " + over.joinToString(",") {
+                    it.label + "/" + it.icon + "/fx" + (if (it.flipX) 1 else 0) + "/opa" + (it.opa * 255f).toInt()
+                })
+            }
             if (over.isNotEmpty()) {
                 shiftSkinParts(over, btnCx - 480f, 276f - 272f)
                 // EX182：**不再镜像 R 的 over** —— icon 0019 本身就是 R 按钮（右侧箭头），
@@ -7537,7 +7687,11 @@ class StageRenderer(
         drawSkinTouchEffect(d)
         if (skinUiOverlayOn) stepSkinParticlesOnly() else drawSkinParticles(d)
         // 整帧写完才发布快照（原子引用赋值）
-        if (skinUiOverlayOn) skinUi = work
+        if (skinUiOverlayOn) {
+            skinUi = work
+            // ①②：只有内容真的变了才让 overlay 重绘（取代以前的无条件 invalidate）
+            kickSkinUiIfChanged(work)
+        }
     }
 
     private fun hitObj(d: MotionDoc, obj: String, state: String, x: Float, y: Float): Boolean {

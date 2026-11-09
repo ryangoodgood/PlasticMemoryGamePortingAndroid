@@ -853,6 +853,13 @@ class MainActivity : AppCompatActivity() {
             intent?.getIntExtra("camms", 0)?.let { if (it > 0) camMinSendMs = it.toLong() }
             // --ei camdbg 1：每 2s 打印 evaluateJavascript 下发耗时
             camDbg = (intent?.getIntExtra("camdbg", 0) ?: 0) == 1
+            // --ei uioverlay 0：**关掉 overlay**（房间 UI 退回 GL）。A/B 用：验证"卡"是不是这层引起的
+            uiOverlayWanted = (intent?.getIntExtra("uioverlay", 1) ?: 1) != 0
+            // --ei decidedbg 1：环走满后停在 decide 闪光那一帧不退出（截"方框"用）
+            closeDecideDbg = (intent?.getIntExtra("decidedbg", 0) ?: 0) == 1
+            if (closeDecideDbg) renderer.setCloseDecideFreeze(true)
+            // --ei overdbg 1：R 的按下光晕常驻（截"光晕镜像"对照用）
+            if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -3344,6 +3351,10 @@ class MainActivity : AppCompatActivity() {
     private var skinWeb: android.webkit.WebView? = null
     /** EX149：叠在 WebView 之上的原生 Canvas 层（换装面板 / 选中框 / 衣装计数）。 */
     private var skinOverlay: SkinshipUiOverlay? = null
+    /** --ei uioverlay 0 可关掉 overlay（A/B 验证卡顿来源用），默认开 */
+    private var uiOverlayWanted = true
+    /** --ei decidedbg 1：停在 decide 闪光帧（截"方框"排查用） */
+    private var closeDecideDbg = false
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
@@ -4258,8 +4269,9 @@ class MainActivity : AppCompatActivity() {
                                 // 环走满 → 按钮闪一下（close_button/decide，13 帧 ≈ 217ms）
                                 renderer.startSkinshipCloseDecide()
                                 view.requestRender()
-                                ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
-                                log("skinship: close hold complete")
+                                // --ei decidedbg 1：停在闪光帧（不退出），供截图排查"方框"
+                                if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
+                                log("skinship: close hold complete" + (if (closeDecideDbg) " [decidedbg：停在 decide]" else ""))
                             }
                         }
                         closeHoldRunnable = r
@@ -4280,7 +4292,8 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // 点击粒子：任何位置（含 UI）按下都撒一把（页面层，画在角色之上）
-                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
+                // 2026-11-09（⑥）：按在左下角退出键上时不撒 —— 退出键这一段手势只归退出键。
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1 && !closeHolding) {
                     val d0 = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
                     try { w.evaluateJavascript("window.__dyn && __dyn.stars && __dyn.stars(" + (e.x / d0) + "," + (e.y / d0) + ")", null) } catch (t2: Throwable) {}
                 }
@@ -4295,7 +4308,9 @@ class MainActivity : AppCompatActivity() {
                     else -> null
                 }
                 // 双指缩放期间不要把第二根手指当成 フリック 的 move；单指才转给页面。
-                if (ph != null && e.pointerCount <= 1) {
+                // 2026-11-09（⑥）：退出键按住期间**也不转** —— 之前这条没隔离，页面会在退出键上
+                // 起一次 flick 跟踪，松手/AI 复位那一下就是用户看到的"人物瞬移"来源之一。
+                if (ph != null && e.pointerCount <= 1 && !closeHolding) {
                     val d = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
                     val nowMs = System.currentTimeMillis()
                     if (ph != "move" || nowMs - lastSkinPointerAt >= 16L) {
@@ -4316,10 +4331,17 @@ class MainActivity : AppCompatActivity() {
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             // EX149：面板类 UI 交给叠在 WebView 之上的 Canvas 层（GL 在 SurfaceView 里，永远在窗口之下）
-            run {
+            if (!uiOverlayWanted) {
+                // --ei uioverlay 0：退回 GL 画 UI（A/B 用；GL 层的 UI 会被角色挡住，属已知限制）
+                renderer.setSkinUiOverlay(false)
+                log("skinship: overlay OFF（A/B 模式，UI 退回 GL）")
+            } else run {
                 if (skinOverlay == null) {
                     skinOverlay = SkinshipUiOverlay(this, renderer)
                     renderer.setSkinUiOverlay(true)
+                    // ① ①②：重绘由渲染器按"内容是否变化"驱动，不再每帧无条件 invalidate
+                    val ov0 = skinOverlay!!
+                    renderer.setSkinUiInvalidator { ov0.postInvalidateOnAnimation() }
                 }
                 val ov = skinOverlay!!
                 if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))

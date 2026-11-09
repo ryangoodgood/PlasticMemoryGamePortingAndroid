@@ -26,17 +26,16 @@ class SkinshipUiOverlay(ctx: Context, private val renderer: StageRenderer) : Vie
 
     override fun onDraw(c: Canvas) {
         val s = minOf(width / 960f, height / 544f)
-        if (s <= 0f) {
-            postInvalidateOnAnimation()
-            return
-        }
+        if (s <= 0f) return
         c.save()
         // 与 GL 的 viewS/viewX/viewY 同口径：舞台 960×544 等比居中，上下留黑边
         c.translate((width - 960f * s) / 2f, (height - 544f * s) / 2f)
         c.scale(s, s)
         renderer.paintSkinshipPanel(c)
         c.restore()
-        // 面板 show 26 帧 / hide 21 帧 / 虚线 45ms 一帧，都靠这个每帧重画
-        postInvalidateOnAnimation()
+        // 2026-11-09（①②）：**不再无条件** postInvalidateOnAnimation。
+        // 以前这里每帧都排一次重绘 ⇒ 房间稳态也在把整套 UI 重画一遍（EX149 之后的卡顿回归源）。
+        // 现在由渲染器在"内容真的变了"时回调（setSkinUiInvalidator）触发重绘；
+        // 静态部件走离屏缓存，稳态下这一层几乎零开销。
     }
 }
