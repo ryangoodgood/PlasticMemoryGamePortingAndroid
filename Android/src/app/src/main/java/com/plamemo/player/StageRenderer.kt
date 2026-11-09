@@ -5707,6 +5707,9 @@ class StageRenderer(
     private var skinLikeT0 = 0L
 
     fun skinshipIsCostume(): Boolean = skinCostume
+
+    /** 换装面板**开或正在开/合**（动画期间也算）：这期间禁止拖动角色 */
+    fun skinshipCostumeBusy(): Boolean = skinCostume || skinCostumeAnim >= 0
     /**
      * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
      * 拖动时把人物的舞台位移增量喂进来，背景按 0.38 跟随（PC 的 updateEmtPos 同时改两条轨）。

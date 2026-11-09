@@ -300,7 +300,8 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_MOVE -> {
                         if (skinDownOnClose) return@setOnTouchListener true
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
-                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipIsCostume() && !skinDownOnClose) {
+                        // 2026-11-09（用户要求）：换装面板**开着或正在开/合**都不许拖人物
+                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipCostumeBusy() && !skinDownOnClose) {
                             val dy0 = e.y - downY
                             val dx0 = e.x - downX
                             // EX179：18px 太灵敏 —— 手指抖一下就被判成拖动（会把点按/长按都吞掉）
@@ -308,8 +309,12 @@ class MainActivity : AppCompatActivity() {
                             // 否则手指先走 40px 人物不动，越过阈值那一下会跳。
                             val sincePinch = SystemClock.uptimeMillis() - pinchEndedAt
                             // pinchLatch：捏合期间 + 剩余手指未抬起，一律不拖（用户要求）
-                            if ((kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) &&
-                                !pinchLatch && sincePinch > 250L) {
+                            val wantDrag = kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f
+                            if (wantDrag && (pinchLatch || sincePinch <= 250L) && !pinchLatchLogged) {
+                                pinchLatchLogged = true
+                                log("skinship: drag blocked (multitouch/pinch)")
+                            }
+                            if (wantDrag && !pinchLatch && sincePinch > 250L) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX
@@ -3422,8 +3427,9 @@ class MainActivity : AppCompatActivity() {
     private var skinCamLastFocusY = -1f
     /** 捏合结束时刻：之后 250ms 内不把单指移动当拖动 */
     @Volatile private var pinchEndedAt = 0L
-    /** 捏合闩锁：捏合开始置位，直到**所有手指都离开**才清除（期间一律禁止拖动） */
+    /** 捏合闩锁：捏合/多指开始置位，直到**所有手指都离开**才清除（期间一律禁止拖动） */
     @Volatile private var pinchLatch = false
+    private var pinchLatchLogged = false
     private var suitBusyPoll: Runnable? = null
     /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
     @Volatile private var skinDownOnClose = false
@@ -4309,13 +4315,29 @@ class MainActivity : AppCompatActivity() {
             })
             w.setOnTouchListener { _, e ->
                 scaleDetector.onTouchEvent(e)
+                // 2026-11-09（用户给的可复现现象：按住 A → 再按 B → 松开 A → 人物动一下）：
+                // 第二根手指按下 / 抬起时，`e.x/e.y` 指向的“主指针”会换人，而 downX/downY、
+                // skinDragLastX/Y 还停在上一个指针的位置 ⇒ 剩下的那根手指一有 MOVE，位移差就是
+                // 两根手指之间的距离，一次性套到角色身上。这里：多指期间闩住拖动 + 重置基准。
+                if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN) {
+                    pinchLatch = true
+                    skinDragging = false
+                    downX = e.x; downY = e.y
+                    skinDragLastX = e.x; skinDragLastY = e.y
+                } else if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_UP) {
+                    downX = e.x; downY = e.y
+                    skinDragLastX = e.x; skinDragLastY = e.y
+                    skinDragging = false
+                }
                 // 左下角退出：700ms 长按；短按/滑动不退出。
                 if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
                     val sx = e.x / w.width.coerceAtLeast(1) * 960f
                     val sy = e.y / w.height.coerceAtLeast(1) * 544f
                     // 2026-11-09（交叉检查）：按在房间 UI 上时别把这次按下转成页面 フリック
                     // （以前每按一次 L/R 都会顺手让角色抖一下：日志 flick down ... body）
-                    skinDownOnUi = renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null
+                    // 换装面板开/合动画期间也整段吞掉（用户要求：面板里不许拖/不许跟手）
+                    skinDownOnUi = renderer.skinshipCostumeBusy() ||
+                        (renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null)
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
@@ -4390,6 +4412,7 @@ class MainActivity : AppCompatActivity() {
                     skinDownOnUi = false
                     // 「所有手指都离开」才解锁拖动（ACTION_UP 时 pointerCount 已含将要抬起的那根）
                     pinchLatch = false
+                    pinchLatchLogged = false
                 }
                 view.dispatchTouchEvent(e)
                 true
