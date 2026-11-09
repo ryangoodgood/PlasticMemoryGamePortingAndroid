@@ -304,7 +304,9 @@ class MainActivity : AppCompatActivity() {
                             val dy0 = e.y - downY
                             val dx0 = e.x - downX
                             // EX179：18px 太灵敏 —— 手指抖一下就被判成拖动（会把点按/长按都吞掉）
-                            if (kotlin.math.abs(dy0) > 40f || kotlin.math.abs(dx0) > 40f) {
+                            // 2026-11-09：拖动改成 1:1 跟手后，阈值也从 40px 降到 8px ——
+                            // 否则手指先走 40px 人物不动，越过阈值那一下会跳。
+                            if (kotlin.math.abs(dy0) > 8f || kotlin.math.abs(dx0) > 8f) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 skinDragLastX = downX

@@ -353,40 +353,21 @@ window.__dyn = {
     console.log("tier -> " + tier + " (" + tierName + ") pose " + n);
     return tier;
   },
-  // #5 单指上下拖：给角色一个纵向偏移（页面像素）
+  // #5 单指拖：角色相对位置 = 起始位置 + 手指位移（1:1 跟手）
+  // 2026-11-09（用户要求）：去掉所有夹取（原来 x±170、y 按 bounds 算区间 + 35% 兜底）和
+  // 80ms 停稳才提交的 CSS 预览 —— 那两步会让“拖到边界就不动”“松手又挪一下”。
+  // 现在每个 MOVE 直接改 charDx/charDy 并同步到 coord，没有边界、没有二次定位。
   dragChar: function(dx, dy){
-    // 上下限按 bounds() + 舞台底算，不再写死：让"脚贴舞台底（看到全身）"到"头顶贴舞台顶"都能到达。
-    var h2 = window.innerHeight || 600;
-    // 2026-11-09：--ei charclip 0 时不再裁到 16:9 舞台，角色可以画到整屏（黑边里也能出头发/脚）
-    var bar = _clipOn ? h2 * 2.7778 / 100 : 0;  // 上下黑边（2.7778vh，可关）
-    var stageTop = bar, stageBottom = h2 - bar;
-    var b = null;
-    try { b = window.__native.bounds(); } catch(e) {}
-    var lo = -620, hi = 160;
-    if (b && b.top != null){
-      var baseTop = b.top - charDy, baseBottom = b.bottom - charDy;   // 去掉当前 pan，回到初始
-      var toFeet = stageBottom - baseBottom;   // 移到脚贴底
-      var toHead = stageTop - baseTop;         // 移到头顶贴顶
-      lo = Math.min(toFeet, toHead) - 40;
-      hi = Math.max(toFeet, toHead) + 40;
-      // 2026-11-09：以前用 min/max 硬兜到 -620..160 ⇒ 能把整颗头/整个人拖出画面（只剩身体）。
-      // 改成「最多 35% 身高出屏」的边界：仍能上下挪，但角色不会从画面里消失。
-      var charH = (b.bottom - b.top);
-      if (charH > 40){
-        var t0 = b.top - charDy, b0 = b.bottom - charDy;
-        lo = Math.max(lo, -0.35 * charH - t0);
-        hi = Math.min(hi, h2 + 0.35 * charH - b0);
-        if (hi < lo){ var mid = (hi + lo) / 2; lo = mid; hi = mid; }
-      }
-    }
+    if (!ready || !player) return [0, 0];
+
     var _ox = charDx, _oy = charDy;
-    if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
-    if (dy) charDy = Math.max(lo, Math.min(hi, charDy + dy));
-    // EX185：拖动期间只做 CSS  translate 预览（不重渲染）；停稳 80ms 才 applyCharOffset
-    _dragPrevX = charDx; _dragPrevY = charDy;
+    charDx += (dx || 0);
+    charDy += (dy || 0);
+    // 直接落到 coord：不夹取、不做 CSS 预览、不等停稳
+    _dragPrevX = 0; _dragPrevY = 0;
     _canvasTransform();
-    if (_dragSettleTimer) clearTimeout(_dragSettleTimer);
-    _dragSettleTimer = setTimeout(_dragCommit, 80);
+    if (_dragSettleTimer) { clearTimeout(_dragSettleTimer); _dragSettleTimer = 0; }
+    applyCharOffset();
     // EX179：拖动是热路径 —— 原来每个 MOVE 都 console.log（跨进程桥），实测拖起来发涩；改成每 20 次记一条
     _dragLogCt = (_dragLogCt | 0) + 1;
     if (_dragLogCt % 20 === 0) console.log("dragChar d=" + dx + "," + dy + " off=" + charDx + "," + charDy + " coord=" + player.coord[0] + "," + player.coord[1]);
