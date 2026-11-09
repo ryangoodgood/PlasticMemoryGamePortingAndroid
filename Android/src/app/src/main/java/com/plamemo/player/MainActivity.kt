@@ -1494,7 +1494,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.pressSkinshipButton(1)
                     // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
                     // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(true) }, 280)
+                    requestCostumeMode(true, 280)
                     // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
@@ -1515,7 +1515,7 @@ class MainActivity : AppCompatActivity() {
                     val webOpen = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.736," + dx + ",182,650)", null)
+                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.736," + dx + ",215,650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -1524,12 +1524,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    view.postDelayed({ if (inSkinship) renderer.setSkinshipCostume(false) }, 280)
+                    requestCostumeMode(false, 280)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.736,0,182,650)", null)
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.736,0,215,650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -3356,6 +3356,24 @@ class MainActivity : AppCompatActivity() {
     private var skinWeb: android.webkit.WebView? = null
     /** EX149：叠在 WebView 之上的原生 Canvas 层（换装面板 / 选中框 / 衣装计数）。 */
     private var skinOverlay: SkinshipUiOverlay? = null
+    /** 本次手势按在房间 UI（R/L/换装格/好感度/退出键）上：不把这次按转成页面 flick，也不撒星星 */
+    @Volatile private var skinDownOnUi = false
+    /**
+     * 换装面板开/关都延后 280ms（等按钮 press 动画）。延迟期间如果又按了另一个方向，
+     * 以前两个 runnable 都会执行 ⇒ 先开后关/先关后开，用户看到的就是「点了取消却还在」。
+     * 现在只保留**最后一次**意图。
+     */
+    @Volatile private var pendingCostume: Boolean? = null
+    private fun requestCostumeMode(on: Boolean, delayMs: Long) {
+        pendingCostume = on
+        view.postDelayed({
+            if (!inSkinship) return@postDelayed
+            if (pendingCostume != on) return@postDelayed
+            pendingCostume = null
+            renderer.setSkinshipCostume(on)
+        }, delayMs)
+    }
+
     /** --ei uioverlay 0 可关掉 overlay（A/B 验证卡顿来源用），默认开 */
     private var uiOverlayWanted = true
     /** --ei decidedbg 1：停在 decide 闪光帧（截"方框"排查用） */
@@ -4228,7 +4246,7 @@ class MainActivity : AppCompatActivity() {
             val webParams = intent?.getStringExtra("webparams") ?: ""
             // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
             // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=182&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
+            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=215&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl poseTier=" + poseTier + " affectionTier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
@@ -4264,6 +4282,9 @@ class MainActivity : AppCompatActivity() {
                 if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
                     val sx = e.x / w.width.coerceAtLeast(1) * 960f
                     val sy = e.y / w.height.coerceAtLeast(1) * 544f
+                    // 2026-11-09（交叉检查）：按在房间 UI 上时别把这次按下转成页面 フリック
+                    // （以前每按一次 L/R 都会顺手让角色抖一下：日志 flick down ... body）
+                    skinDownOnUi = renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
@@ -4300,7 +4321,7 @@ class MainActivity : AppCompatActivity() {
 
                 // 点击粒子：任何位置（含 UI）按下都撒一把（页面层，画在角色之上）
                 // 2026-11-09（⑥）：按在左下角退出键上时不撒 —— 退出键这一段手势只归退出键。
-                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1 && !closeHolding) {
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1 && !closeHolding && !skinDownOnUi) {
                     val d0 = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
                     try { w.evaluateJavascript("window.__dyn && __dyn.stars && __dyn.stars(" + (e.x / d0) + "," + (e.y / d0) + ")", null) } catch (t2: Throwable) {}
                 }
@@ -4317,7 +4338,7 @@ class MainActivity : AppCompatActivity() {
                 // 双指缩放期间不要把第二根手指当成 フリック 的 move；单指才转给页面。
                 // 2026-11-09（⑥）：退出键按住期间**也不转** —— 之前这条没隔离，页面会在退出键上
                 // 起一次 flick 跟踪，松手/AI 复位那一下就是用户看到的"人物瞬移"来源之一。
-                if (ph != null && e.pointerCount <= 1 && !closeHolding) {
+                if (ph != null && e.pointerCount <= 1 && !closeHolding && !skinDownOnUi) {
                     val d = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
                     val nowMs = System.currentTimeMillis()
                     if (ph != "move" || nowMs - lastSkinPointerAt >= 16L) {
@@ -4333,6 +4354,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                        e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) skinDownOnUi = false
                 view.dispatchTouchEvent(e)
                 true
             }

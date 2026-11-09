@@ -5860,7 +5860,7 @@ class StageRenderer(
 
     /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
     // ===== 说话气泡（PC: motFuki = MotionPicture(chara="fukidashi")，fukiPos=(-76,128)、opacity 207）=====
-    private var fukiText = ""
+    @Volatile private var fukiText = ""
     private var fukiT0 = 0L
     private var fukiHideT0 = 0L
     private var fukiCharMs = 60L
@@ -7227,7 +7227,7 @@ class StageRenderer(
         val closeText = f0.closeText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
             curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
-            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty()) {
+            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty()) {
             uiEmptyFrames++
             if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
             return
@@ -7283,6 +7283,8 @@ class StageRenderer(
     private var uiStaticDraws = 0          // 重建次数（日志自检）
     private var uiLastPubSig: Int = 0
     private var uiDrawnOnce = false
+    /** 上一帧是否有动态层（环/粒子/气泡/帘子…）。从有到无也必须重绘，否则残影 */
+    private var uiLastDyn = false
     @Volatile private var uiInvalidate: (() -> Unit)? = null
 
     /** overlay 用：内容变化时才让 View 重绘（由 GL 线程在帧末调用） */
@@ -7293,11 +7295,18 @@ class StageRenderer(
         var sig = parts.size * 31 + (countRect?.let { (it[0] * 8).toInt() * 31 + (it[1] * 8).toInt() } ?: 0)
         for (p in parts) {
             sig = sig * 31 + p.icon.hashCode()
+            sig = sig * 31 + p.tex.hashCode()
+            sig = sig * 31 + (p.label?.hashCode() ?: 0)
             sig = sig * 31 + (p.cx * 8f).toInt()
             sig = sig * 31 + (p.cy * 8f).toInt()
             sig = sig * 31 + (p.opa * 255f).toInt()
             sig = sig * 31 + (p.sx * 100f).toInt()
-            sig = sig * 31 + (if (p.flipX) 1 else 2)
+            sig = sig * 31 + (p.sy * 100f).toInt()
+            sig = sig * 31 + (p.angle * 10f).toInt()
+            sig = sig * 31 + p.bm
+            sig = sig * 31 + (if (p.flipX) 1 else 2) + (if (p.flipY) 4 else 0)
+            sig = sig * 31 + (if (p.hasOxy) (p.ox * 4f).toInt() * 31 + (p.oy * 4f).toInt() else 0)
+            p.clip?.let { c -> for (v in c) sig = sig * 31 + (v * 4f).toInt() }
         }
         return sig
     }
@@ -7341,13 +7350,16 @@ class StageRenderer(
                 w.swipe.isNotEmpty() || fukiText.isNotEmpty()
         val sig = skinUiStaticSig(w.parts, w.countRect)
         val any = w.parts.isNotEmpty() || dyn || w.countRect != null
-        if (any && (dyn || sig != uiLastPubSig || !uiDrawnOnce)) {
+        // 2026-11-09（交叉检查 A-1）：`dyn` 从 true 变 false 的那一帧必须重绘一次，
+        // 否则动态层（退出环/X/粒子/气泡）会停在屏幕上，直到下一次别的原因触发重绘。
+        if (any && (dyn || uiLastDyn || sig != uiLastPubSig || !uiDrawnOnce)) {
             uiDrawnOnce = true
             uiInvalidate?.invoke()
         } else if (!any && uiDrawnOnce) {
             uiDrawnOnce = false
             uiInvalidate?.invoke()
         }
+        uiLastDyn = dyn
         uiLastPubSig = sig
     }
 
@@ -7584,7 +7596,9 @@ class StageRenderer(
         // 衣装计数：getUniformNo 的 0→15 滚数实例接不上 number 变量，这里隐藏数据数字层，
         // 按同一包围盒自绘「15」（PC allSeen 时 cosCt=15；DLC 未判）。
         var countRect: FloatArray? = null
-        if (skinCostume) {
+        // 2026-11-09（交叉检查 A-2）：收起动画（skinCostumeAnim==1）时 skinCostume 已是 false，
+        // 原来不摘数据的滚数层 ⇒ hide 的 21 帧里「獲得衣装数」掉回 0。这里覆盖收起期。
+        if (skinCostume || skinCostumeAnim == 1) {
             // 数字层图标是 0040..0055（0..5 的滚数），按图标认，不依赖 srcLayer。
             val countParts = parts.filter { it.icon.length == 4 && it.icon >= "0040" && it.icon <= "0055" }
             if (countParts.isNotEmpty()) {
@@ -7723,6 +7737,9 @@ class StageRenderer(
     fun skinshipHit(x: Float, y: Float): String? {
         val d = motion("pm_skinship") ?: return null
         if (skinshipCloseHit(x, y)) return "close"
+        // 2026-11-09（交叉检查 A-3）：收起动画那 350ms 里动画层还压在原位置，
+        // 这时点右侧会被判成 costume（"开面板"）⇒ 面板刚关又被打开，看起来就是"点了取消却还在"。
+        if (skinCostumeAnim == 1) return null
         skinshipTierHit(x, y)?.let { return "tier:" + it }
         if (skinCostume) {
             if (hitObj(d, "bt_skinshipmode", "on", x, y)) return "skinship"

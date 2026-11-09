@@ -5,8 +5,11 @@
 <script src="driver/FreeMoteDriver.js"></script>
 <script src="driver/emoteplayer.js"></script>
 <style>/* 舞台是 16:9 里 960x544 居中，上下各留 2.7778vh 黑边；角色只画在舞台内，不要画到黑边上 */
-canvas{position:absolute;left:0;width:100%;height:100vh;top:-2.7778vh;background:transparent;}
-#stageclip{position:fixed;left:0;right:0;top:2.7778vh;bottom:2.7778vh;overflow:hidden;pointer-events:none;}
+/* 2026-11-09（交叉检查 B-1）：画布以前是 #stageclip 的子节点、靠 top:-2.7778vh 抵消父容器的偏移，
+   于是「关掉裁剪」只能挪父容器，画布跟着一起挪 ⇒ 顶边裁切线一点没变、角色整体上移。
+   现在：容器整屏、画布锚死视口（top:0），裁剪改用 clip-path: inset()，只裁可视、不改定位。 */
+canvas{position:absolute;left:0;width:100%;height:100vh;top:0;background:transparent;}
+#stageclip{position:fixed;left:0;right:0;top:0;bottom:0;overflow:hidden;pointer-events:none;clip-path:inset(2.7778vh 0);}
 #loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
   letter-spacing:.18em;z-index:7;pointer-events:none;}
@@ -256,7 +259,8 @@ window.__native = {
   setClip: function(on){
     _clipOn = !!on;
     var e = document.getElementById('stageclip');
-    if (e){ e.style.top = _clipOn ? '2.7778vh' : '0'; e.style.bottom = _clipOn ? '2.7778vh' : '0'; }
+    // 只改裁剪窗，不动画布定位（画布锚死视口，否则 bounds/transform 会整体偏移）
+    if (e) e.style.clipPath = _clipOn ? 'inset(2.7778vh 0)' : 'none';
     return _clipOn ? 1 : 0;
   },
   ready: function(){ return ready; },
@@ -362,9 +366,15 @@ window.__dyn = {
       var toHead = stageTop - baseTop;         // 移到头顶贴顶
       lo = Math.min(toFeet, toHead) - 40;
       hi = Math.max(toFeet, toHead) + 40;
-      // EX169（A7）：bounds 已是真实像素；但角色**溢出画布**时 bottom 会被截到画布底，
-      // 换算出的可拖范围只有 ±几十 px（实测 -74..+40），所以仍保留安全区间，避免拖不动。
-      lo = Math.min(lo, -620); hi = Math.max(hi, 160);
+      // 2026-11-09：以前用 min/max 硬兜到 -620..160 ⇒ 能把整颗头/整个人拖出画面（只剩身体）。
+      // 改成「最多 35% 身高出屏」的边界：仍能上下挪，但角色不会从画面里消失。
+      var charH = (b.bottom - b.top);
+      if (charH > 40){
+        var t0 = b.top - charDy, b0 = b.bottom - charDy;
+        lo = Math.max(lo, -0.35 * charH - t0);
+        hi = Math.min(hi, h2 + 0.35 * charH - b0);
+        if (hi < lo){ var mid = (hi + lo) / 2; lo = mid; hi = mid; }
+      }
     }
     var _ox = charDx, _oy = charDy;
     if (dx) charDx = Math.max(-170, Math.min(170, charDx + dx));
