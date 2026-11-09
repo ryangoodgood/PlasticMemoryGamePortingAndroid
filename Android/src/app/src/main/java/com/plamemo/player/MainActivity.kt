@@ -865,6 +865,10 @@ class MainActivity : AppCompatActivity() {
             if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
             // --ei charclip 0：角色整屏绘制（不裁到 16:9 舞台），默认 1 保留裁剪
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
+            // --ei frame 1：取景回到 PC 特写（0.72/205）；默认全身（0.38/-52）
+            applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
+            // --ei frame 1：取景回到 PC 特写（0.72/205）；默认全身（0.38/-52）
+            applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -1515,7 +1519,7 @@ class MainActivity : AppCompatActivity() {
                     val webOpen = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            webOpen.evaluateJavascript("window.__native && __native.setFrame(0.736," + dx + ",215,650)", null)
+                            webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -1529,7 +1533,7 @@ class MainActivity : AppCompatActivity() {
                     val webClose = skinWeb
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(0.736,0,215,650)", null)
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -3380,6 +3384,12 @@ class MainActivity : AppCompatActivity() {
     private var closeDecideDbg = false
     /** 角色是否裁到 16:9 舞台。**默认关（整屏绘制，拖动时头/发不再被切）**；`--ei charclip 1` 恢复旧裁剪 */
     private var charClipWanted = false
+    /** 取景：默认「全身」（0.38 / -52，头顶到靴子都在屏内）；`--ei frame 1` = PC 特写（0.72 / 205，只到裙摆） */
+    private var skinFrameS = 0.38f
+    private var skinFrameDy = -52
+    private fun applyFramePreset(closeUp: Boolean) {
+        if (closeUp) { skinFrameS = 0.720f; skinFrameDy = 205 } else { skinFrameS = 0.38f; skinFrameDy = -52 }
+    }
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
@@ -4246,7 +4256,8 @@ class MainActivity : AppCompatActivity() {
             val webParams = intent?.getStringExtra("webparams") ?: ""
             // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
             // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
-            w.loadUrl("https://appassets.local/webgl/index.html?s=0.736&dx=0&dy=215&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
+            w.loadUrl("https://appassets.local/webgl/index.html?s=" + skinFrameS + "&dx=0&dy=" + skinFrameDy +
+                "&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl poseTier=" + poseTier + " affectionTier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。

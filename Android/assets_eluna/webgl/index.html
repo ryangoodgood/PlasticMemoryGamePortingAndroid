@@ -80,8 +80,11 @@ function applyFrame(){
   if (_os !== player.scale) { _scanCache = null; _scanAt = 0; }
   else _shiftScanCache(_ox, _oy, c[0], c[1]);
   window.__glBounds = null; window.__glBoundsAt = 0;
-  // 基准必须跟着刷新，否则缩放/相机之后第一次拖动会跳到旧基准
-  baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0;
+  // 基准跟着刷新，保证缩放/相机之后第一次拖动不会跳到旧基准。
+  // 2026-11-09：这里**不再清零 charDx/charDy** —— 以前 applyFrame 把偏移烘进 coord 又清零，
+  // 之后 standbyTick 每帧调 applyCharOffset（按 FRAME 重算）就会把角色弹回默认位，
+  // 用户看到的就是“拖动松手后又变了一次位置”。现在两条路径公式完全相同，谁先跑都一样。
+  baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
 }
 // ms>0 时按 easeOutSin 缓动（PC 的 kickEmtMove 是 40 帧）；R/L 换装模式切换用 650ms。
 function setFrame(scale, dx, dy, ms){
