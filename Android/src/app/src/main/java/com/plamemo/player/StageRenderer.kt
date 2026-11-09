@@ -5708,8 +5708,12 @@ class StageRenderer(
 
     fun skinshipIsCostume(): Boolean = skinCostume
 
-    /** 换装面板**开或正在开/合**（动画期间也算）：这期间禁止拖动角色 */
-    fun skinshipCostumeBusy(): Boolean = skinCostume || skinCostumeAnim >= 0
+    /**
+     * 换装面板**开或正在开/合**（动画期间也算）：这期间禁止拖动角色。
+     * 2026-11-09（交叉检查 N-9）：`skinPanT0 != 0` 是 650ms 的 kickEmtMove 缓动也在跑 ——
+     * 它比面板动画晚结束 200~290ms，这段窗口里拖动只记账不生效，缓动结束会整段跳。所以一并算 busy。
+     */
+    fun skinshipCostumeBusy(): Boolean = skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L
     /**
      * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
      * 拖动时把人物的舞台位移增量喂进来，背景按 0.38 跟随（PC 的 updateEmtPos 同时改两条轨）。
@@ -6213,8 +6217,22 @@ class StageRenderer(
         if (r - l < 8f || b - t < 8f) return
         skinWebCharRect = floatArrayOf(l, t, r - l, b - t)
     }
-    /** WebView 销毁时清掉缓存矩形，避免下一次进房拿旧位置做命中。 */
-    fun clearSkinshipWebCharRect() { skinWebCharRect = null }
+    /**
+     * WebView 销毁时清掉缓存矩形，避免下一次进房拿旧位置做命中。
+     * 2026-11-09（交叉检查 N-8）：模型变换（skinMScale/Cx/Cy）也要归零 ——
+     * `stageToModel` 只要 s>0 就优先用它，会在新模型加载完之前 2~3 秒内把点按全反解到上次的位置。
+     */
+    fun clearSkinshipWebCharRect() {
+        skinWebCharRect = null
+        skinMScale = 0f
+    }
+
+    /** 拖动时即时平移模型变换（dx/dy 是 canvas px），让 8 区命中不必等 150ms 的重新 poll。 */
+    fun nudgeSkinshipModelTransform(dx: Float, dy: Float) {
+        if (skinMScale <= 0f) return
+        skinMCx += dx
+        skinMCy += dy
+    }
 
     /** 角色当前在舞台上的矩形（用于点击命中，取待机那套） */
     private fun skinshipCharRect(): FloatArray? {

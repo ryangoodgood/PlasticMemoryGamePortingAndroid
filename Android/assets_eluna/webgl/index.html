@@ -375,6 +375,10 @@ window.__dyn = {
   // 现在每个 MOVE 直接改 charDx/charDy 并同步到 coord，没有边界、没有二次定位。
   dragChar: function(dx, dy){
     if (!ready || !player) return [0, 0];
+    // 2026-11-09（交叉检查 P-4）：换装面板开/合有 650ms 的 setFrame 缓动，期间 applyCharOffset() 是空转，
+    // 以前这里照样累加 charDx/charDy ⇒ 缓动结束第一帧整段偏移一次性落下（“松手后突然跳一下”）。
+    // 缓动期间直接吃掉这次位移，不记账。
+    if (frameAnimating) return [0, 0];
 
     var _ox = charDx, _oy = charDy;
     charDx += (dx || 0);
@@ -473,7 +477,8 @@ function swapSuit(code){
     if (ld2) ld2.style.display = "none";
     _scanCache = null; _scanAt = 0;      // 换套后包围盒必须重扫
     nextPoseAt = performance.now() + 7000;
-    if (player && player.coord) { charDx = 0; charDy = 0; }
+    // 2026-11-09（交叉检查 P-3）：换装后**不要**清零 charDx/charDy —— 清零后 standbyTick 每帧
+    // applyCharOffset() 会按 FRAME 重算，把人物弹回默认位。保持当前偏移、位置不跳。
     console.log("suit -> " + code + " timelines main=" + player.mainTimelineLabels.length +
                 " diff=" + player.diffTimelineLabels.length +
                 " bounds=" + JSON.stringify(window.__native.bounds()));

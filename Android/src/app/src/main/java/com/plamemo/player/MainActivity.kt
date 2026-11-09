@@ -301,7 +301,11 @@ class MainActivity : AppCompatActivity() {
                         if (skinDownOnClose) return@setOnTouchListener true
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
                         // 2026-11-09（用户要求）：换装面板**开着或正在开/合**都不许拖人物
-                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipCostumeBusy() && !skinDownOnClose) {
+                        // 2026-11-09（交叉检查 N-3/N-4）：`skinDownOnClose` 在 WebView 这条路是死代码（退出键
+                        // 在 DOWN 就 return 了，GL 永远收不到），所以按在**任何 UI**上都不许拖：
+                        // 退出键 / R / L / 15 格 / 好感度脸 —— 统一用 skinDownOnUi。
+                        if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipCostumeBusy() &&
+                            !skinDownOnClose && !skinDownOnUi) {
                             val dy0 = e.y - downY
                             val dx0 = e.x - downX
                             // EX179：18px 太灵敏 —— 手指抖一下就被判成拖动（会把点按/长按都吞掉）
@@ -317,12 +321,22 @@ class MainActivity : AppCompatActivity() {
                             if (wantDrag && !pinchLatch && sincePinch > 250L) {
                                 skinDragging = true
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
-                                skinDragLastX = downX
-                                skinDragLastY = downY
+                                // 进入拖动这一帧就用**当前指针位置**建基准（不再回推到 downX/downY，
+                                // 否则前 8px 阈值之前的位移会一次性补上）
+                                skinDragLastX = e.x
+                                skinDragLastY = e.y
+                                skinDragRebase = false
                                 log("skinship: drag start " + dy0.toInt())
                             }
                         }
                         if (renderer.skinshipOpen() && skinDragging) {
+                            // 换手/刚进拖动后的第一帧：只重建基准，不产生位移
+                            if (skinDragRebase) {
+                                skinDragRebase = false
+                                skinDragLastX = e.x
+                                skinDragLastY = e.y
+                                return@setOnTouchListener true
+                            }
                             val ddx = (e.x - skinDragLastX) / skinWebDpr
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
                             skinDragLastX = e.x
@@ -338,7 +352,13 @@ class MainActivity : AppCompatActivity() {
                                         if (a != null && a.length() >= 2) {
                                             val ax = a.getDouble(0).toFloat()
                                             val ay = a.getDouble(1).toFloat()
-                                            if (ax != 0f || ay != 0f) renderer.addSkinshipPan(ax * 0.17f, ay * 0.16f)
+                                            if (ax != 0f || ay != 0f) {
+                                                renderer.addSkinshipPan(ax * 0.17f, ay * 0.16f)
+                                                // 2026-11-09（交叉检查 N-7）：8 区命中用的模型变换以前要等
+                                                // 拖动结束后 150ms 才重取 ⇒ 拖完立刻点会用旧 cx/cy 反解、判错部位。
+                                                // 这里按这次实际生效的位移（CSS px × dpr = canvas px）即时平移。
+                                                renderer.nudgeSkinshipModelTransform(ax * skinWebDpr, ay * skinWebDpr)
+                                            }
                                         }
                                     } catch (t3: Throwable) { }
                                 }
@@ -370,6 +390,16 @@ class MainActivity : AppCompatActivity() {
                         //    同区松手 → 位移 > 5px×zoom 判 swipe(act=1)，否则 tap(act=0)；不同区/已取消 → 什么都不做。
                         if (renderer.skinshipOpen()) {
                             if (skinDownOnClose) { skinDownOnClose = false; skinTouchZone = null; return@setOnTouchListener true }
+                            // 2026-11-09（交叉检查 N-2）：多指期间换过手 ⇒ 这次触摸作废。
+                            // 以前松手时用“第一根手指的按下点”算位移，撤掉 A 后剩下的 B 离它很远，
+                            // 会被判成 swipe(act=1) ⇒ 触发整段甩动反应 + 粒子 —— 用户看到的就是“人物动了一下”。
+                            if (skinTouchInvalid) {
+                                skinTouchInvalid = false
+                                skinTouchZone = null
+                                skinHoldGen++
+                                log("skinship: touch cancelled (multi-touch handover)")
+                                return@setOnTouchListener true
+                            }
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
                             if (skinDragging) {
@@ -3430,6 +3460,10 @@ class MainActivity : AppCompatActivity() {
     /** 捏合闩锁：捏合/多指开始置位，直到**所有手指都离开**才清除（期间一律禁止拖动） */
     @Volatile private var pinchLatch = false
     private var pinchLatchLogged = false
+    /** 多指换手：这次触摸已失效（松手不再判 tap/swipe） */
+    @Volatile private var skinTouchInvalid = false
+    /** 下一帧 MOVE 先重建拖动基准（多指换手 / 刚进入拖动时用），避免用旧基准算位移 */
+    @Volatile private var skinDragRebase = true
     private var suitBusyPoll: Runnable? = null
     /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
     @Volatile private var skinDownOnClose = false
@@ -4296,7 +4330,10 @@ class MainActivity : AppCompatActivity() {
                     skinCamScale = (skinCamScale * detector.scaleFactor).coerceIn(0.72f, 1.43f)
                     val h = w.height.coerceAtLeast(1)
                     if (skinCamLastFocusY >= 0f) {
-                        val dyStage = (detector.focusY - skinCamLastFocusY) * 544f / h
+                        // 2026-11-09（交叉检查 N-6）：舞台高是 544*s（s=min(w/960,h/544)），不是 h。
+                        // 2000×1200 时 s=2.083 ⇒ 舞台高 1133 而非 1200，原来少算 5.6%，捏合时手指下的点不守恒。
+                        val s = minOf(w.width / 960f, w.height / 544f).coerceAtLeast(0.0001f)
+                        val dyStage = (detector.focusY - skinCamLastFocusY) / s
                         skinCamDyModel = (skinCamDyModel + dyStage / modelToStage()).coerceIn(-392f, 336f)
                     }
                     skinCamLastFocusY = detector.focusY
@@ -4315,6 +4352,24 @@ class MainActivity : AppCompatActivity() {
             })
             w.setOnTouchListener { _, e ->
                 scaleDetector.onTouchEvent(e)
+                // 2026-11-09（实机交叉检查 A/B/C）：这里一旦在 DOWN 命中退出键就 `return true`，
+                // 事件**不会**再 dispatch 给 GLSurfaceView —— GL 那层的 skinDownOnClose / downX / downY
+                // 全是旧值，MOVE 一到就 `drag start`；UP 又被 closeHolding 分支吞掉，skinDragging 卡在 true、
+                // skinDragLastX/Y 停在退出键位置 ⇒ 下一次拖动用旧基准，一次算出 510px 的位移（人物瞬移）。
+                // 处理：所有手势状态的复位都放到**最前面**（早退也躲不掉），并且新 DOWN 一定清 skinDragging。
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        skinDownOnUi = false
+                        pinchLatch = false
+                        pinchLatchLogged = false
+                        skinDragRebase = true
+                    }
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        skinDragging = false
+                        skinDragRebase = true
+                    }
+                }
                 // 2026-11-09（用户给的可复现现象：按住 A → 再按 B → 松开 A → 人物动一下）：
                 // 第二根手指按下 / 抬起时，`e.x/e.y` 指向的“主指针”会换人，而 downX/downY、
                 // skinDragLastX/Y 还停在上一个指针的位置 ⇒ 剩下的那根手指一有 MOVE，位移差就是
@@ -4322,22 +4377,44 @@ class MainActivity : AppCompatActivity() {
                 if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN) {
                     pinchLatch = true
                     skinDragging = false
+                    skinDragRebase = true     // 下一帧 MOVE 先重建基准、不算位移
+                    skinTouchInvalid = true   // 这次触摸不再参与 tap/swipe（N-2）
+                    skinTouchZone = null
+                    skinHoldGen++
                     downX = e.x; downY = e.y
-                    skinDragLastX = e.x; skinDragLastY = e.y
                 } else if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_UP) {
-                    downX = e.x; downY = e.y
-                    skinDragLastX = e.x; skinDragLastY = e.y
                     skinDragging = false
+                    // 2026-11-09（交叉检查 P-1）：页面 flick 的 base 是第一根手指按下的点。
+                    // 换手后（只剩一根手指）必须重立基准，否则剩下的手指每个 MOVE 都以旧 base 算，
+                    // 满量程的 flick 变形会一直挂着 —— 也就是“撤掉一根手指，人物扭一下”。
+                    if (e.pointerCount == 2 && !skinDownOnUi) {
+                        try {
+                            skinWeb?.evaluateJavascript("window.__dyn && __dyn.pointer && __dyn.pointer('cancel',0,0)", null)
+                            val d = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
+                            skinWeb?.evaluateJavascript("window.__dyn && __dyn.pointer && __dyn.pointer('down'," +
+                                (e.x / d) + "," + (e.y / d) + ")", null)
+                        } catch (t: Throwable) {}
+                    }
+                    // ⚠ POINTER_UP 的 e.x/e.y 是 index 0 的指针，可能正是**抬起**的那根，
+                    // 拿它当基准就会把两指间距套给角色。所以不当场取坐标，只打标记，
+                    // 让下一帧 MOVE（此时主指针已是剩下的那根）重新建立基准。
+                    skinDragRebase = true
+                    downX = e.x; downY = e.y
                 }
                 // 左下角退出：700ms 长按；短按/滑动不退出。
                 if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1) {
-                    val sx = e.x / w.width.coerceAtLeast(1) * 960f
-                    val sy = e.y / w.height.coerceAtLeast(1) * 544f
+                    // 2026-11-09（交叉检查 C-1）：这里原来用**拉伸**映射，而 tapAt 用 screenToStage（letterbox）。
+                    // 2000×1200 上两者 y 差 15.6 舞台 px ⇒ 命中 R/L/退出键/15 格会判错行。统一成 screenToStage。
+                    val sp = renderer.screenToStage(e.x, e.y)
+                    val sx = sp[0]
+                    val sy = sp[1]
                     // 2026-11-09（交叉检查）：按在房间 UI 上时别把这次按下转成页面 フリック
                     // （以前每按一次 L/R 都会顺手让角色抖一下：日志 flick down ... body）
                     // 换装面板开/合动画期间也整段吞掉（用户要求：面板里不许拖/不许跟手）
                     skinDownOnUi = renderer.skinshipCostumeBusy() ||
                         (renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null)
+                    skinTouchInvalid = false
+                    skinDragRebase = true
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
