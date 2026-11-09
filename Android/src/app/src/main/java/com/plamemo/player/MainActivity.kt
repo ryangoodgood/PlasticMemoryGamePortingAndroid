@@ -867,6 +867,8 @@ class MainActivity : AppCompatActivity() {
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
             // 默认 PC 特写（角色比屏幕大、一部分在屏外）；--ei frame 1 = 全身取景（0.38/-52）
             applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
+            // 信箱黑边盖黑幕（默认开）；--ei barmask 0 可关（A/B）
+            barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -3382,6 +3384,8 @@ class MainActivity : AppCompatActivity() {
     private var closeDecideDbg = false
     /** 角色是否裁到 16:9 舞台。**默认关（整屏绘制，拖动时头/发不再被切）**；`--ei charclip 1` 恢复旧裁剪 */
     private var charClipWanted = false
+    /** 信箱黑边要不要在角色之上盖黑幕（默认开；`--ei barmask 0` 关） */
+    private var barMaskWanted = true
     /**
      * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
@@ -4379,7 +4383,7 @@ class MainActivity : AppCompatActivity() {
                 log("skinship: overlay OFF（A/B 模式，UI 退回 GL）")
             } else run {
                 if (skinOverlay == null) {
-                    skinOverlay = SkinshipUiOverlay(this, renderer)
+                    skinOverlay = SkinshipUiOverlay(this, renderer).also { it.barMask = barMaskWanted }
                     renderer.setSkinUiOverlay(true)
                     // ① ①②：重绘由渲染器按"内容是否变化"驱动，不再每帧无条件 invalidate
                     val ov0 = skinOverlay!!
