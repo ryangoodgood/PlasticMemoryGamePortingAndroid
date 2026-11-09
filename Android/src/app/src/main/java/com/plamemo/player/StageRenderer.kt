@@ -1534,6 +1534,10 @@ class StageRenderer(
         menuCardVisible = true      // EX46-②：走卡片屏这条路时，白色卡片层是存在的
         // 原版进菜单时总有一项是高亮的：默认停在第一项
         hoverLabel = if (state == "menu") "new game" else null
+        // 2026-11-09（交叉检查·可疑 7）：`titleParam` 是 TITLE_MENU_BASE 的粉条光标参数，
+        // 以前只在 fromExtra 分支和 hover 里写、这里不清 ⇒ 重开菜单时粉条停在上一轮 hover 的行，
+        // 和 hoverLabel="new game" 不一致。重开菜单时归一到第 0 项。
+        if (state == "menu") titleParam = 0
         android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
             " states=" + (titleDoc?.optJSONObject("states")?.length() ?: -1))
     }
@@ -1573,6 +1577,7 @@ class StageRenderer(
 
     /** 立刻取消弹窗（**不播 hide**）——切标题/EXTRA/读档时用，避免上一屏的弹窗残留一帧 */
     fun cancelDialog() {
+        cfgConfirmRestore = false   // 弹窗消失时一并作废 YESNO_INIT 确认态（交叉检查·确定 3）
         if (dlgState != null) android.util.Log.i("Plamemo", "cancelDialog " + dlgState)
         dlgState = null
         dlgHideAt = 0L
@@ -2158,6 +2163,10 @@ class StageRenderer(
         tpClosing = false
         tpCloseT0 = 0L
         titlePanelSettled = false        // EX24：`show` 还没播完，撤黑判据从 false 起算
+        // 2026-11-09（交叉检查·确定 3）：YESNO_INIT 的 flag 只在「是/否」里清 —— 打开/关闭面板时
+        // 必须一并清掉，否则“按 Y 弹确认 → BACK 关面板”之后 flag 残留，下一次任意弹窗里按 Y
+        // 会被当成「确认复原」把设置清掉。
+        cfgConfirmRestore = false
         if (pkg == "config") {
             cfgTab = 0
             cfgTransName = null
@@ -2174,6 +2183,7 @@ class StageRenderer(
         tpClosing = false
         tpCloseT0 = 0L
         titlePanelSettled = false
+        cfgConfirmRestore = false   // 同上：关面板即作废确认态
     }
 
     fun titlePanelBack(frames: Float = 0f): Boolean {
@@ -4066,6 +4076,13 @@ class StageRenderer(
     private var pendingTitleClear = false
 
     fun extraEnterMenu(keepSel: Boolean = false) {
+        // 2026-11-09（交叉检查·可疑 4/5）：`extraBusy()` 裸读这两个字段，但它们分别只在
+        // drawExtraCg（且入口要求 extraCgTex>0）和 drawExtraBasePanel 里清 ⇒ 一旦贴图先被删、
+        // 这两帧没画到，`extraBusy()` 会永久 true，EXTRA 里 tap/back/nav 全被吞。
+        // 进菜单时无条件清一遍兜底。
+        cgCloseT0 = 0L
+        cgCloseF = -1
+        if (bgState != "normal" && !bgPendingShow) bgState = "normal"
         extraTab = -1
         screenParam = 0
         pageFocus = 0
@@ -5611,6 +5628,7 @@ class StageRenderer(
         skinCamScale = 1f
         skinBgScale = 1f
         skinCamDy = 0f
+        resetSkinshipPan()   // 背景轨（bgOfsY/bgZoom）一并复位，否则重进房构图偏
     }
 
     fun closeSkinship() { clearScreen() }
@@ -5755,6 +5773,17 @@ class StageRenderer(
         uiLastPubSig = 0
         uiStaticSig = 0
         uiLastDyn = false
+        // 交叉检查补漏（第三轮）：帘子/禁用态、选中格、名字气泡起点、三类特效时间戳、按钮按下
+        skinChanging = false
+        skinSelUniform = 1
+        skinNameStart = 0L
+        skinTouchFxT0 = 0L
+        skinSwipeT0 = 0L
+        skinBtnPressT0 = 0L
+        skinBtnPressWhich = 0
+        // 2026-11-09（交叉检查·确定 2）：背景轨也要复位 —— addSkinshipPan 会累加 bgOfsY，
+        // 以前只有 resetSkinshipPan() 负责清，但它是死代码（0 调用点）⇒ 退出再进房背景带着上次位移。
+        resetSkinshipPan()
     }
     /**
      * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
@@ -8443,7 +8472,11 @@ class StageRenderer(
                 }
             }
         }
-        if (extraCgTex <= 0) return
+        if (extraCgTex <= 0) {
+            // 贴图已经删掉还留着 cgCloseT0 ⇒ extraBusy() 永久 true（EXTRA 输入全死），这里兜底清
+            if (cgCloseT0 > 0L) { cgCloseT0 = 0L; cgCloseF = -1 }
+            return
+        }
         val cd = motion("pm_extra_cgview")
         val hideLast = cd?.stateLastTime("cgview", "hide")?.takeIf { it > 0f } ?: 31f
         val showLast = cd?.stateLastTime("cgview", "show")?.takeIf { it > 0f } ?: 31f

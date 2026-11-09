@@ -1411,6 +1411,13 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
+        // 2026-11-09（实机交叉检查）：LOAD 面板里点过空槽位之后，`saveLoadOpen()` 已经是 false，
+        // 于是返回键落到 `super.onBackPressed()` 把 Activity 结束掉 —— 用户看到的是「点一下槽位，
+        // 再按返回就回桌面」。标题流程里 BACK 一律不退出（PC 也没有“返回退出”这个语义）。
+        if (renderer.isTitle()) {
+            log("title: back 忽略（标题流程内不退出应用）")
+            return
+        }
         super.onBackPressed()
     }
 
@@ -1654,7 +1661,10 @@ class MainActivity : AppCompatActivity() {
             if (hit != null) { dispatchExtra(hit); return }
         }
         // 2) 标题（卡片/菜单）
-        if (renderer.isTitle()) { tapTitle(vx, vy); return }
+        // 2026-11-09（实机交叉检查）：CONFIG/HELP 面板打开时会 `setTitle(null)` ⇒ `titleState==null`，
+        // 原来只看 `isTitle()` 就漏了这条 ⇒ 面板内触摸全部落到剧本 `tap()`（日志里一条 config tap 都没有）。
+        // 面板开着也必须走 tapTitle。
+        if (renderer.isTitle() || renderer.titlePanelOpen()) { tapTitle(vx, vy); return }
         // 3) 剧本
         tap()
     }
@@ -3088,6 +3098,12 @@ class MainActivity : AppCompatActivity() {
      * 只在**读档成功**后调用（空槽不把人从标题踢走）。
      */
     private fun exitTitleForGame() {
+        // 2026-11-09（交叉检查·可疑 6）：AUTO/SKIP 是跨界面不自动复位的开关。
+        // 上一次开着 AUTO 回标题、再进新游戏/读档，会自己往下播（顶栏此时是 GONE，用户看不出原因）。
+        autoMode = false
+        skipMode = false
+        if (::autoBtn.isInitialized) autoBtn.alpha = 0.5f
+        if (::skipBtn.isInitialized) skipBtn.alpha = 0.5f
         slotsDlg?.dismiss(); slotsDlg = null
         runCatching { renderer.cancelDialog() }
         if (!titleMode) return
@@ -3357,6 +3373,7 @@ class MainActivity : AppCompatActivity() {
         renderer.clearScreen()
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
+        skinSessionGen++   // 新会话：旧会话的在途回调全部作废
         // 2026-11-09：进房统一复位「一次性状态」（计时器/索引/命中缓存/手势基准）。
         // 起因：skinCloseDecideT0 没清零 ⇒ 二次进房退出环不显示（EX204）。
         renderer.resetSkinshipTransientState()
@@ -3456,6 +3473,8 @@ class MainActivity : AppCompatActivity() {
     private var barMaskWanted = true
     /** --ei draglimit：0 不限（默认）/ 1 固定范围 / 2 包围盒保底 */
     private var dragLimitMode = 0
+    /** 进房会话号：每次进/退房 +1，用来丢弃上一会话残留的异步回调（交叉检查·可疑 9） */
+    @Volatile private var skinSessionGen = 0
     /**
      * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
@@ -4567,6 +4586,11 @@ class MainActivity : AppCompatActivity() {
         var tries = 0
         val run = object : Runnable {
             override fun run() {
+                // 2026-11-09（交叉检查·确定 1）：换装途中长按退出 ⇒ destroySkinWeb 之后这个轮询还会打一次
+                // evaluateJavascript 到已销毁的 WebView（UI 线程、未捕获）⇒ 直接崩；就算不崩，回调不来
+                // 也会让 skinChanging 永远停在 true（重进房后帘子盖满、R/L 变灰）。这里加会话校验 + try。
+                if (!inSkinship || skinWeb !== w) { renderer.setSkinshipChanging(false); suitBusyPoll = null; return }
+                try {
                 w.evaluateJavascript(
                     "(window.__native && window.__native.suitBusy) ? window.__native.suitBusy() : false"
                 ) { js ->
@@ -4582,13 +4606,21 @@ class MainActivity : AppCompatActivity() {
                         ui.postDelayed({ if (inSkinship) pollSkinWebBounds(w, 0) }, 200)
                     }
                 }
+                } catch (t: Throwable) {
+                    renderer.setSkinshipChanging(false)
+                    suitBusyPoll = null
+                    log("skinship: suitBusy poll stopped (" + (t.javaClass.simpleName) + ")")
+                }
             }
         }
         suitBusyPoll = run
         ui.postDelayed(run, 120)
     }
 
-    private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int) {
+    private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int, gen: Int = skinSessionGen) {
+        // 2026-11-09（交叉检查·可疑 9）：WebView 销毁/重进之间，上一会话的在途回调可能把旧 transform
+        // 写回（和 resetSkinshipTransientState 的 skinMScale=0 互相覆盖）。用会话号丢弃过期回调。
+        if (gen != skinSessionGen) return
         // 冷启动 28MB 模型 + wasm 初始化可能 >10s；原来 20×500ms 后就永久放弃，
         // 会让 skinshipCharRect 一直为空（点角色不进 __native.touch）。放宽到 60s。
         if (tries > 120) {
@@ -4599,9 +4631,10 @@ class MainActivity : AppCompatActivity() {
         w.evaluateJavascript(
             "(window.__native && window.__native.ready()) ? window.__native.bounds() : null"
         ) { js ->
+            if (gen != skinSessionGen) return@evaluateJavascript   // 会话已换，丢弃旧回调
             val s = js?.trim()
             if (s == null || s == "null" || s.isEmpty()) {
-                ui.postDelayed({ pollSkinWebBounds(w, tries + 1) }, 500)
+                ui.postDelayed({ pollSkinWebBounds(w, tries + 1, gen) }, 500)
                 return@evaluateJavascript
             }
             try {
@@ -4679,6 +4712,11 @@ class MainActivity : AppCompatActivity() {
         closeHoldRunnable?.let { ui.removeCallbacks(it) }
         closeHoldRunnable = null
         renderer.cancelSkinshipClose()
+        skinSessionGen++   // 退房：让所有在途 poll 回调作废
+        // 2026-11-09（交叉检查·确定 1）：换装轮询必须在退出时取消，并把帘子/禁用态复位
+        suitBusyPoll?.let { ui.removeCallbacks(it) }
+        suitBusyPoll = null
+        renderer.setSkinshipChanging(false)
         skinReacting = false
         skinReactEnd?.let { ui.removeCallbacks(it) }
         skinReactEnd = null
