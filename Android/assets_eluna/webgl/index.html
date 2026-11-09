@@ -160,17 +160,21 @@ function _camCommit(){
 function setCamera(z, dy){
   ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   CAM_Y = dy || 0;
-  if (_camAppliedZ !== null && Math.abs(ZOOM - _camAppliedZ) > 0.0008){
-    // 缩放中：只做 CSS 预缩放，把重渲染推迟到停稳
-    _camPreviewApply(ZOOM / (_camAppliedZ * _camPreviewK));
-    if (_camSettleTimer) clearTimeout(_camSettleTimer);
-    _camSettleTimer = setTimeout(_camCommit, 90);
-    return { zoom: ZOOM, y: CAM_Y, preview: 1 };
-  }
+  // 2026-11-09（用户要求，和拖动同一套）：去掉「CSS 预缩放 + 停稳 90ms 提交」。
+  // 预缩放是绕画布中心 scale，而真正的相机缩放是按角色原点重排 —— 两者不是一个变换，
+  // 松手那一下就会「弹」一下；预缩放期间角色还会被黑幕/舞台边切出「一瞬间的裁剪」。
+  // 现在每个事件直接 applyFrame()，跟手、无回弹、裁剪边界始终一致。
   if (_camSettleTimer) { clearTimeout(_camSettleTimer); _camSettleTimer = 0; }
-  var c2 = document.getElementById("canvas");
-  if (c2) c2.style.transform = "";
+  // 换装面板开/合时角色还在 650ms 的缓动里（frameAnimating）——以前 applyFrame 会直接 return，
+  // 这期间的缩放全被丢掉，缓动结束才一次性跳过去 = 用户看到的「缩一下又弹」。
+  // 这里直接结束缓动（落到目标位），保证缩放每帧都生效。
+  if (frameAnimating) {
+    cancelAnimationFrame(_frameAnim);
+    frameAnimating = false;
+  }
   _camPreviewK = 1;
+  var c2 = document.getElementById("canvas");
+  if (c2 && c2.style.transform) c2.style.transform = "";
   _camAppliedZ = ZOOM;
   applyFrame();
   return { zoom: ZOOM, y: CAM_Y };
