@@ -70,11 +70,26 @@ var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷
 // 2026-11-09：位置跳变探针 —— coord 单帧变化超过 12 设备 px 就打一条 web: COORDJUMP，
 // 用来定位“缩放完成 / 按取消键一瞬间人物位置变”到底是谁在改 coord。
 var _prevCoordX = null, _prevCoordY = null;
+// 位移限制作用在**合成位移**（相机平移 CAM_Y + 拖动偏移 charDy）上 ——
+// 只在 applyCharOffset 里夹 charDy 是漏的：standbyTick 每帧还会走 applyCharOffset，
+// 而捏合带焦点纵向移动时 CAM_Y 会额外叠加，于是能越过边界。两条路径都调这个。
+function _limitVerticalSum(){
+  if (_dragMode !== 1) return;
+  var H2 = window.innerHeight || 400;
+  var upL = -H2 * 0.80, downL = H2 * 0.45;
+  var ty = CAM_Y + charDy;
+  if (ty > downL){ CAM_Y -= (ty - downL); }
+  else if (ty < upL){ CAM_Y += (upL - ty); }
+}
 function applyFrame(){
   if(!player) return;
   var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
   var _os = player.scale;
   player.scale = BASE_SCALE * ZOOM * PAGE_DPR;
+  // 2026-11-09（用户反馈“缩放同时平移能超出拖动范围”）：位移限制必须作用在**合成位移**上 ——
+  // 纵向总量 = 相机平移 CAM_Y + 拖动偏移 charDy。以前只夹 charDy，捏合带着焦点纵向移动时
+  // CAM_Y 会额外叠加，于是能越过边界。这里把两者之和夹回同一区间（优先扣 CAM_Y）。
+  _limitVerticalSum();
   var c = player.coord;
   c[0]=(FRAME_X + charDx)*PAGE_DPR;
   c[1]=(FRAME_Y + CAM_Y + charDy)*PAGE_DPR;
@@ -261,6 +276,7 @@ var _dragLogCt = 0;
 function applyCharOffset(){
   // coord 只有一条公式：FRAME(居中/换装左移) + CAM(缩放平移) + 拖动偏移
   if (!player || frameAnimating) return;
+  _limitVerticalSum();   // 2026-11-09：合成位移夹取（相机 + 拖动）
   try {
     var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
     var nx = (FRAME_X + charDx) * PAGE_DPR;

@@ -5511,6 +5511,9 @@ class StageRenderer(
     // 可见 X 的固定中心（文字「抜ける」不参与定位）
     private val SKIN_CLOSE_X = 86f
     private val SKIN_CLOSE_Y = 452f
+    /** X 图标/文字的视觉修正（舞台 px）：图标留白左右不对称，实测偏右约 3 屏幕 px ≈ 1.5 舞台 px */
+    private val SKIN_CLOSE_FIX_X = -1.5f
+    private val SKIN_CLOSE_FIX_Y = 0f
 
     /** 按住才显示 close_button/on（103 帧圆环），走完接 decide；松手 cancel。 */
     fun startSkinshipClose() {
@@ -7681,8 +7684,11 @@ class StageRenderer(
                         ccx = sx / btnRef.size; ccy = sy / btnRef.size
                     }
                 }
-                val dx = SKIN_CLOSE_X - ccx
-                val dy = SKIN_CLOSE_Y - ccy
+                // 2026-11-09（用户反馈“退出按钮不在环正中心，差几个像素”）：实测环心 = 屏幕 (177.5, 974.5)，
+                // 而 X 按 bbox 对齐到 SKIN_CLOSE(179.2, 975.0) —— 图标自身留白左右不对称，视觉中心偏右约 3px。
+                // 这里给 X 和文字一个小的经验修正（环本身在正中，不动）。
+                val dx = SKIN_CLOSE_X - ccx + SKIN_CLOSE_FIX_X
+                val dy = SKIN_CLOSE_Y - ccy + SKIN_CLOSE_FIX_Y
                 shiftSkinParts(closeBtn, dx, dy)
                 shiftSkinParts(closeText, dx, dy)
                 shiftSkinParts(closeRing, dx, dy)
