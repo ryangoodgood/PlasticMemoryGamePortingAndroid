@@ -5719,6 +5719,43 @@ class StageRenderer(
      * 它比面板动画晚结束 200~290ms，这段窗口里拖动只记账不生效，缓动结束会整段跳。所以一并算 busy。
      */
     fun skinshipCostumeBusy(): Boolean = skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L
+
+    /**
+     * 2026-11-09：**进房时统一复位所有一次性状态**。
+     * 起因：`skinCloseDecideT0` 没清零，导致「二次进房退出环不显示」（EX204）。
+     * 这类字段的共同点是「只在某个动作里被写、没有对应的清除」，跨进房就会带脏值。
+     * 以后新加类似的时间戳/索引，请一并加进来。
+     */
+    fun resetSkinshipTransientState() {
+        // 退出键 / decide / 面板 / 入场 / 好感度 / 气泡
+        skinCloseHold = false
+        skinCloseT0 = 0L
+        skinCloseDecideT0 = 0L
+        skinRingDbg = 0
+        skinCostume = false
+        skinCostumeT0 = 0L
+        skinCostumeAnim = -1
+        skinPanP = 0f
+        skinPanFrom = 0f
+        skinPanTo = 0f
+        skinPanT0 = 0L
+        skinEnterT0 = 0L
+        skinLikeT0 = 0L
+        skinNameIdx = -1
+        skinAffDbg = 0
+        pressDbg = 0
+        closeDbg = 0
+        fukiText = ""
+        fukiT0 = 0L
+        fukiHideT0 = 0L
+        // 命中 / overlay 快照
+        skinWebCharRect = null
+        skinMScale = 0f
+        uiDrawnOnce = false
+        uiLastPubSig = 0
+        uiStaticSig = 0
+        uiLastDyn = false
+    }
     /**
      * 背景视差：PC 的 listOfs[0]=人物 / [1]=背景 两条轨，位移步长 5.0 : 1.9 ⇒ 背景 = 0.38 × 人物。
      * 拖动时把人物的舞台位移增量喂进来，背景按 0.38 跟随（PC 的 updateEmtPos 同时改两条轨）。

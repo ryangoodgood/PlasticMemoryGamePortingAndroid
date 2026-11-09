@@ -141,6 +141,8 @@ var _camAppliedZ = null, _camPreviewK = 1, _camSettleTimer = 0;
 // EX185（平移卡顿）：拖动同样改成 CSS translate 预览，停稳 80ms 再 applyCharOffset 一次；
 // 这样一次拖动只重渲染 E-mote 1 次（原来每个 MOVE 都重渲染）。
 var _dragPrevX = 0, _dragPrevY = 0, _dragSettleTimer = 0;
+// 位移限制（--ei draglimit）：0 不限 / 1 固定范围 / 2 包围盒保底
+var _dragMode = 0, _dragBaseX = 0, _dragBaseY = 0, _dragBaseCx = 0, _dragBaseCy = 0;
 function _canvasTransform(){
   var c = document.getElementById("canvas");
   if (!c) return;
@@ -373,6 +375,15 @@ window.__dyn = {
   // 2026-11-09（用户要求）：去掉所有夹取（原来 x±170、y 按 bounds 算区间 + 35% 兜底）和
   // 80ms 停稳才提交的 CSS 预览 —— 那两步会让“拖到边界就不动”“松手又挪一下”。
   // 现在每个 MOVE 直接改 charDx/charDy 并同步到 coord，没有边界、没有二次定位。
+  // 2026-11-09：位移限制（可选，`--ei draglimit`）。0=不限（默认）；1=固定范围；2=按包围盒保底（中心留在屏内 15%~85%）
+  setDragLimit: function(m){ _dragMode = (m | 0); return _dragMode; },
+  beginDrag: function(){
+    _dragBaseX = charDx; _dragBaseY = charDy;
+    var b = null; try { b = window.__native.bounds(); } catch(e) {}
+    _dragBaseCx = (b && b.left != null) ? (b.left + b.right) / 2 : (window.innerWidth || 600) / 2;
+    _dragBaseCy = (b && b.top != null) ? (b.top + b.bottom) / 2 : (window.innerHeight || 400) / 2;
+    return [_dragBaseCx, _dragBaseCy];
+  },
   dragChar: function(dx, dy){
     if (!ready || !player) return [0, 0];
     // 2026-11-09（交叉检查 P-4）：换装面板开/合有 650ms 的 setFrame 缓动，期间 applyCharOffset() 是空转，
@@ -383,6 +394,22 @@ window.__dyn = {
     var _ox = charDx, _oy = charDy;
     charDx += (dx || 0);
     charDy += (dy || 0);
+    if (_dragMode === 1) {
+      // 方案①：固定范围（屏幕宽 25% / 高 35%）
+      var mx = (window.innerWidth || 600) * 0.25, my = (window.innerHeight || 400) * 0.35;
+      charDx = Math.max(-mx, Math.min(mx, charDx));
+      charDy = Math.max(-my, Math.min(my, charDy));
+    } else if (_dragMode === 2) {
+      // 方案②：按包围盒保底 —— 角色**中心**留在屏内 15%~85%（随取景/缩放自适应）
+      var W = window.innerWidth || 600, H = window.innerHeight || 400;
+      var cx = _dragBaseCx + (charDx - _dragBaseX);
+      var cy = _dragBaseCy + (charDy - _dragBaseY);
+      var loX = 0.15 * W, hiX = 0.85 * W, loY = 0.10 * H, hiY = 0.90 * H;
+      if (cx < loX) charDx += loX - cx;
+      if (cx > hiX) charDx -= cx - hiX;
+      if (cy < loY) charDy += loY - cy;
+      if (cy > hiY) charDy -= cy - hiY;
+    }
     // 直接落到 coord：不夹取、不做 CSS 预览、不等停稳
     _dragPrevX = 0; _dragPrevY = 0;
     _canvasTransform();

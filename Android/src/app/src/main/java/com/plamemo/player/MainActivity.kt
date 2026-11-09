@@ -326,6 +326,8 @@ class MainActivity : AppCompatActivity() {
                                 skinDragLastX = e.x
                                 skinDragLastY = e.y
                                 skinDragRebase = false
+                                // 页面侧建立拖动基准（--ei draglimit 2 的包围盒保底要用）
+                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.beginDrag && __dyn.beginDrag()", null) } catch (t4: Throwable) {}
                                 log("skinship: drag start " + dy0.toInt())
                             }
                         }
@@ -909,6 +911,8 @@ class MainActivity : AppCompatActivity() {
             applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
             // 信箱黑边盖黑幕（默认开）；--ei barmask 0 可关（A/B）
             barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
+            // --ei draglimit 0/1/2：人物位移限制（0 不限 = 当前行为；1 固定范围；2 包围盒保底）
+            dragLimitMode = intent?.getIntExtra("draglimit", 0) ?: 0
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -3353,6 +3357,30 @@ class MainActivity : AppCompatActivity() {
         renderer.clearScreen()
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
+        // 2026-11-09：进房统一复位「一次性状态」（计时器/索引/命中缓存/手势基准）。
+        // 起因：skinCloseDecideT0 没清零 ⇒ 二次进房退出环不显示（EX204）。
+        renderer.resetSkinshipTransientState()
+        pendingCostume = null
+        skinDownOnUi = false
+        skinDownOnClose = false
+        skinDragging = false
+        skinDragRebase = true
+        pinchLatch = false
+        pinchLatchLogged = false
+        pinchEndedAt = 0L
+        skinTouchInvalid = false
+        skinTouchZone = null
+        skinTouchDownX = 0f; skinTouchDownY = 0f
+        skinTouchOutAt = 0L; skinTouchOutMs = 0L
+        skinHoldGen++
+        closeHolding = false
+        closeHoldRunnable?.let { ui.removeCallbacks(it) }
+        closeHoldRunnable = null
+        skinReacting = false
+        skinReactEnd?.let { ui.removeCallbacks(it) }
+        skinReactEnd = null
+        suitBusyPoll?.let { ui.removeCallbacks(it) }
+        suitBusyPoll = null
         renderer.kickSkinshipEnter()
         // PC loadEmtBgData：!fromAdv && 7<=hour<19 → 正午背景；WebGL 路线下背景是 GL 画的 motion 对象
         val bgHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -3426,6 +3454,8 @@ class MainActivity : AppCompatActivity() {
     private var charClipWanted = false
     /** 信箱黑边要不要在角色之上盖黑幕（默认开；`--ei barmask 0` 关） */
     private var barMaskWanted = true
+    /** --ei draglimit：0 不限（默认）/ 1 固定范围 / 2 包围盒保底 */
+    private var dragLimitMode = 0
     /**
      * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
@@ -4587,6 +4617,10 @@ class MainActivity : AppCompatActivity() {
                 val a = renderer.screenToStage(l, t)
                 val c = renderer.screenToStage(r, b)
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
+                // 位移限制模式随进房/重进而定（页面重新加载会复位）
+                if (dragLimitMode != 0) {
+                    w.evaluateJavascript("window.__dyn && __dyn.setDragLimit && __dyn.setDragLimit(" + dragLimitMode + ")", null)
+                }
                 // 裁剪策略随进房/重进而定（页面重新加载会把 setClip 复位）
                 w.evaluateJavascript("(window.__native && __native.setClip) ? __native.setClip(" +
                     (if (charClipWanted) "true" else "false") + ") : null", null)
