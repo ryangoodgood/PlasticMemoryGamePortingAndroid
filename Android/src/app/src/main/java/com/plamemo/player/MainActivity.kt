@@ -365,6 +365,14 @@ class MainActivity : AppCompatActivity() {
                                     } catch (t3: Throwable) { }
                                 }
                             } catch (t2: Throwable) {}
+                            // 2026-11-10（用户）：拖动过程中也要有特效粒子（以前只有单点人物才有）。
+                            // 节流 120ms，往当前位置撒一次；点按钮的路径不会到这里（闸门已挡）。
+                            val nowFx = android.os.SystemClock.uptimeMillis()
+                            if (nowFx - skinFxLastAt > 120L && !skinDownOnUi) {
+                                skinFxLastAt = nowFx
+                                val pfx = renderer.screenToStage(e.x, e.y)
+                                renderer.startSkinshipTouchFx(pfx[0], pfx[1])
+                            }
                             // EX177（A5 改）：单指拖动 = 直接四向移动角色（PC islaMoveKey 的触屏等价）
                             return@setOnTouchListener true
                         }
@@ -3521,6 +3529,8 @@ class MainActivity : AppCompatActivity() {
     private var pinchLatchLogged = false
     /** 多指换手：这次触摸已失效（松手不再判 tap/swipe） */
     @Volatile private var skinTouchInvalid = false
+    /** 特效粒子的节流时间戳（拖动中每 120ms 撒一次） */
+    private var skinFxLastAt = 0L
     /** 下一帧 MOVE 先重建拖动基准（多指换手 / 刚进入拖动时用），避免用旧基准算位移 */
     @Volatile private var skinDragRebase = true
     private var suitBusyPoll: Runnable? = null
@@ -4341,6 +4351,38 @@ class MainActivity : AppCompatActivity() {
                         null
                     }
                 }
+
+                // 2026-11-10：用户报过一次「从主菜单进房间显示不支持」但随后无法复现。
+                // 页面加载失败/渲染进程被杀以前是**静默**的（只有一片空白），这里补上诊断 + 一次自愈重载：
+                //  · onReceivedError → 记日志；主文档出错时自动 reload 一次（15s 内不重复）
+                //  · onRenderProcessGone → 记日志并请求重建 WebView（否则永远白屏）
+                private var lastReloadAt = 0L
+
+                override fun onReceivedError(
+                    v: android.webkit.WebView,
+                    req: android.webkit.WebResourceRequest,
+                    err: android.webkit.WebResourceError,
+                ) {
+                    val d = err.description?.toString() ?: ""
+                    log("skinship: web 资源加载失败 " + req.url + " code=" + err.errorCode + " " + d)
+                    if (req.isForMainFrame) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastReloadAt > 15000L) {
+                            lastReloadAt = now
+                            log("skinship: 主文档加载失败 → 自动重载一次")
+                            v.postDelayed({ if (inSkinship && skinWeb === v) v.reload() }, 400)
+                        }
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    v: android.webkit.WebView,
+                    detail: android.webkit.RenderProcessGoneDetail?,
+                ): Boolean {
+                    log("skinship: 渲染进程丢失 didCrash=" + (detail?.didCrash() ?: false) + " → 退出房间并重建")
+                    v.post { if (inSkinship && skinWeb === v) { closeSkinship() } }
+                    return true
+                }
             }
             w.webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
@@ -4474,6 +4516,11 @@ class MainActivity : AppCompatActivity() {
                         (renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null)
                     skinTouchInvalid = false
                     skinDragRebase = true
+                    // 2026-11-10（用户）：**除了点按钮**，任何地方按下都该有特效粒子（以前只有点人物才有）。
+                    if (!skinDownOnUi && renderer.skinshipOpen()) {
+                        renderer.startSkinshipTouchFx(sx, sy)
+                        skinFxLastAt = android.os.SystemClock.uptimeMillis()
+                    }
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
