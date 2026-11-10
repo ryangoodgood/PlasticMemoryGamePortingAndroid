@@ -326,6 +326,10 @@ class MainActivity : AppCompatActivity() {
                                 skinDragLastX = e.x
                                 skinDragLastY = e.y
                                 skinDragRebase = false
+                                skinDragT0 = android.os.SystemClock.uptimeMillis()
+                                skinDragLastT = skinDragT0
+                                skinDragDist = 0f
+                                skinDragMaxSpeed = 0f
                                 // 页面侧建立拖动基准（--ei draglimit 2 的包围盒保底要用）
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.beginDrag && __dyn.beginDrag()", null) } catch (t4: Throwable) {}
                                 log("skinship: drag start " + dy0.toInt())
@@ -341,6 +345,14 @@ class MainActivity : AppCompatActivity() {
                             }
                             val ddx = (e.x - skinDragLastX) / skinWebDpr
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
+                            // 甩动判定用**瞬时速度峰值**（整段平均会被“先慢后快”或者 adb 注入的间隔拖平）
+                            val stepPx = Math.abs(e.x - skinDragLastX) + Math.abs(e.y - skinDragLastY)
+                            val nowT = android.os.SystemClock.uptimeMillis()
+                            val dtMs = (nowT - skinDragLastT).coerceAtLeast(8L)
+                            val inst = stepPx / dtMs
+                            if (inst > skinDragMaxSpeed) skinDragMaxSpeed = inst
+                            skinDragLastT = nowT
+                            skinDragDist += stepPx
                             skinDragLastX = e.x
                             skinDragLastY = e.y
                             // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
@@ -365,14 +377,6 @@ class MainActivity : AppCompatActivity() {
                                     } catch (t3: Throwable) { }
                                 }
                             } catch (t2: Throwable) {}
-                            // 2026-11-10（用户）：拖动过程中也要有特效粒子（以前只有单点人物才有）。
-                            // 节流 120ms，往当前位置撒一次；点按钮的路径不会到这里（闸门已挡）。
-                            val nowFx = android.os.SystemClock.uptimeMillis()
-                            if (nowFx - skinFxLastAt > 120L && !skinDownOnUi) {
-                                skinFxLastAt = nowFx
-                                val pfx = renderer.screenToStage(e.x, e.y)
-                                renderer.startSkinshipTouchFx(pfx[0], pfx[1])
-                            }
                             // EX177（A5 改）：单指拖动 = 直接四向移动角色（PC islaMoveKey 的触屏等价）
                             return@setOnTouchListener true
                         }
@@ -416,6 +420,23 @@ class MainActivity : AppCompatActivity() {
                                 skinDragging = false
                                 skinTouchZone = null
                                 skinHoldGen++
+                                // 2026-11-10（用户）：PC 里“快速甩动”会播 swipe_release_effect（3 层环 + 60 粒）。
+                                // 现在拖动会先吃掉这次手势，所以甩动判断放到**拖动结束**时做：
+                                // 平均速度够快（>0.8 舞台 px/ms）就当成甩动，在松手点炸一下。
+                                val dur = (android.os.SystemClock.uptimeMillis() - skinDragT0).coerceAtLeast(1L)
+                                // 物理 px → 舞台 px（舞台按 960×544 letterbox 铺进 view）
+                                val stS = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(0.0001f)
+                                val stageDist = skinDragDist / stS
+                                val stageSpeed = skinDragMaxSpeed / stS
+                                // 阈值按舞台口径：0.20 舞台 px/ms ≈ 400 px/s，是“有意的甩动”；慢慢拖通常 <0.1
+                                if (skinDragT0 > 0L && stageDist > 30f && stageSpeed > 0.20f) {
+                                    val pf = renderer.screenToStage(e.x, e.y)
+                                    renderer.startSkinshipSwipeFx(pf[0], pf[1])
+                                    renderer.playSkinshipReaction("body")
+                                    log("skinship: flick " + stageDist.toInt() + "px v=" + String.format("%.2f", stageSpeed) +
+                                        " 舞台px/ms（历时 " + dur + "ms）→ swipe 爆炸特效")
+                                }
+                                skinDragT0 = 0L
                                 log("skinship: drag end")
                                 // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
                                 // 否则下一次点按会用拖动前的旧 cx/cy 反解，越拖越点不准。
@@ -3529,8 +3550,12 @@ class MainActivity : AppCompatActivity() {
     private var pinchLatchLogged = false
     /** 多指换手：这次触摸已失效（松手不再判 tap/swipe） */
     @Volatile private var skinTouchInvalid = false
-    /** 特效粒子的节流时间戳（拖动中每 120ms 撒一次） */
-    private var skinFxLastAt = 0L
+    /** 本次拖动开始时刻 / 累计位移（物理 px），用来判断“甩动”并在松手时播爆炸特效 */
+    private var skinDragT0 = 0L
+    private var skinDragDist = 0f
+    /** 每个 MOVE 的瞬时速度（物理 px/ms）取最大值，用于甩动判定 */
+    private var skinDragLastT = 0L
+    private var skinDragMaxSpeed = 0f
     /** 下一帧 MOVE 先重建拖动基准（多指换手 / 刚进入拖动时用），避免用旧基准算位移 */
     @Volatile private var skinDragRebase = true
     private var suitBusyPoll: Runnable? = null
@@ -4516,11 +4541,6 @@ class MainActivity : AppCompatActivity() {
                         (renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null)
                     skinTouchInvalid = false
                     skinDragRebase = true
-                    // 2026-11-10（用户）：**除了点按钮**，任何地方按下都该有特效粒子（以前只有点人物才有）。
-                    if (!skinDownOnUi && renderer.skinshipOpen()) {
-                        renderer.startSkinshipTouchFx(sx, sy)
-                        skinFxLastAt = android.os.SystemClock.uptimeMillis()
-                    }
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
