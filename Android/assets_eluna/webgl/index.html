@@ -416,7 +416,11 @@ window.__dyn = {
       var W1 = window.innerWidth || 600, H1 = window.innerHeight || 400;
       var mx = W1 * 0.40, upY = -H1 * 0.25, downY = H1 * 0.45;
       charDx = Math.max(-mx, Math.min(mx, charDx));
-      charDy = Math.max(upY, Math.min(downY, charDy));
+      // 2026-11-10（用户：“为什么下面限制范围也会变”）：夹的是**合成位移** CAM_Y + charDy，
+      // 所以 charDy 自己的区间要先把 CAM_Y 扣掉 —— 否则镜头已经上移 120 时，charDy 先撞到 +0.45H、
+      // 总位移却只有 0.45H-120，往下就“拖不到底”，看起来像下面的范围被改小了。
+      var lowY = upY - CAM_Y, highY = downY - CAM_Y;
+      charDy = Math.max(lowY, Math.min(highY, charDy));
     } else if (_dragMode === 2) {
       // 方案②：按包围盒保底 —— 角色**中心**留在屏内 15%~85%（随取景/缩放自适应）
       var W = window.innerWidth || 600, H = window.innerHeight || 400;
