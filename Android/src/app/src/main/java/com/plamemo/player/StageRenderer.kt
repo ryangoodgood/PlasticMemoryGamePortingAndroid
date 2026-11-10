@@ -5785,13 +5785,11 @@ class StageRenderer(
         skinChanging = false
         skinSelUniform = 1
         skinNameStart = 0L
-        skinTouchFxT0 = 0L
         skinSwipeT0 = 0L
         // 收尾体检 D：这三个不清的话，重进房 ≤900ms 会在**旧坐标**补播一次闪光/星屑
         skinFxStart = 0L
         skinFxBurst = false
         skStars.clear()
-        skinPx.clear()
         skinBtnPressT0 = 0L
         skinBtnPressWhich = 0
         // 2026-11-09（交叉检查·确定 2）：背景轨也要复位 —— addSkinshipPan 会累加 bgOfsY，
@@ -5828,21 +5826,25 @@ class StageRenderer(
     @Volatile private var skinSelUniform = 1
     fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
 
-    /** 点击特效：PC 的 touch_effect/touch_effect（41 帧，3 层 0060 + 粒子）画在按下的位置 */
-    @Volatile private var skinTouchFxX = -1f
-    @Volatile private var skinTouchFxY = -1f
-    @Volatile private var skinTouchFxT0 = 0L
+    /**
+     * **点击特效的唯一入口**（EX224）：圈（数据 `touch_effect/touch_effect`，41 帧）+ 星屑
+     * （数据 `touch_effect/star`，按 `prt` 生成 20 粒）一起，落在按下点，画在 overlay 最上层。
+     *
+     * 收口前这里是两套状态机 + 三个入口 ——
+     *   ① 页面 DOM 星屑（`__dyn.stars`，index.html 里画 div）：每次 DOWN 撒 12 粒；
+     *   ② `startSkinshipTouchFx`（WebView 层 DOWN，非 UI）→ 12 粒 + 圈由 GL 画（`skinTouchFxT0`）；
+     *   ③ `playSkinshipTouchFx`（GL 层 DOWN 命中角色）→ 再撒 20 粒 + 圈由 overlay 画。
+     * 于是点角色时 ①②③ 同时触发（星屑被清掉重撒、圈一个在角色下面一个在上面）；
+     * 点背景只有 12 粒，且圈画在 GL（角色下面，靠人物就看不见）。
+     * 现在只保留「WebView 层一次 DOWN → 这一个函数」，圈和星屑都走 overlay（`fxFlash`/`fxStars`），
+     * `--ei uioverlay 0` 时同一份状态退回 GL 画。
+     */
     fun startSkinshipTouchFx(x: Float, y: Float) {
-        skinTouchFxX = x; skinTouchFxY = y; skinTouchFxT0 = android.os.SystemClock.uptimeMillis()
-        // 2026-11-10（收尾体检 E）：原来每次按下往 `skinPx` 追加 12 个 FloatArray，但 `skinPx` 的唯一消费者
-        // `drawSkinParticles` 只在 `--ei uioverlay 0`（overlay 关）时跑 ⇒ overlay 默认开时**永不绘制、永不回收**。
-        // 改成往**会画**的 `skStars` 撒（overlay 的 fxStars 读它），这样点背景/空白也能看到星屑：
-        // 实机代理第 4 轮发现“点背景只有环、没有星屑”，就是因为星屑只由命中身体那条路（playSkinshipTouchFx）产生。
-        val life = motion("pm_skinship")?.stateLastTime("touch_effect", "star")?.takeIf { it > 0f } ?: 21f
-        spawnStarBurst(x, y, 12, 1.8f, 0.5f, 1.2f, life)
+        skinFxX = x; skinFxY = y
+        skinFxStart = android.os.SystemClock.uptimeMillis()
+        skinFxBurst = true      // 真正的 20 粒在 drawSkinshipTouchFx 里按数据 prt 生成
+        skStars.clear()
     }
-    /** 点击粒子：[x,y,vx,vy,age,life,scale] */
-    private val skinPx = ArrayList<FloatArray>()
 
     /** overlay 模式：只推进星屑年龄并给 overlay 拍快照（GL 那份不画，避免双层） */
     private fun stepSkinParticlesOnly() {
@@ -5858,24 +5860,7 @@ class StageRenderer(
         skinUiWork.fxStars = snap
     }
 
-    private fun drawSkinParticles(d: MotionDoc) {
-        if (skinPx.isEmpty()) return
-        val ic = d.icon("tex#001", "0061") ?: run { skinPx.clear(); return }
-        val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
-        val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
-        val it = skinPx.iterator()
-        while (it.hasNext()) {
-            val q = it.next()
-            q[0] += q[2]; q[1] += q[3]; q[2] *= 0.94f; q[3] *= 0.94f; q[4] += 1f
-            if (q[4] >= q[5]) { it.remove(); continue }
-            val k = 1f - q[4] / q[5]
-            val sc = q[6] * (0.6f + 0.8f * (1f - k))
-            resetRot(); setBlend(17)
-            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                q[0] - ic.ox * sc, q[1] - ic.oy * sc, ic.w * sc, ic.h * sc, 1f, 1f, 1f, k)
-        }
-        setBlend(0)
-    }
+    // （EX224：skinPx 版 drawSkinParticles 已删除 —— 星屑只有 skStars 一份状态）
     /** 按 R/L 时按钮先播 press（select=4），PC 的 bt_* over/press 状态 */
     @Volatile private var skinBtnPressT0 = 0L
     @Volatile private var skinBtnPressWhich = 0   // 1=R 2=L
@@ -5939,12 +5924,7 @@ class StageRenderer(
     private val skStars = ArrayList<SkStar>()
     private var skinFxBurst = false
 
-    fun playSkinshipTouchFx(x: Float, y: Float) {
-        skinFxX = x
-        skinFxY = y
-        skinFxBurst = true
-        skinFxStart = android.os.SystemClock.uptimeMillis()
-    }
+    // （EX224：playSkinshipTouchFx 已并入 startSkinshipTouchFx，GL 层不再单独触发）
 
     /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
     // ===== 说话气泡（PC: motFuki = MotionPicture(chara="fukidashi")，fukiPos=(-76,128)、opacity 207）=====
@@ -6019,19 +5999,7 @@ class StageRenderer(
         drawMotionParts("pm_skinship", parts, 1f, 0f, alpha)
     }
 
-    /** 触摸特效：闪光（3 个加法图标）+ 星屑（touch_effect/star），都放触点 */
-    /** PC 点击特效（touch_effect/touch_effect）：41 帧，画在按下点 */
-    private fun drawSkinTouchEffect(d: MotionDoc) {
-        if (skinTouchFxT0 == 0L) return
-        val age = ((android.os.SystemClock.uptimeMillis() - skinTouchFxT0) / 16.7f)
-        if (age > 41f) return
-        if (!d.hasObject("touch_effect")) return
-        val parts = d.parts("touch_effect", "touch_effect", age).filter { !it.emitter }
-        if (parts.isEmpty()) return
-        val b = skinPartsRect(d, parts) ?: return
-        shiftSkinParts(parts, skinTouchFxX - (b[0] + b[2] / 2f), skinTouchFxY - (b[1] + b[3] / 2f))
-        drawMotionParts("pm_skinship", parts, 1f, 0f, 1f)
-    }
+    // （EX224：旧的 GL 版圆 drawSkinTouchEffect 已删除 —— 圈现在和星屑一起走 overlay 的 fxFlash）
 
     /** 松手特效（EX173）：`swipe_release_effect` 的 3 层图标按年龄播放，整组平移到松手点 */
     private fun updateSwipeFx(d: MotionDoc) {
@@ -6099,6 +6067,9 @@ class StageRenderer(
 
         // 星屑：每个粒子画 `touch_effect/star` 在该年龄的样子
         if (skStars.isEmpty()) return
+        // EX224：overlay 模式下星屑由 `stepSkinParticlesOnly()` 推进年龄并发布快照，
+        // 这里再画一遍就是 GL/overlay 双层（背景处能看到两份影子）。
+        if (skinUiOverlayOn) return
         val it = skStars.iterator()
         val pg = motionPage("pm_skinship", "tex#001")
         val psize = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
@@ -7806,8 +7777,8 @@ class StageRenderer(
         drawSkinshipUniformName(d)
         drawSkinshipTouchFx(d)
         updateSwipeFx(d)
-        drawSkinTouchEffect(d)
-        if (skinUiOverlayOn) stepSkinParticlesOnly() else drawSkinParticles(d)
+        // EX224：星屑状态只有一份 —— overlay 开就拍快照给 overlay 画，否则由 drawSkinshipTouchFx 在 GL 里画
+        if (skinUiOverlayOn) stepSkinParticlesOnly()
         // 整帧写完才发布快照（原子引用赋值）
         if (skinUiOverlayOn) {
             skinUi = work

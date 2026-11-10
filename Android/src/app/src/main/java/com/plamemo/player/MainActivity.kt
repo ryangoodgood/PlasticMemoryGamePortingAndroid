@@ -255,7 +255,8 @@ class MainActivity : AppCompatActivity() {
                             if (skinDownOnClose) {
                                 skinTouchZone = null
                             } else if (z != null) {
-                                renderer.playSkinshipTouchFx(pd[0], pd[1])   // PC：down 就播 touch_effect
+                                // EX224：点击特效只由 WebView 层那一条入口播（`startSkinshipTouchFx`），
+                                // 这里不再重复触发 —— 以前角色/背景各一条分支，点角色会播两套。
                                 if (skinReacting) {
                                     // PC 11300：反应中按下 = 先结束反应，这一下不再抽新台词
                                     endSkinReaction("touch")
@@ -4600,12 +4601,9 @@ class MainActivity : AppCompatActivity() {
                     return@setOnTouchListener true
                 }
 
-                // 点击粒子：任何位置（含 UI）按下都撒一把（页面层，画在角色之上）
-                // 2026-11-09（⑥）：按在左下角退出键上时不撒 —— 退出键这一段手势只归退出键。
-                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.pointerCount == 1 && !closeHolding && !skinDownOnUi) {
-                    val d0 = if (skinWebDpr > 0f) skinWebDpr else resources.displayMetrics.density
-                    try { w.evaluateJavascript("window.__dyn && __dyn.stars && __dyn.stars(" + (e.x / d0) + "," + (e.y / d0) + ")", null) } catch (t2: Throwable) {}
-                }
+                // EX224：页面 DOM 版星屑（`__dyn.stars`）已停用 —— 星屑和圈都由上面的
+                // `startSkinshipTouchFx` 在原生 overlay 上画（overlay 比 WebView 高一层，
+                // 页面的 div 星屑反而会被角色挡住/和 overlay 那份重影）。`__dyn.stars` 接口保留给调试。
                 // 2026-11-04：除了把事件转给 GL（R/L、换装格、close），还要把 down/move/up 转给页面 —
                 // PC 的 フリック 跟手（override.nut:11916-11978）靠 move 事件算方向和强度。
                 // 页面自己用 __native.bounds() 判定"按在角色上"，按在 UI 上不会开始跟踪。
