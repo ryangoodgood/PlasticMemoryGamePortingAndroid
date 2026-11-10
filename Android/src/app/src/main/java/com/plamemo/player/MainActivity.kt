@@ -420,22 +420,7 @@ class MainActivity : AppCompatActivity() {
                                 skinDragging = false
                                 skinTouchZone = null
                                 skinHoldGen++
-                                // 2026-11-10（用户）：PC 里“快速甩动”会播 swipe_release_effect（3 层环 + 60 粒）。
-                                // 现在拖动会先吃掉这次手势，所以甩动判断放到**拖动结束**时做：
-                                // 平均速度够快（>0.8 舞台 px/ms）就当成甩动，在松手点炸一下。
-                                val dur = (android.os.SystemClock.uptimeMillis() - skinDragT0).coerceAtLeast(1L)
-                                // 物理 px → 舞台 px（舞台按 960×544 letterbox 铺进 view）
-                                val stS = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(0.0001f)
-                                val stageDist = skinDragDist / stS
-                                val stageSpeed = skinDragMaxSpeed / stS
-                                // 阈值按舞台口径：0.20 舞台 px/ms ≈ 400 px/s，是“有意的甩动”；慢慢拖通常 <0.1
-                                if (skinDragT0 > 0L && stageDist > 30f && stageSpeed > 0.20f) {
-                                    val pf = renderer.screenToStage(e.x, e.y)
-                                    renderer.startSkinshipSwipeFx(pf[0], pf[1])
-                                    renderer.playSkinshipReaction("body")
-                                    log("skinship: flick " + stageDist.toInt() + "px v=" + String.format("%.2f", stageSpeed) +
-                                        " 舞台px/ms（历时 " + dur + "ms）→ swipe 爆炸特效")
-                                }
+                                // 2026-11-10（用户）：**不要**甩动爆炸特效（swipe_release_effect），拖动结束什么都不额外播。
                                 skinDragT0 = 0L
                                 log("skinship: drag end")
                                 // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
@@ -467,11 +452,7 @@ class MainActivity : AppCompatActivity() {
                                                     null)
                                             } catch (t: Throwable) {}
                                         }
-                                        // PC touch_effect（数据自带 3 层环 + 粒子发射器）
-                                        run {
-                                            val pfx = renderer.screenToStage(e.x, e.y)
-                                            renderer.startSkinshipTouchFx(pfx[0], pfx[1])
-                                        }
+                                        // 星屑/圈已在 DOWN 时播过（非 UI 按下），这里不再重复
                                         // EX177：PC 的触摸**不改好感度**（override.nut:11079-11102 只有 ←/→ 会改）——
                                         // 档位只由左上角三张脸决定，删掉移动端自造的「摸一下 +1」
                                         log("skinship: tap " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
@@ -4541,6 +4522,10 @@ class MainActivity : AppCompatActivity() {
                         (renderer.skinshipOpen() && renderer.skinshipHit(sx, sy) != null)
                     skinTouchInvalid = false
                     skinDragRebase = true
+                    // 2026-11-10（用户）：星屑是**每次点击都有**的，非 UI 按下也要出；和 touch_effect 的圈一起播。
+                    if (!skinDownOnUi && renderer.skinshipOpen()) {
+                        renderer.startSkinshipTouchFx(sx, sy)
+                    }
                     if (renderer.skinshipCloseHit(sx, sy)) {
                         closeHolding = true
                         renderer.startSkinshipClose()
