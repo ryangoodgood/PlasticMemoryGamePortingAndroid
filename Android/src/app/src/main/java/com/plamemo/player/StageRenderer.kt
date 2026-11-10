@@ -5516,8 +5516,8 @@ class StageRenderer(
      * 2026-11-09：先按实测给了 -1.5（≈-3 屏幕 px）；用户复验仍偏左，再右移 2 屏幕 px ⇒ -0.5。
      */
     private val SKIN_CLOSE_FIX_X = -0.5f
-    /** 2026-11-10：用户要求 X 再上移 2 屏幕 px（≈1 舞台 px） */
-    private val SKIN_CLOSE_FIX_Y = -1f
+    /** 2026-11-10：X 先上移 2 屏幕 px（-1），用户再要求下移 1 px ⇒ -0.5 舞台 px */
+    private val SKIN_CLOSE_FIX_Y = -0.5f
 
     /** 按住才显示 close_button/on（103 帧圆环），走完接 decide；松手 cancel。 */
     fun startSkinshipClose() {

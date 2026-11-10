@@ -76,7 +76,7 @@ var _prevCoordX = null, _prevCoordY = null;
 function _limitVerticalSum(){
   if (_dragMode !== 1) return;
   var H2 = window.innerHeight || 400;
-  var upL = -H2 * 0.25, downL = H2 * 0.45;   // 与 dragChar 的区间保持一致
+  var upL = -H2 * 0.15, downL = H2 * 0.60;   // 与 dragChar 的区间保持一致
   var ty = CAM_Y + charDy;
   if (ty > downL){ CAM_Y -= (ty - downL); }
   else if (ty < upL){ CAM_Y += (upL - ty); }
@@ -414,7 +414,7 @@ window.__dyn = {
       // 方案①：固定范围，纵向非对称。2026-11-10 用户复验：上边界太大 ⇒ 上 -40% 屏高
       // （拖到极限时头顶落在屏幕中心偏上），下 +45% 屏高；横向 ±40% 屏宽。
       var W1 = window.innerWidth || 600, H1 = window.innerHeight || 400;
-      var mx = W1 * 0.40, upY = -H1 * 0.25, downY = H1 * 0.45;
+      var mx = W1 * 0.40, upY = -H1 * 0.15, downY = H1 * 0.60;
       charDx = Math.max(-mx, Math.min(mx, charDx));
       // 2026-11-10（用户：“为什么下面限制范围也会变”）：夹的是**合成位移** CAM_Y + charDy，
       // 所以 charDy 自己的区间要先把 CAM_Y 扣掉 —— 否则镜头已经上移 120 时，charDy 先撞到 +0.45H、
