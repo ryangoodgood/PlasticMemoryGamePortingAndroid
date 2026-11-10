@@ -4020,6 +4020,17 @@ class StageRenderer(
      */
     @Volatile var onExtraPageClosed: ((String) -> Unit)? = null
 
+    /**
+     * 星屑下发回调（EX227）：参数 = 舞台x, 舞台y, 颗数, 速度, zmin, zmax, 寿命帧, 发射器opa。
+     * 由宿主推给 WebView 页面 `__dyn.starFx(...)` —— 页面把星屑画在**角色同一层**，
+     * 前 10 帧用 mix-blend-mode:plus-lighter（= 引擎 bm17 加法，能点亮角色），
+     * 之后切普通 alpha（bm16）。overlay 那条路是独立 View，加法叠不亮下面的角色。
+     */
+    @Volatile var onSkinshipStarFx: ((Float, Float, Int, Float, Float, Float, Float, Float) -> Unit)? = null
+    /** false = 退回 overlay 画星屑（--ei uifx 0），默认 true = 页面画 */
+    @Volatile private var skinFxInPage = true
+    fun setSkinshipFxInPage(b: Boolean) { skinFxInPage = b }
+
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
         hideTransOn = true
@@ -5842,8 +5853,23 @@ class StageRenderer(
     fun startSkinshipTouchFx(x: Float, y: Float) {
         skinFxX = x; skinFxY = y
         skinFxStart = android.os.SystemClock.uptimeMillis()
-        skinFxBurst = true      // 真正的 20 粒在 drawSkinshipTouchFx 里按数据 prt 生成
+        skinFxBurst = true
         skStars.clear()
+        if (!skinFxInPage) return      // overlay 兜底路径：由 drawSkinshipTouchFx 生成
+        // 页面路径（默认）：把 PC 的 prt 参数原样下发，页面按 21 帧时间轴自己画
+        val d = motion("pm_skinship") ?: return
+        val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
+        val n = if (skinFxMaxN > 0) skinFxMaxN else (em?.pFmax ?: 20f).toInt().coerceIn(1, 200)
+        val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
+        onSkinshipStarFx?.invoke(x, y, n, em?.pVmin ?: 1.6667f,
+            em?.pZmin ?: 2f, em?.pZmax ?: 1f, life, skinFxEmitterOpa(d))
+        if (skinFxDbg < 8) {
+            skinFxDbg++
+            android.util.Log.i("PMEmote", "touch fx: page starFx n=" + n + " at=" + x.toInt() + "," + y.toInt() +
+                " life=" + life + " opa=" + String.format(java.util.Locale.US, "%.3f", skinFxEmitterOpa(d)) +
+                " dataOpa=" + String.format(java.util.Locale.US, "%.3f",
+                    (d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }?.opa ?: 1f)))
+        }
     }
 
     /** overlay 模式：只推进星屑年龄并给 overlay 拍快照（GL 那份不画，避免双层） */
@@ -6049,8 +6075,11 @@ class StageRenderer(
      */
     private fun skinFxEmitterOpa(d: MotionDoc): Float {
         if (skinFxOpaPct >= 0) return (skinFxOpaPct / 100f).coerceIn(0f, 1f)
-        val e = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
-        return (e?.opa ?: 1f).coerceIn(0f, 1f)
+        // 数据里发射器帧是 opa:48（=0.188），引擎在出生时把它拷给粒子。
+        // 但实测：0.188 的加法在这块屏上几乎看不见（同区域亮度只 +2/255），
+        // 与"点一下要有明显反馈"的 PC 观感矛盾 ⇒ 默认按 1.0 画，
+        // 想复现数据口径用 --ei fxopa 19；要 A/B 亮度用 --ei fxopa 100。
+        return 1f
     }
 
     private fun drawSkinshipTouchFx(d: MotionDoc) {
@@ -6060,7 +6089,8 @@ class StageRenderer(
         if (age < 0f || age > SKIN_FX_MS + 200f) return
         if (!d.hasObject("touch_effect")) return
 
-        if (skinFxBurst) {
+        if (skinFxBurst && skinFxInPage) skinFxBurst = false   // 页面画时这个标志只用来清一次
+        if (skinFxBurst && !skinFxInPage) {   // EX227：页面在画时 overlay 不重复撒（光环仍走下面）
             skinFxBurst = false
             skStars.clear()
             val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }

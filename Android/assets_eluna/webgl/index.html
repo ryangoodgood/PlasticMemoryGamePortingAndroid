@@ -9,6 +9,12 @@
    于是「关掉裁剪」只能挪父容器，画布跟着一起挪 ⇒ 顶边裁切线一点没变、角色整体上移。
    现在：容器整屏、画布锚死视口（top:0），裁剪改用 clip-path: inset()，只裁可视、不改定位。 */
 canvas{position:absolute;left:0;width:100%;height:100vh;top:0;background:transparent;}
+/* 2026-11-10（EX227）：星屑必须画在**角色同一层**里才能加法叠加（overlay 是独立 View，加法叠不亮角色）。
+   这张画布只画星屑：前 10 帧用 plus-lighter（纯加法，等同 PC 的 bm17），之后切回 normal（PC 的 bm16 alpha）。
+   pointer-events:none —— 触摸照旧全部交给原生转发。 */
+#fx,#fxn{position:fixed;left:0;top:0;width:100%;height:100%;z-index:8;pointer-events:none;}
+#fx{mix-blend-mode:screen;}   /* t<10 帧：加法（PC bm17）；支持 plus-lighter 的 WebView 会在 JS 里升级 */
+#fxn{}                              /* t>=10 帧：普通 alpha（PC bm16） */
 #stageclip{position:fixed;left:0;right:0;top:0;bottom:0;overflow:hidden;pointer-events:none;clip-path:inset(2.7778vh 0);}
 #loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
@@ -45,6 +51,8 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:0;background:transpa
 </style>
 </head><body onload="start()">
 <div id="stageclip"><canvas id="canvas"></canvas></div>
+<canvas id="fx"></canvas>
+<canvas id="fxn"></canvas>
 <div id="curtain"></div>
 <div id="fuki"></div>
 <div id="touchcur"></div>
@@ -319,7 +327,8 @@ window.__native = {
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
-  stars: function(x, y){ fxStars(x, y); return true; },
+  // 兼容旧调试口：按 PC 的 prt 默认值（20 颗、v=1.6667、z=2..1、21 帧、opa=0.188），舞台坐标
+  stars: function(x, y){ return starFx(x, y, 20, 1.6667, 2, 1, 21, 0.188); },
   setPageSwipeFx: function(b){ setPageSwipeFx(b); return true; },
   fukiHide: function(){ var el = document.getElementById('fuki'); if (el) el.style.display = 'none'; return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
@@ -359,6 +368,15 @@ window.__dyn = {
   changeSuit: function(code){ changeSuit(code); return code; },
   suit: function(code){ swapSuit(code); return currentSuit; },
   pose: function(n){ playPose(n|0); return curPose; },
+  // 点击星屑（PC touch_effect/star）：舞台坐标 + prt 参数，页面按 21 帧时间轴画（前 10 帧加法）
+  starFx: function(sx, sy, n, vmin, zmin, zmax, life, opa){ return starFx(sx, sy, n, vmin, zmin, zmax, life, opa); },
+  // 调试：当前存活粒子数 / 两张画布的混合模式
+  fxState: function(){
+    var ca = document.getElementById("fx"), cn = document.getElementById("fxn");
+    return { n: _fxStars.length, addBlend: ca ? (getComputedStyle(ca).mixBlendMode || "") : "",
+             mode: _fxBlend || fxBlendMode(),
+             supportPlusLighter: (window.CSS && CSS.supports) ? CSS.supports("mix-blend-mode", "plus-lighter") : null };
+  },
   // 好感度脸(0=warui,1=hutsuu,2=yoi) → 角色状态：tierName 决定 好感度C/B/A 待機ポーズ
   setTier: function(t){
     t = Math.max(0, Math.min(2, t|0));
@@ -761,25 +779,94 @@ function fxPlace(el, x, y, scale, opa){
   el.style.transform = "translate(-50%,-50%) scale(" + scale + ")";
 }
 // 拖动中：0060 环跟着手指，随位移略微放大（PC swipe_effect 是原地循环的一段环动画）
-// 点击粒子：素材用数据里的 touch_effect/star（tex#001/0061，15x15），在页面上层散射
-function fxStars(x, y){
-  var n = 12;
-  for (var i = 0; i < n; i++){
-    (function(){
-      var el = document.createElement("img");
-      el.src = "data/fx/0061.png";
-      el.style.cssText = "position:fixed;width:15px;height:15px;left:" + x + "px;top:" + y + "px;" +
-        "transform:translate(-50%,-50%);pointer-events:none;z-index:12;will-change:transform,opacity;";
-      document.body.appendChild(el);
-      var a = Math.random() * Math.PI * 2, sp = 30 + Math.random() * 70;
-      var dx = Math.cos(a) * sp, dy = Math.sin(a) * sp;
-      var sc = 0.6 + Math.random() * 0.9;
-      el.animate([
-        { transform: "translate(-50%,-50%) scale(" + (sc * 0.4) + ")", opacity: 1 },
-        { transform: "translate(calc(-50% + " + dx + "px), calc(-50% + " + dy + "px)) scale(" + sc + ")", opacity: 0 }
-      ], { duration: 420 + Math.random() * 220, easing: "cubic-bezier(.2,.6,.3,1)" }).onfinish = function(){ el.remove(); };
-    })();
+
+// =====================================================================================
+// 点击星屑（PC touch_effect/star，EX227）：**画在角色同一层**才可能加法叠加。
+// 引擎口径（emotedriver_d 反汇编）：trigger=1 ⇒ 当帧一次炸出 N=random(fmin..fmax)=20 颗，
+//   全部**同点出生**（发射器坐标 + 偏移 0），方向 random(amin..amax)=0..360°，长度 random(vmin..vmax)=1.6667；
+//   寿命 = 星屑子 motion 的 lastTime = 21 帧；母层 opa 48/255 在出生时拷一次。
+// 星屑自己的 21 帧：t=0..10 bm17（加法）+ 缩放/opa=1；t=10..20 转 bm16（alpha）并缩到 0、opa→0。
+// 所以我们用两张画布：
+//   #fx  mix-blend-mode:plus-lighter → t<10 的帧（等效引擎加法混合 bm17，能点亮下面的角色）
+//   #fxn 普通混合                    → t>=10 的帧（bm16 alpha，半透明叠在角色上）
+// 舞台坐标（960×544 居中 letterbox）→ CSS：与 __native.transform()/screenToStage 同一套。
+// =====================================================================================
+var _fxStars = [], _fxRaf = 0, _fxImg = null, _fxBlend = "";
+// 加法混合能力探测：Chrome 100+ 有 plus-lighter（= 引擎 bm17 的 SRCALPHA/ONE 加法），
+// 这台平板的 WebView 是 Chrome 99 ⇒ 退回 screen（1-(1-a)(1-b)，暗底近似加法、亮底更保守）。
+function fxBlendMode(){
+  if (_fxBlend) return _fxBlend;
+  var ok = (window.CSS && CSS.supports) ? CSS.supports("mix-blend-mode", "plus-lighter") : false;
+  _fxBlend = ok ? "plus-lighter" : "screen";
+  var ca = document.getElementById("fx");
+  if (ca) ca.style.mixBlendMode = _fxBlend;
+  if (ok) console.log("fx: plus-lighter");
+  return _fxBlend;
+}
+function fxStarImg(){
+  if (!_fxImg) { _fxImg = new Image(); _fxImg.src = "data/fx/0061.png"; }
+  return _fxImg;
+}
+function fxStageK(){ return Math.min(innerWidth / 960, innerHeight / 544); }
+function fxStageToCss(x, y){
+  var k = fxStageK();
+  return { x: (innerWidth - 960 * k) / 2 + x * k, y: (innerHeight - 544 * k) / 2 + y * k, k: k };
+}
+// 原生调用：__dyn.starFx(舞台x, 舞台y, 颗数, 速度, zmin, zmax, 寿命帧, 发射器opa)
+function starFx(sx, sy, n, vmin, zmin, zmax, life, opa){
+  var p = fxStageToCss(sx, sy);
+  var now = performance.now();
+  var cnt = Math.max(1, n | 0);
+  for (var i = 0; i < cnt; i++){
+    var a = Math.random() * Math.PI * 2;
+    var sp = (vmin > 0 ? vmin : 1.6667) * p.k;
+    var z0 = (zmin > 0 ? zmin : 2), z1 = (zmax > 0 ? zmax : 1);
+    _fxStars.push({
+      x: p.x, y: p.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      sc: z0 + Math.random() * (z1 - z0),
+      t0: now, life: (life > 0 ? life : 21) * 16.7,
+      opa: (opa === undefined || opa < 0) ? 0.188 : opa
+    });
   }
+  if (!_fxRaf) _fxRaf = requestAnimationFrame(fxStarTick);
+  return _fxStars.length;
+}
+function fxStarTick(now){
+  _fxRaf = 0;
+  var ca = document.getElementById("fx"), cn = document.getElementById("fxn");
+  if (!ca || !cn) return;
+  var dpr = window.devicePixelRatio || 1;
+  var W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+  if (ca.width !== W || ca.height !== H) { ca.width = W; ca.height = H; }
+  if (cn.width !== W || cn.height !== H) { cn.width = W; cn.height = H; }
+  fxBlendMode();   // 确保 #fx 的 mix-blend-mode 已设（plus-lighter 或 screen）
+  var ga = ca.getContext("2d"), gn = cn.getContext("2d");
+  ga.setTransform(dpr, 0, 0, dpr, 0, 0);
+  gn.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ga.clearRect(0, 0, innerWidth, innerHeight);
+  gn.clearRect(0, 0, innerWidth, innerHeight);
+  var img = fxStarImg(), k = fxStageK();
+  var keep = [];
+  for (var i = 0; i < _fxStars.length; i++){
+    var s = _fxStars[i];
+    var f = (now - s.t0) / 16.7;                 // 帧
+    if (f >= s.life) continue;                   // 播完就回收（引擎：粒子动作 lastTime 到点）
+    keep.push(s);
+    if (f < 0) continue;
+    // 缩放 / opa：t=0..10 保持 1，t=10..20 线性到 0（数据 t=20 的 zx/zy=0、opa=0）
+    var kk = f < 10 ? 1 : Math.max(0, 1 - (f - 10) / 10);
+    var w = 15 * kk * s.sc * k;                  // 图标 15×15 舞台 px
+    var h = 15 * kk * s.sc * k;
+    if (w < 0.3) continue;
+    var x = s.x + s.vx * f, y = s.y + s.vy * f;
+    var ctx = f < 10 ? ga : gn;                  // 前 10 帧加法、之后 alpha（与数据 bm 一致）
+    ctx.globalAlpha = Math.max(0, Math.min(1, kk * s.opa));
+    if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+  }
+  _fxStars = keep;
+  if (_fxStars.length){ _fxRaf = requestAnimationFrame(fxStarTick); }
+  else { ga.clearRect(0, 0, innerWidth, innerHeight); gn.clearRect(0, 0, innerWidth, innerHeight); }
 }
 function fxPointer(phase, x, y){ if (true) return;
   if (phase === "down"){

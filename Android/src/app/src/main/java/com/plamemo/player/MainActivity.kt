@@ -918,6 +918,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxDebug(intent?.getIntExtra("fxopa", -1) ?: -1,
                 (intent?.getIntExtra("fxadd", 1) ?: 1) == 0,
                 intent?.getIntExtra("fxmax", 0) ?: 0)
+            // --ei uifx 0：星屑退回 overlay 画（默认 1 = 页面画，能做加法）
+            renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
@@ -4668,6 +4670,13 @@ class MainActivity : AppCompatActivity() {
                 ov.bringToFront()
             }
             skinWeb = w
+            // EX227：星屑由页面画（角色同一层才能加法）。参数直接用数据的 prt，页面按 21 帧时间轴跑。
+            renderer.onSkinshipStarFx = { sx, sy, n, vmin, zmin, zmax, life, opa ->
+                try {
+                    w.evaluateJavascript("window.__dyn&&__dyn.starFx(" + sx + "," + sy + "," + n + "," +
+                        vmin + "," + zmin + "," + zmax + "," + life + "," + opa + ")", null)
+                } catch (t: Throwable) { log("skinship: starFx js err " + t.message) }
+            }
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
         }
         // 复用分支（退出再进）也必须重扫：原来只在创建时 poll 一次，重进/换姿势后命中矩形是旧的。

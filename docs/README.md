@@ -32,7 +32,7 @@
 | 取景 | **s=0.72 / dy=205**（PC 原特写：头贴顶、到裙摆）；`--ei frame 1` 全身 0.38/-52，`--ei frame 2` 半身像 0.45/205 | 日志 `model transform s=1.440 coord=0,410` |
 | 拖动范围 | 横 **±40%** 屏宽、上 **-80%**、下 **+5%** 屏高；夹的是**合成位移**（`CAM_Y + charDy`），所以缩放/捏合平移不改变边界 | `index.html` `dragChar` / `_limitVerticalSum`；实测下拖到底 cy=470、上拖到底 cy=-550 |
 | 拖动跟手 | 纯增量（`skinDragLastX/Y` + 页面 `charDx/charDy`），换手/多指重建基准；拖动中不累积“缓动期”的位移 | 工作记录 472–486 |
-| 点按特效 | **非 UI 按下**即播星屑 + touch_effect 圈（点人物、点背景都有）；R/L/退出键/换装格/好感度脸不播。**唯一入口** `startSkinshipTouchFx`（WebView 层一次 DOWN），圈与星屑都在 overlay 画（EX224 收口） | `startSkinshipTouchFx`、`paintSkinshipPanel` 的 `fxFlash/fxStars` |
+| 点按特效 | **非 UI 按下**即播星屑 + touch_effect 圈。入口唯一（`startSkinshipTouchFx`）；**星屑在页面画**（`__dyn.starFx`，前 10 帧 `mix-blend-mode` 加法才能点亮角色），**3 层光环在 overlay 画**。`--ei uifx 0` 退回 overlay 星屑、`--ei fxopa N` 调星屑亮度 | `startSkinshipTouchFx`、`index.html` 的 `starFx`、`paintSkinshipPanel` 的 `fxFlash` |
 | 甩动 | 拖动结束**不再**播 swipe 爆炸（用户 2026-11-10 要求取消） | 工作记录 486 |
 | 退出键 | 左下长按 1.8 s：数据素材细线环 **0°→359.9° 匀速**（不能画满 360，Skia 会退化导致整环消失），X 在环心（`SKIN_CLOSE_FIX_X=-0.5` / `FIX_Y=-0.5`） | 工作记录 476/478/480/482 |
 | 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；**进/出面板时位置与缩放走同一条 650 ms easeOutSin**（PC `kickEmtMove`：左移 130 且 zoom→1.0），见 492 / EX223 | 工作记录 472 / 491 |
