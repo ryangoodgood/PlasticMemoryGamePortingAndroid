@@ -119,7 +119,7 @@ function setFrame(scale, dx, dy, ms){
   BASE_SCALE = scale; FRAME_X = dx; FRAME_Y = dy;
   if(ms && ms > 0){
     // 从当前位置开始缓动（拖动偏移并入基准，避免"先跳回默认位再移动"）
-    baseCoordX = player.coord[0]; baseCoordY = player.coord[1]; charDx = 0; charDy = 0;
+    charDx = 0; charDy = 0;
     frameAnimating = true;
     var fromS = player.scale / PAGE_DPR, fromX = player.coord[0] / PAGE_DPR, fromY = player.coord[1] / PAGE_DPR;
     var toS = scale * ZOOM, toY = dy + CAM_Y, t0 = performance.now();
@@ -153,39 +153,13 @@ function zoomBy(f){
 // 做法：先用 CSS transform 预缩放画布（合成层，几乎免费），等 zoom 停稳 90ms 再真正 applyFrame 一次。
 // 平移（dy 变、z 不变）不受影响，仍即时 applyFrame。
 var _camAppliedZ = null, _camPreviewK = 1, _camSettleTimer = 0;
-// EX185（平移卡顿）：拖动同样改成 CSS translate 预览，停稳 80ms 再 applyCharOffset 一次；
-// 这样一次拖动只重渲染 E-mote 1 次（原来每个 MOVE 都重渲染）。
+// 2026-11-10（收尾体检 C）：EX185/EX199 之后 CSS 预览这条路（_canvasTransform/_dragCommit/_camPreviewApply/
+// _camCommit + `_dragPrevX/Y`、`_camPreviewK`）已经没有调用方，每次 MOVE 只是把 style.transform 写成空串、
+// 白白触发一次样式重算。整段删除；`_dragSettleTimer` 仅作为占位保留（页面其它处仍会清零）。
 var _dragPrevX = 0, _dragPrevY = 0, _dragSettleTimer = 0;
-// 位移限制（--ei draglimit）：0 不限 / 1 固定范围 / 2 包围盒保底
+// 位移限制（--ei draglimit）：0 不限 / 1 固定范围 / 2 包围盒保底（运行时由原生下发，默认 1）
 var _dragMode = 0, _dragBaseX = 0, _dragBaseY = 0, _dragBaseCx = 0, _dragBaseCy = 0;
-function _canvasTransform(){
-  var c = document.getElementById("canvas");
-  if (!c) return;
-  var t = "";
-  if (_dragPrevX || _dragPrevY)
-    t += "translate(" + _dragPrevX.toFixed(2) + "px," + _dragPrevY.toFixed(2) + "px) ";
-  if (Math.abs(_camPreviewK - 1) > 0.00001)
-    t += "scale(" + _camPreviewK.toFixed(5) + ") ";
-  c.style.transformOrigin = "50% 50%";
-  c.style.transform = t;
-}
-function _dragCommit(){
-  _dragSettleTimer = 0;
-  applyCharOffset();          // 真正落到 coord（这一次才会重渲染）
-  _dragPrevX = 0; _dragPrevY = 0;
-  _canvasTransform();
-}
-function _camPreviewApply(k){
-  _camPreviewK *= k;
-  _canvasTransform();
-}
-function _camCommit(){
-  _camSettleTimer = 0;
-  _camPreviewK = 1;
-  _canvasTransform();
-  _camAppliedZ = ZOOM;
-  applyFrame();
-}
+function _canvasTransform(){}   // 保留空实现：其它处还有调用，等价于“不做 CSS 预览”
 function setCamera(z, dy){
   ZOOM = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   CAM_Y = dy || 0;
@@ -411,10 +385,10 @@ window.__dyn = {
     charDx += (dx || 0);
     charDy += (dy || 0);
     if (_dragMode === 1) {
-      // 方案①：固定范围，纵向非对称。2026-11-10 用户复验：上边界太大 ⇒ 上 -40% 屏高
-      // （拖到极限时头顶落在屏幕中心偏上），下 +45% 屏高；横向 ±40% 屏宽。
+      // 方案①：固定范围，纵向非对称（2026-11-10 定型）：横 ±40% 屏宽 / 上 -80% 屏高（能拖到看腿）
+      // / 下 +5% 屏高（几乎不往下让，避免只剩一个头）。
       var W1 = window.innerWidth || 600, H1 = window.innerHeight || 400;
-      // 2026-11-10（用户）：拖到最底下只剩一个头、上方空白太多 ⇒ 下移收到 +28% 屏高
+      // 下移范围：最开始 45%，按用户反馈一路收到 5%（28→18→10→5）
       var mx = W1 * 0.40, upY = -H1 * 0.80, downY = H1 * 0.05;
       charDx = Math.max(-mx, Math.min(mx, charDx));
       // 2026-11-10（用户：“为什么下面限制范围也会变”）：夹的是**合成位移** CAM_Y + charDy，

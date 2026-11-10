@@ -326,10 +326,6 @@ class MainActivity : AppCompatActivity() {
                                 skinDragLastX = e.x
                                 skinDragLastY = e.y
                                 skinDragRebase = false
-                                skinDragT0 = android.os.SystemClock.uptimeMillis()
-                                skinDragLastT = skinDragT0
-                                skinDragDist = 0f
-                                skinDragMaxSpeed = 0f
                                 // 页面侧建立拖动基准（--ei draglimit 2 的包围盒保底要用）
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.beginDrag && __dyn.beginDrag()", null) } catch (t4: Throwable) {}
                                 log("skinship: drag start " + dy0.toInt())
@@ -345,14 +341,6 @@ class MainActivity : AppCompatActivity() {
                             }
                             val ddx = (e.x - skinDragLastX) / skinWebDpr
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
-                            // 甩动判定用**瞬时速度峰值**（整段平均会被“先慢后快”或者 adb 注入的间隔拖平）
-                            val stepPx = Math.abs(e.x - skinDragLastX) + Math.abs(e.y - skinDragLastY)
-                            val nowT = android.os.SystemClock.uptimeMillis()
-                            val dtMs = (nowT - skinDragLastT).coerceAtLeast(8L)
-                            val inst = stepPx / dtMs
-                            if (inst > skinDragMaxSpeed) skinDragMaxSpeed = inst
-                            skinDragLastT = nowT
-                            skinDragDist += stepPx
                             skinDragLastX = e.x
                             skinDragLastY = e.y
                             // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
@@ -420,8 +408,7 @@ class MainActivity : AppCompatActivity() {
                                 skinDragging = false
                                 skinTouchZone = null
                                 skinHoldGen++
-                                // 2026-11-10（用户）：**不要**甩动爆炸特效（swipe_release_effect），拖动结束什么都不额外播。
-                                skinDragT0 = 0L
+                                // 2026-11-10（用户）：拖动结束不播任何额外特效（甩动爆炸已取消）。
                                 log("skinship: drag end")
                                 // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
                                 // 否则下一次点按会用拖动前的旧 cx/cy 反解，越拖越点不准。
@@ -429,7 +416,8 @@ class MainActivity : AppCompatActivity() {
                                 return@setOnTouchListener true
                             }
                             skinHoldGen++
-                            if (zDown != null) {
+                            // 收尾体检 B：从 UI 上起手、滑到身体再松手时不该判定为点击/甩动
+                            if (zDown != null && !skinDownOnUi) {
                                 val zUp = renderer.skinshipCharacterZone(pb[0], pb[1])
                                 if (zUp == zDown) {
                                     val dx = pb[0] - skinTouchDownX
@@ -3481,7 +3469,7 @@ class MainActivity : AppCompatActivity() {
     private var charClipWanted = false
     /** 信箱黑边要不要在角色之上盖黑幕（默认开；`--ei barmask 0` 关） */
     private var barMaskWanted = true
-    /** --ei draglimit：**默认 1 = 固定范围（A 方案松版：屏宽 40% / 屏高 45%）**；0 不限 / 2 包围盒保底 */
+    /** --ei draglimit：**默认 1 = 固定范围（A 方案：横 ±40% 屏宽 / 上 -80% / 下 +5% 屏高）**；0 不限 / 2 包围盒保底 */
     private var dragLimitMode = 1
     /** 进房会话号：每次进/退房 +1，用来丢弃上一会话残留的异步回调（交叉检查·可疑 9） */
     @Volatile private var skinSessionGen = 0
@@ -3532,11 +3520,7 @@ class MainActivity : AppCompatActivity() {
     /** 多指换手：这次触摸已失效（松手不再判 tap/swipe） */
     @Volatile private var skinTouchInvalid = false
     /** 本次拖动开始时刻 / 累计位移（物理 px），用来判断“甩动”并在松手时播爆炸特效 */
-    private var skinDragT0 = 0L
-    private var skinDragDist = 0f
-    /** 每个 MOVE 的瞬时速度（物理 px/ms）取最大值，用于甩动判定 */
-    private var skinDragLastT = 0L
-    private var skinDragMaxSpeed = 0f
+
     /** 下一帧 MOVE 先重建拖动基准（多指换手 / 刚进入拖动时用），避免用旧基准算位移 */
     @Volatile private var skinDragRebase = true
     private var suitBusyPoll: Runnable? = null
@@ -4471,6 +4455,11 @@ class MainActivity : AppCompatActivity() {
                         pinchLatch = false
                         pinchLatchLogged = false
                         skinDragRebase = true
+                        // 收尾体检 B：系统取消手势（来电/切窗）时 GL 侧收不到 UP，会把 skinDragging 挂到下一次
+                        // DOWN；这里一并收尾，并作废这次长按台词
+                        skinDragging = false
+                        skinTouchZone = null
+                        skinHoldGen++
                     }
                     android.view.MotionEvent.ACTION_DOWN -> {
                         skinDragging = false

@@ -5743,7 +5743,8 @@ class StageRenderer(
      * 2026-11-09（交叉检查 N-9）：`skinPanT0 != 0` 是 650ms 的 kickEmtMove 缓动也在跑 ——
      * 它比面板动画晚结束 200~290ms，这段窗口里拖动只记账不生效，缓动结束会整段跳。所以一并算 busy。
      */
-    fun skinshipCostumeBusy(): Boolean = skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L
+    fun skinshipCostumeBusy(): Boolean =
+        skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L || skinChanging   // 收尾体检 G：换装帘 ~1s 也算 busy
 
     /**
      * 2026-11-09：**进房时统一复位所有一次性状态**。
@@ -5786,6 +5787,11 @@ class StageRenderer(
         skinNameStart = 0L
         skinTouchFxT0 = 0L
         skinSwipeT0 = 0L
+        // 收尾体检 D：这三个不清的话，重进房 ≤900ms 会在**旧坐标**补播一次闪光/星屑
+        skinFxStart = 0L
+        skinFxBurst = false
+        skStars.clear()
+        skinPx.clear()
         skinBtnPressT0 = 0L
         skinBtnPressWhich = 0
         // 2026-11-09（交叉检查·确定 2）：背景轨也要复位 —— addSkinshipPan 会累加 bgOfsY，
@@ -5828,15 +5834,12 @@ class StageRenderer(
     @Volatile private var skinTouchFxT0 = 0L
     fun startSkinshipTouchFx(x: Float, y: Float) {
         skinTouchFxX = x; skinTouchFxY = y; skinTouchFxT0 = android.os.SystemClock.uptimeMillis()
-        // 同时撒一把粒子（数据 touch_effect/touch_effect 的 レイヤ1 是 type=4 发射器，
-        // 它的 particleMotionList 指向 touch_effect/star —— 这里按同一素材做轻量实现）
-        val rnd = java.util.Random()
-        repeat(12) {
-            val a = (rnd.nextFloat() * Math.PI * 2).toFloat()
-            val sp = 1.2f + rnd.nextFloat() * 2.6f
-            skinPx.add(floatArrayOf(x, y, Math.cos(a.toDouble()).toFloat() * sp, Math.sin(a.toDouble()).toFloat() * sp,
-                0f, 18f + rnd.nextFloat() * 6f, 0.6f + rnd.nextFloat() * 0.7f))
-        }
+        // 2026-11-10（收尾体检 E）：原来每次按下往 `skinPx` 追加 12 个 FloatArray，但 `skinPx` 的唯一消费者
+        // `drawSkinParticles` 只在 `--ei uioverlay 0`（overlay 关）时跑 ⇒ overlay 默认开时**永不绘制、永不回收**。
+        // 改成往**会画**的 `skStars` 撒（overlay 的 fxStars 读它），这样点背景/空白也能看到星屑：
+        // 实机代理第 4 轮发现“点背景只有环、没有星屑”，就是因为星屑只由命中身体那条路（playSkinshipTouchFx）产生。
+        val life = motion("pm_skinship")?.stateLastTime("touch_effect", "star")?.takeIf { it > 0f } ?: 21f
+        spawnStarBurst(x, y, 12, 1.8f, 0.5f, 1.2f, life)
     }
     /** 点击粒子：[x,y,vx,vy,age,life,scale] */
     private val skinPx = ArrayList<FloatArray>()
