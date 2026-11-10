@@ -1566,13 +1566,10 @@ class MainActivity : AppCompatActivity() {
                     // PC 的时序：按 R → 面板 show（26 帧）→ 等 16 帧 → kickEmtMove（40 帧 easeOutSin）。
                     // 这里 267ms 后开始 650ms 缓动，和 StageRenderer 的 skinPanP 同步；不再瞬移。
                     val webOpen = skinWeb
-                    // 2026-11-10（用户）：进换装页时**人物大小要回到初始状态** —— 之前只有 setFrame 缓动回默认取景，
-                    // 但页面缩放量 ZOOM 是独立变量（捏合过就一直留着），所以 0.72 * ZOOM 仍是放大后的尺寸。
-                    // 这里在缓动开始前把相机也复位（ZOOM=1、CAM_Y=0），原生侧同步 resetSkinshipCamera()。
+                    // 2026-11-10：进换装页**不复位相机**（EX221 曾加过 resetSkinshipCamera + camera(1,0)，
+                    // 用户 2026-11-10 要求回退：进面板后保留当前缩放，只走 setFrame 的位置缓动）。
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            renderer.resetSkinshipCamera()
-                            try { webOpen.evaluateJavascript("window.__dyn && __dyn.camera && __dyn.camera(1,0)", null) } catch (t5: Throwable) {}
                             webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650)", null)
                         }
                     }, 267)

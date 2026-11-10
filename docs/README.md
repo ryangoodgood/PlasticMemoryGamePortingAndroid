@@ -35,7 +35,7 @@
 | 点按特效 | **非 UI 按下**即播星屑 + touch_effect 圈（点人物、点背景都有）；R/L/退出键/换装格/好感度脸不播 | `startSkinshipTouchFx` |
 | 甩动 | 拖动结束**不再**播 swipe 爆炸（用户 2026-11-10 要求取消） | 工作记录 486 |
 | 退出键 | 左下长按 1.8 s：数据素材细线环 **0°→359.9° 匀速**（不能画满 360，Skia 会退化导致整环消失），X 在环心（`SKIN_CLOSE_FIX_X=-0.5` / `FIX_Y=-0.5`） | 工作记录 476/478/480/482 |
-| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；**开面板时人物尺寸复位到 0.72**（相机 `ZOOM` 一并归 1） | 工作记录 472 / 490 |
+| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；进面板**保留当前缩放**（EX221 的“尺寸复位”已按用户要求回退，见 491） | 工作记录 472 / 491 |
 | 进房复位 | `resetSkinshipTransientState()` + `openSkinship()` 清全部一次性状态（退出环/换装/缓动/入场/气泡/命中变换/手势）；WebView 回调带 `skinSessionGen` | 工作记录 474/476/484 |
 | 背景 | PC 规则 `7..19 点` 用 noon 版，其余夜景；进房复位 `bgOfsY/bgZoom` | 日志 `bg noon=true/false` |
 
