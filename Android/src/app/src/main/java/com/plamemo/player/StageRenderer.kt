@@ -5851,11 +5851,13 @@ class StageRenderer(
         if (skStars.isEmpty()) { skinUiWork.fxStars = emptyList(); return }
         val snap = ArrayList<FloatArray>(skStars.size)
         val it = skStars.iterator()
+        val nowMs = android.os.SystemClock.uptimeMillis()
         while (it.hasNext()) {
             val st = it.next()
-            snap.add(floatArrayOf(st.x, st.y, st.age, st.sc))
-            st.x += st.vx; st.y += st.vy; st.age += 1f
-            if (st.age >= st.life) it.remove()
+            val age = st.age(nowMs)
+            // 第 5 位是**基准透明度**（粒子 opa × 发射器 opa）；Canvas 路径以前拿不到它，只能 q.opa*sc
+            snap.add(floatArrayOf(st.x0 + st.vx * age, st.y0 + st.vy * age, age, st.sc, st.a))
+            if (age >= st.life) it.remove()
         }
         skinUiWork.fxStars = snap
     }
@@ -5886,8 +5888,9 @@ class StageRenderer(
             skStars.add(SkStar().apply {
                 // 引擎口径：粒子在发射器的 32*zx × 32*zy 区域内随机出生（`emitterPart` 的 eW/eH），
                 // 不是全挤在触点这一个像素上 —— 挤在一点会叠成一圈"实心黄环"。
-                this.x = x + (rnd.nextFloat() - 0.5f) * area
-                this.y = y + (rnd.nextFloat() - 0.5f) * area
+                this.x0 = x + (rnd.nextFloat() - 0.5f) * area
+                this.y0 = y + (rnd.nextFloat() - 0.5f) * area
+                this.t0 = android.os.SystemClock.uptimeMillis()
                 vx = Math.cos(a.toDouble()).toFloat() * speed
                 vy = Math.sin(a.toDouble()).toFloat() * speed
                 sc = scMin + rnd.nextFloat() * (scMax - scMin)
@@ -5934,10 +5937,13 @@ class StageRenderer(
 
     /** 星屑（数据 touch_effect/star：icon 0061，21 帧内缩到 0 并淡出 —— 数据里真正的粒子动作） */
     private class SkStar {
-        var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
-        var sc = 1f; var age = 0f; var life = 21f
+        /** 出生点（位置与年龄都按墙钟从它推导，不再每帧 +1 —— 否则 90/120Hz 屏上寿命与射程减半） */
+        var x0 = 0f; var y0 = 0f; var t0 = 0L
+        var vx = 0f; var vy = 0f
+        var sc = 1f; var life = 21f
         /** 基准透明度 = 发射器那层的 `opa`（`particleInheritOpacity=1`）；几何缩放 `sc` 不参与 alpha */
         var a = 1f
+        fun age(nowMs: Long): Float = ((nowMs - t0).toFloat() / 16.7f).coerceAtLeast(0f)
     }
     private val skStars = ArrayList<SkStar>()
     private var skinFxBurst = false
@@ -6057,37 +6063,26 @@ class StageRenderer(
         if (skinFxBurst) {
             skinFxBurst = false
             skStars.clear()
+            val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
+            // 寿命 = 星屑子 motion 自己的 lastTime（star = 21 帧）；引擎里没有寿命字段
             val base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
-            // EX225：粒子透明度要乘**发射器那层的 opa**（数据 48/255，且 particleInheritOpacity=1）。
-            // 以前按 100% 画 ⇒ 比 PC 亮约 5 倍，看着像"贴上去的黄点"，不是 PC 那种光点。
+            // 透明度乘**发射器那层的 opa**（48/255，particleInheritOpacity=1 时出生拷一次）
             val emitOpa = skinFxEmitterOpa(d)
+            // 引擎口径（emotedriver_d 反汇编 0x1012e82d / 0x1012e9a5）：
+            //   trigger=1 ⇒ **当帧一次 new 出 N 颗**，N = 随机(fmin..fmax) = 20；
+            //   只有 trigger=0 才是"每 60/f 帧一颗"。particle 字段在这条路径上根本没人读。
+            val n = if (skinFxMaxN > 0) skinFxMaxN else (em?.pFmax ?: 20f).toInt().coerceIn(1, 200)
+            // 出生点 = 发射器世界坐标 + 偏移（本数据偏移=0）⇒ 20 颗**同点出生**，靠 amin..amax 方向散开
+            spawnStarBurst(skinFxX, skinFxY, n, em?.pVmin ?: 1.6667f,
+                em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = 0f)
             if (skinFxDbg < 8) {
                 skinFxDbg++
-                val e0 = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
-                android.util.Log.i("PMEmote", "touch fx: burst at=" + skinFxX.toInt() + "," + skinFxY.toInt() +
-                    " life=" + base + " emitOpa=" + String.format(java.util.Locale.US, "%.3f", emitOpa) +
-                    " f=" + (e0?.pFmin ?: 0f) + ".." + (e0?.pFmax ?: 0f) +
-                    " v=" + (e0?.pVmin ?: 0f) + " z=" + (e0?.pZmin ?: 0f) + ".." + (e0?.pZmax ?: 0f) +
-                    " interval=" + (e0?.pInterval ?: 0) + " max=" + (e0?.pMax ?: 0))
+                android.util.Log.i("PMEmote", "touch fx: burst n=" + skStars.size +
+                    " at=" + skinFxX.toInt() + "," + skinFxY.toInt() + " life=" + base +
+                    " emitOpa=" + String.format(java.util.Locale.US, "%.3f", emitOpa) +
+                    " f=" + (em?.pFmin ?: 0f) + ".." + (em?.pFmax ?: 0f) +
+                    " v=" + (em?.pVmin ?: 0f) + " z=" + (em?.pZmin ?: 0f) + ".." + (em?.pZmax ?: 0f))
             }
-        }
-
-        // EX225：**按引擎口径连续发射**，不是"一次 20 粒就完"。
-        // 数据：`particle=1`（每帧一次）、`fmin=fmax=20`（每次 20 粒）、
-        // `particleMaxNum=60`（同屏上限）⇒ 前 3 帧各发 20 粒、共 60 粒，再从第 21 帧起陆续消失。
-        // 以前只在按下那一帧撒 20 粒，所以看起来"一圈星星闪一下就没了"，比 PC 稀 3 倍、也没有"持续冒星"的感觉。
-        run {
-            val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter } ?: return@run
-            val fa = age / 16.7f
-            if (fa > 41f) return@run
-            val iv = em.pInterval.coerceAtLeast(1)
-            if (fa.toInt() % iv != 0) return@run
-            val each = em.pFmin.toInt().coerceAtLeast(1)
-            val cap = if (skinFxMaxN > 0) skinFxMaxN else em.pMax.coerceAtLeast(1)
-            if (skStars.size + each > cap) return@run
-            spawnStarBurst(skinFxX, skinFxY, each, em.pVmin, em.pZmin, em.pZmax,
-                d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f },
-                skinFxEmitterOpa(d), area = em.eW.coerceAtLeast(0f))
         }
 
         // 闪光：数据里的 3 个加法图标，整体平移到触点（数据里没有 position）
@@ -6111,9 +6106,13 @@ class StageRenderer(
         val it = skStars.iterator()
         val pg = motionPage("pm_skinship", "tex#001")
         val psize = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
+        val nowMs = android.os.SystemClock.uptimeMillis()
         while (it.hasNext()) {
             val st = it.next()
-            val sub = d.parts("touch_effect", "star", st.age)
+            val age = st.age(nowMs)
+            val sx = st.x0 + st.vx * age
+            val sy = st.y0 + st.vy * age
+            val sub = d.parts("touch_effect", "star", age)
             if (pg != 0) {
                 for (q in sub) {
                     val ic = d.icon(q.tex, q.icon) ?: continue
@@ -6125,13 +6124,10 @@ class StageRenderer(
                     setBlend(if (skinFxForceAlpha) 0 else blendFor(q))
                     // alpha 只由「粒子自身 opa × 发射器 opa」决定；随机缩放是几何量，不该乘进 alpha
                     drawQuad(pg, psize.first.toFloat(), psize.second.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                        st.x - w / 2f, st.y - h / 2f, w, h, 1f, 1f, 1f, (q.opa * st.a).coerceIn(0f, 1f))
+                        sx - w / 2f, sy - h / 2f, w, h, 1f, 1f, 1f, (q.opa * st.a).coerceIn(0f, 1f))
                 }
             }
-            st.x += st.vx
-            st.y += st.vy
-            st.age += 1f
-            if (st.age >= st.life) it.remove()
+            if (age >= st.life) it.remove()
         }
         setBlend(0)
     }
@@ -7483,6 +7479,10 @@ class StageRenderer(
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
         for (st in stars) {
             val x = st[0]; val y = st[1]; val age = st[2]; val sc = st[3]
+            // 第 5 位 = 基准透明度（粒子 opa × 发射器 opa 48/255）。EX225 只在 GL 路径修了，
+            // overlay 是默认路径（uioverlay 默认 1）⇒ 之前这里仍是 `q.opa * sc`，
+            // 亮 5.3 倍、也没有加法，屏幕上就是"实心黄点"。
+            val baseA = if (st.size > 4) st[4] else 1f
             val sub = try { d.parts("touch_effect", "star", age) } catch (t: Throwable) { emptyList() }
             for (q in sub) {
                 val ic = d.icon(q.tex, q.icon) ?: continue
@@ -7493,9 +7493,17 @@ class StageRenderer(
                 val stt = ic.top.toInt().coerceIn(0, bmp.height - 1)
                 val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
                 val sb = (ic.top + ic.h).toInt().coerceIn(stt + 1, bmp.height)
-                canvasPaint.alpha = ((q.opa * sc).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
-                canvasPaint.xfermode = null
+                // 与 GL 路径同口径：alpha = 粒子 opa × 发射器 opa（几何缩放不进 alpha）
+                canvasPaint.alpha = ((q.opa * baseA).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                // 数据 star 的 t=0..10 是 bm=17（加法），t=10 之后回 alpha
+                canvasPaint.xfermode = when {
+                    skinFxForceAlpha -> null
+                    blendFor(q) == 17 -> xferAdd
+                    blendFor(q) == 19 -> xferMul
+                    else -> null
+                }
                 c.drawBitmap(bmp, Rect(sl, stt, sr, sb), RectF(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f), canvasPaint)
+                canvasPaint.xfermode = null
             }
         }
     }
