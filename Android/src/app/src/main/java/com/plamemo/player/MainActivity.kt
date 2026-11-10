@@ -3479,19 +3479,19 @@ class MainActivity : AppCompatActivity() {
      * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
      */
-    private var skinFrameS = 0.45f
+    private var skinFrameS = 0.720f
     private var skinFrameDy = 205
     /**
      * 取景预设（2026-11-10 用户要求“缩小到头在中心偏上”）：
-     *  · 默认（frame=0）= 半身像：s=0.45 / dy=205，头顶落在屏幕约 35%（中心偏上），能看到小腿
+     *  · 默认（frame=0）= **PC 原取景特写**：0.72 / 205（头贴顶、到裙摆）—— 用户 2026-11-10 明确“取景不变”
      *  · frame=1 = 全身：0.38 / -52
-     *  · frame=2 = 旧的特写：0.72 / 205（头贴顶、只到裙摆）
+     *  · frame=2 = 半身像（备用）：0.45 / 205，头顶在屏幕约 38%
      */
     private fun applyFramePreset(mode: Int) {
         when (mode) {
             1 -> { skinFrameS = 0.38f; skinFrameDy = -52 }
-            2 -> { skinFrameS = 0.720f; skinFrameDy = 205 }
-            else -> { skinFrameS = 0.45f; skinFrameDy = 205 }
+            2 -> { skinFrameS = 0.45f; skinFrameDy = 205 }
+            else -> { skinFrameS = 0.720f; skinFrameDy = 205 }
         }
     }
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
