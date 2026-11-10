@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-10**，对应 **EX219**（代码）/ 全量包仍停 **EX147**（EX148+ 只有 lite 包）。
+> 最后整理：**2026-11-10**，对应 **EX223**（代码）/ 全量包仍停 **EX147**（EX148+ 只有 lite 包）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -15,7 +15,7 @@
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **488** | **现行** |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **492**（EX223） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
@@ -25,7 +25,7 @@
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（lite，`-Plite=1`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX219 实测）
+## 2. アイラの部屋：当前行为速查（EX223 实测）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -35,7 +35,7 @@
 | 点按特效 | **非 UI 按下**即播星屑 + touch_effect 圈（点人物、点背景都有）；R/L/退出键/换装格/好感度脸不播 | `startSkinshipTouchFx` |
 | 甩动 | 拖动结束**不再**播 swipe 爆炸（用户 2026-11-10 要求取消） | 工作记录 486 |
 | 退出键 | 左下长按 1.8 s：数据素材细线环 **0°→359.9° 匀速**（不能画满 360，Skia 会退化导致整环消失），X 在环心（`SKIN_CLOSE_FIX_X=-0.5` / `FIX_Y=-0.5`） | 工作记录 476/478/480/482 |
-| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；进面板**保留当前缩放**（EX221 的“尺寸复位”已按用户要求回退，见 491） | 工作记录 472 / 491 |
+| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；**进/出面板时位置与缩放走同一条 650 ms easeOutSin**（PC `kickEmtMove`：左移 130 且 zoom→1.0），见 492 / EX223 | 工作记录 472 / 491 |
 | 进房复位 | `resetSkinshipTransientState()` + `openSkinship()` 清全部一次性状态（退出环/换装/缓动/入场/气泡/命中变换/手势）；WebView 回调带 `skinSessionGen` | 工作记录 474/476/484 |
 | 背景 | PC 规则 `7..19 点` 用 noon 版，其余夜景；进房复位 `bgOfsY/bgZoom` | 日志 `bg noon=true/false` |
 

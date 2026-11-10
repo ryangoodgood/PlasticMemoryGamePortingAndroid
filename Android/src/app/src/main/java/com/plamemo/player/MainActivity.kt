@@ -1566,11 +1566,16 @@ class MainActivity : AppCompatActivity() {
                     // PC 的时序：按 R → 面板 show（26 帧）→ 等 16 帧 → kickEmtMove（40 帧 easeOutSin）。
                     // 这里 267ms 后开始 650ms 缓动，和 StageRenderer 的 skinPanP 同步；不再瞬移。
                     val webOpen = skinWeb
-                    // 2026-11-10：进换装页**不复位相机**（EX221 曾加过 resetSkinshipCamera + camera(1,0)，
-                    // 用户 2026-11-10 要求回退：进面板后保留当前缩放，只走 setFrame 的位置缓动）。
+                    // 2026-11-10（EX223）：PC 的 kickEmtMove 是**位置和 zoom 同一条缓动**回来的
+                    // （override.nut:12340-12381 把 listOfs[0] 的 x/y/zoom 一起推向 listOfsBase）。
+                    // EX221 是"先瞬时复位相机、再位置缓动"⇒ 用户看到人物先缩一下、然后才滑过去；
+                    // EX222 索性不回 zoom。现在两边都交给同一条 650ms easeOutSin：
+                    //   页面 = setFrame(...,zTo=1)（角色，缩放+位置一起走）
+                    //   native = startSkinCamEase(650)（GL 背景轨，每帧推 skinCamScale）
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650)", null)
+                            startSkinCamEase(650)
+                            webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -1582,9 +1587,11 @@ class MainActivity : AppCompatActivity() {
                     requestCostumeMode(false, 280)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
+                    // 回房间同理：PC 的 kickEmtMove(-1) 也是 x→0 且 zoom→ZoomDef，同一条 650ms 曲线
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650)", null)
+                            startSkinCamEase(650)
+                            webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -3356,6 +3363,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openSkinship() {
         AudioPlayer.stopBgm(500)
+        skinCamEaseGen++          // 作废上一轮换装缩放复位缓动
         skinCamScale = 1f
         skinBgScale = 1f
         skinCamDyModel = 0f
@@ -3509,6 +3517,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var skinClosing = false
     /** 角色缩放比例（1.0 = PC ZoomDef 0.70；范围 0.72..1.43 = 0.505/0.70 .. 1.0/0.70） */
     @Volatile private var skinCamScale = 1f
+    /** 换装开/合的"缩放复位"缓动代号：每起一轮 +1，旧一轮的帧回调看到号变了就自己退出 */
+    @Volatile private var skinCamEaseGen = 0
     /** 背景缩放（PC 背景是独立一轨：0.955..1.07） */
     @Volatile private var skinBgScale = 1f
     /** 纵向位移，**模型单位**（PC `ofs.y`，clamp MoveMin/Max [-392..336]），落到屏幕时才乘 zoom/scale */
@@ -3966,8 +3976,12 @@ class MainActivity : AppCompatActivity() {
      * 把相机 zoom/dy 下发给 GL 背景和页面角色。
      * **dy 是模型单位**（PC `ofs.y`，角色 clamp [-392..336]、背景 [-155..122]），
      * 落屏时才乘 zoom —— 与 PC `updateEmtPos: coord.y = ofs.y*zoom` 同口径。
+     *
+     * @param pushWeb false = 只更新 GL（背景轨）。页面（角色）此时正按**同一条** easeOutSin 曲线
+     *   自己缓动（`__native.setFrame(...,zTo)`），这时再发 `__dyn.camera` 会走进页面的
+     *   `setCamera()`，那里会 `cancelAnimationFrame` 把位置缓动打断 —— 于是缩放到位、位置却瞬移。
      */
-    private fun applySkinCamera() {
+    private fun applySkinCamera(pushWeb: Boolean = true) {
         // PC 是**双轨**：角色 ZoomDef 0.70（0.505..1.0）、背景 1.0（0.955..1.07），
         // 所以拉到最小只是角色变小，背景几乎不动 ⇒ 不需要 0.92 的防黑边下限。
         val t = ((skinCamScale - 0.72f) / (1.43f - 0.72f)).coerceIn(0f, 1f)
@@ -3980,6 +3994,7 @@ class MainActivity : AppCompatActivity() {
         val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
         renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
         val web = skinWeb ?: return
+        if (!pushWeb) return
         // EX148 实测（camstress 4s @60Hz，BAH3-W59）：evaluateJavascript 主线程开销 avg≈0.14~0.18ms/次，
         // 60Hz 下发时主线程帧间隔 p95 仍 16ms、gfxinfo janky 0%、页面 fps 不掉 ⇒ 旧的 66ms 节流没有必要。
         val nowMs = SystemClock.uptimeMillis()
@@ -4017,6 +4032,38 @@ class MainActivity : AppCompatActivity() {
             if (us > camStJsMaxUs) camStJsMaxUs = us
             if (camStJsList.size < 4096) camStJsList.add(us)
         }
+    }
+
+    /**
+     * 换装开/合时**缩放与位置同时缓动**（PC `kickEmtMove`，override.nut:12340-12381）：
+     * 40 帧 easeOutSin 把 `listOfs[0]` 的 x / y / **zoom** 三条一起推向 `listOfsBase` ——
+     * 进换装页 = 左移 130 + zoom 回 ZoomDef；回房间 = 回中 + zoom 回 ZoomDef。
+     *
+     * 我们这条链分成两半，但**曲线 / 时长 / 起点完全一致**，看上去就是同一个缓动：
+     *   · 角色（WebView）：页面 `setFrame(..., zTo=1)` 自己在 rAF 里推进；
+     *   · 背景（GL）：这里每帧改 `skinCamScale` → `applySkinCamera(pushWeb=false)`。
+     * 缓动期间**不**推 `__dyn.camera`：页面的 `setCamera()` 会 cancelAnimationFrame，
+     * 把位置缓动打断（缩放到位、位置瞬移）。
+     */
+    private fun startSkinCamEase(ms: Long) {
+        val from = skinCamScale
+        val gen = ++skinCamEaseGen
+        // 本来就在默认缩放：不用缓动，页面侧 zTo=1 也没有可见变化
+        if (kotlin.math.abs(from - 1f) < 0.004f) { skinCamScale = 1f; return }
+        val t0 = SystemClock.uptimeMillis()
+        log("skinship: cam ease " + String.format(Locale.US, "%.3f", from) + " → 1.000 / " + ms + "ms")
+        val step = object : Runnable {
+            override fun run() {
+                if (gen != skinCamEaseGen || !inSkinship) return
+                val k = ((SystemClock.uptimeMillis() - t0).toFloat() / ms.toFloat()).coerceIn(0f, 1f)
+                val e = Math.sin(k * Math.PI / 2.0).toFloat()      // 与 PC easeOutSin、与页面同一条
+                skinCamScale = (from + (1f - from) * e).coerceIn(0.72f, 1.43f)
+                applySkinCamera(pushWeb = false)
+                if (k < 1f) view.postOnAnimation(this)
+                else { skinCamScale = 1f; applySkinCamera(pushWeb = false) }
+            }
+        }
+        view.postOnAnimation(step)
     }
 
     /** 每 ~2s 一条：evaluateJavascript 下发耗时（us，主线程侧）。--ei camdbg 1 打开。 */
@@ -4414,6 +4461,8 @@ class MainActivity : AppCompatActivity() {
             val scaleDetector = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
                     skinCamLastFocusY = detector.focusY
+                    // 用户一上手就接管：作废"换装开合的缩放复位"那一轮帧回调（否则两处一起改 skinCamScale）
+                    skinCamEaseGen++
                     // 2026-11-09：一旦进入捏合就闩住拖动，直到所有手指离开（用户要求）
                     pinchLatch = true
                     return true
@@ -4780,6 +4829,7 @@ class MainActivity : AppCompatActivity() {
         // 默认缩放，而角色还在 WebView 里按旧 zoom 显示，画面上看就是“退出瞬间跳一下”。
         // 进房时 openSkinship() 会把相机重置，所以这里不复位也不会带脏状态。
         destroySkinWeb()
+        skinCamEaseGen++          // 退出时作废在途的缩放复位缓动
         skinCamScale = 1f
         skinBgScale = 1f
         skinCamDyModel = 0f

@@ -113,20 +113,29 @@ function applyFrame(){
   // 用户看到的就是“拖动松手后又变了一次位置”。现在两条路径公式完全相同，谁先跑都一样。
   baseCoordX = player.coord[0]; baseCoordY = player.coord[1];
 }
+function _clampZoom(z){ return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z)); }
 // ms>0 时按 easeOutSin 缓动（PC 的 kickEmtMove 是 40 帧）；R/L 换装模式切换用 650ms。
-function setFrame(scale, dx, dy, ms){
+// zTo（第 5 参，可选）= 缓动结束时的 ZOOM。PC 的 kickEmtMove（override.nut:12340-12381）
+//   把 listOfs[0] 的 **x / y / zoom 三条一起**按同一条 easeOutSin 走向 listOfsBase：
+//   进换装页 = x 0→-130、zoom 当前→ZoomDef；回房间 = x→0、zoom→ZoomDef。
+//   所以"位置缓动"和"缩放复位"必须是同一个缓动，不是先缩回再滑过去。
+function setFrame(scale, dx, dy, ms, zTo){
   if(!player) return;
   BASE_SCALE = scale; FRAME_X = dx; FRAME_Y = dy;
+  var zTarget = (zTo > 0) ? _clampZoom(zTo) : ZOOM;
   if(ms && ms > 0){
     // 从当前位置开始缓动（拖动偏移并入基准，避免"先跳回默认位再移动"）
     charDx = 0; charDy = 0;
     frameAnimating = true;
     var fromS = player.scale / PAGE_DPR, fromX = player.coord[0] / PAGE_DPR, fromY = player.coord[1] / PAGE_DPR;
-    var toS = scale * ZOOM, toY = dy + CAM_Y, t0 = performance.now();
+    var zFrom = ZOOM;
+    var toS = scale * zTarget, toY = dy + CAM_Y, t0 = performance.now();
     cancelAnimationFrame(_frameAnim);
     function step(now){
       var k = Math.min(1, (now - t0) / ms);
       var e = Math.sin(k * Math.PI / 2);          // easeOutSin
+      // ZOOM 与位置同一条曲线推进（BASE_SCALE 不变时 s 恰好等于 BASE_SCALE*ZOOM*e 的插值）
+      ZOOM = zFrom + (zTarget - zFrom) * e;
       var s = fromS + (toS - fromS) * e;
       var x = fromX + (dx - fromX) * e;
       var y = fromY + (toY - fromY) * e;
@@ -134,10 +143,12 @@ function setFrame(scale, dx, dy, ms){
       player.scale = s * PAGE_DPR;
       var c = player.coord; c[0]=x*PAGE_DPR; c[1]=y*PAGE_DPR; player.coord=c;
       _shiftScanCache(_ox2, _oy2, c[0], c[1]);
-      if(k < 1) { _frameAnim = requestAnimationFrame(step); } else { frameAnimating = false; }
+      if(k < 1) { _frameAnim = requestAnimationFrame(step); }
+      else { ZOOM = zTarget; frameAnimating = false; applyFrame(); }   // 收尾落回正式公式并刷新基准
     }
     _frameAnim = requestAnimationFrame(step);
   } else {
+    ZOOM = zTarget;
     applyFrame();
     if (player) { charDx = 0; charDy = 0; }
   }
