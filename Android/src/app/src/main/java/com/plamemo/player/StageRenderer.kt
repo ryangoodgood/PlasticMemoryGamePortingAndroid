@@ -5511,8 +5511,11 @@ class StageRenderer(
     // 可见 X 的固定中心（文字「抜ける」不参与定位）
     private val SKIN_CLOSE_X = 86f
     private val SKIN_CLOSE_Y = 452f
-    /** X 图标/文字的视觉修正（舞台 px）：图标留白左右不对称，实测偏右约 3 屏幕 px ≈ 1.5 舞台 px */
-    private val SKIN_CLOSE_FIX_X = -1.5f
+    /**
+     * X 图标/文字的视觉修正（舞台 px）：图标留白左右不对称。
+     * 2026-11-09：先按实测给了 -1.5（≈-3 屏幕 px）；用户复验仍偏左，再右移 2 屏幕 px ⇒ -0.5。
+     */
+    private val SKIN_CLOSE_FIX_X = -0.5f
     private val SKIN_CLOSE_FIX_Y = 0f
 
     /** 按住才显示 close_button/on（103 帧圆环），走完接 decide；松手 cancel。 */

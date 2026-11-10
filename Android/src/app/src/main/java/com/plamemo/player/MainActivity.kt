@@ -907,8 +907,8 @@ class MainActivity : AppCompatActivity() {
             if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
             // --ei charclip 0：角色整屏绘制（不裁到 16:9 舞台），默认 1 保留裁剪
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
-            // 默认 PC 特写（角色比屏幕大、一部分在屏外）；--ei frame 1 = 全身取景（0.38/-52）
-            applyFramePreset((intent?.getIntExtra("frame", 0) ?: 0) == 1)
+            // 默认半身像（头顶在屏幕约 28%）；--ei frame 1 = 全身，--ei frame 2 = 旧特写
+            applyFramePreset(intent?.getIntExtra("frame", 0) ?: 0)
             // 信箱黑边盖黑幕（默认开）；--ei barmask 0 可关（A/B）
             barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
             // --ei draglimit 0/1/2：人物位移限制（0 不限 = 当前行为；1 固定范围；2 包围盒保底）
@@ -3479,10 +3479,20 @@ class MainActivity : AppCompatActivity() {
      * 取景：**默认 PC 特写**（0.72 / 205）——角色比屏幕大，一部分自然落在屏外（这是 PC 原样）；
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
      */
-    private var skinFrameS = 0.720f
+    private var skinFrameS = 0.45f
     private var skinFrameDy = 205
-    private fun applyFramePreset(fullBody: Boolean) {
-        if (fullBody) { skinFrameS = 0.38f; skinFrameDy = -52 } else { skinFrameS = 0.720f; skinFrameDy = 205 }
+    /**
+     * 取景预设（2026-11-10 用户要求“缩小到头在中心偏上”）：
+     *  · 默认（frame=0）= 半身像：s=0.45 / dy=205，头顶落在屏幕约 35%（中心偏上），能看到小腿
+     *  · frame=1 = 全身：0.38 / -52
+     *  · frame=2 = 旧的特写：0.72 / 205（头贴顶、只到裙摆）
+     */
+    private fun applyFramePreset(mode: Int) {
+        when (mode) {
+            1 -> { skinFrameS = 0.38f; skinFrameDy = -52 }
+            2 -> { skinFrameS = 0.720f; skinFrameDy = 205 }
+            else -> { skinFrameS = 0.45f; skinFrameDy = 205 }
+        }
     }
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
     private val USE_WEBGL_CHARACTER = true
