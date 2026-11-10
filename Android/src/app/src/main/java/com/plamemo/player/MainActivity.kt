@@ -912,6 +912,12 @@ class MainActivity : AppCompatActivity() {
             barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
             // --ei draglimit 0/1/2：人物位移限制（0 不限 = 当前行为；1 固定范围；2 包围盒保底）
             dragLimitMode = intent?.getIntExtra("draglimit", 1) ?: 1
+            // --ei fxopa 100：星屑透明度覆盖（百分比；默认 -1 = 用数据的发射器 opa 48/255）
+            // --ei fxadd 0：星屑一律普通 alpha（旧行为）；默认按数据的 bm（前 10 帧加法）
+            // --ei fxmax N：星屑同屏上限（0 = 数据的 particleMaxNum 60；20 = 只撒一次）
+            renderer.setSkinshipFxDebug(intent?.getIntExtra("fxopa", -1) ?: -1,
+                (intent?.getIntExtra("fxadd", 1) ?: 1) == 0,
+                intent?.getIntExtra("fxmax", 0) ?: 0)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0

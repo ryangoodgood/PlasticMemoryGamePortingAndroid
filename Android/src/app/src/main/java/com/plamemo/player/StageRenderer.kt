@@ -5878,16 +5878,21 @@ class StageRenderer(
     }
 
     /** 通用星屑爆发（EX173）：count 个粒子、固定速率、缩放区间 —— 参数来自数据的 prt */
-    private fun spawnStarBurst(x: Float, y: Float, count: Int, speed: Float, scMin: Float, scMax: Float, life: Float) {
+    private fun spawnStarBurst(x: Float, y: Float, count: Int, speed: Float, scMin: Float, scMax: Float,
+                               life: Float, alpha: Float = 1f, area: Float = 0f) {
         val rnd = java.util.Random()
         repeat(count) {
             val a = rnd.nextFloat() * 6.28318f
             skStars.add(SkStar().apply {
-                this.x = x; this.y = y
+                // 引擎口径：粒子在发射器的 32*zx × 32*zy 区域内随机出生（`emitterPart` 的 eW/eH），
+                // 不是全挤在触点这一个像素上 —— 挤在一点会叠成一圈"实心黄环"。
+                this.x = x + (rnd.nextFloat() - 0.5f) * area
+                this.y = y + (rnd.nextFloat() - 0.5f) * area
                 vx = Math.cos(a.toDouble()).toFloat() * speed
                 vy = Math.sin(a.toDouble()).toFloat() * speed
                 sc = scMin + rnd.nextFloat() * (scMax - scMin)
                 this.life = life
+                this.a = alpha
             })
         }
     }
@@ -5915,11 +5920,24 @@ class StageRenderer(
     private var skinFxY = 0f
     private val SKIN_FX_FRAMES = 42f                    // touch_effect/touch_effect lastTime=41
     private val SKIN_FX_MS = SKIN_FX_FRAMES * 16.7f     // ≈700 ms
+    /** 星屑透明度覆盖（百分比）；-1 = 用数据（发射器 opa 48/255）。`--ei fxopa 100` 可 A/B */
+    @Volatile private var skinFxOpaPct = -1
+    /** `--ei fxadd 0`：星屑一律按普通 alpha 画（旧行为），默认按数据的 bm（前 10 帧加法） */
+    @Volatile private var skinFxForceAlpha = false
+    /** `--ei fxmax N`：星屑同屏上限覆盖（0 = 用数据的 particleMaxNum=60） */
+    @Volatile private var skinFxMaxN = 0
+    fun setSkinshipFxDebug(opaPct: Int, forceAlpha: Boolean, maxN: Int = 0) {
+        skinFxOpaPct = opaPct
+        skinFxForceAlpha = forceAlpha
+        skinFxMaxN = maxN
+    }
 
     /** 星屑（数据 touch_effect/star：icon 0061，21 帧内缩到 0 并淡出 —— 数据里真正的粒子动作） */
     private class SkStar {
         var x = 0f; var y = 0f; var vx = 0f; var vy = 0f
         var sc = 1f; var age = 0f; var life = 21f
+        /** 基准透明度 = 发射器那层的 `opa`（`particleInheritOpacity=1`）；几何缩放 `sc` 不参与 alpha */
+        var a = 1f
     }
     private val skStars = ArrayList<SkStar>()
     private var skinFxBurst = false
@@ -6018,6 +6036,17 @@ class StageRenderer(
         if (skinUiOverlayOn) { skinUiWork.swipe = parts; skinUiWork.swipeA = a }
         else drawSkinParts(parts, a)
     }
+    /**
+     * 触摸特效的粒子透明度：发射器层（`touch_effect/touch_effect` 的 レイヤ1）在 t=0 写了 `opa:48`，
+     * 该层 `particleInheritOpacity=1` ⇒ 粒子 alpha = 粒子自身 opa × 48/255 ≈ 0.188。
+     * 这是 PC 的实测口径（数据里就有），以前漏乘 ⇒ 星屑亮约 5 倍。
+     */
+    private fun skinFxEmitterOpa(d: MotionDoc): Float {
+        if (skinFxOpaPct >= 0) return (skinFxOpaPct / 100f).coerceIn(0f, 1f)
+        val e = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
+        return (e?.opa ?: 1f).coerceIn(0f, 1f)
+    }
+
     private fun drawSkinshipTouchFx(d: MotionDoc) {
         val t0 = skinFxStart
         if (t0 <= 0L) return
@@ -6028,28 +6057,37 @@ class StageRenderer(
         if (skinFxBurst) {
             skinFxBurst = false
             skStars.clear()
-            val rnd = java.util.Random()
             val base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
-            // EX171（A4）：照数据的 prt 生成 —— touch_effect L3: fmin=fmax=20、v=1.6667、
-            // amax=360 amin=0（整圈）、zmin=2 zmax=1（缩放 1..2）
-            repeat(20) {
-                val a = rnd.nextFloat() * 6.28318f
-                val sp = 1.6667f
-                skStars.add(SkStar().apply {
-                    x = skinFxX; y = skinFxY
-                    vx = Math.cos(a.toDouble()).toFloat() * sp
-                    vy = Math.sin(a.toDouble()).toFloat() * sp
-                    sc = 1f + rnd.nextFloat() * 1f
-                    life = base
-                })
-            }
+            // EX225：粒子透明度要乘**发射器那层的 opa**（数据 48/255，且 particleInheritOpacity=1）。
+            // 以前按 100% 画 ⇒ 比 PC 亮约 5 倍，看着像"贴上去的黄点"，不是 PC 那种光点。
+            val emitOpa = skinFxEmitterOpa(d)
             if (skinFxDbg < 8) {
                 skinFxDbg++
-                val pg0 = motionPage("pm_skinship", "tex#001")
-                val n0 = d.parts("touch_effect", "star", 0f).size
-                android.util.Log.i("PMEmote", "touch fx: stars=" + skStars.size + " life=" + base +
-                    " page=" + pg0 + " starParts=" + n0 + " at=" + skinFxX.toInt() + "," + skinFxY.toInt())
+                val e0 = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
+                android.util.Log.i("PMEmote", "touch fx: burst at=" + skinFxX.toInt() + "," + skinFxY.toInt() +
+                    " life=" + base + " emitOpa=" + String.format(java.util.Locale.US, "%.3f", emitOpa) +
+                    " f=" + (e0?.pFmin ?: 0f) + ".." + (e0?.pFmax ?: 0f) +
+                    " v=" + (e0?.pVmin ?: 0f) + " z=" + (e0?.pZmin ?: 0f) + ".." + (e0?.pZmax ?: 0f) +
+                    " interval=" + (e0?.pInterval ?: 0) + " max=" + (e0?.pMax ?: 0))
             }
+        }
+
+        // EX225：**按引擎口径连续发射**，不是"一次 20 粒就完"。
+        // 数据：`particle=1`（每帧一次）、`fmin=fmax=20`（每次 20 粒）、
+        // `particleMaxNum=60`（同屏上限）⇒ 前 3 帧各发 20 粒、共 60 粒，再从第 21 帧起陆续消失。
+        // 以前只在按下那一帧撒 20 粒，所以看起来"一圈星星闪一下就没了"，比 PC 稀 3 倍、也没有"持续冒星"的感觉。
+        run {
+            val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter } ?: return@run
+            val fa = age / 16.7f
+            if (fa > 41f) return@run
+            val iv = em.pInterval.coerceAtLeast(1)
+            if (fa.toInt() % iv != 0) return@run
+            val each = em.pFmin.toInt().coerceAtLeast(1)
+            val cap = if (skinFxMaxN > 0) skinFxMaxN else em.pMax.coerceAtLeast(1)
+            if (skStars.size + each > cap) return@run
+            spawnStarBurst(skinFxX, skinFxY, each, em.pVmin, em.pZmin, em.pZmax,
+                d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f },
+                skinFxEmitterOpa(d), area = em.eW.coerceAtLeast(0f))
         }
 
         // 闪光：数据里的 3 个加法图标，整体平移到触点（数据里没有 position）
@@ -6082,12 +6120,12 @@ class StageRenderer(
                     val w = ic.w * q.sx * st.sc
                     val h = ic.h * q.sy * st.sc
                     if (w <= 0.5f || h <= 0.5f) continue
-                    // ⚠ 数据里 star 的 t=0 帧是 bm=17（加法）。加法画在**白制服上等于看不见**
-                    // （第一次接上时就是这样：日志有 parts，屏幕没东西）。这是移动端可读性优先的
-                    // 取舍：星屑一律走普通 alpha 混合，闪光那 3 个图标仍按数据的 bm。
-                    setBlend(0)
+                    // 数据口径：star 的 t=0 帧 bm=17（加法），t=10 帧 mask=0 ⇒ 缺省 bm=16（alpha）。
+                    // 以前一律 setBlend(0)，是为了在白制服上看得见，代价是整段变成"实心黄点"，与 PC 不同。
+                    setBlend(if (skinFxForceAlpha) 0 else blendFor(q))
+                    // alpha 只由「粒子自身 opa × 发射器 opa」决定；随机缩放是几何量，不该乘进 alpha
                     drawQuad(pg, psize.first.toFloat(), psize.second.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                        st.x - w / 2f, st.y - h / 2f, w, h, 1f, 1f, 1f, (q.opa * st.sc).coerceIn(0f, 1f))
+                        st.x - w / 2f, st.y - h / 2f, w, h, 1f, 1f, 1f, (q.opa * st.a).coerceIn(0f, 1f))
                 }
             }
             st.x += st.vx
