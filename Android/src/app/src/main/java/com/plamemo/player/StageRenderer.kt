@@ -5859,7 +5859,8 @@ class StageRenderer(
         // 页面路径（默认）：把 PC 的 prt 参数原样下发，页面按 21 帧时间轴自己画
         val d = motion("pm_skinship") ?: return
         val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
-        val n = if (skinFxMaxN > 0) skinFxMaxN else (em?.pFmax ?: 20f).toInt().coerceIn(1, 200)
+        // 引擎口径（0x1012e82d）：trigger=1 ⇒ N = (int)(fmin + rand*(fmax-fmin))；trigger=0 是周期发射，本特效不适用
+        val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
         val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
         onSkinshipStarFx?.invoke(x, y, n, em?.pVmin ?: 1.6667f,
             em?.pZmin ?: 2f, em?.pZmax ?: 1f, life, skinFxEmitterOpa(d))
@@ -6079,6 +6080,14 @@ class StageRenderer(
      * 该层 `particleInheritOpacity=1` ⇒ 粒子 alpha = 粒子自身 opa × 48/255 ≈ 0.188。
      * 这是 PC 的实测口径（数据里就有），以前漏乘 ⇒ 星屑亮约 5 倍。
      */
+    /** 引擎口径（0x1012e82d）：trigger=1 时本次爆发颗数 = (int)(fmin + rand*(fmax-fmin)) */
+    private fun fxBurstCount(em: MotionDoc.Part?): Int {
+        val fmin = em?.pFmin ?: 10f
+        val fmax = em?.pFmax ?: 10f
+        val v = fmin + java.util.Random().nextFloat() * (fmax - fmin)
+        return v.toInt().coerceIn(1, 200)
+    }
+
     private fun skinFxEmitterOpa(d: MotionDoc): Float {
         if (skinFxOpaPct >= 0) return (skinFxOpaPct / 100f).coerceIn(0f, 1f)
         // 数据里发射器帧是 opa:48（=0.188），引擎在出生时把它拷给粒子。
@@ -6108,7 +6117,7 @@ class StageRenderer(
             // 引擎口径（emotedriver_d 反汇编 0x1012e82d / 0x1012e9a5）：
             //   trigger=1 ⇒ **当帧一次 new 出 N 颗**，N = 随机(fmin..fmax) = 20；
             //   只有 trigger=0 才是"每 60/f 帧一颗"。particle 字段在这条路径上根本没人读。
-            val n = if (skinFxMaxN > 0) skinFxMaxN else (em?.pFmax ?: 20f).toInt().coerceIn(1, 200)
+            val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
             // 出生点 = 发射器世界坐标 + 偏移（本数据偏移=0）⇒ 20 颗**同点出生**，靠 amin..amax 方向散开
             spawnStarBurst(skinFxX, skinFxY, n, em?.pVmin ?: 1.6667f,
                 em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = 0f)

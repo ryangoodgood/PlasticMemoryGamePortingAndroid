@@ -179,9 +179,12 @@ class MotionDoc(src: String) {
         var flipY = false
         // type=4 粒子发射器（目标为空的部件）
         var emitter = false
-        var pFmin = 3f; var pFmax = 5f        // 每次发射个数
-        var pVmin = 0.2f; var pVmax = 0.4f    // 速度（px/帧）
-        var pZmin = 0.5f; var pZmax = 1f      // 缩放
+        // prt 缺省值按引擎口径（emotedriver_d 反汇编：零化后写死 f=10/10、v=0/0、a=0/0、z=1/1、trigger=0、range=0）
+        var pTrigger = 0                      // 0=周期发射（每 60/f 帧一颗）、1=触发帧一次爆 f 颗
+        var pFmin = 10f; var pFmax = 10f      // trigger=0 时是频率(Hz)；=1 时是本次爆发颗数区间
+        var pVmin = 0f; var pVmax = 0f        // 速度（px/帧）
+        var pAmin = 0f; var pAmax = 0f        // 方向角（度）
+        var pZmin = 1f; var pZmax = 1f        // 缩放（引擎消费点未定位，暂按随机缩放区间）
         var eW = 32f; var eH = 128f           // 发射区域（px）
         var pMotions: List<Pair<String, String>> = emptyList()
         var pMax = 20
@@ -963,12 +966,31 @@ class MotionDoc(src: String) {
         p.opa = opaMul * (c.opa / 255f)
         val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
         if (prt != null) {
-            p.pFmin = prt.optDouble("fmin", 3.0).toFloat()
-            p.pFmax = prt.optDouble("fmax", 5.0).toFloat()
-            p.pVmin = prt.optDouble("vmin", 0.2).toFloat()
-            p.pVmax = prt.optDouble("vmax", 0.4).toFloat()
-            p.pZmin = prt.optDouble("zmin", 0.5).toFloat()
-            p.pZmax = prt.optDouble("zmax", 1.0).toFloat()
+            // prt.mask 是**子键存在位**，不是渲染掩码（引擎反汇编六处 test bl,1/2/4/8/0x10/0x20：
+            // 0x10112ddc/0x10112e00/0x10112e45/0x10112e8a/0x10112ecf/0x10112f14），
+            // bit0 trigger / bit1 f / bit2 v / bit3 a / bit4 z / bit5 range。
+            // 位没置位时，即使 JSON 里有那个键，引擎也不读，保留缺省。
+            // 2026-11-11（EX229）按这个口径改：此前是"JSON 里有就读"，对 pm_skinship（mask=31，除 range 全在）
+            // 结果一样；对 mask 缺位的发射器（如 pm_title/cursor 的 mask=22 没有 trigger 位）会分叉。
+            val pm = prt.optInt("mask", 0)
+            fun has(bit: Int) = (pm and bit) != 0
+            if (has(1)) p.pTrigger = prt.optInt("trigger", 0)
+            if (has(2)) {
+                p.pFmin = prt.optDouble("fmin", 10.0).toFloat()
+                p.pFmax = prt.optDouble("fmax", 10.0).toFloat()
+            }
+            if (has(4)) {
+                p.pVmin = prt.optDouble("vmin", 0.0).toFloat()
+                p.pVmax = prt.optDouble("vmax", 0.0).toFloat()
+            }
+            if (has(8)) {
+                p.pAmin = prt.optDouble("amin", 0.0).toFloat()
+                p.pAmax = prt.optDouble("amax", 0.0).toFloat()
+            }
+            if (has(16)) {
+                p.pZmin = prt.optDouble("zmin", 1.0).toFloat()
+                p.pZmax = prt.optDouble("zmax", 1.0).toFloat()
+            }
         }
         return p
     }
