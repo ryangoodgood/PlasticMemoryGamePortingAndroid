@@ -108,7 +108,17 @@ class MotionDoc(src: String) {
          * 且 `particleFlyDirection==2` 时整体跳过（引擎 0x1012f660）。
          * 我们这颗 touch_effect 是 1 ⇒ 20 颗粒子速度各不相同（s∈[1,2]），不是一个薄环。
          */
-        val particleApplyZoomToVelocity: Int = 0
+        val particleApplyZoomToVelocity: Int = 0,
+        /**
+         * `particle`（layer 键，引擎 +0x04）：**出生散布模式**，不是数量/间隔/寿命
+         * （0x1012ed62 三路分派）。0=点发射全 0；1=随机散布；2=rand*2-1 的 [-1,1] 方向；≥3 退化为 0。
+         * 散布半径取 `prt.range`（mask bit5），我们这颗 touch_effect 的 mask=31 没有 range ⇒ 半径 0。
+         * ⚠️ 旧的 `particleInterval` 是把它当"发射间隔帧"读的（pm_title 那条管线在用），语义存疑，
+         *    见 work/_fxreport2_引擎补查.md；这里只补正确的散布语义，不动旧管线。
+         */
+        val particleSpread: Int = 0,
+        /** `particleTriVolume`（引擎 +0x0E）：散布时第 3 分量要不要随机 */
+        val particleTriVolume: Boolean = false
     )
     /**
      * 一个离散/连续参数（数据 `layer.parameter[i]`）。
@@ -197,6 +207,12 @@ class MotionDoc(src: String) {
         var pInterval = 2
         /** particleApplyZoomToVelocity（0/1/2）：1 ⇒ 粒子速度再乘自己的随机缩放 s */
         var pApplyZoomToVelocity = 0
+        /** particle：出生散布模式（0 点发射 / 1 随机散布 / 2 [-1,1] 方向 / ≥3 退化为 0） */
+        var pSpreadMode = 0
+        /** particleTriVolume：散布时第 3 分量是否随机 */
+        var pTriVolume = false
+        /** prt.range（mask bit5）：散布半径；我们的数据没有 range ⇒ 0 */
+        var pRange = 0f
         /** particleDeleteOutsideScreen（数据原值）：1 = 飞出屏幕就删 */
         var pDeleteOutside = false
         /**
@@ -398,7 +414,9 @@ class MotionDoc(src: String) {
         return Layer(o.optInt("type", 0), o.optString("label"), o.optJSONArray("frameList") ?: JSONArray(), ch,
             pms, o.optInt("particleMaxNum", 0), o.optInt("particle", 2),
             o.optInt("particleDeleteOutsideScreen", 0) != 0,
-            o.optInt("particleApplyZoomToVelocity", 0))
+            o.optInt("particleApplyZoomToVelocity", 0),
+            o.optInt("particle", 0),
+            o.optInt("particleTriVolume", 0) != 0)
     }
 
     /** 某个状态的总时长（帧）。粒子寿命按粒子动作自己的 `lastTime` 取，不再硬编码。 */
@@ -973,6 +991,8 @@ class MotionDoc(src: String) {
         p.pInterval = if (L.particleInterval > 0) L.particleInterval else 2
         p.pDeleteOutside = L.particleDeleteOutside
         p.pApplyZoomToVelocity = L.particleApplyZoomToVelocity
+        p.pSpreadMode = L.particleSpread
+        p.pTriVolume = L.particleTriVolume
         p.opa = opaMul * (c.opa / 255f)
         val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
         if (prt != null) {
@@ -1001,6 +1021,7 @@ class MotionDoc(src: String) {
                 p.pZmin = prt.optDouble("zmin", 1.0).toFloat()
                 p.pZmax = prt.optDouble("zmax", 1.0).toFloat()
             }
+            if (has(32)) p.pRange = prt.optDouble("range", 0.0).toFloat()   // 散布半径（我们的数据没有）
         }
         return p
     }

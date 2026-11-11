@@ -4675,10 +4675,10 @@ class MainActivity : AppCompatActivity() {
             }
             skinWeb = w
             // EX227：星屑由页面画（角色同一层才能加法）。参数直接用数据的 prt，页面按 21 帧时间轴跑。
-            renderer.onSkinshipStarFx = { sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel ->
+            renderer.onSkinshipStarFx = { sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread ->
                 try {
                     w.evaluateJavascript("window.__dyn&&__dyn.starFx(" + sx + "," + sy + "," + n + "," +
-                        vmin + "," + zmin + "," + zmax + "," + life + "," + opa + "," + zoomVel + ")", null)
+                        vmin + "," + zmin + "," + zmax + "," + life + "," + opa + "," + zoomVel + "," + spread + ")", null)
                 } catch (t: Throwable) { log("skinship: starFx js err " + t.message) }
             }
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")

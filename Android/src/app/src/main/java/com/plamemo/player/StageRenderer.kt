@@ -4026,7 +4026,7 @@ class StageRenderer(
      * 前 10 帧用 mix-blend-mode:plus-lighter（= 引擎 bm17 加法，能点亮角色），
      * 之后切普通 alpha（bm16）。overlay 那条路是独立 View，加法叠不亮下面的角色。
      */
-    @Volatile var onSkinshipStarFx: ((Float, Float, Int, Float, Float, Float, Float, Float, Int) -> Unit)? = null
+    @Volatile var onSkinshipStarFx: ((Float, Float, Int, Float, Float, Float, Float, Float, Int, Float) -> Unit)? = null
     /** false = 退回 overlay 画星屑（--ei uifx 0），默认 true = 页面画 */
     @Volatile private var skinFxInPage = true
     fun setSkinshipFxInPage(b: Boolean) { skinFxInPage = b }
@@ -5864,7 +5864,7 @@ class StageRenderer(
         val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
         onSkinshipStarFx?.invoke(x, y, n, em?.pVmin ?: 1.6667f,
             em?.pZmin ?: 2f, em?.pZmax ?: 1f, life, skinFxEmitterOpa(d),
-            em?.pApplyZoomToVelocity ?: 0)
+            em?.pApplyZoomToVelocity ?: 0, fxSpread(em))
         if (skinFxDbg < 8) {
             skinFxDbg++
             android.util.Log.i("PMEmote", "touch fx: page starFx n=" + n + " at=" + x.toInt() + "," + y.toInt() +
@@ -6082,6 +6082,18 @@ class StageRenderer(
      * 该层 `particleInheritOpacity=1` ⇒ 粒子 alpha = 粒子自身 opa × 48/255 ≈ 0.188。
      * 这是 PC 的实测口径（数据里就有），以前漏乘 ⇒ 星屑亮约 5 倍。
      */
+    /**
+     * 引擎口径的出生散布半径（stage px）：`particle`(layer +0x04) 是散布模式（0x1012ed62），
+     * 半径取 `prt.range`（mask bit5）。本数据的 touch_effect：particle=1、mask=31 没有 range
+     * ⇒ 半径 0 ⇒ **仍然是同点出生**（这条只做语义对齐，不改观感）。
+     */
+    private fun fxSpread(em: MotionDoc.Part?): Float {
+        if (em == null) return 0f
+        val mode = em.pSpreadMode
+        if (mode != 1 && mode != 2) return 0f      // 0 = 点发射；≥3 退化为 0
+        return em.pRange.coerceAtLeast(0f)
+    }
+
     /** 引擎口径（0x1012e82d）：trigger=1 时本次爆发颗数 = (int)(fmin + rand*(fmax-fmin)) */
     private fun fxBurstCount(em: MotionDoc.Part?): Int {
         val fmin = em?.pFmin ?: 10f
@@ -6122,7 +6134,7 @@ class StageRenderer(
             val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
             // 出生点 = 发射器世界坐标 + 偏移（本数据偏移=0）⇒ 20 颗**同点出生**，靠 amin..amax 方向散开
             spawnStarBurst(skinFxX, skinFxY, n, em?.pVmin ?: 1.6667f,
-                em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = 0f)
+                em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = fxSpread(em) * 2f)
             if (skinFxDbg < 8) {
                 skinFxDbg++
                 android.util.Log.i("PMEmote", "touch fx: burst n=" + skStars.size +

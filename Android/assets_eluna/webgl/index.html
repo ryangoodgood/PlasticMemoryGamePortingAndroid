@@ -328,7 +328,7 @@ window.__native = {
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
   // 兼容旧调试口：按 PC 的 prt 默认值（20 颗、v=1.6667、z=2..1、21 帧、opa=0.188），舞台坐标
-  stars: function(x, y){ return starFx(x, y, 20, 1.6667, 2, 1, 21, 0.188, 1); },
+  stars: function(x, y){ return starFx(x, y, 20, 1.6667, 2, 1, 21, 0.188, 1, 0); },
   setPageSwipeFx: function(b){ setPageSwipeFx(b); return true; },
   fukiHide: function(){ var el = document.getElementById('fuki'); if (el) el.style.display = 'none'; return true; },
   // 开始平移时取消页面自己的 flick 跟手（否则模型会被 flick 变形，看起来像"没平移"）
@@ -814,7 +814,8 @@ function fxStageToCss(x, y){
 }
 // 原生调用：__dyn.starFx(舞台x, 舞台y, 颗数, 速度, zmin, zmax, 寿命帧, 发射器opa)
 // zoomVel = particleApplyZoomToVelocity（引擎 0x1012f660）：0=不作用、1=速度×s、2=速度÷s
-function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel){
+// spread = 出生散布半径（stage px，来自 particle 散布模式 + prt.range；我们数据是 0）
+function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread){
   var p = fxStageToCss(sx, sy);
   var now = performance.now();
   var cnt = Math.max(1, n | 0);
@@ -825,8 +826,11 @@ function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel){
     // particleApplyZoomToVelocity：1 ⇒ 速度乘 s（越大越快），2 ⇒ 除 s，其它不作用
     var vm = (zoomVel === 1) ? s : (zoomVel === 2 ? (1 / s) : 1);
     var sp = (vmin > 0 ? vmin : 1.6667) * p.k * vm;
+    // 出生点：引擎是「发射器坐标 + 散布向量」；spread=0 时就是同点出生
+    var off = (spread > 0 ? spread : 0) * p.k;
     _fxStars.push({
-      x: p.x, y: p.y,
+      x: p.x + (Math.random() * 2 - 1) * off,
+      y: p.y + (Math.random() * 2 - 1) * off,
       vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
       sc: s,
       t0: now, life: (life > 0 ? life : 21) * 16.7,
