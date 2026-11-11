@@ -4592,8 +4592,10 @@ class MainActivity : AppCompatActivity() {
                         // 收尾体检 B：系统取消手势（来电/切窗）时 GL 侧收不到 UP，会把 skinDragging 挂到下一次
                         // DOWN；这里一并收尾，并作废这次长按台词
                         skinDragging = false
-                        skinTouchZone = null
-                        skinHoldGen++
+                        // ⚠️ 2026-11-11（EX241）：这里**不能**清 skinTouchZone —— 本层在上面，
+                        // UP 先到这里、再 dispatchTouchEvent 给 GL；提前清掉会让 GL 侧读到 null，
+                        // 「同区松手 → 抽台词 + 播反应」整段被跳过（用户：对话气泡没了）。
+                        // 清空挪到 dispatch 之后。
                     }
                     android.view.MotionEvent.ACTION_DOWN -> {
                         skinDragging = false
@@ -4723,6 +4725,12 @@ class MainActivity : AppCompatActivity() {
                     pinchLatchLogged = false
                 }
                 view.dispatchTouchEvent(e)
+                // EX241：UP/CANCEL 的清理**放在转发之后**（GL 层要先读到 skinTouchZone）
+                if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                        e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                    skinTouchZone = null
+                    skinHoldGen++
+                }
                 true
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
