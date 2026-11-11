@@ -4,6 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 缩放通道（zx/zy）是否走帧上的 `zcc` → 顶层 `easing` 曲线（PC 口径）。
+ * 2026-11-11 实测：touch_effect 的 3 层环按线性插值会在开头 5–10 帧**凭空多出一个内小环**
+ * （t=5 线性 13.8/21.4/23.9，PC 是 19.1/18.1/22.5 一条带）；录屏拟合 RMSE 线性 0.757 / easing 0.456。
+ * `--ei zcc 0` 可关掉回到旧行为做 A/B。
+ */
+@Volatile var zccEasingOn = true
+
+/**
  * 直接解释 E-mote `pm_*.psb.m.json`（FreeMote 反编译产物）的 motion 面板。
  *
  * 为什么不用烘焙好的部件表：原版的开始界面几乎全是「时间线」——
@@ -317,6 +325,7 @@ class MotionDoc(src: String) {
 
     fun easingCount(): Int = easings.size
 
+
     /** 第 idx 条 easing 在归一化时间 u 处的进度 s（自然三次样条，p = 节点二阶导） */
     fun easeAt(idx: Int, u: Float): Float {
         val e = easings.getOrNull(idx) ?: return u
@@ -520,10 +529,12 @@ class MotionDoc(src: String) {
     var easeFor: Map<String, (Float, Float, Float) -> Float> = emptyMap()
 
     /** 在 [t0,t1] 段内插值两个 content（f 是已经过缓动的进度） */
-    private fun lerp(a: Content, b: Content, f: Float): Content {
-        if (f <= 0f) return a
-        if (f >= 1f) return b
+    private fun lerp(a: Content, b: Content, f: Float, zf: Float = f): Content {
+        if (f <= 0f && zf <= 0f) return a
+        if (f >= 1f && zf >= 1f) return b
         fun m(x: Float, y: Float) = x + (y - x) * f
+        /** 缩放通道（zx/zy）单独一条进度：PC 用帧上的 `zcc`→easing，**不是** `ccc` */
+        fun mz(x: Float, y: Float) = x + (y - x) * zf
         // mesh：两边都有就逐顶点插值；只有一边有 ⇒ 沿用有值的那一边（中间帧没写 mesh 视为不变）。
         // 依据：`diary/next` 的 `left_mesh` f0 是**终止帧**（t<8 根本不画），f1..f3 每帧都写了 bp；
         // `prev/right_mesh` 的 f0 也是终止帧。真正需要「沿用」的只是段首有、段尾没写的写法。
@@ -532,7 +543,7 @@ class MotionDoc(src: String) {
             a.mesh != null -> a.mesh
             else -> b.mesh
         }
-        return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), m(a.zx, b.zx), m(a.zy, b.zy),
+        return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), mz(a.zx, b.zx), mz(a.zy, b.zy),
             m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
             a.ccc, a.zcc, a.bmExplicit, a.hasColor,
             // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
@@ -763,7 +774,11 @@ class MotionDoc(src: String) {
                 // 用 easing[2] 的自然样条算出来的位置与 PC 录屏逐帧差 0.1 px（线性差 259 px）。
                 val ef = if (cur.ccc >= 0) easeAt(cur.ccc, f)
                          else easeFor["$obj/$state/" + L.label]?.invoke(f, t0, t1) ?: f
-                c = lerp(cur, nxt, ef)
+                // 2026-11-11（EX243）：缩放通道走帧上的 `zcc`（PC 实测：线性 RMSE 0.757 / easing 0.456，
+                // 且 touch_effect 的 3 层环在开头 5–10 帧会因线性插值**凭空多出一个内小环**）。
+                // `--ei zcc 0` 可关掉做 A/B。
+                val zf = if (zccEasingOn && cur.zcc >= 0) easeAt(cur.zcc, f) else ef
+                c = lerp(cur, nxt, ef, zf)
             }
         }
         // 先画**自身**、再画 children —— 顺序依据是数据里的扁平层序：

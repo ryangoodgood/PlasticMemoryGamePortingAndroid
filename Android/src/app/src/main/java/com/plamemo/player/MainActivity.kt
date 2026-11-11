@@ -423,8 +423,13 @@ class MainActivity : AppCompatActivity() {
                                 if (zUp == zDown) {
                                     val dx = pb[0] - skinTouchDownX
                                     val dy = pb[1] - skinTouchDownY
-                                    // PC PosSampler：mSqrMvDist = 5px² × zoom
-                                    val th = 5f * renderer.skinshipCameraScale()
+                                    // PC PosSampler：mSqrMvDist = 5px² × zoom（PC 用鼠标，4~10 屏幕 px 就够）
+                                    // 2026-11-11（EX243）：触屏用同一口径会把"手抖的点按"判成甩动
+                                    // （实测 10 设备px 的微滑就 act=1 → 再叠 3 个环 = 6 环）。
+                                    // 这里加设备滑差：阈值至少 12 设备px（≈5.8 舞台px@2000×1200）。
+                                    val stPerDev = minOf(view.width / 960f, view.height / 544f)
+                                        .coerceAtLeast(0.0001f)
+                                    val th = maxOf(5f * renderer.skinshipCameraScale(), 12f / stPerDev)
                                     val act = if (dx * dx + dy * dy > th * th) 1 else 0
                                     showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
                                     if (act == 1) {
@@ -926,6 +931,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxFrz(intent?.getIntExtra("fxfrz", -1) ?: -1)
             // --ei fxring N：光环亮度百分比（默认 100）
             renderer.setSkinshipFxRing(intent?.getIntExtra("fxring", 100) ?: 100)
+            // --ei zcc 0：关掉"缩放通道走 zcc 缓动"（A/B 用，默认开）
+            com.plamemo.player.zccEasingOn = (intent?.getIntExtra("zcc", 1) ?: 1) != 0
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0
