@@ -3392,8 +3392,9 @@ class MainActivity : AppCompatActivity() {
         renderer.resetSkinshipCamera()
 
         pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
-        // 2026-11-11（EX235）：进入房间时**先不关标题** —— 等页面 ready（角色构建完）再一次性切画面，
-        // 否则从菜单进房间会先黑一下（标题没了、房间/角色还没画出来）。
+        // 2026-11-11（EX236）：进房**不立刻**关标题/切房间 —— 页面（角色）还在构建，
+        // 先保持原画面（标题，或黑屏），等 __native.ready() 再一次性显示房间+角色。
+        // 用户要求：宁可黑得久一点，也别先露出没有人物的 skinship 界面。
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
         skinSessionGen++   // 新会话：旧会话的在途回调全部作废
@@ -3447,12 +3448,11 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         inSkinship = true
-        ui.removeCallbacks(skinTick)
-        ui.postDelayed(skinTick, 90)
-        // WebView 先建好并开始加载（不可见），等 ready 再一起显示
+        // WebView 先建好、开始加载，但保持不可见；房间/UI 快照都等页面 ready 再上
         showSkinWeb(true, visible = false)
+        ui.removeCallbacks(skinTick)
         val gen = ++skinEnterGen
-        if (renderer.titleShowing()) enterSkinshipWhenReady(gen, 0) else finishEnterSkinship(gen)
+        waitPageReadyThenEnter(gen, 0)
         // 角色改用官方引擎（WebView）后，就不再跑 eluna 的逐帧几何导出/播放，
         // 否则会叠出两个人物。
         if (!USE_WEBGL_CHARACTER) loadSkinshipCharacter()
@@ -4357,57 +4357,43 @@ class MainActivity : AppCompatActivity() {
         log("skinship: react end (" + why + ")")
     }
 
-    /** 进入房间的"画面切换"代次：换屏/退出会自增，作废在途的 ready 轮询 */
+    /** 进房"显示代次"：退出/换屏会自增，作废在途的 ready 轮询 */
     private var skinEnterGen = 0
 
-    /** 等页面 ready（角色 loadData 完成）再切画面；最多等 ~6s，超时也切（避免卡死在标题） */
-    private fun enterSkinshipWhenReady(gen: Int, tries: Int) {
+    /**
+     * 等页面把角色构建完（`__native.ready()`）再显示 skinship 界面。
+     * 等待期间**什么都不切**：从标题进来的就继续显示标题，否则就是黑屏；
+     * ready 后房间 + 角色 + UI 同一帧出现（用户要求：宁可黑久点，也不要没有人物的界面）。
+     * 最多等 ~6s（75×80ms），超时也进，避免卡死在标题。
+     */
+    private fun waitPageReadyThenEnter(gen: Int, tries: Int) {
         if (gen != skinEnterGen || !inSkinship) return
         val w = skinWeb
-        if (w == null) { finishEnterSkinship(gen); return }
+        if (w == null) { enterRoomNow(gen); return }
         try {
             w.evaluateJavascript("(window.__native && window.__native.ready && window.__native.ready()) ? 1 : 0") { r ->
                 ui.post {
                     if (gen != skinEnterGen || !inSkinship) return@post
-                    if (r == "1" || tries >= 75) finishEnterSkinship(gen)
-                    else ui.postDelayed({ enterSkinshipWhenReady(gen, tries + 1) }, 80)
+                    if (r == "1" || tries >= 75) enterRoomNow(gen)
+                    else ui.postDelayed({ waitPageReadyThenEnter(gen, tries + 1) }, 80)
                 }
             }
-        } catch (t: Throwable) { finishEnterSkinship(gen) }
+        } catch (t: Throwable) { enterRoomNow(gen) }
     }
 
-    /** 真正的"切到房间"：关标题 → 画房间 → WebView 先不显示，等角色画出来再露 */
-    private fun finishEnterSkinship(gen: Int) {
+    /** 真正的"进房"：关标题 → 画房间 → 显示角色 → 开始跑 UI 快照 */
+    private fun enterRoomNow(gen: Int) {
         if (gen != skinEnterGen) return
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.requestRender()
-        log("skinship: pm_skinship/skinship_mode（アイラの部屋）")
-        // WebView 保持不可见：页面还在加载时它那块可能是黑的 ⇒ 等 ready 再露出来
-        showSkinWeb(true, visible = false)
-        revealSkinWebWhenReady(gen, 0)
-    }
-
-    /** 页面 ready（角色 loadData 完成）后再让 WebView 可见；最多等 ~6s，超时也露 */
-    private fun revealSkinWebWhenReady(gen: Int, tries: Int) {
-        if (gen != skinEnterGen || !inSkinship) return
-        val w = skinWeb ?: return
-        try {
-            w.evaluateJavascript("(window.__native && window.__native.ready && window.__native.ready()) ? 1 : 0") { r ->
-                ui.post {
-                    if (gen != skinEnterGen || !inSkinship) return@post
-                    if (r == "1" || tries >= 75) {
-                        w.visibility = android.view.View.VISIBLE
-                        w.bringToFront()
-                        skinOverlay?.bringToFront()
-                        pollSkinWebBounds(w, 0)
-                        log("skinship: web ready → 显示角色")
-                    } else ui.postDelayed({ revealSkinWebWhenReady(gen, tries + 1) }, 80)
-                }
-            }
-        } catch (t: Throwable) { w.visibility = android.view.View.VISIBLE }
+        log("skinship: pm_skinship/skinship_mode（アイラの部屋） page ready → 显示")
+        showSkinWeb(true)
+        pollSkinWebBounds(skinWeb ?: return, 0)
+        ui.removeCallbacks(skinTick)
+        ui.postDelayed(skinTick, 90)
     }
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {
@@ -4886,7 +4872,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSkinship() {
-        skinEnterGen++   // 作废"等 ready 再切画面"的在途轮询
+        skinEnterGen++   // 作废"等 ready 再进房"的在途轮询
         inSkinship = false
         skinClosing = false
         closeHolding = false

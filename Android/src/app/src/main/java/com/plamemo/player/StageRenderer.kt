@@ -1759,8 +1759,6 @@ class StageRenderer(
     }
 
     fun clearScreen() { screenStateName = null }
-    /** 标题画面是否还在显示（进入房间时用来决定"要不要等角色构建完再切画面"） */
-    fun titleShowing(): Boolean = titleState != null
 
     // ===== 通用转场：淡出到黑 →（切换）→ 等新内容就绪 → 撤黑（EX23/EX24）=====
     //
@@ -7273,10 +7271,9 @@ class StageRenderer(
             // 是黑底 + 亮圆盘、靠加法混合出光晕的写法。overlay 是透明层：加法会把黑底也变成
             // 一整块不透明黑（实机就是退出键周围那个黑方框）。这里先把亮度转成 alpha、按普通混合画。
             val bm2 = if (blendFor(p) == 17 && ic.attr == 2) lumaIconBitmap(pkg, p.tex, p.icon, ic) else null
-            // 2026-11-11（EX235）：以前 luma 版走**普通混合**（为了不吃黑底），结果退出键闪光
-            // 变成"一整块淡蓝圆盘"、不亮也不闪。luma 版已经把黑底转成 alpha，加法是安全的
-            // ⇒ 走 xferAdd，亮度真正叠加上去（PC 的 attr=2 贴图就是靠加法出光晕）。
             canvasPaint.xfermode = when {
+                // 2026-11-11（EX236）：luma 版已把黑底转成 alpha，加法是安全的。
+                // 原先走普通混合 ⇒ 退出闪光只是一块淡蓝圆盘、不亮也不闪（"没 PC 端的闪"）。
                 bm2 != null -> xferAdd
                 blendFor(p) == 17 -> xferAdd
                 blendFor(p) == 19 -> xferMul
