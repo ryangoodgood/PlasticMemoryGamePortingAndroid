@@ -1471,6 +1471,8 @@ class StageRenderer(
     fun setTitle(state: String?, fromExtra: Boolean = false) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
+        // EX232：换屏时清粒子与发射器状态 —— trigger=1 的发射器才会在新屏重新触发一次
+        if (state != titleState) resetParticles()
         // PC：title_extra( cancel ) → this.sysSave() → 写 save/0000（savesystem.nut:1424）。
         // 注意：sysSave 由调用方（MainActivity）在 **切标题之前** 主动触发；这里不能再回调，
         // 否则先出菜单、再弹保存框，顺序反了。
@@ -9254,6 +9256,8 @@ class StageRenderer(
         var deleteOutside = false
         /** 是否曾经进入过画面（引擎 `[particle+0x18E]`）：没进过画面的粒子不会被"出屏"删掉 */
         var entered = false
+        /** 发射器那层的透明度（particleInheritOpacity=1 ⇒ 出生时继承一次） */
+        var opa = 1f
         var obj = ""; var st = ""
     }
     private val pxList = ArrayList<Px>()
@@ -9261,34 +9265,81 @@ class StageRenderer(
     private var pxDbg = 0
     @Volatile private var particlesOn = false
     fun setParticles(b: Boolean) { particlesOn = b }
+    /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
+    fun resetParticles() {
+        pxList.clear()
+        pxEm.clear()
+        pxLastMs = 0L
+    }
+
+    /** 每个发射器的运行状态（按 label 区分）。引擎里 trigger=1 的那颗是"边沿脉冲"，只在激活时爆一次。 */
+    private class PxEm { var timer = 0f; var fired = false; var lastSeen = 0L }
+    private val pxEm = HashMap<String, PxEm>()
+    private var pxLastMs = 0L
+
+    /**
+     * 引擎口径的发射（`work/_fxreport2_引擎补查.md`）：
+     *   · trigger=1 ⇒ **激活那一次爆 N 颗**（N = (int)(fmin + R*(fmax-fmin))，`0x1012e82d`）；
+     *   · trigger=0 ⇒ **周期发射、每次 1 颗**，间隔 `60/f` 帧（f = 随机(fmin..fmax)，`0x1012e900`）；
+     *   · `particle`(layer+0x04) 是**出生散布模式**（不是间隔），半径取 `prt.range`；
+     *   · 方向 = 层 angle + 随机(amin..amax)；速度 = 随机(vmin..vmax)，`applyZoomToVelocity=1` 时再 × 随机缩放 s；
+     *   · 同屏上限 `particleMaxNum` 到顶 = **淘汰最老**（`0x1012f792`）。
+     */
+    /** 造一颗粒子：位置/方向/速度/缩放全按引擎口径（见 updateParticles 的注释） */
+    private fun spawnPx(doc: MotionDoc, e: MotionDoc.Part, rnd: java.util.Random) {
+        val p = Px()
+        val spread = fxSpread(e)
+        p.x = e.cx + if (spread > 0f) (rnd.nextFloat() * 2f - 1f) * spread else 0f
+        p.y = e.cy + if (spread > 0f) (rnd.nextFloat() * 2f - 1f) * spread else 0f
+        p.sc = if (e.pZmax >= e.pZmin) e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
+               else e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)   // 倒挂区间（如 2..1）也合法
+        val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)
+        val ang = Math.toRadians((e.angle + e.pAmin + rnd.nextFloat() * (e.pAmax - e.pAmin)).toDouble())
+        var vx = (Math.cos(ang) * sp).toFloat()
+        var vy = (Math.sin(ang) * sp).toFloat()
+        if (e.pApplyZoomToVelocity == 1) { vx *= p.sc; vy *= p.sc }
+        else if (e.pApplyZoomToVelocity == 2 && p.sc > 0.001f) { vx /= p.sc; vy /= p.sc }
+        p.vx = vx; p.vy = vy
+        p.opa = e.opa
+        val m = e.pMotions[rnd.nextInt(e.pMotions.size)]
+        p.obj = m.first; p.st = m.second
+        val lt = doc.stateLastTime(p.obj, p.st)
+        p.life = if (lt > 0f) lt else 48f
+        p.deleteOutside = e.pDeleteOutside
+        // 上限到顶 = 淘汰最老（引擎 0x1012f792）
+        while (pxList.size >= e.pMax.coerceAtLeast(1)) pxList.removeAt(0)
+        pxList.add(p)
+    }
 
     private fun updateParticles(doc: MotionDoc, emitters: List<MotionDoc.Part>) {
         val rnd = java.util.Random()
+        val now = android.os.SystemClock.uptimeMillis()
+        val dt = if (pxLastMs == 0L) 1f else ((now - pxLastMs) / 16.7f).coerceIn(0f, 4f)
+        pxLastMs = now
         pxTick++
         for (e in emitters) {
             if (e.pMotions.isEmpty()) continue
-            if (pxList.size >= e.pMax) break
-            if (pxTick % e.pInterval != 0) continue
-            val n = (e.pFmin + rnd.nextFloat() * (e.pFmax - e.pFmin)).toInt().coerceAtLeast(1)
-            repeat(n) {
-                if (pxList.size >= e.pMax) return@repeat
-                val p = Px()
-                p.x = e.cx + (rnd.nextFloat() - 0.5f) * e.eW
-                p.y = e.cy + (rnd.nextFloat() - 0.5f) * e.eH
-                val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)
-                val ang = Math.toRadians((e.angle + (rnd.nextFloat() - 0.5f) * 20f).toDouble())
-                p.vx = (Math.cos(ang) * sp).toFloat()
-                p.vy = (Math.sin(ang) * sp).toFloat()
-                p.sc = e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
-                val m = e.pMotions[rnd.nextInt(e.pMotions.size)]
-                p.obj = m.first; p.st = m.second
-                // 寿命 = 粒子动作自己的 lastTime（数据）；取不到才退回 48（旧值，作兜底并打日志）
-                val lt = doc.stateLastTime(p.obj, p.st)
-                p.life = if (lt > 0f) lt else 48f
-                p.deleteOutside = e.pDeleteOutside
-                pxList.add(p)
+            val st = pxEm.getOrPut(e.label) { PxEm() }
+            st.lastSeen = now
+            if (e.pTrigger == 1) {
+                if (st.fired) continue
+                st.fired = true
+                val n = (e.pFmin + rnd.nextFloat() * (e.pFmax - e.pFmin)).toInt().coerceAtLeast(1)
+                repeat(n) { spawnPx(doc, e, rnd) }
+            } else {
+                st.timer -= dt
+                var guard = 0
+                while (st.timer <= 0f && guard++ < 8) {
+                    spawnPx(doc, e, rnd)
+                    val f = (e.pFmin + rnd.nextFloat() * (e.pFmax - e.pFmin)).coerceAtLeast(0.02f)
+                    st.timer += 60f / f
+                }
+                if (st.timer < 0f) st.timer = 0f
             }
         }
+        // 发射器离开画面 1 s 后清掉它的状态（切界面后能重新触发一次）
+        val cut = now - 1000L
+        pxEm.entries.removeAll { it.value.lastSeen < cut }
         val it = pxList.iterator()
         var dropped = 0
         while (it.hasNext()) {
@@ -9313,7 +9364,7 @@ class StageRenderer(
                     " deleteOutside=" + emitters.joinToString(",") { it.pDeleteOutside.toString() } +
                     " life=" + lives.joinToString(";"))
         }
-        // 画：把粒子动作在该年龄的部件搬到粒子位置
+        // 画：把粒子动作在该年龄的部件搬到粒子位置（alpha = 粒子 opa × 发射器 opa；混合按数据 bm）
         for (p in pxList) {
             val sub = doc.parts(p.obj, p.st, p.age)
             for (q in sub) {
@@ -9322,12 +9373,13 @@ class StageRenderer(
                 val (pw, ph) = motionPageSize["pm_title/" + q.tex] ?: (1024 to 1024)
                 val w = ic.w * q.sx * p.sc
                 val h = ic.h * q.sy * p.sc
+                if (w <= 0.3f || h <= 0.3f) continue
                 val x = p.x + (q.cx - ic.ox * q.sx) * p.sc
                 val y = p.y + (q.cy - ic.oy * q.sy) * p.sc
                 resetRot()
-                setBlend(17)
+                setBlend(blendFor(q))
                 drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                    x, y, w, h, 1f, 1f, 1f, q.opa * p.sc)
+                    x, y, w, h, 1f, 1f, 1f, (q.opa * p.opa).coerceIn(0f, 1f))
             }
         }
         setBlend(0)

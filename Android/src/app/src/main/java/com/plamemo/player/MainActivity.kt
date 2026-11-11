@@ -851,7 +851,9 @@ class MainActivity : AppCompatActivity() {
                         (intent?.getStringExtra("mskip"))?.let { renderer.setMotionSkip(it) }
                         (intent?.getStringExtra("monly"))?.let { renderer.setMotionOnly(it) }
                         if (intent?.hasExtra("mparam") == true) renderer.setTitleParam(intent.getIntExtra("mparam", 0))
-                        if (intent?.getIntExtra("particles", 0) == 1) renderer.setParticles(true)
+                        // 2026-11-11（EX232）：标题/菜单的粒子按引擎口径重写后**默认打开**（PC 就是有粒子）
+        // `--ei particles 0` 可关掉做 A/B。
+        renderer.setParticles((intent?.getIntExtra("particles", 1) ?: 1) != 0)
                         // A/B：--ei bm19 1 把 bm=19 切到逆向读法（乘算族）；默认 alpha
                         intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
                         // 判据实验：--ei pilladd 1 把「有 color 位、无 bm 位」的帧按加法画（默认关）
