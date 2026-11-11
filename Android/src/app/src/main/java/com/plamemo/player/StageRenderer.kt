@@ -4026,7 +4026,7 @@ class StageRenderer(
      * 前 10 帧用 mix-blend-mode:plus-lighter（= 引擎 bm17 加法，能点亮角色），
      * 之后切普通 alpha（bm16）。overlay 那条路是独立 View，加法叠不亮下面的角色。
      */
-    @Volatile var onSkinshipStarFx: ((Float, Float, Int, Float, Float, Float, Float, Float) -> Unit)? = null
+    @Volatile var onSkinshipStarFx: ((Float, Float, Int, Float, Float, Float, Float, Float, Int) -> Unit)? = null
     /** false = 退回 overlay 画星屑（--ei uifx 0），默认 true = 页面画 */
     @Volatile private var skinFxInPage = true
     fun setSkinshipFxInPage(b: Boolean) { skinFxInPage = b }
@@ -5863,13 +5863,15 @@ class StageRenderer(
         val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
         val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
         onSkinshipStarFx?.invoke(x, y, n, em?.pVmin ?: 1.6667f,
-            em?.pZmin ?: 2f, em?.pZmax ?: 1f, life, skinFxEmitterOpa(d))
+            em?.pZmin ?: 2f, em?.pZmax ?: 1f, life, skinFxEmitterOpa(d),
+            em?.pApplyZoomToVelocity ?: 0)
         if (skinFxDbg < 8) {
             skinFxDbg++
             android.util.Log.i("PMEmote", "touch fx: page starFx n=" + n + " at=" + x.toInt() + "," + y.toInt() +
                 " life=" + life + " opa=" + String.format(java.util.Locale.US, "%.3f", skinFxEmitterOpa(d)) +
                 " dataOpa=" + String.format(java.util.Locale.US, "%.3f",
-                    (d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }?.opa ?: 1f)))
+                    (d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }?.opa ?: 1f)) +
+                " zoomVel=" + (em?.pApplyZoomToVelocity ?: 0))
         }
     }
 

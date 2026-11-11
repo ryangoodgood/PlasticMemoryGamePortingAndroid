@@ -102,7 +102,13 @@ class MotionDoc(src: String) {
          *    菜单粉点的寿命中位 6 帧、**从未出屏**（原地淡出）—— 所以这个标志
          *    不是"寿命"的唯一来源，寿命机制仍未取证（见该文件"不知道"清单）。
          */
-        val particleDeleteOutside: Boolean = false
+        val particleDeleteOutside: Boolean = false,
+        /**
+         * `particleApplyZoomToVelocity`：0=不作用、1=速度×随机缩放 s、2=速度÷s、≥3=不作用；
+         * 且 `particleFlyDirection==2` 时整体跳过（引擎 0x1012f660）。
+         * 我们这颗 touch_effect 是 1 ⇒ 20 颗粒子速度各不相同（s∈[1,2]），不是一个薄环。
+         */
+        val particleApplyZoomToVelocity: Int = 0
     )
     /**
      * 一个离散/连续参数（数据 `layer.parameter[i]`）。
@@ -189,6 +195,8 @@ class MotionDoc(src: String) {
         var pMotions: List<Pair<String, String>> = emptyList()
         var pMax = 20
         var pInterval = 2
+        /** particleApplyZoomToVelocity（0/1/2）：1 ⇒ 粒子速度再乘自己的随机缩放 s */
+        var pApplyZoomToVelocity = 0
         /** particleDeleteOutsideScreen（数据原值）：1 = 飞出屏幕就删 */
         var pDeleteOutside = false
         /**
@@ -389,7 +397,8 @@ class MotionDoc(src: String) {
         }
         return Layer(o.optInt("type", 0), o.optString("label"), o.optJSONArray("frameList") ?: JSONArray(), ch,
             pms, o.optInt("particleMaxNum", 0), o.optInt("particle", 2),
-            o.optInt("particleDeleteOutsideScreen", 0) != 0)
+            o.optInt("particleDeleteOutsideScreen", 0) != 0,
+            o.optInt("particleApplyZoomToVelocity", 0))
     }
 
     /** 某个状态的总时长（帧）。粒子寿命按粒子动作自己的 `lastTime` 取，不再硬编码。 */
@@ -963,6 +972,7 @@ class MotionDoc(src: String) {
         p.pMax = if (L.particleMax > 0) L.particleMax else 20
         p.pInterval = if (L.particleInterval > 0) L.particleInterval else 2
         p.pDeleteOutside = L.particleDeleteOutside
+        p.pApplyZoomToVelocity = L.particleApplyZoomToVelocity
         p.opa = opaMul * (c.opa / 255f)
         val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
         if (prt != null) {
