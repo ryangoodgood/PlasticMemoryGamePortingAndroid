@@ -94,7 +94,6 @@ class MotionDoc(src: String) {
         /** type=4 粒子层：可选粒子动作（对象/状态）与上限 */
         val particleMotions: List<Pair<String, String>> = emptyList(),
         val particleMax: Int = 0,
-        val particleInterval: Int = 2,
         /**
          * `particleDeleteOutsideScreen`（数据原值 0/1）：1 = 飞出屏幕就删。
          * `pm_title` 里 `bt_START/on` 的 `アイラ1` 是 1，`TITLE_MENU_BASE/cursor` 是 0。
@@ -113,8 +112,8 @@ class MotionDoc(src: String) {
          * `particle`（layer 键，引擎 +0x04）：**出生散布模式**，不是数量/间隔/寿命
          * （0x1012ed62 三路分派）。0=点发射全 0；1=随机散布；2=rand*2-1 的 [-1,1] 方向；≥3 退化为 0。
          * 散布半径取 `prt.range`（mask bit5），我们这颗 touch_effect 的 mask=31 没有 range ⇒ 半径 0。
-         * ⚠️ 旧的 `particleInterval` 是把它当"发射间隔帧"读的（pm_title 那条管线在用），语义存疑，
-         *    见 work/_fxreport2_引擎补查.md；这里只补正确的散布语义，不动旧管线。
+         * ⚠️ 2026-11-11（EX233）：旧的 `particleInterval` 字段已删除 —— 它把 `particle` 当"发射间隔帧"，
+         *    与引擎不符（间隔由 `trigger=0` 时的 `60/f` 决定，见 work/_fxreport2_引擎补查.md）。
          */
         val particleSpread: Int = 0,
         /** `particleTriVolume`（引擎 +0x0E）：散布时第 3 分量要不要随机 */
@@ -204,7 +203,6 @@ class MotionDoc(src: String) {
         var eW = 32f; var eH = 128f           // 发射区域（px）
         var pMotions: List<Pair<String, String>> = emptyList()
         var pMax = 20
-        var pInterval = 2
         /** particleApplyZoomToVelocity（0/1/2）：1 ⇒ 粒子速度再乘自己的随机缩放 s */
         var pApplyZoomToVelocity = 0
         /** particle：出生散布模式（0 点发射 / 1 随机散布 / 2 [-1,1] 方向 / ≥3 退化为 0） */
@@ -412,7 +410,7 @@ class MotionDoc(src: String) {
             if (e.length() >= 2) pms.add(e.optString(0) to e.optString(1))
         }
         return Layer(o.optInt("type", 0), o.optString("label"), o.optJSONArray("frameList") ?: JSONArray(), ch,
-            pms, o.optInt("particleMaxNum", 0), o.optInt("particle", 2),
+            pms, o.optInt("particleMaxNum", 0),
             o.optInt("particleDeleteOutsideScreen", 0) != 0,
             o.optInt("particleApplyZoomToVelocity", 0),
             o.optInt("particle", 0),
@@ -988,7 +986,6 @@ class MotionDoc(src: String) {
         p.eH = 32f * c.zy
         p.pMotions = L.particleMotions
         p.pMax = if (L.particleMax > 0) L.particleMax else 20
-        p.pInterval = if (L.particleInterval > 0) L.particleInterval else 2
         p.pDeleteOutside = L.particleDeleteOutside
         p.pApplyZoomToVelocity = L.particleApplyZoomToVelocity
         p.pSpreadMode = L.particleSpread
