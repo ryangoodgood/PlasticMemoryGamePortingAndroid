@@ -5944,9 +5944,19 @@ class StageRenderer(
         val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
         // 数据 swipe_release_effect 的 3 个 type=4：
         // L3 20 粒 v1.6667 z1..2 ／ L4 20 粒 v3 z0.1..0.4 ／ L5 20 粒 v0.75 z0.2..0.6
-        spawnStarBurst(x, y, 20, 1.6667f, 1f, 2f, life)
-        spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
-        spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
+        // 2026-11-12（EX244）：以前这里**无条件**塞进 overlay 的 skStars，绕过了 `skinFxInPage`；
+        // 页面模式（默认）下触摸星屑在页面加法层、swipe 星屑却在 overlay ⇒ 同一种星两种层级。
+        // 现在页面模式统一走 `onSkinshipStarFx`（页面画，和触摸星屑同一层），否则才用 overlay。
+        val pageStars = if (skinFxInPage) onSkinshipStarFx else null
+        if (pageStars != null) {
+            pageStars.invoke(x, y, 20, 1.6667f, 1f, 2f, life, 1f, 0, 0f)
+            pageStars.invoke(x, y, 20, 3.0f, 0.1f, 0.4f, life, 1f, 0, 0f)
+            pageStars.invoke(x, y, 20, 0.75f, 0.2f, 0.6f, life, 1f, 0, 0f)
+        } else {
+            spawnStarBurst(x, y, 20, 1.6667f, 1f, 2f, life)
+            spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
+            spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
+        }
         android.util.Log.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + skStars.size)
     }
 
@@ -6120,8 +6130,12 @@ class StageRenderer(
         val t0 = skinFxStart
         if (t0 <= 0L) return
         val age = if (skinFxFrz >= 0) skinFxFrz * 16.7f else (android.os.SystemClock.uptimeMillis() - t0).toFloat()
-        if (age < 0f || age > SKIN_FX_MS + 200f) return
-        if (!d.hasObject("touch_effect")) return
+        // 2026-11-12（EX244）：特效结束/对象缺失时**要把快照里的 fxFlash 清掉**，
+        // 否则 overlay 会一直留着最后一帧的环（只在别的内容触发重绘时才被覆盖）。
+        if (age < 0f || age > SKIN_FX_MS + 200f || !d.hasObject("touch_effect")) {
+            if (skinUiWork.fxFlash.isNotEmpty()) { skinUiWork.fxFlash = emptyList(); skinUiWork.fxFlashA = 0f }
+            return
+        }
 
         if (skinFxBurst && skinFxInPage) skinFxBurst = false   // 页面画时这个标志只用来清一次
         if (skinFxBurst && !skinFxInPage) {   // EX227：页面在画时 overlay 不重复撒（光环仍走下面）
