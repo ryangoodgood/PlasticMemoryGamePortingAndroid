@@ -7402,7 +7402,8 @@ class StageRenderer(
         val closeText = f0.closeText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
             curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
-            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty()) {
+            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty() &&
+            skinVeilT0 == 0L) {
             uiEmptyFrames++
             if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
             return
@@ -7446,6 +7447,13 @@ class StageRenderer(
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
         // EX186（③）：数据气泡（最上层，Canvas 版）
         drawFukiCanvas(c)
+        // EX237：进房黑幕（画在**所有东西之上**，所以能盖住 WebView 里的角色）
+        val va = skinVeilAlpha()
+        if (va > 0.002f) {
+            canvasPaint.alpha = (va * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.xfermode = null
+            c.drawRect(0f, 0f, c.width.toFloat(), c.height.toFloat(), canvasPaint)
+        }
     }
 
     // ===== 2026-11-09（①②）：overlay 静态层缓存 + 变化驱动重绘 =====
@@ -7464,6 +7472,25 @@ class StageRenderer(
 
     /** overlay 用：内容变化时才让 View 重绘（由 GL 线程在帧末调用） */
     fun setSkinUiInvalidator(f: (() -> Unit)?) { uiInvalidate = f }
+
+    // ===== 2026-11-11（EX237）：进房黑幕淡出 =====
+    // PC 的淡入常量只有一处：`override.nut:3835-3871` fade_in/fade_out = 每帧 256/30 ≈ 8.53
+    // ⇒ 30 帧（0.5s）从 0 到 255。进房也照这个来：先全黑，人物就绪后 30 帧淡出。
+    private val SKIN_VEIL_FRAMES = 30f
+    @Volatile private var skinVeilT0 = 0L
+
+    /** 进房：从全黑开始淡出（30 帧 ≈ 0.5s，PC 的 8.53/255 每帧） */
+    fun startSkinEnterVeil() { skinVeilT0 = android.os.SystemClock.uptimeMillis() }
+
+    /** 当前黑幕不透明度（0=透明）；淡完自动清零 */
+    private fun skinVeilAlpha(): Float {
+        val t0 = skinVeilT0
+        if (t0 == 0L) return 0f
+        val frames = (android.os.SystemClock.uptimeMillis() - t0) / 16.7f
+        val a = 1f - frames / SKIN_VEIL_FRAMES
+        if (a <= 0f) { skinVeilT0 = 0L; return 0f }
+        return a.coerceIn(0f, 1f)
+    }
 
     /** 静态层的签名：部件表的位置/透明度/图标 + 衣装计数矩形 */
     private fun skinUiStaticSig(parts: List<MotionDoc.Part>, countRect: FloatArray?): Int {
@@ -7527,6 +7554,8 @@ class StageRenderer(
         val any = w.parts.isNotEmpty() || dyn || w.countRect != null
         // 2026-11-09（交叉检查 A-1）：`dyn` 从 true 变 false 的那一帧必须重绘一次，
         // 否则动态层（退出环/X/粒子/气泡）会停在屏幕上，直到下一次别的原因触发重绘。
+        val veil = skinVeilT0 != 0L
+        if (veil) { uiDrawnOnce = true; uiInvalidate?.invoke(); uiLastDyn = true; uiLastPubSig = sig; return }
         if (any && (dyn || uiLastDyn || sig != uiLastPubSig || !uiDrawnOnce)) {
             uiDrawnOnce = true
             uiInvalidate?.invoke()

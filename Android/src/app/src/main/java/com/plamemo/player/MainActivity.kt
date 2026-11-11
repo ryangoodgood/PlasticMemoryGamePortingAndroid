@@ -3392,9 +3392,10 @@ class MainActivity : AppCompatActivity() {
         renderer.resetSkinshipCamera()
 
         pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
-        // 2026-11-11（EX236）：进房**不立刻**关标题/切房间 —— 页面（角色）还在构建，
-        // 先保持原画面（标题，或黑屏），等 __native.ready() 再一次性显示房间+角色。
-        // 用户要求：宁可黑得久一点，也别先露出没有人物的 skinship 界面。
+        // 2026-11-11（EX237）：进房先**一律黑屏**（标题也撤掉），等页面 ready 再用 30 帧淡出。
+        // 用户要求：都黑着等，然后用几帧过渡出来（PC 的淡入常量是 8.53/255 每帧 ≈ 30 帧）。
+        renderer.setTitle(null)
+        renderer.clearScreen()
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
         skinSessionGen++   // 新会话：旧会话的在途回调全部作废
@@ -4389,7 +4390,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.requestRender()
-        log("skinship: pm_skinship/skinship_mode（アイラの部屋） page ready → 显示")
+        log("skinship: pm_skinship/skinship_mode（アイラの部屋） page ready → 30 帧淡出")
+        renderer.startSkinEnterVeil()   // 黑幕 30 帧淡出（PC 8.53/255 每帧）
         showSkinWeb(true)
         pollSkinWebBounds(skinWeb ?: return, 0)
         ui.removeCallbacks(skinTick)
