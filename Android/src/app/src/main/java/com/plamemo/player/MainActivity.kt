@@ -946,6 +946,12 @@ class MainActivity : AppCompatActivity() {
         }
         // --ei fastboot 1：跳过两个弹窗与 PM_bootMV，直接到卡片（对位截图用）
         if (intent?.getIntExtra("fastboot", 0) == 1) { showTitleScreen(); return }
+        // --ei entrytest 1：验证"标题淡出 → 黑等 → 淡入房间"整条过渡（截录用）
+        if (intent?.getIntExtra("entrytest", 0) == 1) {
+            showTitleScreen()
+            ui.postDelayed({ if (!inSkinship) openSkinship() }, 2500)
+            return
+        }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         // 原版启动顺序照 `savesystem.nut:2467 startup()`（PC 分支，spec != psp/x360）：
         //   dialog.show("DIALOG_SAVE_NOTICE")  → ::wait(60 * 2)   = **120 帧 / 2.0 秒**
@@ -3395,7 +3401,8 @@ class MainActivity : AppCompatActivity() {
         // 2026-11-11（EX239）：按 PC 录屏的节奏做两段 —— 标题先淡出到黑（14 帧），
         // 黑着等页面 ready，再用 7 帧淡入房间（PC 实测 f28→f41 淡出、f42..f44 黑、f45→f51 淡入）。
         renderer.startSkinExitVeil()
-        ui.postDelayed({ if (inSkinship) { renderer.setTitle(null); renderer.clearScreen() } }, 240)
+        // ⚠️ 不要"淡到一半就撤标题"：那会让 240ms 后画面从半黑直接跳到全黑（用户："后半段突然黑"）。
+        // 标题一直留着，由 enterRoomNow 在切房间时统一撤（那时黑幕已经全黑，撤了也看不见）。
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
         skinSessionGen++   // 新会话：旧会话的在途回调全部作废
@@ -4385,6 +4392,8 @@ class MainActivity : AppCompatActivity() {
     /** 真正的"进房"：关标题 → 画房间 → 显示角色 → 开始跑 UI 快照 */
     private fun enterRoomNow(gen: Int) {
         if (gen != skinEnterGen) return
+        // 淡出还没黑透就先等：否则切房间时黑幕从中间值（比如 0.5）重置成 1，看起来是"突然黑一下"
+        if (!renderer.skinVeilOpaque()) { ui.postDelayed({ enterRoomNow(gen) }, 32); return }
         renderer.setTitle(null)
         renderer.clearScreen()
         renderer.setScreen("pm_skinship", "normal")

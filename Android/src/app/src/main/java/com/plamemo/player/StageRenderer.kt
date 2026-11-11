@@ -7492,7 +7492,14 @@ class StageRenderer(
     /** 进房第一段：标题淡出到黑（14 帧，PC f28→f41） */
     fun startSkinExitVeil() { veilMode = 1; skinVeilT0 = android.os.SystemClock.uptimeMillis() }
 
-    /** 进房第二段：黑 → 房间淡入（3 帧全黑 + 7 帧淡入，PC f42→f51） */
+    /** 淡出段是否已经黑透（据此决定能不能切房间，避免淡出中途突然切黑） */
+    fun skinVeilOpaque(): Boolean {
+        if (veilMode != 1) return true
+        val frames = (android.os.SystemClock.uptimeMillis() - skinVeilT0) / 16.7f
+        return frames >= VEIL_OUT_FRAMES
+    }
+
+    /** 进房第二段：黑 → 房间淡入（5 帧全黑 + 14 帧淡入，PC f42→f51） */
     fun startSkinEnterVeil() { veilMode = 2; skinVeilT0 = android.os.SystemClock.uptimeMillis() }
 
     /** 当前黑幕不透明度（0=透明）；淡完自动清零 */
