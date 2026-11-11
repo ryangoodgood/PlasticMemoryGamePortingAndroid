@@ -4390,12 +4390,24 @@ class MainActivity : AppCompatActivity() {
         renderer.setScreen("pm_skinship", "normal")
         renderer.setScreenParam(0)
         view.requestRender()
-        log("skinship: pm_skinship/skinship_mode（アイラの部屋） page ready → 30 帧淡出")
-        renderer.startSkinEnterVeil()   // 黑幕 30 帧淡出（PC 8.53/255 每帧）
-        showSkinWeb(true)
-        pollSkinWebBounds(skinWeb ?: return, 0)
-        ui.removeCallbacks(skinTick)
-        ui.postDelayed(skinTick, 90)
+        log("skinship: pm_skinship/skinship_mode（アイラの部屋） page ready → 黑幕 + 30 帧淡出")
+        // 顺序很重要（用户实测过"房间先亮一帧、黑幕才上来"）：
+        // ① 先把黑幕立起来（GL 与 overlay 都画，GL 侧在同一帧盖住房间）
+        renderer.startSkinEnterVeil()   // 内含 3 帧 hold，之后 30 帧淡出（PC 8.53/255 每帧）
+        skinOverlay?.postInvalidateOnAnimation()
+        // ② 两帧之后再切房间/显示角色 —— 这时黑幕已经在屏幕上，不会露出未遮盖的一帧
+        ui.postDelayed({
+            if (gen != skinEnterGen || !inSkinship) return@postDelayed
+            renderer.setTitle(null)
+            renderer.clearScreen()
+            renderer.setScreen("pm_skinship", "normal")
+            renderer.setScreenParam(0)
+            view.requestRender()
+            showSkinWeb(true)
+            pollSkinWebBounds(skinWeb ?: return@postDelayed, 0)
+            ui.removeCallbacks(skinTick)
+            ui.postDelayed(skinTick, 90)
+        }, 34)
     }
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {

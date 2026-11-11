@@ -1940,7 +1940,9 @@ class StageRenderer(
 
     /** 画一层全屏黑罩（在所有内容之上） */
     private fun drawFadeOverlay() {
-        val lv = fadeLv
+        // EX237：进房黑幕也走这一层 —— GL 帧里"画房间的同一帧"就把黑罩盖上去，
+        // 不会出现"房间先亮、黑幕下一帧才来"的错位。
+        val lv = maxOf(fadeLv, skinVeilAlpha())
         if (lv <= 0f) return
         drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
     }
@@ -7486,7 +7488,10 @@ class StageRenderer(
     private fun skinVeilAlpha(): Float {
         val t0 = skinVeilT0
         if (t0 == 0L) return 0f
-        val frames = (android.os.SystemClock.uptimeMillis() - t0) / 16.7f
+        // 前 3 帧保持全黑：切屏/overlay 重绘/WebView 露出来之间的时序差被这段吃掉，
+        // 否则会出现"房间先亮一帧、黑幕后上来"（用户实测到的时间轴错位）。
+        val frames = (android.os.SystemClock.uptimeMillis() - t0) / 16.7f - 3f
+        if (frames <= 0f) return 1f
         val a = 1f - frames / SKIN_VEIL_FRAMES
         if (a <= 0f) { skinVeilT0 = 0L; return 0f }
         return a.coerceIn(0f, 1f)
