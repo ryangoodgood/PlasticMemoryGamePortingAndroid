@@ -7470,30 +7470,41 @@ class StageRenderer(
     private var uiDrawnOnce = false
     /** 上一帧是否有动态层（环/粒子/气泡/帘子…）。从有到无也必须重绘，否则残影 */
     private var uiLastDyn = false
+    private var uiLastVeil = false
     @Volatile private var uiInvalidate: (() -> Unit)? = null
 
     /** overlay 用：内容变化时才让 View 重绘（由 GL 线程在帧末调用） */
     fun setSkinUiInvalidator(f: (() -> Unit)?) { uiInvalidate = f }
 
-    // ===== 2026-11-11（EX237）：进房黑幕淡出 =====
-    // PC 的淡入常量只有一处：`override.nut:3835-3871` fade_in/fade_out = 每帧 256/30 ≈ 8.53
-    // ⇒ 30 帧（0.5s）从 0 到 255。进房也照这个来：先全黑，人物就绪后 30 帧淡出。
-    private val SKIN_VEIL_FRAMES = 30f
+    // ===== 2026-11-11（EX239）：进房黑幕，节奏按 PC 录屏校准 =====
+    // PC 录屏（`Android/屏幕录制 2026-11-11 144155.mp4`，30fps）逐帧亮度实测：
+    //   f28→f41 淡出到黑（≈14 帧 / 0.47s）；f42..f44 全黑（≈3 帧）；f45→f51 淡入（≈7 帧 / 0.23s）。
+    // 之前按 `override.nut:3835-3871` 的 256/30 用了 30 帧淡入，比 PC 慢 4 倍（用户：慢了）。
+    // ⚠️ PC 录屏是 **30fps**，我们按 60fps 渲染 ⇒ 视频里的 1 帧 = 我们 2 帧。
+    // 录屏量到：淡出 ≈14 视频帧(467ms)、黑 ≈3 视频帧(100ms)、淡入 ≈7 视频帧(233ms)，
+    // 换算成 60fps：28 / 5 / 14 帧。
+    private val VEIL_OUT_FRAMES = 28f    // 标题淡出到黑（≈467ms）
+    private val VEIL_IN_FRAMES = 14f     // 黑 → 房间淡入（≈233ms）
+    private val VEIL_HOLD_FRAMES = 5f    // 全黑保持（≈100ms，同时吃掉切屏/overlay/WebView 的时序差）
+    @Volatile private var veilMode = 0   // 0=关、1=淡出(0→1)、2=淡入(1→0)
     @Volatile private var skinVeilT0 = 0L
 
-    /** 进房：从全黑开始淡出（30 帧 ≈ 0.5s，PC 的 8.53/255 每帧） */
-    fun startSkinEnterVeil() { skinVeilT0 = android.os.SystemClock.uptimeMillis() }
+    /** 进房第一段：标题淡出到黑（14 帧，PC f28→f41） */
+    fun startSkinExitVeil() { veilMode = 1; skinVeilT0 = android.os.SystemClock.uptimeMillis() }
+
+    /** 进房第二段：黑 → 房间淡入（3 帧全黑 + 7 帧淡入，PC f42→f51） */
+    fun startSkinEnterVeil() { veilMode = 2; skinVeilT0 = android.os.SystemClock.uptimeMillis() }
 
     /** 当前黑幕不透明度（0=透明）；淡完自动清零 */
     private fun skinVeilAlpha(): Float {
         val t0 = skinVeilT0
-        if (t0 == 0L) return 0f
-        // 前 3 帧保持全黑：切屏/overlay 重绘/WebView 露出来之间的时序差被这段吃掉，
-        // 否则会出现"房间先亮一帧、黑幕后上来"（用户实测到的时间轴错位）。
-        val frames = (android.os.SystemClock.uptimeMillis() - t0) / 16.7f - 3f
-        if (frames <= 0f) return 1f
-        val a = 1f - frames / SKIN_VEIL_FRAMES
-        if (a <= 0f) { skinVeilT0 = 0L; return 0f }
+        if (t0 == 0L || veilMode == 0) return 0f
+        val frames = (android.os.SystemClock.uptimeMillis() - t0) / 16.7f
+        if (veilMode == 1) return (frames / VEIL_OUT_FRAMES).coerceIn(0f, 1f)
+        val f = frames - VEIL_HOLD_FRAMES
+        if (f <= 0f) return 1f
+        val a = 1f - f / VEIL_IN_FRAMES
+        if (a <= 0f) { veilMode = 0; skinVeilT0 = 0L; return 0f }
         return a.coerceIn(0f, 1f)
     }
 
@@ -7559,8 +7570,13 @@ class StageRenderer(
         val any = w.parts.isNotEmpty() || dyn || w.countRect != null
         // 2026-11-09（交叉检查 A-1）：`dyn` 从 true 变 false 的那一帧必须重绘一次，
         // 否则动态层（退出环/X/粒子/气泡）会停在屏幕上，直到下一次别的原因触发重绘。
-        val veil = skinVeilT0 != 0L
-        if (veil) { uiDrawnOnce = true; uiInvalidate?.invoke(); uiLastDyn = true; uiLastPubSig = sig; return }
+        // 黑幕期间每帧重绘；**淡完那一帧还必须再重绘一次**，否则 overlay 会停在上一次
+        // 带黑幕的画面（实测：屏幕整体暗 22%，房间均值 120 而不是 155）。
+        val veil = veilMode != 0
+        if (veil || uiLastVeil) {
+            uiLastVeil = veil
+            uiDrawnOnce = true; uiInvalidate?.invoke(); uiLastDyn = true; uiLastPubSig = sig; return
+        }
         if (any && (dyn || uiLastDyn || sig != uiLastPubSig || !uiDrawnOnce)) {
             uiDrawnOnce = true
             uiInvalidate?.invoke()

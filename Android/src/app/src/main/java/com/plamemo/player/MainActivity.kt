@@ -3392,10 +3392,10 @@ class MainActivity : AppCompatActivity() {
         renderer.resetSkinshipCamera()
 
         pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
-        // 2026-11-11（EX237）：进房先**一律黑屏**（标题也撤掉），等页面 ready 再用 30 帧淡出。
-        // 用户要求：都黑着等，然后用几帧过渡出来（PC 的淡入常量是 8.53/255 每帧 ≈ 30 帧）。
-        renderer.setTitle(null)
-        renderer.clearScreen()
+        // 2026-11-11（EX239）：按 PC 录屏的节奏做两段 —— 标题先淡出到黑（14 帧），
+        // 黑着等页面 ready，再用 7 帧淡入房间（PC 实测 f28→f41 淡出、f42..f44 黑、f45→f51 淡入）。
+        renderer.startSkinExitVeil()
+        ui.postDelayed({ if (inSkinship) { renderer.setTitle(null); renderer.clearScreen() } }, 240)
         renderer.setSkinshipCostume(false)
         // PC 进房间会播面板的 skinship_mode/show（21 帧：日历/好感度从 -568 滑到 -392、R 按钮 t=13 淡入）
         skinSessionGen++   // 新会话：旧会话的在途回调全部作废
