@@ -74,6 +74,14 @@ var player = null, ready = false, PAGE_DPR = 1;
 function qs(k, d){ var m = location.search.match(new RegExp("[?&]" + k + "=([^&]*)")); return m ? decodeURIComponent(m[1]) : d; }
 // 取景/缩放：scale 是基准倍率（0.36），ZOOM 是玩家缩放系数（PC 的 ZoomDef 0.70 → min 0.505/max 1.07 的比例 0.72..1.53）。
 var BASE_SCALE = 0.36, FRAME_X = 0, FRAME_Y = -70, ZOOM = 1.0, CAM_Y = 0, _frameAnim = 0;
+// 2026-11-11（EX234）：原来的 BASE_SCALE / FRAME_Y 是**固定 CSS 值**（按 BAH3-W59 台板 1000x600 调的），
+// 换到手机（如 915x412）角色相对屏幕会大 46%（最大视角只到腿）。这里把"角色尺寸+取景偏移"
+// 按舞台→CSS 的缩放系数 K 等比缩放：KREF = 1000/960 是台板当年的基准，台板上 K/KREF=1 完全不变。
+var KREF = 1000 / 960;
+function _screenScale(){
+  var k = Math.min((window.innerWidth || 1000) / 960, (window.innerHeight || 600) / 544);
+  return k / KREF;
+}
 var ZOOM_MIN = 0.72, ZOOM_MAX = 1.43;   // PC 角色：ZoomMin/Max 0.505..1.0 ÷ ZoomDef 0.70 = 0.72..1.43
 // 2026-11-09：位置跳变探针 —— coord 单帧变化超过 12 设备 px 就打一条 web: COORDJUMP，
 // 用来定位“缩放完成 / 按取消键一瞬间人物位置变”到底是谁在改 coord。
@@ -93,14 +101,14 @@ function applyFrame(){
   if(!player) return;
   var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
   var _os = player.scale;
-  player.scale = BASE_SCALE * ZOOM * PAGE_DPR;
+  player.scale = BASE_SCALE * _screenScale() * ZOOM * PAGE_DPR;
   // 2026-11-09（用户反馈“缩放同时平移能超出拖动范围”）：位移限制必须作用在**合成位移**上 ——
   // 纵向总量 = 相机平移 CAM_Y + 拖动偏移 charDy。以前只夹 charDy，捏合带着焦点纵向移动时
   // CAM_Y 会额外叠加，于是能越过边界。这里把两者之和夹回同一区间（优先扣 CAM_Y）。
   _limitVerticalSum();
   var c = player.coord;
   c[0]=(FRAME_X + charDx)*PAGE_DPR;
-  c[1]=(FRAME_Y + CAM_Y + charDy)*PAGE_DPR;
+  c[1]=(FRAME_Y * _screenScale() + CAM_Y + charDy)*PAGE_DPR;
   player.coord=c;
   // EX169（A7）：位移就平移缓存、缩放就作废重扫 —— 不再一律 null（那会掉到 modelBox）
   if (_os !== player.scale) { _scanCache = null; _scanAt = 0; }
@@ -137,7 +145,7 @@ function setFrame(scale, dx, dy, ms, zTo){
     frameAnimating = true;
     var fromS = player.scale / PAGE_DPR, fromX = player.coord[0] / PAGE_DPR, fromY = player.coord[1] / PAGE_DPR;
     var zFrom = ZOOM;
-    var toS = scale * zTarget, toY = dy + CAM_Y, t0 = performance.now();
+    var toS = scale * _screenScale() * zTarget, toY = dy * _screenScale() + CAM_Y, t0 = performance.now();
     cancelAnimationFrame(_frameAnim);
     function step(now){
       var k = Math.min(1, (now - t0) / ms);
@@ -273,7 +281,7 @@ function applyCharOffset(){
   try {
     var _oc = player.coord, _ox = _oc ? _oc[0] : 0, _oy = _oc ? _oc[1] : 0;
     var nx = (FRAME_X + charDx) * PAGE_DPR;
-    var ny = (FRAME_Y + CAM_Y + charDy) * PAGE_DPR;
+    var ny = (FRAME_Y * _screenScale() + CAM_Y + charDy) * PAGE_DPR;
     if (typeof player.setCoord === "function") player.setCoord(nx, ny, 0, 0);
     else player.coord = [nx, ny];
     // EX169（A7）：拖动只是位移 ⇒ 把上次的像素包围盒平移过去，别丢成 modelBox

@@ -4024,7 +4024,13 @@ class MainActivity : AppCompatActivity() {
         lastCamSentScale = skinCamScale
         lastCamSentDy = bgStageDy
         lastCamSentAt = nowMs
-        val cssY = charStageDy * (600f / 544f)
+        // 2026-11-11（EX234）：原来是硬编码 600/544（按台板 1000×600 CSS 调的）。手机上 CSS 高只有 ~412，
+        // 同一个舞台位移乘 1.10 会多推 46% ⇒ 角色被压到屏幕外，最大视角只剩腿。改成按真实 舞台→CSS 系数换算。
+        val dm = resources.displayMetrics
+        val wCss = ((skinWeb?.width ?: view.width).toFloat()) / dm.density
+        val hCss = ((skinWeb?.height ?: view.height).toFloat()) / dm.density
+        val cssK = minOf(wCss / 960f, hCss / 544f)
+        val cssY = charStageDy * cssK
         // 计时的是"主线程把 JS 递交给 WebView"的调用开销（evaluateJavascript 异步返回，
         // 真正的 __dyn.camera 跑在 WebView 渲染线程）——掉帧首先看的就是这段主线程开销。
         val t0 = System.nanoTime()
