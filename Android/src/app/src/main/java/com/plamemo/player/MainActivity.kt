@@ -920,6 +920,10 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("fxmax", 0) ?: 0)
             // --ei uifx 0：星屑退回 overlay 画（默认 1 = 页面画，能做加法）
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
+            // --ei fxfrz N：把光环钉在第 N 帧（对 PC 录屏逐帧 A/B）
+            renderer.setSkinshipFxFrz(intent?.getIntExtra("fxfrz", -1) ?: -1)
+            // --ei fxring N：光环亮度百分比（默认 100）
+            renderer.setSkinshipFxRing(intent?.getIntExtra("fxring", 100) ?: 100)
             // --ei camzoom 72：验收相机双轨用（百分比，72 = PC 最小 0.505/0.70）
             val camZ = intent?.getIntExtra("camzoom", 0) ?: 0
             val camDy = intent?.getIntExtra("camdy", 0) ?: 0

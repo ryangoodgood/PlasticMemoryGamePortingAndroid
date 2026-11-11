@@ -5951,6 +5951,12 @@ class StageRenderer(
     private val SKIN_FX_MS = SKIN_FX_FRAMES * 16.7f     // ≈700 ms
     /** 星屑透明度覆盖（百分比）；-1 = 用数据（发射器 opa 48/255）。`--ei fxopa 100` 可 A/B */
     @Volatile private var skinFxOpaPct = -1
+    /** `--ei fxfrz N`：把触摸特效钉在第 N 帧（对 PC 录屏逐帧 A/B 用；-1 = 正常播放） */
+    @Volatile private var skinFxFrz = -1
+    fun setSkinshipFxFrz(n: Int) { skinFxFrz = n }
+    /** `--ei fxring N`：光环亮度百分比（默认 100；PC 录屏量到我们的环比它淡一点） */
+    @Volatile private var skinFxRingPct = 100
+    fun setSkinshipFxRing(pct: Int) { skinFxRingPct = pct.coerceIn(0, 300) }
     /** `--ei fxadd 0`：星屑一律按普通 alpha 画（旧行为），默认按数据的 bm（前 10 帧加法） */
     @Volatile private var skinFxForceAlpha = false
     /** `--ei fxmax N`：星屑同屏上限覆盖（0 = 用数据的 particleMaxNum=60） */
@@ -6076,16 +6082,17 @@ class StageRenderer(
     private fun skinFxEmitterOpa(d: MotionDoc): Float {
         if (skinFxOpaPct >= 0) return (skinFxOpaPct / 100f).coerceIn(0f, 1f)
         // 数据里发射器帧是 opa:48（=0.188），引擎在出生时把它拷给粒子。
-        // 但实测：0.188 的加法在这块屏上几乎看不见（同区域亮度只 +2/255），
-        // 与"点一下要有明显反馈"的 PC 观感矛盾 ⇒ 默认按 1.0 画，
-        // 想复现数据口径用 --ei fxopa 19；要 A/B 亮度用 --ei fxopa 100。
-        return 1f
+        // 2026-11-11 用 PC 录屏（`Android/屏幕录制 2026-11-11 075742.mp4`）核对：
+        // 点角色那一下的 16 帧里星屑只是**环边上几颗很淡的白点**，几乎看不出黄色；
+        // 所以按数据口径默认 0.188（以前默认 1.0 会是一团亮黄点，明显过重）。
+        // --ei fxopa N 可覆盖（19 = 数据值，100 = 旧的重口）。
+        return 0.188f
     }
 
     private fun drawSkinshipTouchFx(d: MotionDoc) {
         val t0 = skinFxStart
         if (t0 <= 0L) return
-        val age = (android.os.SystemClock.uptimeMillis() - t0).toFloat()
+        val age = if (skinFxFrz >= 0) skinFxFrz * 16.7f else (android.os.SystemClock.uptimeMillis() - t0).toFloat()
         if (age < 0f || age > SKIN_FX_MS + 200f) return
         if (!d.hasObject("touch_effect")) return
 
@@ -6122,7 +6129,8 @@ class StageRenderer(
             var sy = 0f
             for (q in flash) { sx += q.cx; sy += q.cy }
             shiftSkinParts(flash, skinFxX - sx / flash.size, skinFxY - sy / flash.size)
-            val a = ((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f)
+            val a = (((SKIN_FX_MS + 200f - age) / 200f).coerceIn(0f, 1f) * (skinFxRingPct / 100f))
+                .coerceIn(0f, 3f)
             // EX171（A4）：闪光/星屑都搬到 overlay（GL 在角色下面，白制服上几乎看不见）
             if (skinUiOverlayOn) { skinUiWork.fxFlash = flash; skinUiWork.fxFlashA = a }
             else drawSkinParts(flash, a)
