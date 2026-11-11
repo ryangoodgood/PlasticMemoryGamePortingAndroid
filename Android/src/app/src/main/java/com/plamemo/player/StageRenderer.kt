@@ -7208,12 +7208,13 @@ class StageRenderer(
     private fun motionPageBitmap(pkg: String, name: String): Bitmap? {
         val key = pkg + "/" + name
         if (pageBmpCache.containsKey(key)) return pageBmpCache[key]
-        val b = try {
+        val b = runCatching {
             assets.open("motion/" + pkg + "/" + name + "-texture.png").use { BitmapFactory.decodeStream(it) }
-        } catch (t: Throwable) {
-            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key)
-            null
-        }
+        }.getOrNull() ?: runCatching {
+            // 回退 webp（全量包 assets 里部分包只有 webp）
+            assets.open("webp/motion/" + pkg + ".psb.m/" + name + "-texture.webp").use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        if (b == null) android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key)
         pageBmpCache[key] = b
         return b
     }
@@ -9170,7 +9171,12 @@ class StageRenderer(
             // 而我们的着色器是按「直通 alpha」写的（color.rgb * uColor，再 SRC_ALPHA 混合），
             // 于是 alpha 被乘了两次 —— 表现就是整屏偏暗、白色罩层变成一圈灰环。
             val opt = BitmapFactory.Options().apply { inPremultiplied = false }
-            val bmp = assets.open("motion/" + pkg + "/" + name + "-texture.png")
+            // 2026-11-11（EX241）：PNG 缺失时回退 `webp/motion/<pkg>.psb.m/<name>-texture.webp`。
+            // 全量包的 `assets/` 树里有些包只留了 webp（如 `pm_skinship_bg`），只认 PNG 会让背景全黑。
+            val bmp = runCatching {
+                assets.open("motion/" + pkg + "/" + name + "-texture.png")
+                    .use { BitmapFactory.decodeStream(it, null, opt) }
+            }.getOrNull() ?: assets.open("webp/motion/" + pkg + ".psb.m/" + name + "-texture.webp")
                 .use { BitmapFactory.decodeStream(it, null, opt) } ?: return 0
             motionPageSize[key] = bmp.width to bmp.height
             val id = IntArray(1)
