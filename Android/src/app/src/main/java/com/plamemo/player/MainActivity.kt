@@ -193,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
+        if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
         // PC 的 title_help/title_config 会先让 title menu 退出（temp.open 返回），
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
         renderer.onTitlePanelClosed = {
