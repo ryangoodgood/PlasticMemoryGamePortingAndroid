@@ -8228,7 +8228,8 @@ class StageRenderer(
         val pressAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
         val pressing = pressAge < 280L && skinBtnPressWhich != 0
         val btSel = mapOf(
-            "bt_costumeselectmode" to if (skinCostume || skinChanging) 5f else 1f,
+            // 用户 2026-11-12：进换装面板时 R 不要再切 state=5（那一帧白闪）；只有真正换装才进 5
+            "bt_costumeselectmode" to if (skinChanging) 5f else 1f,
             "bt_skinshipmode" to if (skinChanging) 5f else 1f)
         // R/L 的 press 要跨过"切面板"那一刻：按下的 160ms 内不让 disabled 覆盖
         val pressHold = pressing
