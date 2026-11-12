@@ -3474,6 +3474,10 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun openSkinship() {
+        // EX273：已经在房间里就别再来一次。实测（2026-11-12 22:35:14）连点两下 ISLA 会在 232ms 内
+        // 触发两次 openSkinship：skinSessionGen/skinEnterGen 双递增、两套在途回调互相作废，
+        // 之后画面上出现过"UI 缺块"（裁剪窗被算坏）。重复入口直接忽略。
+        if (inSkinship) { log("skinship: 已在房间，忽略重复 openSkinship"); return }
         AudioPlayer.stopBgm(500)
         skinCamEaseGen++          // 作废上一轮换装缩放复位缓动
         skinCamScale = 1f

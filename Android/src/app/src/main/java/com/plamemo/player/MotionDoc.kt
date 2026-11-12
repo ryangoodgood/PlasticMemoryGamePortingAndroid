@@ -287,6 +287,27 @@ class MotionDoc(src: String) {
         return floatArrayOf(ox + c.cx - cw / 2f, oy + c.cy - ch / 2f, cw, ch)
     }
 
+    /**
+     * EX273：裁剪窗合法性守卫。
+     * 现场（2026-11-12 22:37:05）出现过一条 **垃圾裁剪窗**：
+     * `human/0098 ... clip=-67489.0,30928.64,160.0,32.0` —— 尺寸对（160×32 就是好感度条的窗），
+     * 位置却飘到几万像素外，于是这张脸（以及同窗里的 R 按钮）被整块裁掉，
+     * 表现就是"canvas 层崩了：UI 少了一块，重启才好"。
+     * 与其让一个坏窗口把部件裁没，不如当作"不裁剪"——宁可多画，也别凭空少东西。
+     */
+    private fun saneClip(r: FloatArray?): FloatArray? {
+        if (r == null) return null
+        for (i in 0..3) if (!r[i].isFinite()) return null
+        if (r[2] <= 0.5f || r[3] <= 0.5f) return null
+        if (kotlin.math.abs(r[0]) > 20000f || kotlin.math.abs(r[1]) > 20000f) {
+            if (clipDbg++ < 5) android.util.Log.w("PMEmote",
+                "clip: 丢弃离谱裁剪窗 " + r.joinToString(","))
+            return null
+        }
+        return r
+    }
+    private var clipDbg = 0
+
     /** type=7 裁剪窗 `zx/zy` 的像素单位（见 [clipRectOf] 的三面板算式） */
     private val CLIP_UNIT = 32f
 
@@ -825,7 +846,7 @@ class MotionDoc(src: String) {
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
                 p.ox = c.ox; p.oy = c.oy; p.hasOxy = c.hasOxy
                 p.flipX = c.fx != 0f; p.flipY = c.fy != 0f
-                p.clip = curClip
+                p.clip = saneClip(curClip)
                 // 网格变形：bp 的 (u,v) 相对**本层矩形**归一化，矩形用 icon 的真实像素尺寸
                 // （originX/Y 是锚点，zx/zy 是本层缩放）。子层（page/text）继承同一份 mesh + 矩形，
                 // 这样文字会跟着纸一起弯（见 [Part.meshRect]）。
@@ -873,7 +894,14 @@ class MotionDoc(src: String) {
             //     若让子层跟着窗平移，长线会被推到窗外、整条被裁掉（EX13 实测：只剩 55×1 那一小截）。
             val isClip = L.type == 7
             val oldClip = curClip
-            if (isClip) curClip = clipRectOf(c, ox, oy)
+            if (isClip) {
+                val rc = clipRectOf(c, ox, oy)
+                curClip = saneClip(rc)
+                if (curClip == null && clipDbg++ < 8) {
+                    android.util.Log.w("PMEmote", "clip: 丢弃离谱裁剪窗 obj=" + obj + " state=" + state +
+                        " path=" + path + " rect=" + rc.joinToString(",") + " ox=" + ox + " oy=" + oy)
+                }
+            }
             val cox = if (isClip) ox else ox + c.cx
             val coy = if (isClip) oy else oy + c.cy
             for (ch in sortedChildren(curState, L.children))

@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX272** / 全量包 `pm-player-full-EX272.apk`（1,509,107,538 B / `7DBAB8F44AC217AA9D1E9BC6ED308CA9`）。
+> 最后整理：**2026-11-12**，对应 **EX273** / 全量包 `pm-player-full-EX273.apk`（1,509,107,538 B / `00CCB5962200C61817D34BB00FADD8EC`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -16,17 +16,17 @@
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **528**（EX272） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **529**（EX273） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX272.apk`，1,509,107,538 B，MD5 `7DBAB8F44AC217AA9D1E9BC6ED308CA9`（= 开面板滑出 + 收起滑入 + 气泡随面板；设备已装，7/7 PASS） |
+| 全量包 | `pm-player-full-EX273.apk`，1,509,107,538 B，MD5 `00CCB5962200C61817D34BB00FADD8EC`（= 滑出/滑入/气泡随面板 + 坏裁剪窗守卫；设备已装，7/7 PASS） |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX272）
+## 2. アイラの部屋：当前行为速查（EX273）
 
 | 项 | 现状 | 证据 |
 |---|---|---|

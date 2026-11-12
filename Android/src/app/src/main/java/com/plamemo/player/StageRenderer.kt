@@ -7758,7 +7758,12 @@ class StageRenderer(
             // 回退 webp（全量包 assets 里部分包只有 webp）
             assets.open("webp/motion/" + pkg + ".psb.m/" + name + "-texture.webp").use { BitmapFactory.decodeStream(it) }
         }.getOrNull()
-        if (b == null) android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key)
+        if (b == null) {
+            // EX273：读失败**不要**把 null 缓存下来 —— 一次抖动就会让这一页（连同用它画的 R 按钮/好感度脸）
+            // 永久消失，只能重启才好。下次再读。
+            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（不缓存，下次重读）")
+            return null
+        }
         pageBmpCache[key] = b
         return b
     }
