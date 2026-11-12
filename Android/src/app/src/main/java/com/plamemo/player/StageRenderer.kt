@@ -6034,6 +6034,8 @@ class StageRenderer(
     /** `at[i]` = 第 i 个字开始显示的毫秒偏移（`@s` 分段速度已累加进去） */
     private var fukiCharAt: LongArray = LongArray(0)
     private var fukiTagNext = 0
+    /** hide 开始那一刻已显示的字数：hide 期间不再推进、也不再触发标签（EX251） */
+    private var fukiHideN = -1
     @Volatile var onSkinshipFukiTag: ((String, Int) -> Unit)? = null
     /** `--ei fukifrz N`：把气泡 hide 钉在第 N 帧（0..12），用于逐帧核对"字随气泡一起消失" */
     @Volatile private var fukiFrzFrame = -1
@@ -6061,6 +6063,7 @@ class StageRenderer(
         fukiCharAt = at
         fukiT0 = android.os.SystemClock.uptimeMillis()
         fukiHideT0 = 0L
+        fukiHideN = -1
         return fukiText
     }
 
@@ -6119,7 +6122,13 @@ class StageRenderer(
         }
     }
 
-    fun hideSkinshipFuki() { if (fukiHideT0 == 0L) fukiHideT0 = android.os.SystemClock.uptimeMillis() }
+    fun hideSkinshipFuki() {
+        if (fukiHideT0 == 0L) {
+            fukiHideT0 = android.os.SystemClock.uptimeMillis()
+            // EX251：取消对话后，文字不再继续吐字，后面的 @o/@m 标签也不许再触发
+            fukiHideN = fukiRevealCount(fukiHideT0 - fukiT0)
+        }
+    }
     fun skinshipFukiShowing(): Boolean = fukiText.isNotEmpty() && fukiHideT0 == 0L
 
     @Volatile private var skinNameIdx = -1
@@ -7149,8 +7158,14 @@ class StageRenderer(
             drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
         }
         if (st == "show") return
-        val n = fukiRevealCount(age)
-        fukiFireTags(n)
+        var n = fukiRevealCount(age)
+        if (st == "hide") {
+            // EX251：hide 期间冻住已显示字数（PC 是直接 clearText），且不再触发剩余标签
+            if (fukiHideN < 0) fukiHideN = n
+            n = minOf(n, fukiHideN)
+        } else {
+            fukiFireTags(n)
+        }
         if (n <= 0) return
         // 先排版再画：气泡壳 407×115、中心 (479.6,454) ⇒ 文字区大致 y 396..512，块内垂直居中
         val shown = fukiText.substring(0, n)
@@ -7236,8 +7251,13 @@ class StageRenderer(
         }
         if (st != "show") {
             // 文字区：气泡底 0017（407×115）内缩一点；逐字显示
-            val n = fukiRevealCount(age)
-            fukiFireTags(n)
+            var n = fukiRevealCount(age)
+            if (st == "hide") {
+                if (fukiHideN < 0) fukiHideN = n
+                n = minOf(n, fukiHideN)
+            } else {
+                fukiFireTags(n)
+            }
             if (n <= 0) return
             val shown = fukiText.substring(0, n)
             // EX250：hide 时文字和壳一起淡出（GL 回退路径不缩放，只跟透明度）

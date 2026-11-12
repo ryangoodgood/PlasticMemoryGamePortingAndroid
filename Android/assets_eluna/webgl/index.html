@@ -333,7 +333,11 @@ window.__native = {
   },
   touch: function(x, y){
     console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1));
-    reactToTouch();
+    // EX251：这里原来调 reactToTouch()（fuki 接入前的占位：摸一下随机播一个短表情 + 2.5s 后 endReact）。
+    // 现在台词表情由原生 fuki 的 @m 标签驱动，这个占位会在"点一下取消对话"那一下重新起一个表情，
+    // 2.5s 后再 reset，把刚播的动作/待机顶掉（用户："取消后还会播放特定动作，还会顶掉后面的动作"）。
+    // 停用；PC 的触摸反应本来就只有 fuki 这一条链路。
+    return true;
   },
   // 原生把整段手势转进来：down/move/up/cancel（CSS px）。只有按在角色上才跟手。
   pointer: function(phase, x, y){ flickPointer(phase, x, y); },
@@ -620,6 +624,30 @@ function parseFuki(raw){
   }
   return { text: chars.join(""), tags: tags };
 }
+// EX251：记住台词标签播过的时间线。取消对话（endReact）要全部停掉，否则
+// @o 的 main 时间线会一直播、并且抢在后面的待机/新台词动作前面（"顶掉后面的动作"）。
+var _tagMains = [], _tagDiffs = [];
+function playTagTimeline(label, isDiff){
+  // 同一句里多条 main 按 PC 的做法并行播（不强行停上一条，避免表情被切断）；
+  // 但全部记下来，取消对话时要一次性停干净（EX251）。
+  var arr = isDiff ? _tagDiffs : _tagMains;
+  if (arr.indexOf(label) < 0) arr.push(label);
+  if (isDiff) playDiff(label, 1, 0);
+  else player.playTimeline(label, 1);
+}
+function stopTagTimelines(){
+  for (var i = 0; i < _tagMains.length; i++){
+    var m = _tagMains[i];
+    try { player.stopTimeline(m); } catch(e) {}
+    console.log("fuki tag stop main=" + m + " playing=" + player.isTimelinePlaying(m));
+  }
+  for (var j = 0; j < _tagDiffs.length; j++){
+    var d0 = _tagDiffs[j];
+    try { player.stopTimeline(d0); } catch(e) {}
+    console.log("fuki tag stop diff=" + d0 + " playing=" + player.isTimelinePlaying(d0));
+  }
+  _tagMains = []; _tagDiffs = [];
+}
 function playFukiTag(t){
   function go(){
     try {
@@ -628,8 +656,7 @@ function playFukiTag(t){
       var label = arr[t.idx];
       // PC basicpicture.nut:1923 _playTimeline：main→playTimeline(1)，diff→playTimeline(3)+blend=1。
       var isDiff = player.diffTimelineLabels && player.diffTimelineLabels.indexOf(label) >= 0;
-      if (isDiff) playDiff(label, 1, 0);
-      else player.playTimeline(label, 1);
+      playTagTimeline(label, isDiff);
     } catch(e) { console.log("fuki tag err " + t.type + " " + t.idx + " " + e); }
   }
   if (_islaTL) go(); else loadIslaTL().then(function(){ go(); });
@@ -1004,6 +1031,8 @@ function endReact(){
   reacting = false;
   _reactUntil = 0;
   clearTimeout(_reactTimer);
+  // EX251：先停掉台词标签播过的动作/差分（PC 只 stop 最后一个 diffVal，@o 的 main 它不记 ⇒ 我们记全）
+  stopTagTimelines();
   try { player.stopTimeline(lastDiff || TOUCH_GESTURES[0]); } catch(e) {}
   try { player.playTimeline(RESET_LABEL, 1); } catch(e) { console.log("reset tl err " + e); }
   playDiff(LOOP_LABEL, 1.0, 0);
