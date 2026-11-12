@@ -7749,22 +7749,42 @@ class StageRenderer(
     private val fontBmpCache = HashMap<String, Bitmap?>()
 
     /** Canvas 用的纹理。GL 那条路必须 inPremultiplied=false（直通 alpha 进着色器），Canvas 相反要预乘。 */
+    /**
+     * EX274：纹理页"从无到有"的次数。
+     * 起因（2026-11-12 22:49 现场）：某一页（`pm_skinship/tex#001`）在一次解码里失败，
+     * 而 overlay 的**静态层缓存**只按"部件表签名"判断要不要重建 —— 部件没变 ⇒ 不重建 ⇒
+     * 缺了那一页的旧图一直挂在屏幕上（R 按钮 + 好感度脸消失，开一次换装面板才恢复）。
+     * 所以把"页加载成功"也算进签名：页补回来就重建一次。
+     */
+    @Volatile private var texEpoch = 0
+    /** 调试（`--ei texfail 1`）：让 `pm_skinship/tex#001` **第一次**读取失败一次，校验"页补回来后静态层会自己重建" */
+    @Volatile private var texFailOnce = false
+    private val texFailDone = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun setTexFailOnce(b: Boolean) { texFailOnce = b }
+
     private fun motionPageBitmap(pkg: String, name: String): Bitmap? {
         val key = pkg + "/" + name
         if (pageBmpCache.containsKey(key)) return pageBmpCache[key]
+        if (texFailOnce && key == "pm_skinship/tex#001" && texFailDone.compareAndSet(false, true)) {
+            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（--ei texfail 注入的一次性失败）")
+            return null
+        }
+        var err: Throwable? = null
         val b = runCatching {
             assets.open("motion/" + pkg + "/" + name + "-texture.png").use { BitmapFactory.decodeStream(it) }
-        }.getOrNull() ?: runCatching {
+        }.onFailure { err = it }.getOrNull() ?: runCatching {
             // 回退 webp（全量包 assets 里部分包只有 webp）
             assets.open("webp/motion/" + pkg + ".psb.m/" + name + "-texture.webp").use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
+        }.onFailure { err = it }.getOrNull()
         if (b == null) {
             // EX273：读失败**不要**把 null 缓存下来 —— 一次抖动就会让这一页（连同用它画的 R 按钮/好感度脸）
             // 永久消失，只能重启才好。下次再读。
-            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（不缓存，下次重读）")
+            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（不缓存，下次重读）" +
+                (err?.let { " 原因=" + it.javaClass.simpleName + ":" + it.message } ?: ""))
             return null
         }
         pageBmpCache[key] = b
+        texEpoch++      // 页从无到有 ⇒ 静态层缓存要跟着重建
         return b
     }
 
@@ -8089,7 +8109,8 @@ class StageRenderer(
 
     /** 静态层的签名：部件表的位置/透明度/图标 + 衣装计数矩形 */
     private fun skinUiStaticSig(parts: List<MotionDoc.Part>, countRect: FloatArray?): Int {
-        var sig = parts.size * 31 + (countRect?.let { (it[0] * 8).toInt() * 31 + (it[1] * 8).toInt() } ?: 0)
+        // EX274：文本/纹理页补回来时也要重建（见 texEpoch）
+        var sig = parts.size * 31 + texEpoch * 17 + (countRect?.let { (it[0] * 8).toInt() * 31 + (it[1] * 8).toInt() } ?: 0)
         for (p in parts) {
             sig = sig * 31 + p.icon.hashCode()
             sig = sig * 31 + p.tex.hashCode()
