@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX254**/ 全量包仍为 `pm-player-full-EX249.apk`（1,509,195,742 B / `73799500218ABB571C451FB41B71D085`）；lite 已按 EX252 构建（`app-debug.apk` 428,381,005 B）。
+> 最后整理：**2026-11-12**，对应 **EX255**/ 全量包仍为 `pm-player-full-EX249.apk`（1,509,195,742 B / `73799500218ABB571C451FB41B71D085`）；lite 已按 EX252 构建（`app-debug.apk` 428,381,005 B）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。

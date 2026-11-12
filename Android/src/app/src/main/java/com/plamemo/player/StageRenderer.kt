@@ -4043,71 +4043,88 @@ class StageRenderer(
     @Volatile var onSkinshipDragFx: ((Float, Float, Int) -> Unit)? = null
     /** `--ei dragfx 0` 关，默认开 */
     @Volatile private var dragFxOn = true
-    private var dragFxLastMs = 0L
-    private var dragFxLastX = Float.NaN
-    private var dragFxLastY = Float.NaN
+    @Volatile private var dragFxEmit = false
+    private var dragFxX = 0f
+    private var dragFxY = 0f
+    private var dragFxAcc = 0f
+    private var dragFxLastTick = 0L
+    private val dragFxRnd = java.util.Random()
     private var dragFxCt = 0
     /** 拖动拖尾粒子（overlay Canvas 画，舞台坐标） */
     private class DragP(val x: Float, val y: Float, val vx: Float, val vy: Float,
-                        val t0: Long, val kind: Int, val sc: Float, val lifeF: Float)
+                        val t0: Long, val kind: Int, val sc: Float, val lifeF: Float, val tint: Int)
     private val dragFxList = ArrayList<DragP>()
     fun setSkinshipDragFx(on: Boolean) { dragFxOn = on }
 
-    /** 停止发射（离开角色 / 长按转对话 / 松手）：清节流状态与 overlay 粒子 */
+    /** 只停发射，**不清已出生粒子**（PC：粒子按自己 23/26 帧放完） */
     fun stopSkinshipDragFx() {
-        dragFxLastMs = 0L
-        dragFxLastX = Float.NaN
-        dragFxLastY = Float.NaN
-        dragFxList.clear()
-        uiInvalidate?.invoke()
+        dragFxEmit = false
+        dragFxAcc = 0f
+        dragFxLastTick = 0L
     }
     fun resetSkinshipDragFx() {
-        dragFxLastMs = 0L
-        dragFxLastX = Float.NaN
-        dragFxLastY = Float.NaN
-        dragFxList.clear()
+        stopSkinshipDragFx()
+        synchronized(dragFxList) { dragFxList.clear() }
     }
 
-    /** 拖动中调用：33ms + 位移 ≥2 舞台 px 才撒（两个发射器各一颗） */
+    /** 拖动中调用：只记手指位置 + 打开发射；真正的按帧节拍在 dragFxTick() 里 */
     fun skinshipDragFx(x: Float, y: Float) {
         if (!dragFxOn) return
+        dragFxX = x
+        dragFxY = y
+        dragFxEmit = true
+        if (dragFxLastTick == 0L) dragFxLastTick = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 由 SurfaceView 每帧调用：PC trigger=0 ⇒ 每 60/40=1.5 帧一颗（≈25ms），手指不动也继续 */
+    fun dragFxTick() {
+        if (!dragFxEmit) return
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - dragFxLastMs < 33L) return
-        dragFxLastMs = now
-        dragFxLastX = x
-        dragFxLastY = y
-        // EX254：粒子入队，由 **SurfaceView（setZOrderOnTop）** 的渲染线程画到 WebView 之上。
-        // 页面/overlay/GL 帧内都试过，触摸期间拿不到合成帧；独立 Surface 才能绕开。
-        val rnd = java.util.Random()
-        val ang = rnd.nextDouble() * Math.PI * 2
-        val sp = 1.5f
+        if (dragFxLastTick == 0L) { dragFxLastTick = now; return }
+        dragFxAcc += (now - dragFxLastTick).toFloat()
+        dragFxLastTick = now
+        var n = 0
+        while (dragFxAcc >= 25f && n < 2) {
+            dragFxAcc -= 25f
+            spawnDragFx()
+            n++
+        }
+    }
+
+    private fun spawnDragFx() {
+        val rnd = dragFxRnd
+        val t0 = android.os.SystemClock.uptimeMillis()
+        // 环：出生在半径 16 的盘内（sqrt 均匀），速度沿半径向外（particleFlyDirection=1）
+        val ang = (rnd.nextDouble() * Math.PI * 2).toFloat()
+        val rr = Math.sqrt(rnd.nextDouble()).toFloat() * 16f
+        val ox = Math.cos(ang.toDouble()).toFloat() * rr
+        val oy = Math.sin(ang.toDouble()).toFloat() * rr
         synchronized(dragFxList) {
-            dragFxList.add(DragP(x, y, (Math.cos(ang) * sp).toFloat(), (Math.sin(ang) * sp).toFloat(),
-                now, 0, 0.3f + rnd.nextFloat() * 0.5f, 23f))
-            val ang2 = rnd.nextDouble() * Math.PI * 2
-            dragFxList.add(DragP(x, y, (Math.cos(ang2) * sp).toFloat(), (Math.sin(ang2) * sp).toFloat(),
-                now, 1, 0.9f + rnd.nextFloat() * 0.1f, 26f))
+            dragFxList.add(DragP(dragFxX + ox, dragFxY + oy,
+                Math.cos(ang.toDouble()).toFloat() * 1.5f, Math.sin(ang.toDouble()).toFloat() * 1.5f,
+                t0, 0, 0.3f + rnd.nextFloat() * 0.5f, 23f, rnd.nextInt(6)))
+            // 闪烁：原地不动（数据只写 z，v 默认 0）
+            dragFxList.add(DragP(dragFxX, dragFxY, 0f, 0f,
+                t0, 1, 0.9f + rnd.nextFloat() * 0.1f, 26f, 0))
         }
         dragFxCt++
-        if (dragFxCt % 10 == 1) android.util.Log.i("Plamemo", "skinship: drag fx at " + x.toInt() + "," + y.toInt() + " n=" + dragFxCt)
+        if (dragFxCt % 20 == 1) android.util.Log.i("Plamemo",
+            "skinship: drag fx at " + dragFxX.toInt() + "," + dragFxY.toInt() + " n=" + dragFxCt)
     }
 
-    /** Surface 渲染线程用：有没有存活粒子 */
-    fun dragFxActive(): Boolean = synchronized(dragFxList) { dragFxList.isNotEmpty() }
+    /** Surface 渲染线程用：还在发射或还有存活粒子 */
+    fun dragFxActive(): Boolean = dragFxEmit || synchronized(dragFxList) { dragFxList.isNotEmpty() }
 
-    private var fxRingBmp: android.graphics.Bitmap? = null
-    private var fxFlashBmp: android.graphics.Bitmap? = null
-    private fun fxPng(kind: Int): android.graphics.Bitmap? {
-        return if (kind == 0) {
-            fxRingBmp ?: assets.open("webgl/data/fx/0081.png").use {
-                android.graphics.BitmapFactory.decodeStream(it)
-            }?.also { fxRingBmp = it }
-        } else {
-            fxFlashBmp ?: assets.open("webgl/data/fx/0086.png").use {
-                android.graphics.BitmapFactory.decodeStream(it)
-            }?.also { fxFlashBmp = it }
-        }
+    private val FX_RING_ICONS = arrayOf("0081", "0082", "0083", "0084", "0085", "0086")
+    private val fxBmps = HashMap<String, android.graphics.Bitmap>()
+    private fun fxPng(name: String): android.graphics.Bitmap? {
+        fxBmps[name]?.let { return it }
+        return assets.open("webgl/data/fx/" + name + ".png").use {
+            android.graphics.BitmapFactory.decodeStream(it)
+        }?.also { fxBmps[name] = it }
     }
+
+    private val dragDst = RectF()
 
     fun drawSkinshipDragFxSurface(c: Canvas, viewW: Int, viewH: Int): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
@@ -4121,26 +4138,84 @@ class StageRenderer(
         if (s <= 0f) return false
         val ox = (viewW - 960f * s) / 2f
         val oy = (viewH - 544f * s) / 2f
-        for (p in list) {
-            val f = (now - p.t0) / 16.7f
-            val u = f / p.lifeF
-            val k = if (p.kind == 0) 0.35f + 0.45f * u else 0.75f - 0.30f * u
+        // PC 层序（priority=[1,0]）：环（レイヤ2）在下、闪（レイヤ4）在上
+        for (p in list) if (p.kind == 0) drawDragRing(c, p, now, s, ox, oy)
+        for (p in list) if (p.kind == 1) drawDragFlash(c, p, now, s, ox, oy)
+        return true
+    }
+
+    /** 环：两层 —— 主体（alpha）+ icon1 外圈（color=-1 ⇒ 加法，t18 收） */
+    private fun drawDragRing(c: Canvas, p: DragP, now: Long, s: Float, ox: Float, oy: Float) {
+        val f = (now - p.t0) / 16.7f
+        val sx0 = (p.x + p.vx * f) * s + ox
+        val sy0 = (p.y + p.vy * f) * s + oy
+        val bm = fxPng(FX_RING_ICONS[p.tint % FX_RING_ICONS.size]) ?: return
+        // 主体：zx .35→.5@4→.8@22，opa 0→128@4→0@22
+        val k = if (f < 4f) 0.35f + 0.15f * (f / 4f)
+                else 0.5f + 0.30f * ((f - 4f) / 18f).coerceIn(0f, 1f)
+        val a = 0.5f * (f / 4f).coerceAtMost(1f) * (1f - ((f - 4f) / 18f).coerceIn(0f, 1f))
+        if (a > 0.004f) {
             val w = 87f * k * p.sc * 1.4f * s
             val h = 86f * k * p.sc * 1.4f * s
-            if (w < 0.6f) continue
-            val a = if (p.kind == 0)
-                (if (f < 4f) (f / 4f) * 0.8f else 0.8f * (1f - (f - 4f) / (p.lifeF - 4f)).coerceAtLeast(0f))
-            else 0.55f * (1f - u)
-            if (a <= 0.004f) continue
-            val bm = fxPng(p.kind) ?: continue
-            val sx0 = (p.x + p.vx * f) * s + ox
-            val sy0 = (p.y + p.vy * f) * s + oy
-            canvasPaint.alpha = (a * 255f).toInt().coerceIn(0, 255)
-            canvasPaint.xfermode = null
-            canvasPaint.colorFilter = null
-            c.drawBitmap(bm, null, RectF(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f), canvasPaint)
+            if (w >= 0.6f) {
+                dragDst.set(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f)
+                canvasPaint.alpha = (a * 255f).toInt().coerceIn(0, 255)
+                canvasPaint.xfermode = null
+                canvasPaint.colorFilter = null
+                c.drawBitmap(bm, null, dragDst, canvasPaint)
+            }
         }
-        return true
+        // 外圈（icon1）：zx .1→.5@4→.6@10→.7@18，opa 0→128@4→160@10→0@18，加法
+        if (f >= 18f) return
+        val k2 = when {
+            f < 4f -> 0.1f + 0.4f * (f / 4f)
+            f < 10f -> 0.5f + 0.1f * ((f - 4f) / 6f)
+            else -> 0.6f + 0.1f * ((f - 10f) / 8f)
+        }
+        val a2 = when {
+            f < 4f -> 0.5f * (f / 4f)
+            f < 10f -> 0.5f + 0.13f * ((f - 4f) / 6f)
+            else -> 0.63f * (1f - (f - 10f) / 8f)
+        }
+        if (a2 <= 0.004f) return
+        val w2 = 87f * k2 * p.sc * 1.4f * s
+        val h2 = 86f * k2 * p.sc * 1.4f * s
+        if (w2 < 0.6f) return
+        dragDst.set(sx0 - w2 / 2f, sy0 - h2 / 2f, sx0 + w2 / 2f, sy0 + h2 / 2f)
+        canvasPaint.alpha = (a2 * 255f).toInt().coerceIn(0, 255)
+        canvasPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
+        canvasPaint.colorFilter = null
+        c.drawBitmap(bm, null, dragDst, canvasPaint)
+        canvasPaint.xfermode = null
+    }
+
+    /** 闪：zx .75→.45@25，原地不动；L0 alpha(100) 在下、L1 加法(128) 在上 */
+    private fun drawDragFlash(c: Canvas, p: DragP, now: Long, s: Float, ox: Float, oy: Float) {
+        val f = (now - p.t0) / 16.7f
+        val fade = 1f - (f / 25f).coerceIn(0f, 1f)
+        if (fade <= 0.004f) return
+        val k = 0.75f - 0.30f * (f / 25f).coerceIn(0f, 1f)
+        val w = 87f * k * p.sc * 1.4f * s
+        val h = 86f * k * p.sc * 1.4f * s
+        if (w < 0.6f) return
+        val bm = fxPng("0086") ?: return
+        val sx0 = (p.x + p.vx * f) * s + ox
+        val sy0 = (p.y + p.vy * f) * s + oy
+        dragDst.set(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f)
+        canvasPaint.colorFilter = null
+        canvasPaint.xfermode = null
+        canvasPaint.alpha = (100f / 255f * fade * 255f).toInt().coerceIn(0, 255)
+        c.drawBitmap(bm, null, dragDst, canvasPaint)
+        canvasPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
+        canvasPaint.alpha = (128f / 255f * fade * 255f).toInt().coerceIn(0, 255)
+        c.drawBitmap(bm, null, dragDst, canvasPaint)
+        canvasPaint.xfermode = null
+    }
+
+    /** 首次进房间预解 PNG，避免拖动首帧同步解码 */
+    fun preloadDragFxBitmaps() {
+        for (n in FX_RING_ICONS) fxPng(n)
+        fxPng("0086")
     }
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
@@ -4157,7 +4232,6 @@ class StageRenderer(
         return f
     }
 
-    /** 过渡时钟（帧）。返回 -1 = 不在过渡中。 */
     private fun extraTransFrame(span: Float): Float {
         if (!transOn) return -1f
         val len = if (span > 0f) span else 1f

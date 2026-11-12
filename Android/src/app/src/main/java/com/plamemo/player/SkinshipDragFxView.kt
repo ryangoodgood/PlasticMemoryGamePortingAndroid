@@ -56,6 +56,7 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
     }
 
     private fun drawOnce() {
+        renderer.dragFxTick()
         val active = renderer.dragFxActive()
         if (active && !lastActive) android.util.Log.i("Plamemo", "dragfx surface active")
         if (!active && cleared && !lastActive) return

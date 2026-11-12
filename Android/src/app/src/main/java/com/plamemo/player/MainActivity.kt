@@ -278,6 +278,8 @@ class MainActivity : AppCompatActivity() {
                                             // EX253：长按转对话 ⇒ 抚摸拖尾让位（PC 的 _kickReaction 同理）
                                             skinPetting = false
                                             renderer.stopSkinshipDragFx()
+                                            // PC areaKeepCt≥300：lotReaction(1) + swipe_release_effect
+                                            renderer.startSkinshipSwipeFx(pd[0], pd[1])
                                             showSkinshipFuki(z, pd[0], pd[1], 1)
                                         }
                                     }, 5000)
@@ -377,8 +379,9 @@ class MainActivity : AppCompatActivity() {
                                     } else {
                                         skinPetOutAt = 0L
                                         skinPetOutMs = 0L
-                                        renderer.skinshipDragFx(pdFx[0], pdFx[1])
                                     }
+                                    // 离开判定是 30 帧（0.5s）：这段时间里继续发射，粒子自然拖完
+                                    if (skinPetting) renderer.skinshipDragFx(pdFx[0], pdFx[1])
                                 }
                             }
                             // 方案 A：从角色起手的触摸只抚摸、不移动角色（PC 的人物由键盘移动，不跟手）
@@ -439,6 +442,15 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        // 手势被系统取消：清状态、停发射，不抽台词/不播反应
+                        skinDragging = false
+                        skinPetting = false
+                        skinOnChar = false
+                        skinTouchZone = null
+                        skinHoldGen++
+                        renderer.stopSkinshipDragFx()
+                    }
                     android.view.MotionEvent.ACTION_UP -> {
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
                         // ① アイラの部屋：PC checkInputTouch 的松手分支（override.nut:11256-11286）
@@ -458,6 +470,10 @@ class MainActivity : AppCompatActivity() {
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
                             if (skinDragging) {
+                                // PC：抚摸中松手且还在人物上 ⇒ lotReaction(1) + swipe_release_effect
+                                if (skinPetting && renderer.skinshipCharacterZone(pb[0], pb[1]) != null) {
+                                    renderer.startSkinshipSwipeFx(pb[0], pb[1])
+                                }
                                 skinDragging = false
                                 skinTouchZone = null
                                 skinHoldGen++
@@ -492,7 +508,7 @@ class MainActivity : AppCompatActivity() {
                                         showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
                                     }
                                     if (act == 1) {
-                                        // EX173（A4 后半）：甩动松手播数据的 swipe_release_effect（3 层图标 + 60 粒）
+                                        // PC 松手：swipe_release_effect —— 三张图从中心向四面八方炸开（用户要求复刻）
                                         renderer.startSkinshipSwipeFx(skinTouchDownX, skinTouchDownY)
                                         renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
                                         log("skinship: swipe " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
@@ -4884,6 +4900,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 skinDragFxView?.visibility = android.view.View.VISIBLE
                 skinDragFxView?.bringToFront()
+                renderer.preloadDragFxBitmaps()
             }
             skinWeb = w
             // EX227：星屑由页面画（角色同一层才能加法）。参数直接用数据的 prt，页面按 21 帧时间轴跑。
@@ -5067,7 +5084,7 @@ class MainActivity : AppCompatActivity() {
         skinTouchZone = null
         skinPetting = false
         skinOnChar = false
-        renderer.stopSkinshipDragFx()
+        renderer.resetSkinshipDragFx()
         skinDragFxView?.visibility = android.view.View.GONE
         skinHoldGen++
         // 2026-11-09（用户反馈“退出时人物/画面位移”）：**先销毁 WebView 再复位相机**。
