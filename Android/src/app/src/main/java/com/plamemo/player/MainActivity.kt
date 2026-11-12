@@ -4274,7 +4274,9 @@ class MainActivity : AppCompatActivity() {
     private fun showSkinshipFuki(zone: String, sx: Float, sy: Float, act: Int = 0) {
         val j = loadSkinTextJson() ?: return
         val lot = loadSkinLotJson()
-        val tier = skinTier.coerceIn(0, 2)
+        // 2026-11-12（EX248）：台词档位跟**当前好感度**（PC `lotReaction` 用的是 tempLikability，
+        // 点三张脸 / 加好感都会即刻改变选词表），原来用进房时冻结的 skinTier ⇒ 点和不点一个样。
+        val tier = renderer.skinshipAffectionValue().coerceIn(0, 2)
         val group = when (tier) { 0 -> "bad"; 1 -> "normal"; else -> "good" }
         val key = when (zone) {
             "head" -> "hit_head"

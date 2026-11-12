@@ -5727,7 +5727,9 @@ class StageRenderer(
     fun setSkinshipAffection(tier: Int) {
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
-        skinLikeCur = 0
+        // 2026-11-12（EX248）：PC `tempLikability` 进房时就等于存档档位（override.nut:11517-11525），
+        // 不是 0。原来写 0 ⇒ 好感度永远从"悪い"起步，台词档位也跟着恒为 bad。
+        skinLikeCur = tier.coerceIn(0, 2)
         skinUiT0 = android.os.SystemClock.uptimeMillis()
     }
 
@@ -7075,7 +7077,10 @@ class StageRenderer(
         if (line.isNotEmpty()) lines.add(line.toString())
         if (lines.isEmpty()) return
         val lineH = 30f
-        val blockH = lines.size * lineH
+        // 2026-11-12（EX248）：原来按 `lines.size` 垂直居中 ⇒ 文字从 1 行折成 2 行时块高翻倍，
+        // 首行会**往上跳半行**（用户："出现两行后第一行就会上移"）。这里固定预留 2 行的高度，
+        // 1 行和 2 行的首行基线完全一样。
+        val blockH = maxOf(2, lines.size) * lineH
         // 2026-11-09（③）：以前 left = 480-76-203+26 = 227 —— 把 fukiPos 的 -76 和壳半宽 203
         // 一起减了一次，文字被推到壳**左外侧**（实机截图里第一行直接压在气泡边框外）。
         // 现在直接用壳在当前帧的实际包围盒（parts 已经 shift 过 fukiPos）算文字区：
