@@ -8406,6 +8406,11 @@ class StageRenderer(
         if (pressing) {
             parts.removeAll { kotlin.math.abs(it.cx - btnCx) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
         }
+        // 用户 2026-11-12：进换装面板后 R 不再参与绘制（press 播完就让它消失），
+        // 避免"面板 show + R 的 white 层"在过渡首帧叠出白闪。
+        if (skinCostume) {
+            parts.removeAll { kotlin.math.abs(it.cx - 900f) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
+        }
         if (parts.isNotEmpty()) {
             // EX165：**所有**房间 UI（面板帧 + 房间态 R 按钮/好感度）都交给 overlay 画在角色之上；
             // overlay 关掉时退回 GL（保留可回退路径）

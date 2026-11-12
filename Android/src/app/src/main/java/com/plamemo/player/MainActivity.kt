@@ -1682,7 +1682,6 @@ class MainActivity : AppCompatActivity() {
                     //   native = startSkinCamEase(650)（GL 背景轨，每帧推 skinCamScale）
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
-                            renderer.clearSkinshipButtonPress()
                             startSkinCamEase(650)
                             webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
                         }
@@ -1699,7 +1698,6 @@ class MainActivity : AppCompatActivity() {
                     // 回房间同理：PC 的 kickEmtMove(-1) 也是 x→0 且 zoom→ZoomDef，同一条 650ms 曲线
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
-                            renderer.clearSkinshipButtonPress()
                             startSkinCamEase(650)
                             webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
                         }
