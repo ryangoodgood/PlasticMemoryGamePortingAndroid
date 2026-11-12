@@ -5905,9 +5905,9 @@ class StageRenderer(
     fun setSkinshipAffection(tier: Int) {
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
-        // 2026-11-12（EX248）：PC `tempLikability` 进房时就等于存档档位（override.nut:11517-11525），
-        // 不是 0。原来写 0 ⇒ 好感度永远从"悪い"起步，台词档位也跟着恒为 bad。
-        skinLikeCur = tier.coerceIn(0, 2)
+        // 用户 2026-11-12：进小屋时**当前好感度从最低档(0)起步**，左侧刻度也指最低；
+        // 解锁上限（能点哪几张脸）仍按存档 tier。PC 的 tempLikability 本等于存档档位，这里按用户要求覆盖。
+        skinLikeCur = 0
         skinUiT0 = android.os.SystemClock.uptimeMillis()
     }
 
