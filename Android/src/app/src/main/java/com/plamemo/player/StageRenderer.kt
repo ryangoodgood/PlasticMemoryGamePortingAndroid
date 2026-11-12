@@ -5975,6 +5975,14 @@ class StageRenderer(
     @Volatile private var skinBgNoon = false
     /** 换装帘拉下期间（页面 suitBusy）：面板与 L/R 按钮不画，整屏交给帘子 */
     @Volatile private var skinChanging = false
+    /** EX270：收起换装面板后是否接着播 skinship_mode/show（PC override.nut:10709）。`--ei panelfx 0` 关 */
+    @Volatile private var panelEnterOnClose = true
+    fun setPanelEnterOnClose(b: Boolean) { panelEnterOnClose = b }
+
+    /** EX270 调试（`--ei affmove 1`）：收起换装面板后逐帧打印好感度块的真实落点 */
+    @Volatile private var affMoveDbg = false
+    fun setAffMoveDbg(b: Boolean) { affMoveDbg = b }
+
     /** 换装帘在 GL 里的下沿进度 0..1（1=完全盖住）。GL 画在**面板下面**，所以帘子不会挡 UI */
     private var curtainProg = 0f
     private var curtainT0 = 0L
@@ -6027,7 +6035,8 @@ class StageRenderer(
      * 它比面板动画晚结束 200~290ms，这段窗口里拖动只记账不生效，缓动结束会整段跳。所以一并算 busy。
      */
     fun skinshipCostumeBusy(): Boolean =
-        skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L || skinChanging   // 收尾体检 G：换装帘 ~1s 也算 busy
+        skinCostume || skinCostumeAnim >= 0 || skinPanT0 != 0L || skinChanging ||
+        skinEnterT0 != 0L          // EX270：收起面板后那 21 帧滑入（show）期间也别让人拖角色
 
     /**
      * 2026-11-09：**进房时统一复位所有一次性状态**。
@@ -8259,6 +8268,17 @@ class StageRenderer(
             "koukando_visible" to 1f,
             "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
             "koukando_limit" to skinLikeLimit.coerceIn(0, 2).toFloat())
+        // EX270：skinship_mode/show 的统一入口（进房 + 收起换装面板都走这里）。
+        // show 里有一层 `mask`（整屏黑遮罩，会闪一下），一律滤掉。
+        fun addSkinPanelShow(et: Float) {
+            val before = parts.size
+            add("skinship_mode", "show", et, gaugeParams, btSel)
+            val it2 = parts.listIterator(before)
+            while (it2.hasNext()) {
+                val q = it2.next()
+                if (q.label == "mask" || q.srcLayer == "mask") it2.remove()
+            }
+        }
         // 顺序（PC 同款）：背景 → curtain（剪影/前景）→ 角色 → 模式 UI → 关闭按钮
         // PC 的 skinship 没有 curtain 那一层剪影（之前的黑影就是它），不要画
         if (skinGeoFrames != null || skinGeoPending != null) drawSkinshipGeometry()
@@ -8276,8 +8296,26 @@ class StageRenderer(
                 else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
             }
             1 -> {      // 正在收起
+                val before = parts.size
                 if (animT < 21f) { panelFrame = true; add("costume_select_mode", "hide", animT, emptyMap(), btSel) }
-                else { skinCostumeAnim = -1; add("skinship_mode", "normal", 0f, gaugeParams, btSel) }
+                // EX270：hide 的**内容**比它自己的 lastTime 早结束（实测 ~17 帧后一层都画不出来），
+                // 那几帧就是"面板已经没了、show 还没开始"的空白，也正是一堆"先消失再滑进来"观感的来源。
+                // 一旦这一帧 hide 画不出东西，就立刻接 show 的第 0 帧。
+                if (parts.size == before && animT >= 1f) {
+                    skinCostumeAnim = -1
+                    if (panelEnterOnClose) {
+                        // EX270：PC changeCostumeMode 收起面板后紧接着
+                        // `MotionPanelLayer.show({ chara = "skinship_mode", focus = 0 })`（override.nut:10709）
+                        // ⇒ 好感度槽位 / 日历从 coord -568 滑到 -392（show 共 21 帧），R 在 t=13..18 淡入。
+                        // 与 EX118 的区别：那时用 `now + 400ms` 起播，中间留了 400ms 空档，
+                        // 用户看到的是"先整块消失、再滑进来"（EX182 因此被撤掉）；
+                        // 现在 hide 的最后一帧直接接 show 的第 0 帧，同一帧就有内容，没有空档。
+                        skinEnterT0 = android.os.SystemClock.uptimeMillis()
+                        addSkinPanelShow(0f)
+                    } else {
+                        add("skinship_mode", "normal", 0f, gaugeParams, btSel)
+                    }
+                }
             }
             else -> if (!skinCostume && skinEnterT0 > 0L &&
                 // EX181：原来只判 0..350，而收起面板时 skinEnterT0 设在 **+400ms**（未来），
@@ -8291,13 +8329,7 @@ class StageRenderer(
                 val rawEt = (android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f
                 val et = rawEt.coerceIn(0f, 21f)   // 未来时间 → 停在 t=0，UI 一直在
                 if (skinIntroDbg < 2) { skinIntroDbg++; android.util.Log.i("PMEmote", "skinship: intro show t=" + et) }
-                val before = parts.size
-                add("skinship_mode", "show", et, gaugeParams, btSel)
-                val it2 = parts.listIterator(before)
-                while (it2.hasNext()) {
-                    val q = it2.next()
-                    if (q.label == "mask" || q.srcLayer == "mask") it2.remove()
-                }
+                addSkinPanelShow(et)
             } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
                 skinEnterT0 = 0L
                 add("skinship_mode", "normal", 0f, gaugeParams, btSel)
@@ -8409,6 +8441,19 @@ class StageRenderer(
         val btnAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
         if (skinBtnPressWhich != 0 && btnAge in 0L..900L) {
             parts.removeAll { it.icon == "0019" || it.icon == "0018" }
+        }
+        // EX270 调试（--ei affmove 1）：收起换装面板后 2.5s 内逐帧打印好感度块的真实落点。
+        // 目的：回答"它到底是直接画在终点，还是从左滑进来" —— 截图 250ms 一张抓不到 350ms 内的滑动。
+        if (affMoveDbg && skinCostumeT0 > 0L && !skinCostume) {
+            val age = android.os.SystemClock.uptimeMillis() - skinCostumeT0
+            if (age in 0L..2500L) {
+                val g = parts.filter { it.cx < 320f }
+                android.util.Log.i("PMEmote", "affmove age=" + age + " anim=" + skinCostumeAnim +
+                    " enterT0=" + skinEnterT0 + " tier=" + skinLikeCur + " all=" + parts.size + " left=" + g.size + " " +
+                    g.take(8).joinToString(" | ") {
+                        "[" + it.label + "|" + it.icon + "|" + it.srcLayer + "@" + it.cx.toInt() + "," + it.cy.toInt() + " opa=" + (it.opa * 255f).toInt() + "]"
+                    })
+            }
         }
         if (parts.isNotEmpty()) {
             // EX165：**所有**房间 UI（面板帧 + 房间态 R 按钮/好感度）都交给 overlay 画在角色之上；

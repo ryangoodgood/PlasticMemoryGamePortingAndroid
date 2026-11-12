@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX269** / 全量包 `pm-player-full-EX269.apk`（1,509,483,211 B / `82B2E362106400DC59053ACBA42BBA35`）。
+> 最后整理：**2026-11-12**，对应 **EX270** / 全量包 `pm-player-full-EX270.apk`（1,509,107,538 B / `1A3585531F2A05B06D5922AA80BDA160`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -12,21 +12,21 @@
 | [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…128；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
-| [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | **给人眼看的那几项**（6 项 P0 + 6 项回归）、已知差异、剩余目标 | **现行** |
+| [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | **给人眼看的那几项**（6 项 P0 + 6 项回归）、已知差异、剩余目标 | **现行**（EX270 起新增 6b“收起后的好感度滑入”） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **525**（EX269） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **526**（EX270） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX269.apk`，1,509,483,211 B，MD5 `82B2E362106400DC59053ACBA42BBA35`（= R/L 白闪修后的包；设备 21:25 已装同尺寸） |
+| 全量包 | `pm-player-full-EX270.apk`，1,509,107,538 B，MD5 `1A3585531F2A05B06D5922AA80BDA160`（= 收起换装面板后好感度槽位从左侧滑入；设备已装，7/7 PASS） |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX269）
+## 2. アイラの部屋：当前行为速查（EX270）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -36,7 +36,7 @@
 | 点按特效 | **非 UI 按下**即播星屑 + touch_effect 圈。入口唯一（`startSkinshipTouchFx`）；**星屑在页面画**（`__dyn.starFx`，前 10 帧加法才能点亮角色，默认透明度 = 数据 0.188），**3 层光环在 overlay 画**（`zx/zy`/`opa` 全按数据，已用 PC 录屏逐帧核对）。开关：`--ei uifx 0` 退回 overlay 星屑、`--ei fxopa N` 星屑亮度、`--ei fxring N` 环亮度、`--ei fxfrz N` 钉帧做 A/B | `startSkinshipTouchFx`、`index.html` 的 `starFx`、`paintSkinshipPanel` 的 `fxFlash` |
 | 甩动 | 拖动结束**不再**播 swipe 爆炸（用户 2026-11-10 要求取消） | 工作记录 486 |
 | 退出键 | 左下长按 1.8 s：数据素材细线环 **0°→359.9° 匀速**（不能画满 360，Skia 会退化导致整环消失），X 在环心（`SKIN_CLOSE_FIX_X=-0.5` / `FIX_Y=-0.5`） | 工作记录 476/478/480/482 |
-| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`）；**进/出面板时位置与缩放走同一条 650 ms easeOutSin**（PC `kickEmtMove`：左移 130 且 zoom→1.0），见 492 / EX223 | 工作记录 472 / 491 |
+| 换装面板 | R 开 / L 关；动画/650 ms 缓动/换装帘期间**禁止拖人**（`skinshipCostumeBusy()` 含 `skinPanT0`、`skinChanging`、`skinEnterT0`）；**进/出面板时位置与缩放走同一条 650 ms easeOutSin**（PC `kickEmtMove`：左移 130 且 zoom→1.0），见 492 / EX223；**收起后接着播 `skinship_mode/show`**（PC `override.nut:10709`）：好感度槽位 coord **-568→-392** 从左侧滑入、R 在 t=13..18 淡入，21 帧≈350 ms；`--ei panelfx 0` 退回直接画 | 工作记录 526 / EX270；日志 `affmove koukandobase @-88→88`；`_shots/ex269/slide_evidence.png` |
 | 进房复位 | `resetSkinshipTransientState()` + `openSkinship()` 清全部一次性状态（退出环/换装/缓动/入场/气泡/命中变换/手势）；WebView 回调带 `skinSessionGen` | 工作记录 474/476/484 |
 | 背景 | PC 规则 `7..19 点` 用 noon 版，其余夜景；进房复位 `bgOfsY/bgZoom` | 日志 `bg noon=true/false` |
 | 进房过渡 | 标题**淡出 28 帧** → 黑等页面 `__native.ready()`（≤6s）→ **黑 5 帧 + 淡入 14 帧**（PC 录屏 30fps 换算成 60fps）；黑幕**只画一层**（GL 只在 hold 期兜底） | 工作记录 505–509 / EX245 |

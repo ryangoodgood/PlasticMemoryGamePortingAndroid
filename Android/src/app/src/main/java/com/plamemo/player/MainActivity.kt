@@ -986,6 +986,10 @@ class MainActivity : AppCompatActivity() {
             if (closeDecideDbg) renderer.setCloseDecideFreeze(true)
             // --ei overdbg 1：R 的按下光晕常驻（截"光晕镜像"对照用）
             if ((intent?.getIntExtra("overdbg", 0) ?: 0) == 1) renderer.setOverDbg(true)
+        // --ei affmove 1：收起换装面板后逐帧打印好感度块落点（EX270 排查用）
+        if ((intent?.getIntExtra("affmove", 0) ?: 0) == 1) renderer.setAffMoveDbg(true)
+        // --ei panelfx 0：关掉"收起换装面板后播 skinship_mode/show"（退回直接画，EX182 行为）
+        renderer.setPanelEnterOnClose((intent?.getIntExtra("panelfx", 1) ?: 1) != 0)
             // --ei charclip 0：角色整屏绘制（不裁到 16:9 舞台），默认 1 保留裁剪
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
             // 默认半身像（头顶在屏幕约 28%）；--ei frame 1 = 全身，--ei frame 2 = 旧特写
