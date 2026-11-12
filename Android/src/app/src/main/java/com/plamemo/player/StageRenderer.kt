@@ -8291,9 +8291,19 @@ class StageRenderer(
         val animT = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
         when (skinCostumeAnim) {
             0 -> {      // 正在打开
-                panelFrame = true
-                if (animT < 26f) add("costume_select_mode", "show", animT, emptyMap(), btSel)
-                else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
+                // EX271：PC 开面板的顺序是 state=4 → 等 16 帧 → kickEmtMove(1)
+                // → `MotionPanelLayer.hide()` → `show(costume_select_mode)`（override.nut:10664-10709）。
+                // 那个 hide() 播的就是 `skinship_mode/hide`（16 帧）：日历 + 好感度槽位 coord
+                // **-392 → -568**，也就是**滑出屏幕左边界**。以前我们直接切换装面板，它是瞬间消失。
+                val hideLen = 16f
+                if (animT < hideLen) {
+                    add("skinship_mode", "hide", animT, gaugeParams, btSel)
+                } else {
+                    panelFrame = true
+                    val t2 = animT - hideLen
+                    if (t2 < 26f) add("costume_select_mode", "show", t2, emptyMap(), btSel)
+                    else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
+                }
             }
             1 -> {      // 正在收起
                 val before = parts.size
@@ -8444,12 +8454,13 @@ class StageRenderer(
         }
         // EX270 调试（--ei affmove 1）：收起换装面板后 2.5s 内逐帧打印好感度块的真实落点。
         // 目的：回答"它到底是直接画在终点，还是从左滑进来" —— 截图 250ms 一张抓不到 350ms 内的滑动。
-        if (affMoveDbg && skinCostumeT0 > 0L && !skinCostume) {
+        if (affMoveDbg && skinCostumeT0 > 0L) {   // EX271：开面板（滑出）与收起（滑入）都打
             val age = android.os.SystemClock.uptimeMillis() - skinCostumeT0
             if (age in 0L..2500L) {
                 val g = parts.filter { it.cx < 320f }
                 android.util.Log.i("PMEmote", "affmove age=" + age + " anim=" + skinCostumeAnim +
-                    " enterT0=" + skinEnterT0 + " tier=" + skinLikeCur + " all=" + parts.size + " left=" + g.size + " " +
+                    " costume=" + skinCostume + " enterT0=" + skinEnterT0 + " tier=" + skinLikeCur +
+                    " all=" + parts.size + " left=" + g.size + " " +
                     g.take(8).joinToString(" | ") {
                         "[" + it.label + "|" + it.icon + "|" + it.srcLayer + "@" + it.cx.toInt() + "," + it.cy.toInt() + " opa=" + (it.opa * 255f).toInt() + "]"
                     })
@@ -8511,8 +8522,11 @@ class StageRenderer(
         // 但如果 show 状态被跳过（例如 anim 已经结束）就会一按 R 就冒出 L —— 这里兜一道时间闸。
         if (skinCostume) {
             val openMs0 = android.os.SystemClock.uptimeMillis() - skinCostumeT0
+            // EX271：开面板的头 16 帧在播 `skinship_mode/hide`（好感度正滑出屏幕），
+            // 这段**不能**按"L 还没出来"把左侧件摘掉，否则滑出又退化成瞬间消失。
+            val hidePhase = skinCostumeAnim == 0 && animT < 16f
             // 嵌套实例里 L 的部件 label 是 icon1（不是 bt），按**位置**过滤更稳：L 在舞台左侧 ~60
-            if (openMs0 < 460L) parts.removeAll { it.cx < 220f }
+            if (!hidePhase && openMs0 < 460L) parts.removeAll { it.cx < 220f }
         }
         // 选中框要等面板 show 动画播完（PC 是面板展开后才画）才出现
         val panelOpenMs = android.os.SystemClock.uptimeMillis() - skinCostumeT0
@@ -8565,6 +8579,9 @@ class StageRenderer(
         // 2026-11-09（交叉检查 A-3）：收起动画那 350ms 里动画层还压在原位置，
         // 这时点右侧会被判成 costume（"开面板"）⇒ 面板刚关又被打开，看起来就是"点了取消却还在"。
         if (skinCostumeAnim == 1) return null
+        // EX271：刚按 R 的头 ~287ms 在播 skinship_mode/hide（换装面板还没出来）——
+        // 这段时间按静态坐标会误判成点中格子，直接吞掉。
+        if (skinCostumeAnim == 0 && (android.os.SystemClock.uptimeMillis() - skinCostumeT0) < 287L) return null
         skinshipTierHit(x, y)?.let { return "tier:" + it }
         if (skinCostume) {
             if (hitObj(d, "bt_skinshipmode", "on", x, y)) return "skinship"
