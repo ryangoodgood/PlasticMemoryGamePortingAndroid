@@ -4083,9 +4083,11 @@ class StageRenderer(
         if (dragFxLastTick == 0L) { dragFxLastTick = now; return }
         dragFxAcc += (now - dragFxLastTick).toFloat()
         dragFxLastTick = now
+        // PC：trigger=0，间隔 60/f 帧（f 取 fmin..fmax）
+        val intervalMs = (loadSwipeFxData()?.emitFrames ?: 1.5f) * 16.7f
         var n = 0
-        while (dragFxAcc >= 25f && n < 2) {
-            dragFxAcc -= 25f
+        while (dragFxAcc >= intervalMs && n < 2) {
+            dragFxAcc -= intervalMs
             spawnDragFx()
             n++
         }
@@ -4094,18 +4096,28 @@ class StageRenderer(
     private fun spawnDragFx() {
         val rnd = dragFxRnd
         val t0 = android.os.SystemClock.uptimeMillis()
+        val d = loadSwipeFxData()
+        val vmin = d?.ringVmin ?: 1.5f
+        val vmax = d?.ringVmax ?: 1.5f
+        val rz0 = d?.ringZmin ?: 0.3f
+        val rz1 = d?.ringZmax ?: 0.8f
+        val fz0 = d?.flashZmin ?: 0.9f
+        val fz1 = d?.flashZmax ?: 1.0f
+        val ringLife = d?.ringLife ?: 23f
+        val flashLife = d?.flashLife ?: 26f
         // 环：出生在半径 16 的盘内（sqrt 均匀），速度沿半径向外（particleFlyDirection=1）
         val ang = (rnd.nextDouble() * Math.PI * 2).toFloat()
         val rr = Math.sqrt(rnd.nextDouble()).toFloat() * 16f
         val ox = Math.cos(ang.toDouble()).toFloat() * rr
         val oy = Math.sin(ang.toDouble()).toFloat() * rr
+        val sp = vmin + rnd.nextFloat() * (vmax - vmin)
         synchronized(dragFxList) {
             dragFxList.add(DragP(dragFxX + ox, dragFxY + oy,
-                Math.cos(ang.toDouble()).toFloat() * 1.5f, Math.sin(ang.toDouble()).toFloat() * 1.5f,
-                t0, 0, 0.3f + rnd.nextFloat() * 0.5f, 23f, rnd.nextInt(6)))
+                Math.cos(ang.toDouble()).toFloat() * sp, Math.sin(ang.toDouble()).toFloat() * sp,
+                t0, 0, rz0 + rnd.nextFloat() * (rz1 - rz0), ringLife, rnd.nextInt(6)))
             // 闪烁：原地不动（数据只写 z，v 默认 0）
             dragFxList.add(DragP(dragFxX, dragFxY, 0f, 0f,
-                t0, 1, 0.9f + rnd.nextFloat() * 0.1f, 26f, 0))
+                t0, 1, fz0 + rnd.nextFloat() * (fz1 - fz0), flashLife, 0))
         }
         dragFxCt++
         if (dragFxCt % 20 == 1) android.util.Log.i("Plamemo",
@@ -4117,6 +4129,77 @@ class StageRenderer(
 
     // PC 主环就是 6 色（ring_2/2c/2e/2g/2i/2k = 0081..0086），0086 也参与；闪烁同样是 0086
     private val FX_RING_ICONS = arrayOf("0081", "0082", "0083", "0084", "0085", "0086")
+
+    /** 一条关键帧曲线（zx/opa，时间为帧）；来自 pm_skinship.json，不手写 */
+    private class FxKeys(val t: FloatArray, val zx: FloatArray, val opa: FloatArray) {
+        fun zxAt(f: Float): Float = at(zx, f)
+        fun opaAt(f: Float): Float = at(opa, f) / 255f
+        private fun at(a: FloatArray, f: Float): Float {
+            if (t.isEmpty()) return 0f
+            if (f <= t[0]) return a[0]
+            for (i in 1 until t.size) {
+                if (f <= t[i]) {
+                    val u = (f - t[i - 1]) / (t[i] - t[i - 1]).coerceAtLeast(0.0001f)
+                    return a[i - 1] + (a[i] - a[i - 1]) * u
+                }
+            }
+            return a.last()
+        }
+        companion object {
+            fun from(mo: org.json.JSONObject, layerIdx: Int): FxKeys {
+                val arr = mo.getJSONArray("layer").getJSONObject(layerIdx).getJSONArray("frameList")
+                val ts = ArrayList<Float>(); val zs = ArrayList<Float>(); val os = ArrayList<Float>()
+                for (i in 0 until arr.length()) {
+                    val fr = arr.getJSONObject(i)
+                    val c = fr.optJSONObject("content") ?: continue
+                    if (!c.has("zx") && !c.has("opa")) continue
+                    ts.add(fr.optDouble("time", 0.0).toFloat())
+                    zs.add(c.optDouble("zx", 1.0).toFloat())
+                    os.add(c.optDouble("opa", 255.0).toFloat())
+                }
+                return FxKeys(ts.toFloatArray(), zs.toFloatArray(), os.toFloatArray())
+            }
+        }
+    }
+
+    private class SwipeFxData(
+        val ringMain: FxKeys, val ringOuter: FxKeys,
+        val flash0: FxKeys, val flash1: FxKeys,
+        val ringLife: Float, val flashLife: Float,
+        val emitFrames: Float,
+        val ringZmin: Float, val ringZmax: Float, val ringVmin: Float, val ringVmax: Float,
+        val flashZmin: Float, val flashZmax: Float
+    )
+
+    @Volatile private var swipeFx: SwipeFxData? = null
+    private fun loadSwipeFxData(): SwipeFxData? {
+        swipeFx?.let { return it }
+        val d = runCatching {
+            val root = org.json.JSONObject(
+                assets.open("motion/pm_skinship.json").bufferedReader().use { it.readText() })
+            val mo = root.getJSONObject("object").getJSONObject("swipe_effect").getJSONObject("motion")
+            val ring = mo.getJSONObject("ring_2")
+            val flash = mo.getJSONObject("ring_flash_base")
+            val sw = mo.getJSONObject("swipe_effect")
+            fun prt(layer: Int): org.json.JSONObject = sw.getJSONArray("layer").getJSONObject(layer)
+                .getJSONArray("frameList").getJSONObject(0).getJSONObject("content").getJSONObject("prt")
+            val p0 = prt(0); val p1 = prt(1)
+            SwipeFxData(
+                FxKeys.from(ring, 0), FxKeys.from(ring, 1),
+                FxKeys.from(flash, 0), FxKeys.from(flash, 1),
+                ring.optDouble("lastTime", 23.0).toFloat(),
+                flash.optDouble("lastTime", 26.0).toFloat(),
+                (60.0 / ((p0.optDouble("fmin", 40.0) + p0.optDouble("fmax", 40.0)) / 2.0)).toFloat(),
+                p0.optDouble("zmin", 0.3).toFloat(), p0.optDouble("zmax", 0.8).toFloat(),
+                p0.optDouble("vmin", 1.5).toFloat(), p0.optDouble("vmax", 1.5).toFloat(),
+                p1.optDouble("zmin", 0.9).toFloat(), p1.optDouble("zmax", 1.0).toFloat()
+            )
+        }.getOrNull()
+        swipeFx = d
+        if (d != null) android.util.Log.i("Plamemo",
+            "dragfx data: emitFrames=" + d.emitFrames + " ringLife=" + d.ringLife + " flashLife=" + d.flashLife)
+        return d
+    }
     private val fxBmps = HashMap<String, android.graphics.Bitmap>()
     private fun fxPng(name: String): android.graphics.Bitmap? {
         fxBmps[name]?.let { return it }
@@ -4147,14 +4230,14 @@ class StageRenderer(
 
     /** 环：两层 —— 主体（alpha）+ icon1 外圈（color=-1 ⇒ 加法，t18 收） */
     private fun drawDragRing(c: Canvas, p: DragP, now: Long, s: Float, ox: Float, oy: Float) {
+        val d = loadSwipeFxData() ?: return
         val f = (now - p.t0) / 16.7f
         val sx0 = (p.x + p.vx * f) * s + ox
         val sy0 = (p.y + p.vy * f) * s + oy
         val bm = fxPng(FX_RING_ICONS[p.tint % FX_RING_ICONS.size]) ?: return
-        // 主体：zx .35→.5@4→.8@22，opa 0→128@4→0@22
-        val k = if (f < 4f) 0.35f + 0.15f * (f / 4f)
-                else 0.5f + 0.30f * ((f - 4f) / 18f).coerceIn(0f, 1f)
-        val a = 0.5f * (f / 4f).coerceAtMost(1f) * (1f - ((f - 4f) / 18f).coerceIn(0f, 1f))
+        // 主体：zx/opa 全部来自 ring_2 的 layer[0] 关键帧
+        val k = d.ringMain.zxAt(f)
+        val a = d.ringMain.opaAt(f)
         if (a > 0.004f) {
             val w = 87f * k * p.sc * 1.4f * s
             val h = 86f * k * p.sc * 1.4f * s
@@ -4166,19 +4249,10 @@ class StageRenderer(
                 c.drawBitmap(bm, null, dragDst, canvasPaint)
             }
         }
-        // 外圈（icon1）：zx .1→.5@4→.6@10→.7@18，opa 0→128@4→160@10→0@18，加法
-        if (f >= 18f) return
-        val k2 = when {
-            f < 4f -> 0.1f + 0.4f * (f / 4f)
-            f < 10f -> 0.5f + 0.1f * ((f - 4f) / 6f)
-            else -> 0.6f + 0.1f * ((f - 10f) / 8f)
-        }
-        val a2 = when {
-            f < 4f -> 0.5f * (f / 4f)
-            f < 10f -> 0.5f + 0.13f * ((f - 4f) / 6f)
-            else -> 0.63f * (1f - (f - 10f) / 8f)
-        }
-        if (a2 <= 0.004f) return
+        // 外圈（icon1）：zx/opa 来自 ring_2 的 layer[1]；color=-1 ⇒ 加法
+        val k2 = d.ringOuter.zxAt(f)
+        val a2 = d.ringOuter.opaAt(f)
+        if (a2 <= 0.004f || k2 <= 0.01f) return
         val w2 = 87f * k2 * p.sc * 1.4f * s
         val h2 = 86f * k2 * p.sc * 1.4f * s
         if (w2 < 0.6f) return
@@ -4190,25 +4264,38 @@ class StageRenderer(
         canvasPaint.xfermode = null
     }
 
-    /** 闪：zx .75→.45@25，原地不动；L0 alpha(100) 在下、L1 加法(128) 在上 */
+    /** 闪：zx/opa 来自 ring_flash_base 的两层；L0 alpha 在下、L1 加法在上 */
     private fun drawDragFlash(c: Canvas, p: DragP, now: Long, s: Float, ox: Float, oy: Float) {
+        val d = loadSwipeFxData() ?: return
         val f = (now - p.t0) / 16.7f
-        val fade = 1f - (f / 25f).coerceIn(0f, 1f)
-        if (fade <= 0.004f) return
-        val k = 0.75f - 0.30f * (f / 25f).coerceIn(0f, 1f)
-        val w = 87f * k * p.sc * 1.4f * s
-        val h = 86f * k * p.sc * 1.4f * s
-        if (w < 0.6f) return
         val bm = fxPng("0086") ?: return
         val sx0 = (p.x + p.vx * f) * s + ox
         val sy0 = (p.y + p.vy * f) * s + oy
-        dragDst.set(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f)
-        canvasPaint.colorFilter = null
-        canvasPaint.xfermode = null
-        canvasPaint.alpha = (100f / 255f * fade * 255f).toInt().coerceIn(0, 255)
-        c.drawBitmap(bm, null, dragDst, canvasPaint)
+        // L0
+        val k0 = d.flash0.zxAt(f)
+        val a0 = d.flash0.opaAt(f)
+        if (a0 > 0.004f && k0 > 0.01f) {
+            val w = 87f * k0 * p.sc * 1.4f * s
+            val h = 86f * k0 * p.sc * 1.4f * s
+            if (w >= 0.6f) {
+                dragDst.set(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f)
+                canvasPaint.alpha = (a0 * 255f).toInt().coerceIn(0, 255)
+                canvasPaint.xfermode = null
+                canvasPaint.colorFilter = null
+                c.drawBitmap(bm, null, dragDst, canvasPaint)
+            }
+        }
+        // L1（bm17 加法）
+        val k1 = d.flash1.zxAt(f)
+        val a1 = d.flash1.opaAt(f)
+        if (a1 <= 0.004f || k1 <= 0.01f) return
+        val w1 = 87f * k1 * p.sc * 1.4f * s
+        val h1 = 86f * k1 * p.sc * 1.4f * s
+        if (w1 < 0.6f) return
+        dragDst.set(sx0 - w1 / 2f, sy0 - h1 / 2f, sx0 + w1 / 2f, sy0 + h1 / 2f)
+        canvasPaint.alpha = (a1 * 255f).toInt().coerceIn(0, 255)
         canvasPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
-        canvasPaint.alpha = (128f / 255f * fade * 255f).toInt().coerceIn(0, 255)
+        canvasPaint.colorFilter = null
         c.drawBitmap(bm, null, dragDst, canvasPaint)
         canvasPaint.xfermode = null
     }
@@ -4218,6 +4305,7 @@ class StageRenderer(
         for (n in FX_RING_ICONS) fxPng(n)
         fxPng("0086")
     }
+
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
         hideTransOn = true
