@@ -4456,6 +4456,7 @@ class MainActivity : AppCompatActivity() {
         // 逐字显示到标签位置时回调页面 __dyn.tag()，与 PC printText→playTimeline 同口径。
         val text = renderer.showSkinshipFuki(raw, charMs.toLong())
         if (text.isEmpty()) return
+        renderer.setFukiMouthCsv(mouth)
         skinWeb?.evaluateJavascript(
             "window.__dyn && (__dyn.reactStart(), __dyn.fukiHide && __dyn.fukiHide())", null)
         log("skinship: fuki zone=" + zone + " act=" + act + " src=" + src + " " + group + "/" + key +
