@@ -932,6 +932,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             // --ei fxfrz N：把光环钉在第 N 帧（对 PC 录屏逐帧 A/B）
             renderer.setSkinshipFxFrz(intent?.getIntExtra("fxfrz", -1) ?: -1)
+        // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
+        renderer.setSkinshipFukiFrz(intent?.getIntExtra("fukifrz", -1) ?: -1)
             // --ei fxring N：光环亮度百分比（默认 100）
             renderer.setSkinshipFxRing(intent?.getIntExtra("fxring", 100) ?: 100)
             // --ei zcc 0：关掉"缩放通道走 zcc 缓动"（A/B 用，默认开）
@@ -4348,8 +4350,7 @@ class MainActivity : AppCompatActivity() {
         }
         val data = e ?: return
         val raw = data.optString("text", "")
-        val text = raw.replace(Regex("@[a-zA-Z][0-9]+"), "").replace(Regex("  +"), " ").trim()
-        if (text.isEmpty()) return
+        if (raw.isEmpty()) return
         val voice = data.optString("voice", "")
         val vfrm = data.optInt("vfrm", 0)
         val tlen = data.optInt("tlen", 0)
@@ -4363,7 +4364,10 @@ class MainActivity : AppCompatActivity() {
         // 角色在 WebView 里、永远压在 GL 之上 ⇒ 气泡只能画在页面层（外观/文字/速度照 PC 参数）。
         // EX186（③）：气泡改由原生 overlay 用游戏素材（pm_skinship/fukidashi）+ 自己的文字排版画；
         // 页面那套 CSS 气泡停用（旧版本保存在分支 ui/fuki-css）。仍需要 reactStart 让角色做反应。
-        renderer.showSkinshipFuki(text, charMs.toLong())
+        // EX250：标签不再删 —— 交给原生气泡解析 @m/@d/@o（表情/差分/动作）与 @s/@r（打字速度），
+        // 逐字显示到标签位置时回调页面 __dyn.tag()，与 PC printText→playTimeline 同口径。
+        val text = renderer.showSkinshipFuki(raw, charMs.toLong())
+        if (text.isEmpty()) return
         skinWeb?.evaluateJavascript(
             "window.__dyn && (__dyn.reactStart(), __dyn.fukiHide && __dyn.fukiHide())", null)
         log("skinship: fuki zone=" + zone + " act=" + act + " src=" + src + " " + group + "/" + key +
@@ -4804,6 +4808,12 @@ class MainActivity : AppCompatActivity() {
                     w.evaluateJavascript("window.__dyn&&__dyn.starFx(" + sx + "," + sy + "," + n + "," +
                         vmin + "," + zmin + "," + zmax + "," + life + "," + opa + "," + zoomVel + "," + spread + ")", null)
                 } catch (t: Throwable) { log("skinship: starFx js err " + t.message) }
+            }
+            // EX250：台词内联动作（@mNN/@dNN/@oNN）→ 页面 isla_timeline 的 mien/diff/old
+            renderer.onSkinshipFukiTag = { type, idx ->
+                try {
+                    w.evaluateJavascript("window.__dyn&&__dyn.tag('" + type + "'," + idx + ")", null)
+                } catch (t: Throwable) { log("skinship: fuki tag js err " + t.message) }
             }
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
         }

@@ -6017,15 +6017,106 @@ class StageRenderer(
     fun setSkinshipFukiOffsetXStage(dx: Float) { fukiDxStage = dx.coerceIn(-193f, 345f) }
     private var fukiT0 = 0L
     private var fukiHideT0 = 0L
-    private var fukiCharMs = 60L
     private var fukiDbg = 0
 
-    /** 显示一句台词；charMs = 每字毫秒（PC 侧是 (tlen+1)*24/vfrm） */
-    fun showSkinshipFuki(text: String, charMs: Long = 60L) {
-        fukiText = text.replace("\n", "")
+    /**
+     * 台词内联动作（PC `ExConsole.parseTag`，`override.nut:14431-14439`）：
+     * `@mNN`→mien（表情）、`@dNN`→diff（差分）、`@oNN`→old（动作）、
+     * `@sNN`→打字速度（NN/100 px/帧）、`@r`→回基准速度。标签**不显示**；
+     * 逐字显示到该位置时回调页面 `__dyn.tag()` 播 `isla_timeline`（EX250）。
+     */
+    private class FukiTag(val pos: Int, val kind: Int, val idx: Int) {
+        companion object {
+            const val MIEN = 0; const val DIFF = 1; const val OLD = 2; const val SPD = 3; const val SPDR = 4
+        }
+    }
+    private var fukiTags: List<FukiTag> = emptyList()
+    /** `at[i]` = 第 i 个字开始显示的毫秒偏移（`@s` 分段速度已累加进去） */
+    private var fukiCharAt: LongArray = LongArray(0)
+    private var fukiTagNext = 0
+    @Volatile var onSkinshipFukiTag: ((String, Int) -> Unit)? = null
+    /** `--ei fukifrz N`：把气泡 hide 钉在第 N 帧（0..12），用于逐帧核对"字随气泡一起消失" */
+    @Volatile private var fukiFrzFrame = -1
+    fun setSkinshipFukiFrz(f: Int) { fukiFrzFrame = f }
+
+    /** 显示一句台词；charMs = 每字毫秒（PC 侧是 (tlen+1)*24/vfrm）；返回去掉内联标签后的文本 */
+    fun showSkinshipFuki(raw: String, charMs: Long = 60L): String {
+        val baseMs = charMs.coerceIn(20L, 200L)
+        val (plain, tags) = parseFuki(raw)
+        fukiText = plain.replace("\n", "")
+        fukiTags = tags
+        fukiTagNext = 0
+        // 按 @s/@r 把「每字耗时」分段累加成时间表：pos 处的标签从该字起生效。
+        val at = LongArray(fukiText.length + 1)
+        var cur = baseMs.toFloat()
+        var ti = 0
+        for (i in fukiText.indices) {
+            while (ti < tags.size && tags[ti].pos <= i) {
+                val tg = tags[ti++]
+                if (tg.kind == FukiTag.SPD) cur = 400.08f / tg.idx.coerceAtLeast(1)   // 24*16.67/(n/100)
+                else if (tg.kind == FukiTag.SPDR) cur = baseMs.toFloat()
+            }
+            at[i + 1] = at[i] + cur.toLong()
+        }
+        fukiCharAt = at
         fukiT0 = android.os.SystemClock.uptimeMillis()
         fukiHideT0 = 0L
-        fukiCharMs = charMs.coerceIn(20L, 200L)
+        return fukiText
+    }
+
+    private fun parseFuki(raw: String): Pair<String, List<FukiTag>> {
+        val chars = StringBuilder()
+        val tags = ArrayList<FukiTag>()
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '@' && i + 1 < raw.length) {
+                val c = raw[i + 1]
+                if (c == 'm' || c == 'd' || c == 'o') {
+                    var j = i + 2
+                    var n = 0
+                    var any = false
+                    while (j < raw.length && raw[j] in '0'..'9') { n = n * 10 + (raw[j] - '0'); j++; any = true }
+                    if (any) {
+                        tags.add(FukiTag(chars.length,
+                            when (c) { 'm' -> FukiTag.MIEN; 'd' -> FukiTag.DIFF; else -> FukiTag.OLD }, n))
+                        i = j; continue
+                    }
+                } else if (c == 's' || c == 'r') {
+                    var j = i + 2
+                    var n = 0
+                    var any = false
+                    while (j < raw.length && raw[j] in '0'..'9') { n = n * 10 + (raw[j] - '0'); j++; any = true }
+                    if (c == 's' && any && n > 0) tags.add(FukiTag(chars.length, FukiTag.SPD, n))
+                    else if (c == 'r') tags.add(FukiTag(chars.length, FukiTag.SPDR, 0))
+                    i = j; continue
+                } else if (c == '@') {
+                    i += 2; chars.append('@'); continue
+                }
+            }
+            chars.append(ch); i++
+        }
+        return chars.toString() to tags
+    }
+
+    /** 已显示的字数（`@s` 分段速度已烘进 `fukiCharAt`） */
+    private fun fukiRevealCount(ageMs: Long): Int {
+        val at = fukiCharAt
+        var n = 0
+        while (n + 1 < at.size && at[n + 1] <= ageMs) n++
+        return n
+    }
+
+    /** 逐字进度跨过标签位置时触发（mien/diff/old → 页面 playTimeline；spd 已烘进时间表） */
+    private fun fukiFireTags(n: Int) {
+        while (fukiTagNext < fukiTags.size && fukiTags[fukiTagNext].pos <= n) {
+            val t = fukiTags[fukiTagNext++]
+            if (t.kind <= FukiTag.OLD) {
+                val name = when (t.kind) { FukiTag.MIEN -> "mien"; FukiTag.DIFF -> "diff"; else -> "old" }
+                android.util.Log.i("Plamemo", "fuki tag " + name + "=" + t.idx + " at char " + t.pos)
+                onSkinshipFukiTag?.invoke(name, t.idx)
+            }
+        }
     }
 
     fun hideSkinshipFuki() { if (fukiHideT0 == 0L) fukiHideT0 = android.os.SystemClock.uptimeMillis() }
@@ -7046,8 +7137,8 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = ((now - fukiHideT0) / 16.7f)
-            if (hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
-            st = "hide"; t = hAge
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f
         }
@@ -7058,7 +7149,8 @@ class StageRenderer(
             drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
         }
         if (st == "show") return
-        val n = ((age / fukiCharMs).toInt()).coerceIn(0, fukiText.length)
+        val n = fukiRevealCount(age)
+        fukiFireTags(n)
         if (n <= 0) return
         // 先排版再画：气泡壳 407×115、中心 (479.6,454) ⇒ 文字区大致 y 396..512，块内垂直居中
         val shown = fukiText.substring(0, n)
@@ -7084,7 +7176,18 @@ class StageRenderer(
         // 一起减了一次，文字被推到壳**左外侧**（实机截图里第一行直接压在气泡边框外）。
         // 现在直接用壳在当前帧的实际包围盒（parts 已经 shift 过 fukiPos）算文字区：
         // 左右内缩 26；纵向**首行固定在单行居中位置**，行数变多往下长（EX249）。
-        val fr = skinPartsRect(d, parts)
+        // 2026-11-12（EX250）：hide 时壳会缩到 0.5 并淡出；文字若跟着**缩小后的壳**重新定位，
+        // 就会"气泡原地消失、字却往中间平移再突然不见"。现在布局固定用 normal 帧的壳，
+        // 文字按同一条 13 帧曲线同步缩小 + 淡出，和壳一起消失。
+        val hp = if (st == "hide") (t / 12f).coerceIn(0f, 1f) else 0f
+        val textA = 1f - hp
+        if (textA <= 0.004f) return
+        val layoutParts = if (hp > 0f) {
+            d.parts("fukidashi", "normal", 0f).also {
+                shiftSkinParts(it, -76f + fukiDxStage, 128f + fukiDyStage)
+            }
+        } else parts
+        val fr = skinPartsRect(d, layoutParts)
         val sx0 = fr?.get(0) ?: (480f - 203f)
         val sy0 = fr?.get(1) ?: (454f - 115f / 2f)
         val sw = fr?.get(2) ?: 407f
@@ -7094,9 +7197,15 @@ class StageRenderer(
         val baseTop = sy0 + (sh - lineH) / 2f
         val maxTop = sy0 + sh - lines.size * lineH - 4f
         val firstTop = minOf(baseTop, maxTop)
-        for ((i, s2) in lines.withIndex()) {
-            drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, 1f)
+        val saveA = c.save()
+        if (hp > 0f) {
+            val z = 1f - 0.5f * hp
+            c.scale(z, z, sx0 + sw / 2f, sy0 + sh / 2f)
         }
+        for ((i, s2) in lines.withIndex()) {
+            drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, textA)
+        }
+        c.restoreToCount(saveA)
     }
 
     private fun drawSkinshipFuki(d: MotionDoc) {
@@ -7107,8 +7216,8 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = (now - fukiHideT0) / 16.7f
-            if (hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
-            st = "hide"; t = hAge
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f
         }
@@ -7127,23 +7236,27 @@ class StageRenderer(
         }
         if (st != "show") {
             // 文字区：气泡底 0017（407×115）内缩一点；逐字显示
-            val n = ((age / fukiCharMs).toInt()).coerceIn(0, fukiText.length)
+            val n = fukiRevealCount(age)
+            fukiFireTags(n)
             if (n <= 0) return
             val shown = fukiText.substring(0, n)
+            // EX250：hide 时文字和壳一起淡出（GL 回退路径不缩放，只跟透明度）
+            val textA = if (st == "hide") (1f - (t / 12f).coerceIn(0f, 1f)) else 1f
+            if (textA <= 0.004f) return
             val left = 480f - 76f - 203f + 24f
             val top = 272f + 128f - 57f + 18f
             val maxW = 407f - 48f
             var line = StringBuilder(); var y = top
             for (ch in shown) {
-                if (ch == '\n') { drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f); line = StringBuilder(); y += 30f; continue }
+                if (ch == '\n') { drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA); line = StringBuilder(); y += 30f; continue }
                 line.append(ch)
                 if (textWidth(line.toString()) > maxW) {
                     line.deleteCharAt(line.length - 1)
-                    drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f)
+                    drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)
                     line = StringBuilder(); line.append(ch); y += 30f
                 }
             }
-            if (line.isNotEmpty()) drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f)
+            if (line.isNotEmpty()) drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)
         }
     }
 

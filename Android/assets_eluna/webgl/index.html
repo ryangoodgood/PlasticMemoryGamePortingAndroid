@@ -372,6 +372,8 @@ window.__dyn = {
   closeArcStart: function(ms, x, y){ closeArcStart(ms, x, y); },
   closeArcCancel: function(){ closeArcCancel(); },
   fuki: function(text, ms, mouth, vfrm, charMs){ fuki(text, ms, mouth, vfrm, charMs); return true; },
+  // EX250：台词内联动作（@mNN/@dNN/@oNN）—— 原生在逐字显示到该位置时回调，播 isla_timeline
+  tag: function(type, idx){ playFukiTag({ type: String(type), idx: idx | 0 }); return true; },
   reactStart: function(){ reacting = true; _reactUntil = Date.now() + 2500; return true; },   // PC ToStandbyWait 150 帧
   reactEnd: function(){ endReact(); return true; },
   reacting: function(){ return reacting; },
