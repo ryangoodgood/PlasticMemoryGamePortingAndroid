@@ -56,7 +56,7 @@
 | 触摸命中 | 8 区：`hit_head/body/legs_l/r/arm_la/ra/lb/rb`（`touchList` 10160，`checkTouch` 12278） | ✅ EX92 近似 8 区：头 / 左臂 / 右臂 / 身体 / 腿（矩形分带，不是 PC 的 hit shape） |
 | 触摸台词（bad/normal/good × 部位） | ✅ `skinship_text` | ✅ 基础 3 区 |
 | 台词逐字显示 | ✅ `printText` 12093，`ExConsole` 速度 `(tlen+1)*24/vfrm` | ✅ 2026-11-04（EX91）气泡按字显示；`@s/@r` 变速暂忽略 |
-| 内联命令 `@m/@d/@o` + 口型 | ✅ `ExConsole` 回调 `playTimeline` 12144；`voice.play(..., mlist=tblMouth[voice], tlen, vfrm)` 12595；`skinship_mouth` 99 条 | ✅ 2026-11-04（EX91）`@m→mien` / `@d→diff` / `@o→old`；diff 按 `basicpicture.nut:1923` 用 flags 3 + blend 1；`face_talk` 逐帧 |
+| 内联命令 `@m/@d/@o` + 口型 | ✅ `ExConsole` 回调 `playTimeline` 12144；`voice.play(..., mlist=tblMouth[voice], tlen, vfrm)` 12595；`skinship_mouth` 99 条 | ✅ EX91 页面版 → **EX250 接回原生 overlay 路径**：`StageRenderer.parseFuki` + `__dyn.tag()`，`@s/@r` 也按 `24*16.67/(n/100)` 接速度；`face_talk` 逐帧 |
 | special 套装台词 | ✅ `spCosList` 6/7/8/11/12/13/14（浴衣/水着/护士/着ぐるみ/女仆/旗袍/网球），`lotReaction` 12231–12243，`skinship_text.special` | ✅ EX92：head/arm 实测 `src=special suit=ag v=pmd_001` |
 | 反应抽选概率 | ✅ `skinship_lot.tbl_cmn/tbl_sp` + `lotExec` | ✅ EX92：common / special / normal 三路，按 tbl_cmn/tbl_sp 权重 |
 | 滑动（swipe）台词 | ✅ `_act=1`、`_actOfs=3`（tier0 swipe=2），用同一套 text 的后半段 | ✅ EX92：>40 舞台 px 判 swipe；实测 `act=1 src=normal ... pmab_004` |

@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX249**（代码 `17bf1b0`）/ 全量包 `pm-player-full-EX249.apk`（1,509,195,742 B / `73799500218ABB571C451FB41B71D085`）。
+> 最后整理：**2026-11-12**，对应 **EX250**（代码 `f1deb41`）/ 全量包仍为 `pm-player-full-EX249.apk`（1,509,195,742 B / `73799500218ABB571C451FB41B71D085`）；lite 已按 EX250 构建（`app-debug.apk` 428,380,930 B）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,23 +9,23 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…119；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…120；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **518**（EX249） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **519**（EX250） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX249.apk`，1,509,195,742 B，MD5 `73799500218ABB571C451FB41B71D085` |
-| 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（lite，`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并） |
+| 全量包 | `pm-player-full-EX249.apk`，1,509,195,742 B，MD5 `73799500218ABB571C451FB41B71D085`（EX250 只出了 lite，全量等下次出包） |
+| 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（EX250 lite，428,380,930 B；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX249 实测）
+## 2. アイラの部屋：当前行为速查（EX250 实测）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -39,17 +39,17 @@
 | 进房复位 | `resetSkinshipTransientState()` + `openSkinship()` 清全部一次性状态（退出环/换装/缓动/入场/气泡/命中变换/手势）；WebView 回调带 `skinSessionGen` | 工作记录 474/476/484 |
 | 背景 | PC 规则 `7..19 点` 用 noon 版，其余夜景；进房复位 `bgOfsY/bgZoom` | 日志 `bg noon=true/false` |
 | 进房过渡 | 标题**淡出 28 帧** → 黑等页面 `__native.ready()`（≤6s）→ **黑 5 帧 + 淡入 14 帧**（PC 录屏 30fps 换算成 60fps）；黑幕**只画一层**（GL 只在 hold 期兜底） | 工作记录 505–509 / EX245 |
-| 台词气泡 | 壳用 `pm_skinship/fukidashi`；**横纵都跟人物坐标**（`__native.charOffset()` → 90ms 轮询，夹在舞台内）；文字**首行钉死**、折行往下长；台词档位跟**当前好感度**（点三张脸即刻生效） | 工作记录 515–518 |
+| 台词气泡 | 壳用 `pm_skinship/fukidashi`；**横纵都跟人物坐标**（`__native.charOffset()` → 90ms 轮询，夹在舞台内）；文字**首行钉死**、折行往下长；台词档位跟**当前好感度**（点三张脸即刻生效）；**消失时文字与壳同步缩小 + 淡出**（`--ei fukifrz N` 钉 hide 帧） | 工作记录 515–519 / EX250 |
 | 说话期间 | **禁止拖动/捏合**（WebView 层吞 MOVE/多指），点一下=结束反应；**换装模式点人物不说话** | 工作记录 516 |
-| 台词内联动作 | **未做**：文本里 `@mNN`/`@dNN`/`@oNN` 应播 `isla_timeline` 的 mien/diff/old，我们现在把这些标签**删掉**、只按部位播通用反应 | 报告 `work/_fxreport3_*`；方案见工作记录 517 |
+| 台词内联动作 | **已做（EX250）**：按 PC `ExConsole.parseTag` 解析 `@mNN`/`@dNN`/`@oNN`（mien/diff/old）与 `@sNN`/`@r`（打字速度），逐字显示到该位置时回调页面 `__dyn.tag()` 播 `isla_timeline`；标签不再显示 | logcat `fuki tag mien=56 at char 4`；截图 `_shots/ex250/fuki_tag_mien56.png` |
 
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；姿态变化时略偏。
 - 相机**双轨**（角色 0.72..1.43 / 背景 0.955..1.07），dy 模型单位 `-392..336`。
 - 气泡位置按角色包围盒近似（PC 取 `fukidashi` shape 矩形）；**PC 的气泡是固定位置**，我们按用户要求改成跟随人物（有意偏离）。
-- 台词内联标签（`@mNN` 表情 / `@dNN` 差分 / `@oNN` 动作 / `@sN` 语速）未解析，主线情感动作与台词尚未绑定。
-- `swipe_effect` 拖动中的 2 个持续发射器未接（脚本 0 引用）。
+- `swipe_effect` 拖动中的 2 个持续发射器（**拖动特效**）已列入计划（EX250 用户决定），规格见 [下一阶段施工计划.md](下一阶段施工计划.md) §12.2；当前默认关闭。
+- 好感度 **−1** 不做（2026-11-12 用户决定），只保留三张脸切档。
 - CONFIG/HELP 面板触摸已修（EX206），但 **YESNO_INIT 确认框**在当前入口没有触发路径。
 - EXTRA 横甩翻页未验证（日志 `无匹配方向`，疑为数据绑定问题）。
 
