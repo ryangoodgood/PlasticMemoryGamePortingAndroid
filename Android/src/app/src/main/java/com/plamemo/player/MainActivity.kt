@@ -431,7 +431,10 @@ class MainActivity : AppCompatActivity() {
                                         .coerceAtLeast(0.0001f)
                                     val th = maxOf(5f * renderer.skinshipCameraScale(), 12f / stPerDev)
                                     val act = if (dx * dx + dy * dy > th * th) 1 else 0
-                                    showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
+                                    // 换装模式点人物不说话（用户 2026-11-12；PC 换装页本来就没有触摸台词）
+                                    if (!renderer.skinshipIsCostume()) {
+                                        showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
+                                    }
                                     if (act == 1) {
                                         // EX173（A4 后半）：甩动松手播数据的 swipe_release_effect（3 层图标 + 60 粒）
                                         renderer.startSkinshipSwipeFx(skinTouchDownX, skinTouchDownY)
@@ -3647,13 +3650,16 @@ class MainActivity : AppCompatActivity() {
         val w = skinWeb ?: return
         try {
             w.evaluateJavascript("(function(){ if(!window.__native||!__native.charOffset) return ''; " +
-                "var o=__native.charOffset(); return (o.camY+o.charDy).toFixed(2); })()") { r ->
-                val s = r?.trim('"')?.toFloatOrNull() ?: return@evaluateJavascript
+                "var o=__native.charOffset(); return (o.camY+o.charDy)+'|'+(o.charDx||0); })()") { r ->
+                val s = r?.trim('"') ?: return@evaluateJavascript
+                val parts = s.split('|')
+                if (parts.size < 2) return@evaluateJavascript
                 val dm = resources.displayMetrics
                 val cssW = w.width / dm.density
                 val cssH = w.height / dm.density
                 val k = minOf(cssW / 960f, cssH / 544f).coerceAtLeast(0.0001f)
-                renderer.setSkinshipFukiOffsetStage(s / k)
+                renderer.setSkinshipFukiOffsetStage((parts[0].toFloatOrNull() ?: 0f) / k)
+                renderer.setSkinshipFukiOffsetXStage((parts[1].toFloatOrNull() ?: 0f) / k)
             }
         } catch (t: Throwable) {}
     }
@@ -4605,6 +4611,15 @@ class MainActivity : AppCompatActivity() {
                 }
             })
             w.setOnTouchListener { _, e ->
+                // 2026-11-12（EX247，用户要求）：**说话期间禁止移动** —— 顶部 WebView 渲染层在
+                // "人物被拖动 + 文字逐字刷新"同时进行时很容易崩（整层白/黑）。MOVE 与多指事件在这里吃掉，
+                // 下面的 GLSurfaceView 也不会收到（本层负责转发）。
+                if (renderer.skinshipFukiShowing() &&
+                    (e.actionMasked == android.view.MotionEvent.ACTION_MOVE ||
+                     e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN ||
+                     e.actionMasked == android.view.MotionEvent.ACTION_POINTER_UP)) {
+                    return@setOnTouchListener true
+                }
                 scaleDetector.onTouchEvent(e)
                 // 2026-11-09（实机交叉检查 A/B/C）：这里一旦在 DOWN 命中退出键就 `return true`，
                 // 事件**不会**再 dispatch 给 GLSurfaceView —— GL 那层的 skinDownOnClose / downX / downY

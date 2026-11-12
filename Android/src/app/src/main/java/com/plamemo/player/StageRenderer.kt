@@ -6008,8 +6008,11 @@ class StageRenderer(
      * `CAM_Y + charDy`（由 MainActivity 轮询页面 `__native.charOffset()` 换算成舞台 px 后写入）。
      */
     @Volatile private var fukiDyStage = 0f
-    // 夹一下：人物被拖到顶/底时气泡不该飞出画面（基准 y=128，舞台高 544）
+    @Volatile private var fukiDxStage = 0f
+    // 纵向：基准 y=128、舞台高 544 ⇒ 允许 -70..300（上下各留出气泡高度）
     fun setSkinshipFukiOffsetStage(dy: Float) { fukiDyStage = dy.coerceIn(-70f, 300f) }
+    // 横向：气泡壳 407 宽、基准中心 x = 480-76 = 404 ⇒ 左右各留 203，再留 8px 余量
+    fun setSkinshipFukiOffsetXStage(dx: Float) { fukiDxStage = dx.coerceIn(-193f, 345f) }
     private var fukiT0 = 0L
     private var fukiHideT0 = 0L
     private var fukiCharMs = 60L
@@ -7048,7 +7051,8 @@ class StageRenderer(
         }
         val parts = d.parts("fukidashi", st, t)
         if (parts.isNotEmpty()) {
-            shiftSkinParts(parts, -76f, 128f + fukiDyStage)   // PC fukiPos + 跟人物纵坐标（EX246）
+            // PC fukiPos + 跟人物坐标（EX246/EX247）：横纵都跟随，各自夹在舞台内
+            shiftSkinParts(parts, -76f + fukiDxStage, 128f + fukiDyStage)
             drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
         }
         if (st == "show") return

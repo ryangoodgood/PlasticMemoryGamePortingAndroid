@@ -303,7 +303,7 @@ window.__native = {
   },
   ready: function(){ return ready; },
   // 2026-11-12（EX246）：角色当前的纵向偏移（CSS px）—— 原生用它把台词气泡对齐到人物
-  charOffset: function(){ return { camY: CAM_Y || 0, charDy: charDy || 0, zoom: ZOOM }; },
+  charOffset: function(){ return { camY: CAM_Y || 0, charDy: charDy || 0, charDx: charDx || 0, zoom: ZOOM }; },
   setFrame: setFrame,
   bounds: function(){
     if (!ready || !player) return null;
