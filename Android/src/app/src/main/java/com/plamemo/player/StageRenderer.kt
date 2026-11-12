@@ -3864,6 +3864,62 @@ class StageRenderer(
     private var extraCgH = 1
     private var extraCgPending: android.graphics.Bitmap? = null
     @Volatile private var extraCgClear = false
+    /**
+     * EX278：CG 鉴赏的缩放/平移（PC `MyCGViewFunction`，override.nut:3899-4019）：
+     * `m_scale` 初始 1.0，范围 **0.1..5.0**（`zoomin` 每次 −0.1、`zoomout` +0.1），
+     * 平移量由 `checkPosition()` 夹在"图比屏幕大的那一部分"里（图小时不许拖）。
+     * 触屏映射：双指捏合=缩放、单指拖动=平移（仅放大后）、双击/点按=复位。
+     */
+    @Volatile private var extraCgScale = 1f
+    /** 调试（`--ei cgzoom 200`）：CG 打开时的初始缩放百分比，用来截图/回归（捏合没法用 adb 模拟） */
+    @Volatile private var extraCgDebugScale = 1f
+    fun setExtraCgDebugScale(s: Float) { if (s.isFinite() && s > 0f) extraCgDebugScale = s }
+    @Volatile private var extraCgPanX = 0f
+    @Volatile private var extraCgPanY = 0f
+
+    /** 当前缩放读数（日志用） */
+    fun extraCgScaleText(): String = String.format(java.util.Locale.US, "%.2f pan=%.0f,%.0f", extraCgScale, extraCgPanX, extraCgPanY)
+
+    /** 当前是否处于"放大/平移过"的状态（点按要复位而不是关闭） */
+    fun extraCgZoomed(): Boolean =
+        kotlin.math.abs(extraCgScale - 1f) > 0.01f ||
+        kotlin.math.abs(extraCgPanX) > 0.5f || kotlin.math.abs(extraCgPanY) > 0.5f
+
+    /** 缩放（factor>1 放大）。夹在 PC 的 0.1..5.0，并把平移量重新夹回边界内。 */
+    fun extraCgZoom(factor: Float) {
+        if (extraCgTex <= 0 && extraCgPending == null) return
+        var s = extraCgScale * factor
+        if (!s.isFinite()) return
+        s = s.coerceIn(0.1f, 5.0f)
+        extraCgScale = s
+        clampExtraCgPan()
+    }
+
+    /** 平移（舞台 px，跟随手指方向）。 */
+    fun extraCgPan(dx: Float, dy: Float) {
+        if (extraCgTex <= 0 && extraCgPending == null) return
+        extraCgPanX += dx
+        extraCgPanY += dy
+        clampExtraCgPan()
+    }
+
+    /** 复位（PC `initialize()`：scale=1、move=0、重摆位置） */
+    fun extraCgResetView() {
+        extraCgScale = 1f
+        extraCgPanX = 0f
+        extraCgPanY = 0f
+        AppLog.i("Plamemo", "extra: cg reset view（scale=1, pan=0）")
+    }
+
+    /** 平移夹取：只允许拖出"图超出屏幕的那一半"，图比屏幕小就归零（PC checkPosition 的等价实现） */
+    private fun clampExtraCgPan() {
+        val iw = (extraCgW.toFloat() * extraCgScale).coerceAtLeast(1f)
+        val ih = (extraCgH.toFloat() * extraCgScale).coerceAtLeast(1f)
+        val maxX = ((iw - 960f) / 2f).coerceAtLeast(0f)
+        val maxY = ((ih - 544f) / 2f).coerceAtLeast(0f)
+        extraCgPanX = extraCgPanX.coerceIn(-maxX, maxX)
+        extraCgPanY = extraCgPanY.coerceIn(-maxY, maxY)
+    }
     @Volatile private var extraCgName: String? = null
 
     fun extraCgName(): String? = extraCgName
@@ -9234,6 +9290,11 @@ class StageRenderer(
             // 否则两个 32 帧淡入叠成 64 帧，而且贴图 alpha=0 的那几帧黑罩一撤就露面板（用户报的闪烁）。
             // EX31：换变体（cgSwapPhase != 0）时也不要让贴图自己淡入 —— 两拍统一由 [cgSwapF] 驱动
             cgFadeT0 = if (cgRevealByFade || cgSwapPhase != 0) 0L else android.os.SystemClock.uptimeMillis()
+            // EX278：换图/新开 CG 一律回到 1:1（PC 每次 Init 也是 m_scale=1、move=0）
+            if (cgSwapPhase == 0) {
+                extraCgScale = extraCgDebugScale; extraCgPanX = 0f; extraCgPanY = 0f
+                if (extraCgDebugScale != 1f) AppLog.i("Plamemo", "extra: cg debug scale=" + extraCgDebugScale)
+            }
             cgDarkLogged = false                              // 新图：黑底取证日志再打一次
             AppLog.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
                     (if (cgRevealByFade) "（淡入交给黑罩放行，EX24）" else ""))
@@ -9390,12 +9451,16 @@ class StageRenderer(
             // CG 图本来就是 960×544（实测 pm_ev001a / pm_ev068af 都是），所以按 960×544 全屏铺；
             // 万一遇到别的尺寸就等比缩到框内 —— 只有这一步是几何换算，没有可用数据。
             val s = minOf(960f / extraCgW, 544f / extraCgH)
-            val w = extraCgW * s
-            val h = extraCgH * s
+            // EX278：CG 鉴赏的缩放/平移（PC MyCGViewFunction：scale 0.1..5.0 + 平移夹在溢出范围内）
+            val w = extraCgW * s * extraCgScale
+            val h = extraCgH * s * extraCgScale
+            clampExtraCgPan()
+            val cx = 480f + extraCgPanX
+            val cy = 272f + extraCgPanY
             resetRot(); setBlend(0)
             drawQuad(extraCgTex, extraCgW.toFloat(), extraCgH.toFloat(), 0f, 0f,
                 extraCgW.toFloat(), extraCgH.toFloat(),
-                (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, cgAlpha)
+                cx - w / 2f, cy - h / 2f, w, h, 1f, 1f, 1f, cgAlpha)
             setBlend(0)
         }
     }

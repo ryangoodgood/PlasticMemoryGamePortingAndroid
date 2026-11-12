@@ -126,6 +126,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var skipBtn: Button
     /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
     private var swallowUp = false
+    /** EX278：CG 鉴赏的捏合/拖动状态（双指起始间距、上一次单指位置、本次是否拖动过） */
+    private var cgPinchSpan = 0f
+    private var cgPanX = 0f
+    private var cgPanY = 0f
+    private var cgPanned = false
+
     /** EXTRA 手势：按下点（Surface 像素）与按下时的 GL 帧号（甩动判定用，见 StageRenderer.extraSwipe） */
     private var downX = 0f
     private var downY = 0f
@@ -185,6 +191,8 @@ class MainActivity : AppCompatActivity() {
 
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
+        // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
+        renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
         // PC 的 title_help/title_config 会先让 title menu 退出（temp.open 返回），
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
         renderer.onTitlePanelClosed = {
@@ -246,6 +254,9 @@ class MainActivity : AppCompatActivity() {
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
                         downX = e.x; downY = e.y; downFrame = renderer.frameNo()
                         downAt = SystemClock.uptimeMillis()
+                        // EX278：CG 鉴赏的手势基准（双指间距 / 单指位置）
+                        cgPinchSpan = 0f; cgPanned = false
+                        cgPanX = e.x; cgPanY = e.y
                         // アイラの部屋：PC checkInputTouch 的按下分支（override.nut:11288-11324）
                         if (renderer.skinshipOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
@@ -317,6 +328,34 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        // EX278：看 CG 时的缩放/平移（PC MyCGViewFunction：X/Y 缩放 0.1..5.0、方向键平移）
+                        if (renderer.extraCgOpen()) {
+                            if (e.pointerCount >= 2) {
+                                val span = kotlin.math.hypot(
+                                    (e.getX(0) - e.getX(1)).toDouble(),
+                                    (e.getY(0) - e.getY(1)).toDouble()).toFloat()
+                                if (cgPinchSpan <= 0f) cgPinchSpan = span
+                                else if (span > 8f) {
+                                    renderer.extraCgZoom(span / cgPinchSpan)
+                                    cgPinchSpan = span
+                                    cgPanned = true
+                                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                    view.requestRender()
+                                }
+                                return@setOnTouchListener true
+                            }
+                            // 从双指回到单指：重建基准，不产生位移
+                            if (cgPinchSpan > 0f) { cgPinchSpan = 0f; cgPanX = e.x; cgPanY = e.y; return@setOnTouchListener true }
+                            if (renderer.extraCgZoomed()) {
+                                val st = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(0.0001f)
+                                renderer.extraCgPan((e.x - cgPanX) / st, (e.y - cgPanY) / st)
+                                cgPanX = e.x; cgPanY = e.y
+                                cgPanned = true
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
+                        }
                         if (skinDownOnClose) return@setOnTouchListener true
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
                         // 2026-11-09（用户要求）：换装面板**开着或正在开/合**都不许拖人物
@@ -449,6 +488,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     android.view.MotionEvent.ACTION_CANCEL -> {
                         // 手势被系统取消：清状态、停发射，不抽台词/不播反应
+                        cgPinchSpan = 0f; cgPanned = false
                         skinDragging = false
                         skinPetting = false
                         skinOnChar = false
@@ -458,6 +498,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     android.view.MotionEvent.ACTION_UP -> {
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
+                        // EX278：这次手势松开前做过 CG 缩放/平移 ⇒ 不当点击（不关闭、不翻变体）
+                        if (cgPanned) {
+                            cgPanned = false; cgPinchSpan = 0f
+                            view.requestRender()
+                            log("extra: cg zoom/pan end（scale=" + renderer.extraCgScaleText() + "）")
+                            return@setOnTouchListener true
+                        }
+                        cgPinchSpan = 0f
                         // ① アイラの部屋：PC checkInputTouch 的松手分支（override.nut:11256-11286）
                         //    同区松手 → 位移 > 5px×zoom 判 swipe(act=1)，否则 tap(act=0)；不同区/已取消 → 什么都不做。
                         if (renderer.skinshipOpen()) {
@@ -540,7 +588,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         // ② EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
-                        if (renderer.extraIsOpen()) {
+                        if (renderer.extraIsOpen() && !(renderer.extraCgOpen() && renderer.extraCgZoomed())) {
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
                             // 逻辑帧（60/s）—— 脚本 m_touch_count 的口径，见 [holdFramesSince]
@@ -599,10 +647,18 @@ class MainActivity : AppCompatActivity() {
                         // 所以"点一下关闭"是移动端新增交互，但复用 `done()` 的关闭动画
                         // （fade_out + `cgview/hide`，见 StageRenderer.extraCgTapClose）。
                         if (renderer.extraCgOpen()) {
-                            renderer.extraCgTapClose()
-                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                            view.requestRender()
-                            log("extra: cg click → 关闭（done(): fade_out + hide 31f）")
+                            // EX278：放大/平移过时，点一下 = **复位**（PC 的 initialize()）；否则才是关闭
+                            if (renderer.extraCgZoomed()) {
+                                renderer.extraCgResetView()
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                log("extra: cg click → 复位缩放/平移（PC initialize()）")
+                            } else {
+                                renderer.extraCgTapClose()
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                log("extra: cg click → 关闭（done(): fade_out + hide 31f）")
+                            }
                             return@setOnTouchListener true
                         }
                         tapAt(e.x, e.y)
