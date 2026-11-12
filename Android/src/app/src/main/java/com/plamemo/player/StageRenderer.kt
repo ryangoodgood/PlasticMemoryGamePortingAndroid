@@ -4076,14 +4076,72 @@ class StageRenderer(
         dragFxLastMs = now
         dragFxLastX = x
         dragFxLastY = y
-        // 页面 DOM + CSS 动画（合成器上跑；画布/overlay 在触摸期间的重绘不可靠）
-        val cb = onSkinshipDragFx ?: return
-        cb.invoke(x, y, 0)
-        cb.invoke(x, y, 1)
+        // EX254：粒子入队，由 **SurfaceView（setZOrderOnTop）** 的渲染线程画到 WebView 之上。
+        // 页面/overlay/GL 帧内都试过，触摸期间拿不到合成帧；独立 Surface 才能绕开。
+        val rnd = java.util.Random()
+        val ang = rnd.nextDouble() * Math.PI * 2
+        val sp = 1.5f
+        synchronized(dragFxList) {
+            dragFxList.add(DragP(x, y, (Math.cos(ang) * sp).toFloat(), (Math.sin(ang) * sp).toFloat(),
+                now, 0, 0.3f + rnd.nextFloat() * 0.5f, 23f))
+            val ang2 = rnd.nextDouble() * Math.PI * 2
+            dragFxList.add(DragP(x, y, (Math.cos(ang2) * sp).toFloat(), (Math.sin(ang2) * sp).toFloat(),
+                now, 1, 0.9f + rnd.nextFloat() * 0.1f, 26f))
+        }
         dragFxCt++
         if (dragFxCt % 10 == 1) android.util.Log.i("Plamemo", "skinship: drag fx at " + x.toInt() + "," + y.toInt() + " n=" + dragFxCt)
     }
 
+    /** Surface 渲染线程用：有没有存活粒子 */
+    fun dragFxActive(): Boolean = synchronized(dragFxList) { dragFxList.isNotEmpty() }
+
+    private var fxRingBmp: android.graphics.Bitmap? = null
+    private var fxFlashBmp: android.graphics.Bitmap? = null
+    private fun fxPng(kind: Int): android.graphics.Bitmap? {
+        return if (kind == 0) {
+            fxRingBmp ?: assets.open("webgl/data/fx/0081.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }?.also { fxRingBmp = it }
+        } else {
+            fxFlashBmp ?: assets.open("webgl/data/fx/0086.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }?.also { fxFlashBmp = it }
+        }
+    }
+
+    fun drawSkinshipDragFxSurface(c: Canvas, viewW: Int, viewH: Int): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        val list: List<DragP>
+        synchronized(dragFxList) {
+            dragFxList.removeAll { (now - it.t0) / 16.7f >= it.lifeF }
+            if (dragFxList.isEmpty()) return false
+            list = ArrayList(dragFxList)
+        }
+        val s = minOf(viewW / 960f, viewH / 544f)
+        if (s <= 0f) return false
+        val ox = (viewW - 960f * s) / 2f
+        val oy = (viewH - 544f * s) / 2f
+        for (p in list) {
+            val f = (now - p.t0) / 16.7f
+            val u = f / p.lifeF
+            val k = if (p.kind == 0) 0.35f + 0.45f * u else 0.75f - 0.30f * u
+            val w = 87f * k * p.sc * 1.4f * s
+            val h = 86f * k * p.sc * 1.4f * s
+            if (w < 0.6f) continue
+            val a = if (p.kind == 0)
+                (if (f < 4f) (f / 4f) * 0.8f else 0.8f * (1f - (f - 4f) / (p.lifeF - 4f)).coerceAtLeast(0f))
+            else 0.55f * (1f - u)
+            if (a <= 0.004f) continue
+            val bm = fxPng(p.kind) ?: continue
+            val sx0 = (p.x + p.vx * f) * s + ox
+            val sy0 = (p.y + p.vy * f) * s + oy
+            canvasPaint.alpha = (a * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.xfermode = null
+            canvasPaint.colorFilter = null
+            c.drawBitmap(bm, null, RectF(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f), canvasPaint)
+        }
+        return true
+    }
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
         hideTransOn = true
@@ -4099,11 +4157,7 @@ class StageRenderer(
         return f
     }
 
-    /**
-     * 过渡时钟（帧）。返回 -1 = 不在过渡中。
-     * `span` 是**数据里的** `lastTime`（四个包的 `show` 都是 31 帧 @60fps = 0.52 s），
-     * 这里不写死帧数；渲染器只负责把「已过多少帧」喂给 `parts()`，位移曲线仍由 JSON 的关键帧决定。
-     */
+    /** 过渡时钟（帧）。返回 -1 = 不在过渡中。 */
     private fun extraTransFrame(span: Float): Float {
         if (!transOn) return -1f
         val len = if (span > 0f) span else 1f

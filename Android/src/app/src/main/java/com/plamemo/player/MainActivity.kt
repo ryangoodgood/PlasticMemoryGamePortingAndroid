@@ -3702,6 +3702,8 @@ class MainActivity : AppCompatActivity() {
     /** 上一次把 move 事件转给页面（CSS px）的时间，用来把 60~120Hz 的 move 限到 ~60Hz。 */
     private var lastSkinPointerAt = 0L
     @Volatile private var inSkinship = false
+    /** EX254：拖动拖尾用独立 Surface（setZOrderOnTop，透明） */
+    private var skinDragFxView: SkinshipDragFxView? = null
     /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
     private val skinTick = object : Runnable {
         override fun run() {
@@ -4874,6 +4876,14 @@ class MainActivity : AppCompatActivity() {
                 val ov = skinOverlay!!
                 if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
                 ov.bringToFront()
+                // EX254：拖尾独立 Surface（透明、不消费触摸），压在 WebView 之上
+                if (skinDragFxView == null) {
+                    skinDragFxView = SkinshipDragFxView(this, renderer).also {
+                        rootView.addView(it, FrameLayout.LayoutParams(-1, -1))
+                    }
+                }
+                skinDragFxView?.visibility = android.view.View.VISIBLE
+                skinDragFxView?.bringToFront()
             }
             skinWeb = w
             // EX227：星屑由页面画（角色同一层才能加法）。参数直接用数据的 prt，页面按 21 帧时间轴跑。
@@ -5055,6 +5065,10 @@ class MainActivity : AppCompatActivity() {
         skinReactEnd?.let { ui.removeCallbacks(it) }
         skinReactEnd = null
         skinTouchZone = null
+        skinPetting = false
+        skinOnChar = false
+        renderer.stopSkinshipDragFx()
+        skinDragFxView?.visibility = android.view.View.GONE
         skinHoldGen++
         // 2026-11-09（用户反馈“退出时人物/画面位移”）：**先销毁 WebView 再复位相机**。
         // 原来先 `skinCamScale=1 / resetSkinshipCamera()` 再 destroy —— 那几帧里 GL 背景已经跳回

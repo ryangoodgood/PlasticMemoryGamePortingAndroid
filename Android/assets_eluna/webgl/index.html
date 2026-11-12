@@ -1395,7 +1395,6 @@ function start(){
   c.width = w; c.height = h;
   c.style.width = cssW + "px"; c.style.height = cssH + "px";
   player = new EmotePlayer(c);
-  initDragFxCanvas();
   try { player.meshDivisionRatio = parseFloat(qs("mesh", "1")); } catch(e) {}
   BASE_SCALE = parseFloat(qs("s", "0.36"));
   FRAME_X = parseFloat(qs("dx", "0"));
