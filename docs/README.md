@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX276** / 全量包 `pm-player-full-EX276.apk`（1,509,107,538 B / `26B5768BBE1AF3893F3E97EAAC3C2861`）。
+> 最后整理：**2026-11-12**，对应 **EX277** / 全量包 `pm-player-full-EX277.apk`（1,509,375,662 B / `732685349094FCCE9E6DE686B3A8F8F6`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -16,18 +16,18 @@
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **532**（EX276） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **533**（EX277） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX276.apk`，1,509,107,538 B，MD5 `26B5768BBE1AF3893F3E97EAAC3C2861`（= 以上 + 日志落盘 `cache/app.log`；设备已装，7/7 PASS） |
+| 全量包 | `pm-player-full-EX277.apk`，1,509,375,662 B，MD5 `732685349094FCCE9E6DE686B3A8F8F6`（= 以上 + 好感度读系统位 + PC 存档已导入；设备已装，7/7 PASS） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX276）
+## 2. アイラの部屋：当前行为速查（EX277）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -46,7 +46,7 @@
 | 取消反应 | 停掉这句台词登记过的全部 `@o`/`@d` 时间线（日志 `fuki tag stop … playing=0`）+ reset 表情 + 换待机姿势；**不再有 2.5s 后的第二次 reset**（页面占位 `reactToTouch` 已停用） | 工作记录 520 / EX251 |
 | 拖动拖尾 | `swipe_effect`：**全部读数据**（发射 `60/f`、环主层/外圈与闪 L0/L1 的 zx/opa 关键帧、寿命/z/速度）。**SurfaceView**（`SkinshipDragFxView`，ZOrderOnTop + 透明 + Choreographer）画在 WebView 之上；六色图标按 `source[tex#001].icon` 表重裁；`--ei dragfx 0` 关 | 工作记录 521/524–528 / EX252/EX262 |
 | 换装名气泡 | **随面板一起出来（EX272）**：面板 show 之前（滑出那 16 帧）不画；面板滑入期间按 `selectwindow` 的实时位移（coord 668→292，0..20 帧）平移，落位=格子上方；2.6 s 计时锚在“面板开始滑入”；点其它格立刻在该格出气泡 | `_shots/ex269/bubble_seq.png` |
-| 好感度默认 | 进房当前值与左侧刻度**默认 0（最低）**；解锁上限仍按存档（`--ei like N` 可强制） | EX261；`koukando=0` |
+| 好感度默认 | 进房当前值/左侧刻度**默认 0（最低）**；**解锁上限按存档 `isla`（系统位优先，PC `getSysFlags`）**：>=21→2、>=8→1；`--ei like N` 可强制 | EX261 / EX277；日志 `skinship: isla=21 → 好感度上限 2` |
 | 对话口型 | 读 `config/skinship_mouth.psb.m.json[voice]` 的逐帧 `face_talk`，按 PC 每 5 帧/差值>1 下发 | EX260；CDP 实测 4.57→4.62→1.87→2.24 |
 | 台词内联动作 | **已做（EX250）**：按 PC `ExConsole.parseTag` 解析 `@mNN`/`@dNN`/`@oNN`（mien/diff/old）与 `@sNN`/`@r`（打字速度），逐字显示到该位置时回调页面 `__dyn.tag()` 播 `isla_timeline`；标签不再显示 | logcat `fuki tag mien=56 at char 4`；截图 `_shots/ex250/fuki_tag_mien56.png` |
 

@@ -819,6 +819,9 @@ class MainActivity : AppCompatActivity() {
                 log("system state: rdfile=" + Flow.readed.size + " scenes=" + sceneReaded.size +
                         " sys=" + Flow.sys.size + " routeEnd=" + Flow.routeEnd +
                         " diary=" + diaryUnlockedCount())
+                // EX277：把 EXTRA 的"已见位"和好感度打出来，方便和 PC 的 sysflag0 逐项对拍
+                log("seen bits: album=" + hexBits("album") + " movie=" + hexBits("movie") +
+                        " diary=" + hexBits("diary") + " isla=" + skinLikabilityNow())
             } else {
                 log("system state: 0000 为空/无全局状态 → 保留 SP + unlocks.json（freshSave=" + freshSave + "）")
             }
@@ -3480,6 +3483,32 @@ class MainActivity : AppCompatActivity() {
         "ai", "aj", "ak", "al", "am", "an", "ao"
     )
 
+    /** sysflag0 里按位存的"已见位"（album/movie/diary 各 3 个 int32 = 96 位）；日志对拍用 */
+    private fun hexBits(name: String): String {
+        val sb = StringBuilder()
+        for (i in 0..2) {
+            val v = (Flow.sys["sys_" + name + "_%02d".format(i)] ?: 0.0).toInt()
+            if (v != 0) {
+                if (sb.isNotEmpty()) sb.append(',')
+                sb.append(i).append(":0x").append(Integer.toHexString(v))
+            }
+        }
+        return if (sb.isEmpty()) "0" else sb.toString()
+    }
+
+    /**
+     * 好感度当前值（PC 的 `isla`）。EX277：PC `getSysFlags()`（override.nut:11453-11526）在
+     * **从标题进房**（`fromAdv=false`）时读 `getSystemFlag("isla")`，只有从 ADV 进房才读槽位 flag。
+     * 我们的落点：sysflag0.isla → `Flow.sys["sys_isla"]`；槽位 flags → `Flow.game["isla"]`。
+     * 以前只读后者 ⇒ 标题进房永远拿不到存档里的好感度（档位/解锁对不上）。
+     */
+    private fun skinLikabilityNow(): Int =
+        Flow.sys["sys_isla"]?.toInt() ?: Flow.num("isla").toInt()
+
+    /** 存档里到底有没有 isla（没有 = 全新存档，按移植兜底"全解锁"处理） */
+    private fun hasSkinLikability(): Boolean =
+        Flow.sys.containsKey("sys_isla") || Flow.game.containsKey("isla")
+
     private fun openSkinship() {
         // EX273：已经在房间里就别再来一次。实测（2026-11-12 22:35:14）连点两下 ISLA 会在 232ms 内
         // 触发两次 openSkinship：skinSessionGen/skinEnterGen 双递增、两套在途回调互相作废，
@@ -3539,12 +3568,15 @@ class MainActivity : AppCompatActivity() {
         log("skinship: bg noon=" + (bgHour in 7..18) + " (hour=" + bgHour + ")")
         // 好感度档位（PC override.nut:11488-11526）：isla >= 21 → 良い、>= 8 → 普通、否则 悪い。
         // 左上角那条 好感度調節 就是按这个档位画底条长度 + 换脸。
-        val like = Flow.num("isla").toInt()
+        // EX277：**从标题进房（fromAdv=false）时 PC 读的是系统位** `getSystemFlag("isla")`
+        //（override.nut:11490，在 getSysFlags() 的 !fromAdv 分支里），只有从 ADV 进房才用槽位 flag
+        //（:11499）。以前我们只读 `Flow.game["isla"]`（槽位），标题进房永远拿不到存档里的好感度 ⇒
+        // 档位/解锁对不上（有存档也恒为"无存档 → 全解锁"）。现在优先系统位，再退回槽位。
+        val like = skinLikabilityNow()
         // --ei like N：调试入口，直接指定上限档位（0/1/2），用来验三条底条 + 三张脸
         val forced = intent?.getIntExtra("like", -1) ?: -1
-        // 没有存档（game 里没有 isla）时按"全解锁"处理 —— PC 里 isla 是存档进度，
-        // 移植版没导存档时恒为 0，会让好感度永远只有一档。
-        val hasSave = Flow.game.containsKey("isla")
+        // 真的没有任何 isla（既不在 sysflag0 也不在槽位）时按"全解锁"处理 —— 纯移植版没导存档时的兜底。
+        val hasSave = hasSkinLikability()
         val tier = when {
             forced in 0..2 -> forced
             !hasSave -> 2
@@ -4660,10 +4692,10 @@ class MainActivity : AppCompatActivity() {
             }
             // 好感度档位：与 PC 一致（isla>=21 良い(A) / >=8 普通(B) / 否则 悪い(C)），
             // --ei like N 可强制。档位决定待机姿势组（好感度A/B/C待機ポーズ0N）。
-            val likeNow = Flow.num("isla").toInt()
+            val likeNow = skinLikabilityNow()   // EX277：系统位优先（PC getSysFlags 的 !fromAdv 分支）
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
             // 好感度档位（isla 决定：解锁到哪一档 / 刻度点 / 能点到哪张脸）
-            val hasSave2 = Flow.game.containsKey("isla")
+            val hasSave2 = hasSkinLikability()
             val tierNow = when {
                 forcedTier in 0..2 -> forcedTier
                 !hasSave2 -> 2
