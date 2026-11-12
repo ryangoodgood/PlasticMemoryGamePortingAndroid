@@ -6170,6 +6170,8 @@ class StageRenderer(
     @Volatile private var skinBtnPressWhich = 0   // 1=R 2=L
     private var skinBtnPressDbg = 0
     fun pressSkinshipButton(which: Int) { skinBtnPressWhich = which; skinBtnPressT0 = android.os.SystemClock.uptimeMillis() }
+    /** 人物开始移动/切面板时立刻收掉按下的 over（否则 280ms 的按下层和移动首帧叠在一起，R/L 会闪一下） */
+    fun clearSkinshipButtonPress() { skinBtnPressT0 = 0L; skinBtnPressWhich = 0 }
     fun skinshipAffectionTier(): Int = skinLikeLimit
     fun skinshipAffectionValue(): Int = skinLikeCur
 
