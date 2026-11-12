@@ -307,6 +307,7 @@ class MotionDoc(src: String) {
         return r
     }
     private var clipDbg = 0
+    private var clipDetailDbg = 0
 
     /** type=7 裁剪窗 `zx/zy` 的像素单位（见 [clipRectOf] 的三面板算式） */
     private val CLIP_UNIT = 32f
@@ -665,6 +666,16 @@ class MotionDoc(src: String) {
     /** 当前正在采样的状态（递归里给 [sortedChildren] 用，和 `curVars` 同一套"全局上下文"写法） */
     private var curState: State? = null
 
+    /**
+     * EX275：采样锁。
+     * `curClip` / `curNow` / `curState` / `curRoot` 都是**实例字段**，而同一个 doc 会被两个线程采样：
+     * GL 线程画面板、UI 线程（overlay / 命中测试 / 名字气泡）也会调 `parts()`。
+     * 两边一交错，裁剪窗就可能读到别人的中间值 —— 现场见到的
+     * `clip=(-824, 20008, 160, 32)`（y 飘到 2 万）就是这么来的：R 按钮/好感度脸被整块裁掉。
+     * 采样本身是毫秒级，直接串行化最省事（synchronized 可重入，递归采样不受影响）。
+     */
+    private val sampleLock = Any()
+
     private fun sortedChildren(s: State?, children: List<Layer>): List<Layer> {
         if (s == null || s.flatRank.isEmpty() || children.size < 2) return children
         return children.withIndex().sortedWith(compareByDescending<IndexedValue<Layer>> {
@@ -897,7 +908,7 @@ class MotionDoc(src: String) {
             if (isClip) {
                 val rc = clipRectOf(c, ox, oy)
                 curClip = saneClip(rc)
-                if (curClip == null && clipDbg++ < 8) {
+                if (curClip == null && clipDetailDbg++ < 8) {   // 和 saneClip 的计数器分开，否则前 5 条就把预算用光
                     android.util.Log.w("PMEmote", "clip: 丢弃离谱裁剪窗 obj=" + obj + " state=" + state +
                         " path=" + path + " rect=" + rc.joinToString(",") + " ox=" + ox + " oy=" + oy)
                 }
@@ -1068,13 +1079,14 @@ class MotionDoc(src: String) {
 
     /** 便捷入口：状态在 elapsed 帧时的部件（从后到前） */
     fun parts(obj: String, state: String, elapsed: Float, params: Map<String, Float> = emptyMap(),
-              selectFor: Map<String, Float> = emptyMap(), instRoot: String = ""): List<Part> {
-        val out = ArrayList<Part>(24)
-        curNow = elapsed
-        curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
-        sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
-        return out
-    }
+              selectFor: Map<String, Float> = emptyMap(), instRoot: String = ""): List<Part> =
+        synchronized(sampleLock) {
+            val out = ArrayList<Part>(24)
+            curNow = elapsed
+            curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
+            sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
+            out
+        }
 
     /**
      * 和 [parts] 一样，但支持**按层名绑变量** —— 对应引擎的 `setVariable("bt_03::comment", n)`
@@ -1102,20 +1114,22 @@ class MotionDoc(src: String) {
                       clock: Float = t, instRoot: String = "",
                       layerState: Map<String, String> = emptyMap(),
                       layerParam: Map<String, Map<String, Float>> = emptyMap()): List<Part> {
-        val out = ArrayList<Part>(24)
-        curVars = layerVars
-        curLayerState = layerState       // 按层名强制嵌套实例的**状态名**（CONFIG 的 cursor/toggle/slider，EX16）
-        curLayerParam = layerParam       // 按层名给嵌套实例的额外参数（如 slider 的 `value`）
-        curNow = clock                     // 嵌套实例的"现在"（与面板自己的 t 分开，见 instanceClock）
-        curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
-        try {
-            sample(obj, state, t, clock, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
-        } finally {
-            curVars = emptyMap()
-            curLayerState = emptyMap()
-            curLayerParam = emptyMap()
+        return synchronized(sampleLock) {
+            val out = ArrayList<Part>(24)
+            curVars = layerVars
+            curLayerState = layerState       // 按层名强制嵌套实例的**状态名**（CONFIG 的 cursor/toggle/slider，EX16）
+            curLayerParam = layerParam       // 按层名给嵌套实例的额外参数（如 slider 的 `value`）
+            curNow = clock                     // 嵌套实例的"现在"（与面板自己的 t 分开，见 instanceClock）
+            curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
+            try {
+                sample(obj, state, t, clock, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
+            } finally {
+                curVars = emptyMap()
+                curLayerState = emptyMap()
+                curLayerParam = emptyMap()
+            }
+            out
         }
-        return out
     }
 
     /**
