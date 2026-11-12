@@ -3880,6 +3880,13 @@ class StageRenderer(
     /** 当前缩放读数（日志用） */
     fun extraCgScaleText(): String = String.format(java.util.Locale.US, "%.2f pan=%.0f,%.0f", extraCgScale, extraCgPanX, extraCgPanY)
 
+    /**
+     * EX279：当前缩放下，图是否**真的比舞台宽/高**（= 那一个方向可平移）。
+     * 只有可平移的方向才拦"横甩换变体"；**缩小时图比屏幕小，横甩照旧换变体**（用户 2026-11-12 要求）。
+     */
+    fun extraCgCanPanX(): Boolean = extraCgW * extraCgScale > 960f + 0.5f
+    fun extraCgCanPanY(): Boolean = extraCgH * extraCgScale > 544f + 0.5f
+
     /** 当前是否处于"放大/平移过"的状态（点按要复位而不是关闭） */
     fun extraCgZoomed(): Boolean =
         kotlin.math.abs(extraCgScale - 1f) > 0.01f ||
@@ -3903,12 +3910,18 @@ class StageRenderer(
         clampExtraCgPan()
     }
 
-    /** 复位（PC `initialize()`：scale=1、move=0、重摆位置） */
+    /** 复位（PC `initialize()`：scale=1、move=0、重摆位置）。日志带复位前的读数，放大/缩小都走这里。 */
     fun extraCgResetView() {
+        val was = extraCgScaleText()
+        val kind = when {
+            extraCgScale > 1.01f -> "放大"
+            extraCgScale < 0.99f -> "缩小"
+            else -> "仅平移"
+        }
         extraCgScale = 1f
         extraCgPanX = 0f
         extraCgPanY = 0f
-        AppLog.i("Plamemo", "extra: cg reset view（scale=1, pan=0）")
+        AppLog.i("Plamemo", "extra: cg reset view（之前 " + kind + " " + was + " → scale=1, pan=0）")
     }
 
     /** 平移夹取：只允许拖出"图超出屏幕的那一半"，图比屏幕小就归零（PC checkPosition 的等价实现） */

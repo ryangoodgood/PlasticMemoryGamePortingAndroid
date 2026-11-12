@@ -346,7 +346,9 @@ class MainActivity : AppCompatActivity() {
                             }
                             // 从双指回到单指：重建基准，不产生位移
                             if (cgPinchSpan > 0f) { cgPinchSpan = 0f; cgPanX = e.x; cgPanY = e.y; return@setOnTouchListener true }
-                            if (renderer.extraCgZoomed()) {
+                            // EX279：只有"图真的比舞台大"才吃手指做平移；
+                            // **缩小时图比屏幕小 ⇒ 不拦**，让下面的横甩继续换变体（用户 2026-11-12 要求）。
+                            if (renderer.extraCgCanPanX() || renderer.extraCgCanPanY()) {
                                 val st = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(0.0001f)
                                 renderer.extraCgPan((e.x - cgPanX) / st, (e.y - cgPanY) / st)
                                 cgPanX = e.x; cgPanY = e.y
@@ -588,7 +590,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         // ② EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
-                        if (renderer.extraIsOpen() && !(renderer.extraCgOpen() && renderer.extraCgZoomed())) {
+                        // EX279：只有在"水平方向图比屏幕宽"（能平移）时才不判横甩；缩小/1:1 一律照旧换变体
+                        if (renderer.extraIsOpen() && !(renderer.extraCgOpen() && renderer.extraCgCanPanX())) {
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
                             // 逻辑帧（60/s）—— 脚本 m_touch_count 的口径，见 [holdFramesSince]
