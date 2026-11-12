@@ -5862,6 +5862,8 @@ class StageRenderer(
         // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
         skinPanT0 = skinCostumeT0 + 267L
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
+        skinPanelDx = 0f                  // EX272：换面板时清掉"随面板滑入"的位移
+        skinNameAnchored = false
         // EX182：**不再**在收起面板后重播 skinship_mode/show ——
         // PC 末尾确实会 MotionPanelLayer.show(skinship_mode)，但那是整套面板的重新入场；
         // 我们这里 R 键/好感度已经在画，再滑一次就变成"先消失再滑进来"，用户看到的是重绘两次。
@@ -6433,6 +6435,12 @@ class StageRenderer(
     fun skinshipFukiShowing(): Boolean = fukiText.isNotEmpty() && fukiHideT0 == 0L
 
     @Volatile private var skinNameIdx = -1
+    /** EX272：换装名气泡要"随面板出来" —— 面板 show 期间窗口相对展开位的水平位移（舞台 px） */
+    private var skinPanelDx = 0f
+    /** 面板完全展开时窗口部件的 cx（缓存；用来算 skinPanelDx） */
+    private var skinPanelSettledWx = Float.NaN
+    /** 本次开面板是否已经把气泡的计时锚到"面板开始滑入"那一帧 */
+    @Volatile private var skinNameAnchored = false
     /** 气泡里选中的那套 == 当前套：PC decideCostume 的 crntCos == _focus，此时不显示确认圆钮 */
     @Volatile private var skinNameSameSuit = false
     @Volatile private var skinNameStart = 0L
@@ -6448,6 +6456,7 @@ class StageRenderer(
         skinNameX = x
         skinNameY = y
         skinNameStart = android.os.SystemClock.uptimeMillis()
+        skinNameAnchored = false  // 若面板正在滑入，等"面板开始滑入"那一帧再锚一次计时
     }
 
     /** 一批部件的包围盒 [x,y,w,h]（舞台坐标）；空/取不到 icon 时返回 null */
@@ -6637,8 +6646,29 @@ class StageRenderer(
      */
     // (气泡实现见 drawSkinshipFuki 的 Canvas 版)
 
+    /**
+     * EX272：换装面板 show 第 t 帧时，窗口部件相对"完全展开"位置的水平位移（舞台 px）。
+     * 数据：`selectwindow` 的 coord 从 668 滑到 292（`costume_select_mode/show`，t=0..20）。
+     * 气泡挂在格子上，必须跟着这个位移一起动，才能"随面板出来"。
+     */
+    private fun skinPanelWindowDx(t: Float): Float {
+        val d = motion("pm_skinship") ?: return 0f
+        if (skinPanelSettledWx.isNaN()) {
+            val settled = d.parts("costume_select_mode", "show", 25f)
+                .firstOrNull { it.label == "selectwindow" } ?: return 0f
+            skinPanelSettledWx = settled.cx
+        }
+        val cur = d.parts("costume_select_mode", "show", t)
+            .firstOrNull { it.label == "selectwindow" } ?: return 0f
+        return cur.cx - skinPanelSettledWx
+    }
+
     private fun drawSkinshipUniformName(d: MotionDoc) {
         if (!skinCostume || skinNameIdx !in 0..14) return
+        // EX272：开面板头 16 帧在播 skinship_mode/hide（面板还没出来）——
+        // 这几天看见的"气泡先孤零零出现"就是它。等面板开始滑入了再画。
+        val ct = (android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f
+        if (skinCostumeAnim == 0 && ct < 16f) return
         val age = android.os.SystemClock.uptimeMillis() - skinNameStart
         if (age < 0 || age > SKIN_NAME_MS) return
         if (!d.hasObject("cursor") || !d.stateNames("cursor").contains("normal")) return
@@ -6656,7 +6686,7 @@ class StageRenderer(
         // PC calUpdateCurMot：motCur/motFuki.setCoord(选中格的 getLeft/getTop) —— 即**整组原点落在格子上**，
         // popup 自己带 (-101,53) 的相对偏移，所以气泡自然出现在格子左侧偏下。
         // 采样时原点在 (480,272)，这里把整组平移到格子中心即可。
-        shiftSkinParts(parts, skinNameX - 480f, skinNameY - 272f)
+        shiftSkinParts(parts, skinNameX - 480f + skinPanelDx, skinNameY - 272f)
         val a = if (age > SKIN_NAME_MS - 400) (SKIN_NAME_MS - age) / 400f else 1f
         val a2 = a.coerceIn(0f, 1f)
         // EX165：换装名气泡也搬到 overlay（GL 在角色下面，会被头发挡住）
@@ -8301,8 +8331,22 @@ class StageRenderer(
                 } else {
                     panelFrame = true
                     val t2 = animT - hideLen
-                    if (t2 < 26f) add("costume_select_mode", "show", t2, emptyMap(), btSel)
-                    else { skinCostumeAnim = -1; add("costume_select_mode", "normal", 0f, emptyMap(), btSel) }
+                    if (t2 < 26f) {
+                        add("costume_select_mode", "show", t2, emptyMap(), btSel)
+                        // EX272：气泡要"随面板一起出来" —— 面板窗口这一刻还在从 668 滑向 292，
+                        // 气泡按同一位移平移，看起来就是贴着面板一起滑进来（展开后位移=0）。
+                        skinPanelDx = if (t2 < 20f) skinPanelWindowDx(t2) else 0f
+                        // 计时也锚到这里：不然气泡的 2.6 s 会有一半耗在"面板还没出来"的时候
+                        if (!skinNameAnchored && t2 < 1f && skinNameIdx in 0..14) {
+                            skinNameAnchored = true
+                            skinNameStart = android.os.SystemClock.uptimeMillis()
+                        }
+                    }
+                    else {
+                        skinPanelDx = 0f
+                        skinCostumeAnim = -1
+                        add("costume_select_mode", "normal", 0f, emptyMap(), btSel)
+                    }
                 }
             }
             1 -> {      // 正在收起
