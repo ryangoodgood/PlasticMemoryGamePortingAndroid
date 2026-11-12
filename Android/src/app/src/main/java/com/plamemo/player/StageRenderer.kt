@@ -1942,7 +1942,7 @@ class StageRenderer(
     private fun drawFadeOverlay() {
         // EX237：进房黑幕也走这一层 —— GL 帧里"画房间的同一帧"就把黑罩盖上去，
         // 不会出现"房间先亮、黑幕下一帧才来"的错位。
-        val lv = maxOf(fadeLv, skinVeilAlpha())
+        val lv = maxOf(fadeLv, glVeilAlpha())
         if (lv <= 0f) return
         drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
     }
@@ -7516,6 +7516,26 @@ class StageRenderer(
 
     /** 进房第二段：黑 → 房间淡入（5 帧全黑 + 14 帧淡入，PC f42→f51） */
     fun startSkinEnterVeil() { veilMode = 2; skinVeilT0 = android.os.SystemClock.uptimeMillis() }
+
+    /** 淡入阶段的"全黑保持"是否还没结束（GL 只在 hold 期兜底画黑，之后交给 overlay 单层） */
+    private fun skinVeilHolding(): Boolean {
+        if (veilMode != 2) return false
+        val frames = (android.os.SystemClock.uptimeMillis() - skinVeilT0) / 16.7f
+        return frames <= VEIL_HOLD_FRAMES + 2f
+    }
+
+    /**
+     * GL 侧黑幕系数。**不能和 overlay 同时按同一条曲线画**：overlay 在 GL 之上，两层叠加时
+     * 背景会被压暗成 (1-a)²、而 WebView 里的角色只吃到 overlay 的一层 (1-a) ——
+     * 表现就是"人物和背景渐变不一样，不是一起变"（用户 2026-11-12 反馈）。
+     *   · 模式 1（标题淡出）：此时 overlay 没有内容、不会重绘，只有 GL 能盖标题 ⇒ 由 GL 画。
+     *   · 模式 2（进房淡入）：hold 期 GL 兜底成纯黑；之后 GL 归零，只留 overlay 的一层。
+     */
+    private fun glVeilAlpha(): Float = when (veilMode) {
+        1 -> skinVeilAlpha()
+        2 -> if (skinVeilHolding()) 1f else 0f
+        else -> 0f
+    }
 
     /** 当前黑幕不透明度（0=透明）；淡完自动清零 */
     private fun skinVeilAlpha(): Float {
