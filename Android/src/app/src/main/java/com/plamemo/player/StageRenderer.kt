@@ -7077,21 +7077,23 @@ class StageRenderer(
         if (line.isNotEmpty()) lines.add(line.toString())
         if (lines.isEmpty()) return
         val lineH = 30f
-        // 2026-11-12（EX248）：原来按 `lines.size` 垂直居中 ⇒ 文字从 1 行折成 2 行时块高翻倍，
-        // 首行会**往上跳半行**（用户："出现两行后第一行就会上移"）。这里固定预留 2 行的高度，
-        // 1 行和 2 行的首行基线完全一样。
-        val blockH = maxOf(2, lines.size) * lineH
+        // 2026-11-12（EX249）：回退 EX248 的"预留两行"做法，改成**首行钉死**：
+        // 首行永远在"单行垂直居中"那个位置（用户在旧版里看惯的位置），多出来的行**往下长**。
+        // 这样折行时第一行不会动，第二行出现在它下面。
         // 2026-11-09（③）：以前 left = 480-76-203+26 = 227 —— 把 fukiPos 的 -76 和壳半宽 203
         // 一起减了一次，文字被推到壳**左外侧**（实机截图里第一行直接压在气泡边框外）。
         // 现在直接用壳在当前帧的实际包围盒（parts 已经 shift 过 fukiPos）算文字区：
-        // 左右内缩 26、垂直按块高居中，壳换尺寸/换位置都自动跟。
+        // 左右内缩 26；纵向**首行固定在单行居中位置**，行数变多往下长（EX249）。
         val fr = skinPartsRect(d, parts)
         val sx0 = fr?.get(0) ?: (480f - 203f)
         val sy0 = fr?.get(1) ?: (454f - 115f / 2f)
         val sw = fr?.get(2) ?: 407f
         val sh = fr?.get(3) ?: 115f
         val left = sx0 + 26f
-        val firstTop = sy0 + (sh - blockH) / 2f
+        // 首行钉在"单行居中"的位置；只有 3 行以上、块会超出壳底时才整体上移（够放为止）
+        val baseTop = sy0 + (sh - lineH) / 2f
+        val maxTop = sy0 + sh - lines.size * lineH - 4f
+        val firstTop = minOf(baseTop, maxTop)
         for ((i, s2) in lines.withIndex()) {
             drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, 1f)
         }
