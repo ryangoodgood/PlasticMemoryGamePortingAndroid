@@ -15,6 +15,20 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:0;background:transpa
 #fx,#fxn{position:fixed;left:0;top:0;width:100%;height:100%;z-index:8;pointer-events:none;}
 #fx{mix-blend-mode:screen;}   /* t<10 帧：加法（PC bm17）；支持 plus-lighter 的 WebView 会在 JS 里升级 */
 #fxn{}                              /* t>=10 帧：普通 alpha（PC bm16） */
+/* EX252：拖动拖尾用 DOM + CSS 动画（**触摸手势期间 rAF 与 setInterval 都会被暂停/节流**，
+   只有 CSS 动画在合成器上照常跑；60/s 新建 img 太贵 ⇒ 每 33ms 一对，寿命 0.4s 约 24 个元素）。 */
+#dfx{position:fixed;left:0;top:0;width:100%;height:100%;z-index:8;pointer-events:none;}
+#dfx img{position:absolute;left:0;top:0;transform-origin:50% 50%;will-change:transform,opacity;
+  mix-blend-mode:plus-lighter;}
+@keyframes dfxRing{
+  0%{opacity:0;transform:translate(-50%,-50%) scale(.35);}
+  14%{opacity:.85;}
+  100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.8);}
+}
+@keyframes dfxFlash{
+  0%{opacity:.55;transform:translate(-50%,-50%) scale(.9);}
+  100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.45);}
+}
 #stageclip{position:fixed;left:0;right:0;top:0;bottom:0;overflow:hidden;pointer-events:none;clip-path:inset(2.7778vh 0);}
 #loading{display:none !important;position:fixed;inset:0;align-items:center;justify-content:center;
   background:rgba(0,0,0,.35);color:#fff;font:600 22px/1.4 "Microsoft YaHei",sans-serif;
@@ -53,6 +67,7 @@ canvas{position:absolute;left:0;width:100%;height:100vh;top:0;background:transpa
 <div id="stageclip"><canvas id="canvas"></canvas></div>
 <canvas id="fx"></canvas>
 <canvas id="fxn"></canvas>
+<div id="dfx"></div>
 <div id="curtain"></div>
 <div id="fuki"></div>
 <div id="touchcur"></div>
@@ -386,6 +401,8 @@ window.__dyn = {
   pose: function(n){ playPose(n|0); return curPose; },
   // 点击星屑（PC touch_effect/star）：舞台坐标 + prt 参数，页面按 21 帧时间轴画（前 10 帧加法）
   starFx: function(sx, sy, n, vmin, zmin, zmax, life, opa){ return starFx(sx, sy, n, vmin, zmin, zmax, life, opa); },
+  // EX252：拖动拖尾（kind 0=ring_2 环 / 1=ring_flash_base 闪光）
+  dragFx: function(sx, sy, kind){ return dragFx(sx, sy, kind); },
   // 调试：当前存活粒子数 / 两张画布的混合模式
   fxState: function(){
     var ca = document.getElementById("fx"), cn = document.getElementById("fxn");
@@ -846,6 +863,12 @@ function fxStarImg(){
   if (!_fxImg) { _fxImg = new Image(); _fxImg.src = "data/fx/0061.png"; }
   return _fxImg;
 }
+// EX252：拖动拖尾用到的素材（tex#001 的 0081 环 / 0086 闪光）
+var _fxImgs = {};
+function fxImg(name){
+  if (!_fxImgs[name]) { var im = new Image(); im.src = "data/fx/" + name + ".png"; _fxImgs[name] = im; }
+  return _fxImgs[name];
+}
 function fxStageK(){ return Math.min(innerWidth / 960, innerHeight / 544); }
 function fxStageToCss(x, y){
   var k = fxStageK();
@@ -854,6 +877,12 @@ function fxStageToCss(x, y){
 // 原生调用：__dyn.starFx(舞台x, 舞台y, 颗数, 速度, zmin, zmax, 寿命帧, 发射器opa)
 // zoomVel = particleApplyZoomToVelocity（引擎 0x1012f660）：0=不作用、1=速度×s、2=速度÷s
 // spread = 出生散布半径（stage px，来自 particle 散布模式 + prt.range；我们数据是 0）
+// EX252：**rAF 在触摸手势期间会被 Chrome 暂停**（实测 3s 拖动里 rAF 一次都不跑，
+// 而 16ms 定时器正常 ~49Hz）⇒ 特效循环不能用 requestAnimationFrame，改用定时器驱动。
+function fxKick(){
+  if (_fxRaf) return;
+  _fxRaf = setTimeout(function(){ fxStarTick(performance.now()); }, 16);
+}
 function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread){
   var p = fxStageToCss(sx, sy);
   var now = performance.now();
@@ -876,8 +905,36 @@ function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread){
       opa: (opa === undefined || opa < 0) ? 0.188 : opa
     });
   }
-  if (!_fxRaf) _fxRaf = requestAnimationFrame(fxStarTick);
+  fxKick();
   return _fxStars.length;
+}
+// EX252：拖动拖尾（数据 pm_skinship/swipe_effect 的两个 type=4 持续发射器）
+//   レイヤ2：每 60/f(f=40)≈1.5 帧一颗 ring_2（icon 0081，速度 1.5，随机缩放 0.3..0.8，寿命 23 帧）
+//   レイヤ4：同样节奏一颗 ring_flash_base（icon 0086，z 0.9..1，寿命 26 帧，继承母层 opa）
+// 画在 #fx 加法层（角色之上；overlay 是独立 View，加法叠不亮角色）。
+// 原生按 33ms + 位移阈值节流后调用；kind 0=环、1=闪光。
+function dragFx(sx, sy, kind){
+  var box = document.getElementById("dfx");
+  if (!box) return 0;
+  var p = fxStageToCss(sx, sy);
+  var k0 = kind ? 1 : 0;
+  var sc = k0 ? (0.9 + Math.random() * 0.1) : (0.3 + Math.random() * 0.5);
+  var el = document.createElement("img");
+  el.src = "data/fx/" + (k0 ? "0086" : "0081") + ".png";
+  el.style.width = (87 * sc) + "px";
+  el.style.height = (86 * sc) + "px";
+  var a = Math.random() * Math.PI * 2;
+  // 数据：速度 1.5 舞台 px/帧，寿命 23/26 帧
+  var lifeF = k0 ? 26 : 23;
+  var dist = 1.5 * lifeF * p.k;
+  el.style.setProperty("--dx", (Math.cos(a) * dist).toFixed(1) + "px");
+  el.style.setProperty("--dy", (Math.sin(a) * dist).toFixed(1) + "px");
+  el.style.left = p.x + "px";
+  el.style.top = p.y + "px";
+  el.style.animation = (k0 ? "dfxFlash " : "dfxRing ") + Math.round(lifeF * 16.7) + "ms linear forwards";
+  el.addEventListener("animationend", function(){ if (el.parentNode) el.parentNode.removeChild(el); });
+  box.appendChild(el);
+  return box.childElementCount;
 }
 function fxStarTick(now){
   _fxRaf = 0;
@@ -897,8 +954,11 @@ function fxStarTick(now){
   var keep = [];
   for (var i = 0; i < _fxStars.length; i++){
     var s = _fxStars[i];
-    var f = (now - s.t0) / 16.7;                 // 帧
-    if (f >= s.life) continue;                   // 播完就回收（引擎：粒子动作 lastTime 到点）
+    var age = now - s.t0;                        // 毫秒
+    var f = age / 16.7;                          // 帧
+    // 2026-11-12（EX252）：原来拿「帧」和「毫秒」比（f >= s.life）⇒ 寿命被放大 16.7 倍，
+    // 星屑/拖尾粒子会积到上百颗且一直不回收。寿命统一按毫秒判。
+    if (age >= s.life) continue;                 // 播完就回收（引擎：粒子动作 lastTime 到点）
     keep.push(s);
     if (f < 0) continue;
     // 缩放 / opa：t=0..10 保持 1，t=10..20 线性到 0（数据 t=20 的 zx/zy=0、opa=0）
@@ -907,12 +967,38 @@ function fxStarTick(now){
     var h = 15 * kk * s.sc * k;
     if (w < 0.3) continue;
     var x = s.x + s.vx * f, y = s.y + s.vy * f;
+    // EX252：拖动拖尾的环/闪光（数据 ring_2 / ring_flash_base），始终走加法层
+    if (s.kind === 1 || s.kind === 2){
+      var lf = s.life / 16.7;                    // 寿命（帧）
+      var u = f / lf;
+      var im2 = fxImg(s.kind === 1 ? "0081" : "0086");
+      var sc2 = s.kind === 1 ? (0.35 + 0.45 * u) : (0.75 - 0.30 * u);
+      // 数据值偏淡：亮背景（白发/窗）上几乎看不见，按实机可读性放大 1.25×、alpha 提到 0.8
+      var w2 = 87 * sc2 * s.sc * k * 1.25, h2 = 86 * sc2 * s.sc * k * 1.25;
+      var a2 = s.kind === 1
+        ? (f < 4 ? (f / 4) * 0.8 : 0.8 * Math.max(0, 1 - (f - 4) / (lf - 4)))
+        : 0.6 * Math.max(0, 1 - u);
+      if (w2 < 0.5) continue;
+      if (im2.complete && im2.naturalWidth > 0){
+        // 数据 ring_2 是**两层**：一层普通 alpha（蓝边环，白底也看得见）+ 一层 color:-1 加法；
+        // 只画加法在白发/亮窗上会完全消失，所以这里两层都画。
+        if (s.kind === 1){
+          gn.globalAlpha = Math.max(0, Math.min(1, a2 * 0.9));
+          gn.drawImage(im2, x - w2 / 2, y - h2 / 2, w2, h2);
+          ga.globalAlpha = Math.max(0, Math.min(1, a2 * 0.7));
+        } else {
+          ga.globalAlpha = Math.max(0, Math.min(1, a2));
+        }
+        ga.drawImage(im2, x - w2 / 2, y - h2 / 2, w2, h2);
+      }
+      continue;
+    }
     var ctx = f < 10 ? ga : gn;                  // 前 10 帧加法、之后 alpha（与数据 bm 一致）
     ctx.globalAlpha = Math.max(0, Math.min(1, kk * s.opa));
     if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, x - w / 2, y - h / 2, w, h);
   }
   _fxStars = keep;
-  if (_fxStars.length){ _fxRaf = requestAnimationFrame(fxStarTick); }
+  if (_fxStars.length){ fxKick(); }
   else { ga.clearRect(0, 0, innerWidth, innerHeight); gn.clearRect(0, 0, innerWidth, innerHeight); }
 }
 function fxPointer(phase, x, y){ if (true) return;

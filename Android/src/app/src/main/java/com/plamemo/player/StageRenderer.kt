@@ -4035,6 +4035,51 @@ class StageRenderer(
     @Volatile private var skinFxInPage = true
     fun setSkinshipFxInPage(b: Boolean) { skinFxInPage = b }
 
+    /**
+     * 拖动拖尾回调（EX252）：舞台x、舞台y、kind（0=ring_2 环 / 1=ring_flash_base 闪光）。
+     * 数据 `pm_skinship/swipe_effect`：两个 `type=4` 持续发射器，fmin=fmax=40 ⇒ 每 1.5 帧一颗；
+     * 母层 opa=200 / 继承 opa 两种都按 1 画（页面加法层）。
+     */
+    @Volatile var onSkinshipDragFx: ((Float, Float, Int) -> Unit)? = null
+    /** `--ei dragfx 0` 关，默认开 */
+    @Volatile private var dragFxOn = true
+    private var dragFxLastMs = 0L
+    private var dragFxLastX = Float.NaN
+    private var dragFxLastY = Float.NaN
+    private var dragFxCt = 0
+    /** 拖动拖尾粒子（overlay Canvas 画，舞台坐标） */
+    private class DragP(val x: Float, val y: Float, val vx: Float, val vy: Float,
+                        val t0: Long, val kind: Int, val sc: Float, val lifeF: Float)
+    private val dragFxList = ArrayList<DragP>()
+    fun setSkinshipDragFx(on: Boolean) { dragFxOn = on }
+    fun resetSkinshipDragFx() {
+        dragFxLastMs = 0L
+        dragFxLastX = Float.NaN
+        dragFxLastY = Float.NaN
+        dragFxList.clear()
+    }
+
+    /** 拖动中调用：33ms + 位移 ≥2 舞台 px 才撒（两个发射器各一颗） */
+    fun skinshipDragFx(x: Float, y: Float) {
+        if (!dragFxOn) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - dragFxLastMs < 33L) return
+        if (!dragFxLastX.isNaN()) {
+            val dx = x - dragFxLastX
+            val dy = y - dragFxLastY
+            if (dx * dx + dy * dy < 4f) return
+        }
+        dragFxLastMs = now
+        dragFxLastX = x
+        dragFxLastY = y
+        // 页面 DOM + CSS 动画（合成器上跑；画布/overlay 在触摸期间的重绘不可靠）
+        val cb = onSkinshipDragFx ?: return
+        cb.invoke(x, y, 0)
+        cb.invoke(x, y, 1)
+        dragFxCt++
+        if (dragFxCt % 10 == 1) android.util.Log.i("Plamemo", "skinship: drag fx at " + x.toInt() + "," + y.toInt() + " n=" + dragFxCt)
+    }
+
     fun startExtraHide() {
         hideT0 = android.os.SystemClock.uptimeMillis()
         hideTransOn = true
@@ -5791,6 +5836,7 @@ class StageRenderer(
         fukiText = ""
         fukiT0 = 0L
         fukiHideT0 = 0L
+        resetSkinshipDragFx()
         // 命中 / overlay 快照
         skinWebCharRect = null
         skinMScale = 0f
@@ -7137,6 +7183,51 @@ class StageRenderer(
      * 文字由 ExConsole(24pt, color 0xFF9B9BF0) 按气泡内矩形逐字输出。
      */
     /** EX186（③）：气泡的 Canvas 版 —— 壳用 pm_skinship/fukidashi（0017，407×115），文字照 PC 参数排版 */
+    /**
+     * EX252：拖动拖尾。数据 `pm_skinship/swipe_effect`：
+     * レイヤ2 = ring_2（icon 0081，23 帧，zx 0.35→0.8，随机 z 0.3..0.8，速度 1.5，60/f=40 ⇒ 每 1.5 帧一颗）；
+     * レイヤ4 = ring_flash_base（icon 0086，26 帧，zx 0.75→0.45，z 0.9..1）。
+     * 页面 rAF 在触摸期间被暂停 ⇒ 这里画在 overlay，按年龄求值。
+     */
+    private var dragFxDrawDbg = 0
+    private fun drawDragFxCanvas(c: Canvas) {
+        if (dragFxList.isEmpty()) return
+        val d = motion("pm_skinship") ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+
+        val now = android.os.SystemClock.uptimeMillis()
+        val it = dragFxList.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            val f = (now - p.t0) / 16.7f
+            if (f >= p.lifeF) { it.remove(); continue }
+            val icon = d.icon("tex#001", if (p.kind == 0) "0081" else "0086")
+            if (icon == null) continue
+            val u = f / p.lifeF
+            val k = if (p.kind == 0) 0.35f + 0.45f * u else 0.75f - 0.30f * u
+            val w = 87f * k * p.sc * 1.25f
+            val h = 86f * k * p.sc * 1.25f
+            if (w < 0.6f) continue
+            val a = if (p.kind == 0)
+                (if (f < 4f) (f / 4f) * 0.8f else 0.8f * (1f - (f - 4f) / (p.lifeF - 4f)).coerceAtLeast(0f))
+            else 0.6f * (1f - u)
+            if (a <= 0.004f) continue
+            val x = p.x + p.vx * f
+            val y = p.y + p.vy * f
+            val sl = icon.left.toInt().coerceIn(0, bmp.width - 1)
+            val st = icon.top.toInt().coerceIn(0, bmp.height - 1)
+            val sr = (icon.left + icon.w).toInt().coerceIn(sl + 1, bmp.width)
+            val sb = (icon.top + icon.h).toInt().coerceIn(st + 1, bmp.height)
+            canvasPaint.alpha = (a * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.xfermode = null
+            canvasPaint.colorFilter = null
+            canvasPaint.isFilterBitmap = true
+            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(x - w / 2f, y - h / 2f, x + w / 2f, y + h / 2f), canvasPaint)
+        }
+        // 还有存活的粒子就让 overlay 继续重绘
+        if (dragFxList.isNotEmpty()) uiInvalidate?.invoke()
+    }
+
     private fun drawFukiCanvas(c: Canvas) {
         if (fukiText.isEmpty()) return
         val d = motion("pm_skinship") ?: return
@@ -7552,6 +7643,8 @@ class StageRenderer(
      */
     fun paintSkinshipPanel(c: Canvas) {
         if (!skinUiOverlayOn) return
+        // EX252：拖动拖尾画在**最前面**（早于任何可能设置裁剪/图层的绘制）
+        if (dragFxList.isNotEmpty()) drawDragFxCanvas(c)
         // EX177 闪烁自检：统计 overlay 帧里"没东西可画"的比例（正常应≈0）
         uiPaintFrames++
         // EX177：只读**已发布的整帧快照**（双缓冲）—— 不会看到"清空到一半"的中间态
@@ -7759,7 +7852,7 @@ class StageRenderer(
         val dyn = w.over.isNotEmpty() || w.ring > 0.001f || w.closeBtn.isNotEmpty() ||
                 w.closeText.isNotEmpty() || w.frameOn || w.name.isNotEmpty() ||
                 w.curtain > 0.002f || w.fxFlash.isNotEmpty() || w.fxStars.isNotEmpty() ||
-                w.swipe.isNotEmpty() || fukiText.isNotEmpty()
+                w.swipe.isNotEmpty() || fukiText.isNotEmpty() || dragFxList.isNotEmpty()
         val sig = skinUiStaticSig(w.parts, w.countRect)
         val any = w.parts.isNotEmpty() || dyn || w.countRect != null
         // 2026-11-09（交叉检查 A-1）：`dyn` 从 true 变 false 的那一帧必须重绘一次，

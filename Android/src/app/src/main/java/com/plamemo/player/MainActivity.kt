@@ -344,6 +344,11 @@ class MainActivity : AppCompatActivity() {
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
                             skinDragLastX = e.x
                             skinDragLastY = e.y
+                            // EX252：拖动拖尾（swipe_effect 的两个持续发射器），按手指舞台坐标撒
+                            run {
+                                val pdFx = renderer.screenToStage(e.x, e.y)
+                                renderer.skinshipDragFx(pdFx[0], pdFx[1])
+                            }
                             // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
                             try {
                                 skinWeb?.evaluateJavascript(
@@ -934,6 +939,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxFrz(intent?.getIntExtra("fxfrz", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(intent?.getIntExtra("fukifrz", -1) ?: -1)
+        // --ei dragfx 0：关掉拖动拖尾（默认开）
+        renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
             // --ei fxring N：光环亮度百分比（默认 100）
             renderer.setSkinshipFxRing(intent?.getIntExtra("fxring", 100) ?: 100)
             // --ei zcc 0：关掉"缩放通道走 zcc 缓动"（A/B 用，默认开）
@@ -4795,7 +4802,10 @@ class MainActivity : AppCompatActivity() {
                     renderer.setSkinUiOverlay(true)
                     // ① ①②：重绘由渲染器按"内容是否变化"驱动，不再每帧无条件 invalidate
                     val ov0 = skinOverlay!!
-                    renderer.setSkinUiInvalidator { ov0.postInvalidateOnAnimation() }
+                    // EX252：overlay 原来用 postInvalidateOnAnimation（等下一帧），但 **触摸手势期间
+                    // Chrome/View 的 animation frame 会被暂停** ⇒ 拖动中 overlay 一帧都不重绘（拖尾看不见）。
+                    // 改成 postInvalidate()：仍是变化驱动，只是不等 animation frame。
+                    renderer.setSkinUiInvalidator { ov0.postInvalidate() }
                 }
                 val ov = skinOverlay!!
                 if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
@@ -4808,6 +4818,12 @@ class MainActivity : AppCompatActivity() {
                     w.evaluateJavascript("window.__dyn&&__dyn.starFx(" + sx + "," + sy + "," + n + "," +
                         vmin + "," + zmin + "," + zmax + "," + life + "," + opa + "," + zoomVel + "," + spread + ")", null)
                 } catch (t: Throwable) { log("skinship: starFx js err " + t.message) }
+            }
+            // EX252：拖动拖尾 → 页面 #fx 加法层（ring_2 / ring_flash_base）
+            renderer.onSkinshipDragFx = { sx, sy, kind ->
+                try {
+                    w.evaluateJavascript("window.__dyn&&__dyn.dragFx(" + sx + "," + sy + "," + kind + ")", null)
+                } catch (t: Throwable) { log("skinship: dragFx js err " + t.message) }
             }
             // EX250：台词内联动作（@mNN/@dNN/@oNN）→ 页面 isla_timeline 的 mien/diff/old
             renderer.onSkinshipFukiTag = { type, idx ->
