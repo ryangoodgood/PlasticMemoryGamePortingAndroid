@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-12**，对应 **EX255**/ 全量包仍为 `pm-player-full-EX249.apk`（1,509,195,742 B / `73799500218ABB571C451FB41B71D085`）；lite 已按 EX252 构建（`app-debug.apk` 428,381,005 B）。
+> 最后整理：**2026-11-12**，对应 **EX266**（= EX264 回退态）/ 全量包 `pm-player-full-EX266.apk`（1,509,483,299 B / `D4EBC10AA2CFFBA59A4D7F6176E59CB7`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,23 +9,23 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…122；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…128；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **523**（EX254） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **531**（EX266） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX249.apk`，1,509,195,742 B，MD5 `73799500218ABB571C451FB41B71D085`（EX250 只出了 lite，全量等下次出包） |
-| 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（EX250 lite，428,380,930 B；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
+| 全量包 | `pm-player-full-EX266.apk`，1,509,483,299 B，MD5 `D4EBC10AA2CFFBA59A4D7F6176E59CB7`（= EX264 回退态） |
+| 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX254）
+## 2. アイラの部屋：当前行为速查（EX266）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -42,7 +42,9 @@
 | 台词气泡 | 壳用 `pm_skinship/fukidashi`；**横纵都跟人物坐标**（`__native.charOffset()` → 90ms 轮询，夹在舞台内）；文字**首行钉死**、折行往下长；台词档位跟**当前好感度**（点三张脸即刻生效）；**消失时文字与壳同步缩小 + 淡出**（`--ei fukifrz N` 钉 hide 帧） | 工作记录 515–519 / EX250 |
 | 说话期间 | **禁止拖动/捏合**（WebView 层吞 MOVE/多指），点一下=结束反应；**换装模式点人物不说话** | 工作记录 516 |
 | 取消反应 | 停掉这句台词登记过的全部 `@o`/`@d` 时间线（日志 `fuki tag stop … playing=0`）+ reset 表情 + 换待机姿势；**不再有 2.5s 后的第二次 reset**（页面占位 `reactToTouch` 已停用） | 工作记录 520 / EX251 |
-| 拖动拖尾 | `swipe_effect` 两个持续发射器（ring_2 / ring_flash_base）；**SurfaceView**（`SkinshipDragFxView`，ZOrderOnTop + 透明 + Choreographer）用 PNG 精灵画在 WebView 之上；`--ei dragfx 0` 关 | 工作记录 521 / EX252 |
+| 拖动拖尾 | `swipe_effect`：**全部读数据**（发射 `60/f`、环主层/外圈与闪 L0/L1 的 zx/opa 关键帧、寿命/z/速度）。**SurfaceView**（`SkinshipDragFxView`，ZOrderOnTop + 透明 + Choreographer）画在 WebView 之上；六色图标按 `source[tex#001].icon` 表重裁；`--ei dragfx 0` 关 | 工作记录 521/524–528 / EX252/EX262 |
+| 好感度默认 | 进房当前值与左侧刻度**默认 0（最低）**；解锁上限仍按存档（`--ei like N` 可强制） | EX261；`koukando=0` |
+| 对话口型 | 读 `config/skinship_mouth.psb.m.json[voice]` 的逐帧 `face_talk`，按 PC 每 5 帧/差值>1 下发 | EX260；CDP 实测 4.57→4.62→1.87→2.24 |
 | 台词内联动作 | **已做（EX250）**：按 PC `ExConsole.parseTag` 解析 `@mNN`/`@dNN`/`@oNN`（mien/diff/old）与 `@sNN`/`@r`（打字速度），逐字显示到该位置时回调页面 `__dyn.tag()` 播 `isla_timeline`；标签不再显示 | logcat `fuki tag mien=56 at char 4`；截图 `_shots/ex250/fuki_tag_mien56.png` |
 
 ## 3. 已知差异 / 未做
@@ -50,7 +52,8 @@
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；姿态变化时略偏。
 - 相机**双轨**（角色 0.72..1.43 / 背景 0.955..1.07），dy 模型单位 `-392..336`。
 - 气泡位置按角色包围盒近似（PC 取 `fukidashi` shape 矩形）；**PC 的气泡是固定位置**，我们按用户要求改成跟随人物（有意偏离）。
-- `swipe_effect` 拖动中的 2 个持续发射器（**拖动特效**）已实现（EX254，SurfaceView）。**注意：`adb screencap` 抓不到 SurfaceView 层**，验收请看设备自带截图/肉眼；见 [下一阶段施工计划.md](下一阶段施工计划.md) §12.2。
+- `swipe_effect`（**拖动特效**）已数据化（EX262）。**注意：`adb screencap` 抓不到 SurfaceView 层**，验收请看设备自带截图/肉眼；见 [下一阶段施工计划.md](下一阶段施工计划.md) §12.2。
+- **R/L 进换装/移动时白闪（未解决，EX263–EX266）**：三次尝试均未消除，EX265 还误删面板右列（已 revert）；下一步需逐帧记录 R/L 附近 part 的 label/icon/opa。见 [未解决问题与工具位置.md](未解决问题与工具位置.md)。
 - 好感度 **−1** 不做（2026-11-12 用户决定），只保留三张脸切档。
 - CONFIG/HELP 面板触摸已修（EX206），但 **YESNO_INIT 确认框**在当前入口没有触发路径。
 - EXTRA 横甩翻页未验证（日志 `无匹配方向`，疑为数据绑定问题）。
