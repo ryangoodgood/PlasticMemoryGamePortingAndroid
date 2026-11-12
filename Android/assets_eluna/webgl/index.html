@@ -913,28 +913,167 @@ function starFx(sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread){
 //   レイヤ4：同样节奏一颗 ring_flash_base（icon 0086，z 0.9..1，寿命 26 帧，继承母层 opa）
 // 画在 #fx 加法层（角色之上；overlay 是独立 View，加法叠不亮角色）。
 // 原生按 33ms + 位移阈值节流后调用；kind 0=环、1=闪光。
+// EX253：拖尾画进**角色自己的 canvas**（引擎每帧先 clear+画人，再叠加拖尾）。
+// 这是唯一已证实"拖动中会更新"的层（页面 DOM/独立 #fx 在触摸期间不合成）。
+var _dragCanvasFx = [];
+var _dragFxHooked = false;
+function initDragFxCanvas(){
+  if (_dragFxHooked) return;
+  var dev = EmotePlayer.device;
+  if (!dev || !dev.drawAnimation || !dev.gl) { setTimeout(initDragFxCanvas, 200); return; }
+  _dragFxHooked = true;
+  var orig = dev.drawAnimation.bind(dev);
+  // EX253：拖尾画进引擎的 WebGL 阶段（renderCanvas），再按引擎自己的 endScene 口径拷回 #canvas。
+  // 这样拖尾和角色是同一张 GL 画面，不会被 2D 侧的清屏/合成吃掉。
+  dev.drawAnimation = function(ts){
+    orig(ts);
+    if (_dragCanvasFx.length){
+      try { drawGlDragFx(); } catch(e) { console.log("drag gl err " + e); }
+      try { copyGlToCharCanvas(); } catch(e) { console.log("drag copy err " + e); }
+    }
+  };
+  console.log("drag fx: GL hook installed");
+}
+
+var _glFx = null;
+function glFxInit(gl){
+  if (_glFx) return _glFx;
+  var vs = "attribute vec2 aP;attribute vec2 aT;varying vec2 vT;void main(){vT=aT;gl_Position=vec4(aP,0.0,1.0);}";
+  var fs = "precision mediump float;varying vec2 vT;uniform sampler2D uT;uniform float uA;void main(){vec4 c=texture2D(uT,vT);gl_FragColor=vec4(c.rgb,c.a*uA);}";
+  function sh(t,s){ var o=gl.createShader(t); gl.shaderSource(o,s); gl.compileShader(o);
+    if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)) console.log("drag gl shader " + gl.getShaderInfoLog(o)); return o; }
+  var p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.log("drag gl link " + gl.getProgramInfoLog(p));
+  var buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(24), gl.DYNAMIC_DRAW);
+  _glFx = { p:p, buf:buf, aP:gl.getAttribLocation(p,"aP"), aT:gl.getAttribLocation(p,"aT"),
+            uT:gl.getUniformLocation(p,"uT"), uA:gl.getUniformLocation(p,"uA"), tex:{} };
+  return _glFx;
+}
+function glFxTex(gl, fx, name){
+  if (fx.tex[name]) return fx.tex[name];
+  var img = fxImg(name);
+  if (!img.complete || !img.naturalWidth) return null;
+  var t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  fx.tex[name] = t;
+  return t;
+}
+function drawGlDragFx(){
+  var rc = EmotePlayer.renderCanvas;
+  var dev = EmotePlayer.device;
+  if (!rc || !dev || !dev.gl) return;
+  var gl = dev.gl, W = rc.width, H = rc.height;
+  var fx = glFxInit(gl);
+  // 引擎可能停在 FBO/裁剪状态上；拖尾必须画到**默认帧缓冲**
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, H);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.DEPTH_TEST);
+  gl.colorMask(true, true, true, true);
+  gl.useProgram(fx.p);
+  gl.enable(gl.BLEND);
+  gl.blendEquation(gl.FUNC_ADD);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.uniform1i(fx.uT, 0);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, fx.buf);
+  gl.enableVertexAttribArray(fx.aP);
+  gl.enableVertexAttribArray(fx.aT);
+  var now = performance.now(), dpr = PAGE_DPR || 1;
+  var keep = [];
+  for (var i = 0; i < _dragCanvasFx.length; i++){
+    var p = _dragCanvasFx[i];
+    var f0 = (now - p.t0) / 16.7;
+    if (f0 >= p.lifeF) continue;
+    keep.push(p);
+    var u = f0 / p.lifeF;
+    var k = p.kind ? (0.75 - 0.30 * u) : (0.35 + 0.45 * u);
+    var a = p.kind ? 0.55 * (1 - u)
+                   : (f0 < 4 ? (f0 / 4) * 0.8 : 0.8 * Math.max(0, 1 - (f0 - 4) / (p.lifeF - 4)));
+    if (a <= 0.004) continue;
+    var tex = glFxTex(gl, fx, p.kind ? "0086" : "0081");
+    if (!tex) continue;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    var w = 87 * k * p.sc * 1.4 * dpr, h = 86 * k * p.sc * 1.4 * dpr;
+    var x = (p.x + p.vx * f0) * dpr, y = (p.y + p.vy * f0) * dpr;
+    var x0 = x - w / 2, x1 = x + w / 2, y0 = y - h / 2, y1 = y + h / 2;
+    var cx0 = x0 / W * 2 - 1, cx1 = x1 / W * 2 - 1;
+    var cy0 = 1 - y0 / H * 2, cy1 = 1 - y1 / H * 2;
+    var v = new Float32Array([
+      cx0, cy0, 0, 0,  cx1, cy0, 1, 0,  cx0, cy1, 0, 1,
+      cx0, cy1, 0, 1,  cx1, cy0, 1, 0,  cx1, cy1, 1, 1 ]);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, v);
+    gl.vertexAttribPointer(fx.aP, 2, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribPointer(fx.aT, 2, gl.FLOAT, false, 16, 8);
+    gl.uniform1f(fx.uA, a);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+  gl.disable(gl.BLEND);
+  _dragCanvasFx = keep;
+}
+function copyGlToCharCanvas(){
+  var rc = EmotePlayer.renderCanvas;
+  var c = player && player.canvas;
+  if (!rc || !c) return;
+  var ctx = c.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.drawImage(rc, (c.width - rc.width) / 2, (c.height - rc.height) / 2);
+}
 function dragFx(sx, sy, kind){
-  var box = document.getElementById("dfx");
-  if (!box) return 0;
   var p = fxStageToCss(sx, sy);
   var k0 = kind ? 1 : 0;
   var sc = k0 ? (0.9 + Math.random() * 0.1) : (0.3 + Math.random() * 0.5);
-  var el = document.createElement("img");
-  el.src = "data/fx/" + (k0 ? "0086" : "0081") + ".png";
-  el.style.width = (87 * sc) + "px";
-  el.style.height = (86 * sc) + "px";
   var a = Math.random() * Math.PI * 2;
-  // 数据：速度 1.5 舞台 px/帧，寿命 23/26 帧
   var lifeF = k0 ? 26 : 23;
-  var dist = 1.5 * lifeF * p.k;
-  el.style.setProperty("--dx", (Math.cos(a) * dist).toFixed(1) + "px");
-  el.style.setProperty("--dy", (Math.sin(a) * dist).toFixed(1) + "px");
-  el.style.left = p.x + "px";
-  el.style.top = p.y + "px";
-  el.style.animation = (k0 ? "dfxFlash " : "dfxRing ") + Math.round(lifeF * 16.7) + "ms linear forwards";
-  el.addEventListener("animationend", function(){ if (el.parentNode) el.parentNode.removeChild(el); });
-  box.appendChild(el);
-  return box.childElementCount;
+  var sp = 1.5 * p.k * 1.4;          // 数据 v=1.5 舞台 px/帧，PC setZoom(1.4)
+  _dragCanvasFx.push({ x: p.x, y: p.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+                       sc: sc, t0: performance.now(), lifeF: lifeF, kind: k0, life: lifeF * 16.7 });
+  var dev = EmotePlayer.device;
+  if (dev && dev.animating === false && dev.kickAnimation) dev.kickAnimation();
+  return _dragCanvasFx.length;
+}
+// EX253：由 #canvas 的 drawImage 钩子在"引擎画完角色那一下"之后调用；drawFn 是原始 drawImage，
+// 用它画粒子可以避免再次进入钩子（递归）。
+function drawDragCanvasFx(ctx, drawFn){
+  if (!_dragCanvasFx.length) return;
+  var now = performance.now();
+  var dpr = PAGE_DPR || 1;
+  var keep = [];
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.globalCompositeOperation = "lighter";
+  for (var i = 0; i < _dragCanvasFx.length; i++){
+    var p = _dragCanvasFx[i];
+    var f = (now - p.t0) / 16.7;
+    if (f >= p.lifeF) continue;
+    keep.push(p);
+    var u = f / p.lifeF;
+    var k = p.kind ? (0.75 - 0.30 * u) : (0.35 + 0.45 * u);
+    var img = fxImg(p.kind ? "0086" : "0081");
+    var w = 87 * k * p.sc * 1.4, h = 86 * k * p.sc * 1.4;
+    if (w < 1) continue;
+    var a = p.kind ? 0.55 * (1 - u)
+                   : (f < 4 ? (f / 4) * 0.8 : 0.8 * Math.max(0, 1 - (f - 4) / (p.lifeF - 4)));
+    if (a <= 0.004) continue;
+    var x = p.x + p.vx * f, y = p.y + p.vy * f;
+    ctx.globalAlpha = Math.max(0, Math.min(1, a));
+    if (img.complete && img.naturalWidth) drawFn.call(ctx, img, x - w / 2, y - h / 2, w, h);
+  }
+  ctx.restore();
+  _dragCanvasFx = keep;
 }
 function fxStarTick(now){
   _fxRaf = 0;
@@ -1256,6 +1395,7 @@ function start(){
   c.width = w; c.height = h;
   c.style.width = cssW + "px"; c.style.height = cssH + "px";
   player = new EmotePlayer(c);
+  initDragFxCanvas();
   try { player.meshDivisionRatio = parseFloat(qs("mesh", "1")); } catch(e) {}
   BASE_SCALE = parseFloat(qs("s", "0.36"));
   FRAME_X = parseFloat(qs("dx", "0"));

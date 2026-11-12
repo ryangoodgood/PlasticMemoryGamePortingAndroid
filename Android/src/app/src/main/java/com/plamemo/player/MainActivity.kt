@@ -248,6 +248,11 @@ class MainActivity : AppCompatActivity() {
                             skinTouchZone = z
                             skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
                             skinTouchOutMs = 0L; skinTouchOutAt = 0L
+                            // EX253：这次触摸是否"从角色身上开始"（决定拖动拖尾）；离开计时也在这里重置
+                            skinPetting = false
+                            skinOnChar = false
+                            skinPetOutAt = 0L; skinPetOutMs = 0L
+                            dragPendX = 0f; dragPendY = 0f
                             // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
                             skinDownOnClose = renderer.skinshipCloseHit(pd[0], pd[1])
                             // EX181：按在退出键上时，这段手势**只**给退出键用 —— 不抽台词、不撒粒子、不拖动，
@@ -262,11 +267,17 @@ class MainActivity : AppCompatActivity() {
                                     endSkinReaction("touch")
                                     skinTouchZone = null
                                 } else {
+                                    // 从角色身上按下：允许抚摸拖尾（PC touchName != null），且本次触摸不移动角色
+                                    skinPetting = true
+                                    skinOnChar = true
                                     val gen = ++skinHoldGen
                                     ui.postDelayed({
                                         if (gen == skinHoldGen && skinTouchZone == z && !skinReacting) {
                                             skinHoldGen++
                                             log("skinship: hold 300f → swipe react " + z)
+                                            // EX253：长按转对话 ⇒ 抚摸拖尾让位（PC 的 _kickReaction 同理）
+                                            skinPetting = false
+                                            renderer.stopSkinshipDragFx()
                                             showSkinshipFuki(z, pd[0], pd[1], 1)
                                         }
                                     }, 5000)
@@ -344,15 +355,51 @@ class MainActivity : AppCompatActivity() {
                             val ddy = (e.y - skinDragLastY) / skinWebDpr
                             skinDragLastX = e.x
                             skinDragLastY = e.y
-                            // EX252：拖动拖尾（swipe_effect 的两个持续发射器），按手指舞台坐标撒
-                            run {
-                                val pdFx = renderer.screenToStage(e.x, e.y)
-                                renderer.skinshipDragFx(pdFx[0], pdFx[1])
+                            val pdFx = renderer.screenToStage(e.x, e.y)
+                            // EX253：抚摸拖尾 —— 只有"从角色身上开始"的这次触摸才有；
+                            // 离开任意部位连续 500ms 永久停（本次触摸不恢复）；5s 长按转对话时也让位。
+                            if (skinPetting) {
+                                if (skinReacting) {
+                                    skinPetting = false
+                                    renderer.stopSkinshipDragFx()
+                                    log("skinship: petting off (hold → fuki)")
+                                } else {
+                                    val zNow = renderer.skinshipCharacterZone(pdFx[0], pdFx[1])
+                                    if (zNow == null) {
+                                        val now2 = SystemClock.uptimeMillis()
+                                        if (skinPetOutAt == 0L) skinPetOutAt = now2
+                                        skinPetOutMs = now2 - skinPetOutAt
+                                        if (skinPetOutMs >= 500L) {
+                                            skinPetting = false
+                                            renderer.stopSkinshipDragFx()
+                                            log("skinship: petting off (left character 30f)")
+                                        }
+                                    } else {
+                                        skinPetOutAt = 0L
+                                        skinPetOutMs = 0L
+                                        renderer.skinshipDragFx(pdFx[0], pdFx[1])
+                                    }
+                                }
                             }
+                            // 方案 A：从角色起手的触摸只抚摸、不移动角色（PC 的人物由键盘移动，不跟手）
+                            if (skinOnChar) return@setOnTouchListener true
                             // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
+                            // EX253：--ei dragms N 时把位移攒起来按时间合并下发（给页面留出 style/paint 时间；
+                            // 默认 0 = 保持每帧下发）
+                            dragPendX += ddx
+                            dragPendY += ddy
+                            val nowJs = SystemClock.uptimeMillis()
+                            if (dragMs > 0 && nowJs - dragLastJsMs < dragMs) {
+                                return@setOnTouchListener true
+                            }
+                            val sxJs = dragPendX
+                            val syJs = dragPendY
+                            dragPendX = 0f
+                            dragPendY = 0f
+                            dragLastJsMs = nowJs
                             try {
                                 skinWeb?.evaluateJavascript(
-                                    "(window.__dyn && __dyn.dragChar) ? __dyn.dragChar(" + ddx + "," + ddy + ") : null"
+                                    "(window.__dyn && __dyn.dragChar) ? __dyn.dragChar(" + sxJs + "," + syJs + ") : null"
                                 ) { js ->
                                     try {
                                         val raw = js?.trim()?.trim('"')
@@ -414,6 +461,10 @@ class MainActivity : AppCompatActivity() {
                                 skinDragging = false
                                 skinTouchZone = null
                                 skinHoldGen++
+                                skinPetting = false
+                                skinOnChar = false
+                                skinPetOutAt = 0L; skinPetOutMs = 0L
+                                renderer.stopSkinshipDragFx()
                                 // 2026-11-10（用户）：拖动结束不播任何额外特效（甩动爆炸已取消）。
                                 log("skinship: drag end")
                                 // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
@@ -941,6 +992,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setSkinshipFukiFrz(intent?.getIntExtra("fukifrz", -1) ?: -1)
         // --ei dragfx 0：关掉拖动拖尾（默认开）
         renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
+        dragMs = (intent?.getIntExtra("dragms", 0) ?: 0).coerceIn(0, 200)
             // --ei fxring N：光环亮度百分比（默认 100）
             renderer.setSkinshipFxRing(intent?.getIntExtra("fxring", 100) ?: 100)
             // --ei zcc 0：关掉"缩放通道走 zcc 缓动"（A/B 用，默认开）
@@ -3626,6 +3678,17 @@ class MainActivity : AppCompatActivity() {
     private var skinDragLastX = 0f
     private var skinDragLastY = 0f
     private var skinTouchDownX = 0f
+    /** EX253：这次触摸是否从角色身上开始（决定拖动拖尾是否允许） */
+    private var skinPetting = false
+    /** EX253：从角色起手的这次触摸**不移动角色**（方案 A：抚摸 vs 背景拖动分开） */
+    private var skinOnChar = false
+    private var skinPetOutAt = 0L
+    private var skinPetOutMs = 0L
+    /** --ei dragms N：把 dragChar 的 JS 下发节流到 N ms（0=不节流），给页面留出 style/paint 时间 */
+    private var dragMs = 0
+    private var dragPendX = 0f
+    private var dragPendY = 0f
+    private var dragLastJsMs = 0L
     private var skinTouchDownY = 0f
     private var skinTouchDownAt = 0L
     /** 离开命中区累计毫秒（PC：连续 30 帧 ≈ 500ms 就取消） */
@@ -4646,13 +4709,10 @@ class MainActivity : AppCompatActivity() {
                         pinchLatch = false
                         pinchLatchLogged = false
                         skinDragRebase = true
-                        // 收尾体检 B：系统取消手势（来电/切窗）时 GL 侧收不到 UP，会把 skinDragging 挂到下一次
-                        // DOWN；这里一并收尾，并作废这次长按台词
-                        skinDragging = false
-                        // ⚠️ 2026-11-11（EX241）：这里**不能**清 skinTouchZone —— 本层在上面，
-                        // UP 先到这里、再 dispatchTouchEvent 给 GL；提前清掉会让 GL 侧读到 null，
-                        // 「同区松手 → 抽台词 + 播反应」整段被跳过（用户：对话气泡没了）。
-                        // 清空挪到 dispatch 之后。
+                        // ⚠️ 2026-11-11（EX241）：这里**不能**清 skinTouchZone / skinDragging —— 本层在上面，
+                        // UP 先到这里、再 dispatchTouchEvent 给 GL；提前清掉会让 GL 侧读到 null/false，
+                        // 「同区松手 → 抽台词」与「拖动收尾」整段被跳过（EX253 实测：拖动松手后又抽了一句）。
+                        // 清空统一挪到 dispatch 之后。
                     }
                     android.view.MotionEvent.ACTION_DOWN -> {
                         skinDragging = false
@@ -4666,6 +4726,9 @@ class MainActivity : AppCompatActivity() {
                 if (e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN) {
                     pinchLatch = true
                     skinDragging = false
+                    skinPetting = false
+                    skinOnChar = false
+                    renderer.stopSkinshipDragFx()
                     skinDragRebase = true     // 下一帧 MOVE 先重建基准、不算位移
                     skinTouchInvalid = true   // 这次触摸不再参与 tap/swipe（N-2）
                     skinTouchZone = null
@@ -4786,6 +4849,7 @@ class MainActivity : AppCompatActivity() {
                 if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
                         e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
                     skinTouchZone = null
+                    skinDragging = false
                     skinHoldGen++
                 }
                 true

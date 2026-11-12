@@ -4052,6 +4052,15 @@ class StageRenderer(
                         val t0: Long, val kind: Int, val sc: Float, val lifeF: Float)
     private val dragFxList = ArrayList<DragP>()
     fun setSkinshipDragFx(on: Boolean) { dragFxOn = on }
+
+    /** 停止发射（离开角色 / 长按转对话 / 松手）：清节流状态与 overlay 粒子 */
+    fun stopSkinshipDragFx() {
+        dragFxLastMs = 0L
+        dragFxLastX = Float.NaN
+        dragFxLastY = Float.NaN
+        dragFxList.clear()
+        uiInvalidate?.invoke()
+    }
     fun resetSkinshipDragFx() {
         dragFxLastMs = 0L
         dragFxLastX = Float.NaN
@@ -4064,11 +4073,6 @@ class StageRenderer(
         if (!dragFxOn) return
         val now = android.os.SystemClock.uptimeMillis()
         if (now - dragFxLastMs < 33L) return
-        if (!dragFxLastX.isNaN()) {
-            val dx = x - dragFxLastX
-            val dy = y - dragFxLastY
-            if (dx * dx + dy * dy < 4f) return
-        }
         dragFxLastMs = now
         dragFxLastX = x
         dragFxLastY = y
