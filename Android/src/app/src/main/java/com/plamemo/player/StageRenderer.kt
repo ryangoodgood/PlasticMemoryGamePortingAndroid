@@ -114,7 +114,7 @@ class StageRenderer(
 
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
         captureCb = cb
-        android.util.Log.i("Plamemo", "capture requested " + surfW + "x" + surfH)
+        AppLog.i("Plamemo", "capture requested " + surfW + "x" + surfH)
     }
     @Volatile private var chars: List<CharSpec> = emptyList()
     @Volatile private var goneChars: List<CharSpec> = emptyList()
@@ -318,7 +318,7 @@ class StageRenderer(
     override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
         val stBits = IntArray(1)
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stBits, 0)
-        android.util.Log.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
+        AppLog.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
         program = build(vs, fs)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
@@ -397,7 +397,7 @@ class StageRenderer(
         stageRect = intArrayOf(rx, ry, rw, rh)
         if (changed) onStageRectPx?.invoke(rx, ry, rw, rh)
         // 对位用：把「舞台在 Surface 里的像素矩形」打出来，截图比对脚本据此换算
-        android.util.Log.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh +
+        AppLog.i("Plamemo", "onSurfaceChanged " + w + "x" + h + " vp=" + vx + "," + vy + "," + vw + "," + vh +
             " stageRect=" + rx + "," + ry + " " + rw + "x" + rh)
     }
 
@@ -470,12 +470,12 @@ class StageRenderer(
             val avg = sorted.sum() / n
             val p95 = sorted[(n * 95 / 100).coerceAtMost(n - 1)]
             val over32 = sorted.count { it > 32 }
-            android.util.Log.i("Plamemo", "frame: n=" + n + " avg=" + avg + "ms p95=" + p95 + "ms max=" + sorted.last() + "ms over32=" + over32)
+            AppLog.i("Plamemo", "frame: n=" + n + " avg=" + avg + "ms p95=" + p95 + "ms max=" + sorted.last() + "ms over32=" + over32)
         }
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (frameDbg++ < 2) android.util.Log.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
+        if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
         // EX34-④：**先把逻辑帧时钟推进到"现在"**，再画这一帧 —— 这样本帧所有
         // 「读 frameCount / 锁存 pressFrame0 / 算实例时钟」的地方拿到的都是同一个逻辑帧号。
@@ -511,7 +511,7 @@ class StageRenderer(
             if (titleState == null && frameCover < 0.02f && fadeLv <= 0.01f &&
                 extraCgTex <= 0 && extraCgPending == null && diaryIdx < 0) {
                 blankFrames++
-                if (blankFrames <= 8) android.util.Log.i("Plamemo",
+                if (blankFrames <= 8) AppLog.i("Plamemo",
                     "blankFrame #" + blankFrames + " f=" + frameCount + " motion=" + screenMotion +
                     " st=" + screenStateName + " tried=" + screenPartsTried + " drawn=" + screenParts +
                     (if (blackDbgOn) " last=" + lastDrawInfo else ""))
@@ -521,7 +521,7 @@ class StageRenderer(
                 // 这里强制补画菜单底座，宁可多露一帧菜单，也不再留黑帧。
                 if (extraIsOpen()) {
                     drawExtraBasePanel()
-                    if (blankFrames <= 8) android.util.Log.i("Plamemo",
+                    if (blankFrames <= 8) AppLog.i("Plamemo",
                         "blankFrame → 兜底画菜单底座 f=" + frameCount + " motion=" + screenMotion +
                         "（本帧 cover=" + f2(frameCover) + " 打算画 " + screenPartsTried +
                         " 个、真画 " + screenParts + " 个）")
@@ -652,7 +652,7 @@ class StageRenderer(
                     raw.recycle()
                     cb(flipped)
                 }
-            } catch (e: Throwable) { android.util.Log.i("Plamemo", "capture fail: " + e) }
+            } catch (e: Throwable) { AppLog.i("Plamemo", "capture fail: " + e) }
         }
     }
 
@@ -679,7 +679,7 @@ class StageRenderer(
         val list = emos
         if (!emoLogged) {
             emoLogged = true
-            android.util.Log.i("Plamemo", "emo: data=" + (data != null) + " atlas=" + emoAtlas + " list=" + list.size)
+            AppLog.i("Plamemo", "emo: data=" + (data != null) + " atlas=" + emoAtlas + " list=" + list.size)
         }
         if (data == null) return
         if (list.isEmpty() || emoAtlas == 0) return
@@ -1421,7 +1421,7 @@ class StageRenderer(
         subF0 = maxOf(menuFrames(), 61f)
         subSel = 0
         subMode = 1
-        android.util.Log.i("Plamemo", "sub expand f0=" + subF0.toInt())
+        AppLog.i("Plamemo", "sub expand f0=" + subF0.toInt())
     }
 
     /** 收起子层（指针离开 CONTINUE ∪ 子层时调用） */
@@ -1429,7 +1429,7 @@ class StageRenderer(
         if (subMode != 1) return
         subF0 = menuFrames()
         subMode = 2
-        android.util.Log.i("Plamemo", "sub collapse f0=" + subF0.toInt())
+        AppLog.i("Plamemo", "sub collapse f0=" + subF0.toInt())
     }
 
     /** 子层是否在场（含动画期；收数组中返回 true，让调用方吞掉这一下点击） */
@@ -1523,7 +1523,7 @@ class StageRenderer(
             // 所以"从 EXTRA 回来"这一趟底下是**空的**，show3 是在空背景上把自己淡进来；
             // 我们原来照常画 stop+normal 两层 ⇒ 用户看到的是"白底/PRESS START 闪一下再被菜单盖住"。
             menuCardVisible = false
-            android.util.Log.i("Plamemo", "setTitle menu（从 EXTRA 返回：复用实例，TITLEMENU/show3 31f，" +
+            AppLog.i("Plamemo", "setTitle menu（从 EXTRA 返回：复用实例，TITLEMENU/show3 31f，" +
                 "跳过 show；param=2/hover=extra（脚本 1835-1839/1852-1855/2097）titleT0=-" +
                 MENU_INSTANCE_AGE_MS + "ms）")
             return
@@ -1540,7 +1540,7 @@ class StageRenderer(
         // 以前只在 fromExtra 分支和 hover 里写、这里不清 ⇒ 重开菜单时粉条停在上一轮 hover 的行，
         // 和 hoverLabel="new game" 不一致。重开菜单时归一到第 0 项。
         if (state == "menu") titleParam = 0
-        android.util.Log.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
+        AppLog.i("Plamemo", "setTitle " + state + " doc=" + (titleDoc != null) +
             " states=" + (titleDoc?.optJSONObject("states")?.length() ?: -1))
     }
 
@@ -1573,14 +1573,14 @@ class StageRenderer(
         dlgOnTitle = onTitle
         if (replay || dlgHideAt > 0L) dlgT0 = android.os.SystemClock.uptimeMillis()
         dlgHideAt = 0L
-        android.util.Log.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
+        AppLog.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
                 " replay=" + replay)
     }
 
     /** 立刻取消弹窗（**不播 hide**）——切标题/EXTRA/读档时用，避免上一屏的弹窗残留一帧 */
     fun cancelDialog() {
         cfgConfirmRestore = false   // 弹窗消失时一并作废 YESNO_INIT 确认态（交叉检查·确定 3）
-        if (dlgState != null) android.util.Log.i("Plamemo", "cancelDialog " + dlgState)
+        if (dlgState != null) AppLog.i("Plamemo", "cancelDialog " + dlgState)
         dlgState = null
         dlgHideAt = 0L
         dlgText = ""
@@ -1634,7 +1634,7 @@ class StageRenderer(
             dlgPageTex[name] = id[0]
             id[0]
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "dialog page fail " + name + ": " + e)
+            AppLog.i("Plamemo", "dialog page fail " + name + ": " + e)
             0
         }
     }
@@ -1666,7 +1666,7 @@ class StageRenderer(
         val k = 960f / (mdoc?.w ?: 1280f)
         val dyOff = (544f - (mdoc?.h ?: 720f) * k) / 2f
         if (mdoc != null && mdoc.hasObject(dobj)) {
-            if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
+            if (dlgDbg++ < 3) AppLog.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
             val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             lastDialogParts = parts
             // 文字必须跟 **window 的 show/hide 时间轴**绑定（不是 back 的 64/255）：
@@ -1684,7 +1684,7 @@ class StageRenderer(
             // 兜底：老的烘焙表路径
             val doc = dlgDoc ?: return
             val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
-            if (dlgDbg++ < 3) android.util.Log.i("Plamemo", "drawDialog(baked) " + st + " parts=" + arr.length() + " text=" + dlgText)
+            if (dlgDbg++ < 3) AppLog.i("Plamemo", "drawDialog(baked) " + st + " parts=" + arr.length() + " text=" + dlgText)
             for (i in 0 until arr.length()) {
                 val p = arr.getJSONArray(i)
                 val page = dlgPage(p.getString(0))
@@ -1755,7 +1755,7 @@ class StageRenderer(
         }
         screenStateName = state
         geomDone = false
-        android.util.Log.i("Plamemo", "setScreen " + motion + "/" + state + " doc=" + (screenDoc != null))
+        AppLog.i("Plamemo", "setScreen " + motion + "/" + state + " doc=" + (screenDoc != null))
     }
 
     fun clearScreen() { screenStateName = null }
@@ -1815,7 +1815,7 @@ class StageRenderer(
         // EX24：CG 的"逐渐显示"改由黑罩放行曲线执行 ⇒ 贴图自己的 8/255 淡入要关掉（见 drawExtraCg）
         cgRevealByFade = upFrames > 0f
         fadePhase = FADE_DOWN
-        android.util.Log.i("Plamemo", "fade → black 开始（" + fadeFrames.toInt() + " 帧，why=" + why +
+        AppLog.i("Plamemo", "fade → black 开始（" + fadeFrames.toInt() + " 帧，why=" + why +
                 (if (hold != null) "，停黑等新内容" else "，到黑即撤") + "）")
     }
 
@@ -1825,7 +1825,7 @@ class StageRenderer(
      */
     fun releaseFade(why: String) {
         fadeReleaseFlag = true
-        android.util.Log.i("Plamemo", "fade release 请求（" + why + "）")
+        AppLog.i("Plamemo", "fade release 请求（" + why + "）")
     }
 
     /**
@@ -1854,12 +1854,12 @@ class StageRenderer(
             fadeReleaseFlag = false
             fadeHeld = 0f
             fadeHoldLogged = false
-            android.util.Log.i("Plamemo", "cover black 接管进行中的停黑（why=" + why +
+            AppLog.i("Plamemo", "cover black 接管进行中的停黑（why=" + why +
                     "，之后 " + upFrames.toInt() + " 帧淡回）")
             return
         }
         if (fadePhase != FADE_IDLE) {
-            android.util.Log.i("Plamemo", "coverBlack 忽略（why=" + why + "，已有转场进行中 phase=" +
+            AppLog.i("Plamemo", "coverBlack 忽略（why=" + why + "，已有转场进行中 phase=" +
                     fadePhase + "/" + fadeWhy + "）")
             return
         }
@@ -1874,7 +1874,7 @@ class StageRenderer(
         cgRevealByFade = false
         contentCover = 0f; titlePanelSettled = false
         fadePhase = FADE_HOLD
-        android.util.Log.i("Plamemo", "cover black（立刻全黑，why=" + why + "，等 release 后 " +
+        AppLog.i("Plamemo", "cover black（立刻全黑，why=" + why + "，等 release 后 " +
                 upFrames.toInt() + " 帧淡回；超时 " + FADE_HOLD_MAX.toInt() + " 帧兜底）")
     }
 
@@ -1895,7 +1895,7 @@ class StageRenderer(
                 fadePending = null
                 // 撤黑判据只认**新画面**：先把上一屏的覆盖度清掉（见 [contentCover]）
                 contentCover = 0f; titlePanelSettled = false
-                android.util.Log.i("Plamemo", "fade → black 到全黑（" + fadeFrames.toInt() +
+                AppLog.i("Plamemo", "fade → black 到全黑（" + fadeFrames.toInt() +
                         " 帧，why=" + fadeWhy + "）→ 执行切换，停黑等新内容")
                 p?.invoke()
                 return 1f
@@ -1907,12 +1907,12 @@ class StageRenderer(
                 val hf = fadeHeld.toInt()
                 if (!fadeHoldLogged || (!ready && hf % 6 == 0)) {
                     fadeHoldLogged = true
-                    android.util.Log.i("Plamemo", "fade hold (why=" + fadeWhy + ", held=" + hf +
+                    AppLog.i("Plamemo", "fade hold (why=" + fadeWhy + ", held=" + hf +
                             "f, ready=" + ready + ") drawn=" + f1(contentCover) +
                             " cg=" + (extraCgTex > 0) + " panelSettled=" + titlePanelSettled)
                 }
                 if (!ready && fadeHeld < FADE_HOLD_MAX) return 1f
-                android.util.Log.i("Plamemo", "fade release (why=" + fadeWhy + ", held=" +
+                AppLog.i("Plamemo", "fade release (why=" + fadeWhy + ", held=" +
                         fadeHeld.toInt() + "f) " + (if (ready) "新内容就绪"
                         else "WARN 超时 " + FADE_HOLD_MAX.toInt() + " 帧 → 强行放行"))
                 fadeReleaseFlag = false
@@ -2035,7 +2035,7 @@ class StageRenderer(
         // 于是屏上先画一帧 `over` 再进 `press`（13 帧里第一帧 add=0，见 notes §1.5）。
         pressFrame0 = -1
         pressThen = then
-        android.util.Log.i("Plamemo", "extra: press cell=" + cell + " → select=4，闪 " +
+        AppLog.i("Plamemo", "extra: press cell=" + cell + " → select=4，闪 " +
                 PRESS_FLASH_FRAMES.toInt() + " 帧（motionpanel.nut:1208；数据 press t=0..12，帧计数）")
     }
 
@@ -2089,11 +2089,11 @@ class StageRenderer(
             }
             slotSel[slot] = 2
             if (slot != pageFocus) pageFocus = slot
-            android.util.Log.i("Plamemo", "extra: press 闪完 → select=2(over)（MUSIC：0011 蓝框 60 帧循环 255→100→255，motionpanel.nut:894）slot=" + slot)
+            AppLog.i("Plamemo", "extra: press 闪完 → select=2(over)（MUSIC：0011 蓝框 60 帧循环 255→100→255，motionpanel.nut:894）slot=" + slot)
         }
         val p = pressThen
         pressThen = null
-        android.util.Log.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() +
+        AppLog.i("Plamemo", "extra: press 闪完（" + PRESS_FLASH_FRAMES.toInt() +
                 " 帧，帧计数）→ 开始转场")
         p?.invoke()
     }
@@ -2125,7 +2125,7 @@ class StageRenderer(
         // `press=1` 只报**屏上真的画了 press** 的帧（`pressFrame0` 已锁存）：UI 线程可能在
         // 本帧算完 vars 之后才 set，那一帧屏上还是 `over`，报 1 会多算一帧。
         val drawn = pressSlot >= 0 && pressFrame0 >= 0
-        android.util.Log.i("Plamemo", "cellparts f=" + frameCount + " tab=" + extraTab +
+        AppLog.i("Plamemo", "cellparts f=" + frameCount + " tab=" + extraTab +
                 " i=" + idx + " press=" + (if (drawn) 1 else 0) +
                 " cell=[" + f1(x0) + "," + f1(y0) + " " + f1(w) + "x" + f1(h) + "]" +
                 " parts=" + inside.size + " add=" + add + " [" + desc + "]")
@@ -2177,7 +2177,7 @@ class StageRenderer(
             cfgFocus = 0
             cfgOnTab = true
         }
-        android.util.Log.i("Plamemo", "title panel open: " + pkg)
+        AppLog.i("Plamemo", "title panel open: " + pkg)
     }
 
     /** 返回键：开始播 `hide`；已经在下落中则返回 false（让调用方自己处理） */
@@ -2196,7 +2196,7 @@ class StageRenderer(
         tpClosing = true
         tpCloseFrames = frames
         tpCloseT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("Plamemo", "title panel close: " + titlePanel)
+        AppLog.i("Plamemo", "title panel close: " + titlePanel)
         return true
     }
 
@@ -2205,12 +2205,12 @@ class StageRenderer(
     fun configTabTo(n: Int): Boolean {
         if (titlePanel != "config") return false
         if (n !in 0..3 || n == cfgTab) {
-            android.util.Log.i("Plamemo", "config tab 已是 " + n + "（不重播动画）")
+            AppLog.i("Plamemo", "config tab 已是 " + n + "（不重播动画）")
             return false
         }
         cfgTransName = "trans_" + (cfgTab + 1) + "to" + (n + 1)
         cfgTransT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + n + " (" + cfgTransName + ")")
+        AppLog.i("Plamemo", "config tab " + cfgTab + " → " + n + " (" + cfgTransName + ")")
         cfgTab = n
         cfgFocus = 0
         cfgOnTab = true
@@ -2223,7 +2223,7 @@ class StageRenderer(
         if (to == cfgTab) return false
         cfgTransName = "trans_" + (cfgTab + 1) + "to" + (to + 1)
         cfgTransT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("Plamemo", "config tab " + cfgTab + " → " + to + " (" + cfgTransName + ")")
+        AppLog.i("Plamemo", "config tab " + cfgTab + " → " + to + " (" + cfgTransName + ")")
         cfgTab = to
         cfgFocus = 0
         cfgOnTab = true                      // 切页签 ⇒ 光标回到页签栏（下一次 B 才是"关闭"）
@@ -2275,7 +2275,7 @@ class StageRenderer(
             }
             out.add(rows)
         }
-        android.util.Log.i("Plamemo", "config table: " + out.mapIndexed { i, r ->
+        AppLog.i("Plamemo", "config table: " + out.mapIndexed { i, r ->
             i.toString() + ":" + r.size + "行"
         }.joinToString(" "))
         cfgRows = out
@@ -2333,8 +2333,8 @@ class StageRenderer(
                 val nv = (raw / (steps - 1)).coerceIn(0.0, 1.0).toFloat()
                 cfgVal[k] = nv; cfgBackup[k] = nv
             }
-            android.util.Log.i("Plamemo", "config backup: " + cfgVal.size + " 键")
-        }.onFailure { android.util.Log.i("Plamemo", "config backup 读取失败: " + it) }
+            AppLog.i("Plamemo", "config backup: " + cfgVal.size + " 键")
+        }.onFailure { AppLog.i("Plamemo", "config backup 读取失败: " + it) }
     }
 
     /** 显示值：`skipMode` 取反（规格 §5 的 `"!cf.skipMode"`） */
@@ -2354,7 +2354,7 @@ class StageRenderer(
         val stored = if (n == "skipMode") 1f - v else v              // 规格 §5：取反存
         cfgVal[n] = stored; Companion.cfgSink?.invoke(n, stored)
         if (n == "seVolume") { cfgVal["sysseVolume"] = stored; Companion.cfgSink?.invoke("sysseVolume", stored) }
-        android.util.Log.i("Plamemo", "config " + n + " → " + f1(stored) + " (" + (k + 1) + "/" + nSteps + ")")
+        AppLog.i("Plamemo", "config " + n + " → " + f1(stored) + " (" + (k + 1) + "/" + nSteps + ")")
         return true
     }
 
@@ -2367,7 +2367,7 @@ class StageRenderer(
         val stored = if (n == "skipMode") 1f - next else next
         cfgVal[n] = stored
         Companion.cfgSink?.invoke(n, stored)
-        android.util.Log.i("Plamemo", "config toggle " + n + " → " + f1(stored) + "（" + (if (next >= 0.5f) "开" else "关") + "）")
+        AppLog.i("Plamemo", "config toggle " + n + " → " + f1(stored) + "（" + (if (next >= 0.5f) "开" else "关") + "）")
         return true
     }
 
@@ -2375,7 +2375,7 @@ class StageRenderer(
     fun configRestoreDefaults() {
         cfgVal.putAll(cfgBackup)
         for ((k, v) in cfgBackup) Companion.cfgSink?.invoke(k, v)
-        android.util.Log.i("Plamemo", "config 恢复默认 " + cfgBackup.size + " 键")
+        AppLog.i("Plamemo", "config 恢复默认 " + cfgBackup.size + " 键")
     }
 
     /**
@@ -2429,7 +2429,7 @@ class StageRenderer(
     fun configAskRestore() {
         cfgConfirmRestore = true
         setDialogKey("YESNO_normal", "YESNO_INIT")
-        android.util.Log.i("Plamemo", "config Y → YESNO_INIT 确认框")
+        AppLog.i("Plamemo", "config Y → YESNO_INIT 确认框")
     }
 
     fun configConfirming(): Boolean = cfgConfirmRestore && dlgState != null
@@ -2440,7 +2440,7 @@ class StageRenderer(
         cfgConfirmRestore = false
         configRestoreDefaults()
         clearDialog()
-        android.util.Log.i("Plamemo", "config YESNO_INIT → 确认，已复原")
+        AppLog.i("Plamemo", "config YESNO_INIT → 确认，已复原")
     }
 
     /** 确认框里的"否"：什么都不改 */
@@ -2448,14 +2448,14 @@ class StageRenderer(
         if (!cfgConfirmRestore) return
         cfgConfirmRestore = false
         clearDialog()
-        android.util.Log.i("Plamemo", "config YESNO_INIT → 取消，未改动")
+        AppLog.i("Plamemo", "config YESNO_INIT → 取消，未改动")
     }
 
     fun configBackToTab(): Boolean {
         if (titlePanel != "config") return false
         if (!cfgOnTab) {
             cfgOnTab = true
-            android.util.Log.i("Plamemo", "config B → 回页签（不关闭，ret=\"\"）")
+            AppLog.i("Plamemo", "config B → 回页签（不关闭，ret=\"\"）")
             return true
         }
         return false
@@ -2473,11 +2473,11 @@ class StageRenderer(
         if (cfgFocus == old && d == 0) {
             // 点第 0 行时 old 也是 0：以前这里直接 return false，导致第一次点行 0
             // 不把焦点从页签移到行上（cfgOnTab 仍为 true，光标/选中框不出现）。
-            android.util.Log.i("Plamemo", "config focus 0（从页签落到行 0）")
+            AppLog.i("Plamemo", "config focus 0（从页签落到行 0）")
             return true
         }
         if (cfgFocus == old) return false
-        android.util.Log.i("Plamemo", "config focus " + old + " → " + cfgFocus)
+        AppLog.i("Plamemo", "config focus " + old + " → " + cfgFocus)
         return true
     }
 
@@ -2501,7 +2501,7 @@ class StageRenderer(
             val len = if (tpCloseFrames > 0f) tpCloseFrames else dataLen
             val elapsed = frames(tpCloseT0)
             if (len > 0f && elapsed >= len) {
-                android.util.Log.i("Plamemo", "title panel closed: " + pkg)
+                AppLog.i("Plamemo", "title panel closed: " + pkg)
                 titlePanel = null
                 tpClosing = false
                 tpCloseFrames = 0f
@@ -2538,11 +2538,11 @@ class StageRenderer(
             val hit = parts.filter {
                 it.label.startsWith("cursor_") || it.label.startsWith("toggle_") || it.label.startsWith("slider")
             }.map { it.label + "@" + f1(it.cx) + "," + f1(it.cy) + " o" + f1(it.opa * 255f) + " s" + f1(it.sx) }
-            android.util.Log.i("Plamemo", "cfgParts pkg=" + pkg + " st=" + st + " parts=" + parts.size +
+            AppLog.i("Plamemo", "cfgParts pkg=" + pkg + " st=" + st + " parts=" + parts.size +
                     " 命中条目=" + hit.size + " → " + hit.take(12).joinToString(" | "))
-            android.util.Log.i("Plamemo", "cfgPartsAll " + parts.take(20).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon + "@o" + f1(it.opa * 255f) })
+            AppLog.i("Plamemo", "cfgPartsAll " + parts.take(20).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon + "@o" + f1(it.opa * 255f) })
         }
-        if (instDbgWanted) android.util.Log.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
+        if (instDbgWanted) AppLog.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
                 " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
         // EX24：CONFIG/HELP 的撤黑判据 —— `show` 播完（st 落回 normal/别的状态）才算面板就位，
         // 播到一半撤黑会重新露出下面的标题（见 [panelReady]）。
@@ -2586,7 +2586,7 @@ class StageRenderer(
                 for ((i, g) in groups.withIndex()) {
                     val cy = g.map { it.cy }.average().toFloat()
                     if (Math.abs(sy - cy) <= 16f) {
-                        android.util.Log.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i)
+                        AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i)
                         return "tab:" + i
                     }
                 }
@@ -2653,7 +2653,7 @@ class StageRenderer(
                 break
             }
         }
-        if (hit == "miss") android.util.Log.i("Plamemo",
+        if (hit == "miss") AppLog.i("Plamemo",
             "config tap " + sx.toInt() + "," + sy.toInt() + " → miss（parts=" + lastTitleParts.size + " rowPs=" + rowPs.size + " rows=" + rows.size + " ys=" + rowPs.sortedBy { it.cy }.map { f1(it.cy) }.distinct().joinToString(",") + "）")
         return hit
     }
@@ -2684,7 +2684,7 @@ class StageRenderer(
                     val w = q.optDouble(7, 0.0).toFloat(); val h = q.optDouble(8, 0.0).toFloat()
                     if (sx in x..(x + w) && sy in y..(y + h)) {
                         val r = if (idx == 0) "dialog:yes" else "dialog:no"
-                        android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → " + r +
+                        AppLog.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → " + r +
                                 "（按钮 #" + idx + " @ " + x.toInt() + "," + y.toInt() + " " + w.toInt() + "x" + h.toInt() + "）")
                         return r
                     }
@@ -2692,7 +2692,7 @@ class StageRenderer(
                 }
             }
         }
-        android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 对话框外，吞掉")
+        AppLog.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 对话框外，吞掉")
         return "dialog"
     }
 
@@ -2712,7 +2712,7 @@ class StageRenderer(
             labels += p.label + "(" + sz.first.toInt() + "x" + sz.second.toInt() + ") "
         }
         if (labels.isEmpty()) {
-            android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → miss（无部件命中）")
+            AppLog.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → miss（无部件命中）")
             return "dialog"
         }
         // 「是/否」两个按钮都在左侧那一带；用 label 判不够稳时退化为"左半=是、右半=否"是不允许的（手写坐标），
@@ -2721,7 +2721,7 @@ class StageRenderer(
             bestYes < Float.MAX_VALUE -> "dialog:yes"
             bestNo < Float.MAX_VALUE -> "dialog:no"
             else -> {
-                android.util.Log.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 命中非按钮: " + labels)
+                AppLog.i("Plamemo", "dialog tap " + sx.toInt() + "," + sy.toInt() + " → 命中非按钮: " + labels)
                 "dialog"
             }
         }
@@ -2759,7 +2759,7 @@ class StageRenderer(
                 break
             }
         }
-        if (hit == "miss") android.util.Log.i("Plamemo",
+        if (hit == "miss") AppLog.i("Plamemo",
             "config tap " + sx.toInt() + "," + sy.toInt() + " → miss")
         return hit
     }
@@ -2874,7 +2874,7 @@ class StageRenderer(
         // 低频摘要（每 60 个 GL 帧一行）：用 `frameCount` 而不是 `slotDbg` ——
         // `slotDbg` 只在 EXTRA 分支里自增，别处用它取模会变成"每帧都打"。
         if (frameCount % 60 == 0) {
-            android.util.Log.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
+            AppLog.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
                     " drawn=" + drawn + " rects=" + sb)
         }
     }
@@ -2897,7 +2897,7 @@ class StageRenderer(
             screenPageTex[name] = id[0]
             id[0]
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "screen page fail " + name + ": " + e)
+            AppLog.i("Plamemo", "screen page fail " + name + ": " + e)
             0
         }
     }
@@ -2979,22 +2979,22 @@ class StageRenderer(
                 // ALBUM（3092）/ DIARY（5937）的 shutDown 不碰音乐 ⇒ 不通知。
                 if (closedPage == "pm_extra_music") {
                     musicSel = -1
-                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                    AppLog.i("Plamemo", "extra: hide done page=" + closedPage +
                             " → musicSel=-1（重开=未播放）")
                     onExtraPageClosed?.invoke(closedPage)
                 } else if (closedPage == "pm_extra_movie") {
-                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                    AppLog.i("Plamemo", "extra: hide done page=" + closedPage +
                             " → 退出 MOVIE（进门时 stopBGM 过，接回菜单 BGM）")
                     onExtraPageClosed?.invoke(closedPage)
                 } else {
-                    android.util.Log.i("Plamemo", "extra: hide done page=" + closedPage +
+                    AppLog.i("Plamemo", "extra: hide done page=" + closedPage +
                             "（该页 shutDown 不动音乐，override.nut:3092/5937）")
                 }
                 extraEnterMenu(keepSel = true)   // 收起后红色选中保持不变（PC 行为）
                 // 以前这里是 `return` —— 那一帧**什么都不画**（GL 清屏后没有部件）⇒ 黑一帧。
                 // 现在直接在同一帧把新画面（EXTRA 菜单）画出来：`drawScreen` 会走 ② 分支，
                 // 因为 `extraEnterMenu` 已经把 screenMotion 换成 `pm_extra_panel`。
-                android.util.Log.i("Plamemo", "extra: hide done → 同一帧画菜单（f=" + frameCount +
+                AppLog.i("Plamemo", "extra: hide done → 同一帧画菜单（f=" + frameCount +
                         "，不再 return 空帧）")
                 drawScreen()
                 return
@@ -3061,7 +3061,7 @@ class StageRenderer(
                     .map { f1(it.cx) + ":" + f1(it.sx) }
                 val tabs = parts.filter { it.label == "backlog_on" || it.label == "backlog" }
                     .map { it.label + "@" + f1(it.cy) + "/z" + f1(it.sx) + "/o" + f1(it.opa * 255f) }
-                android.util.Log.i("Plamemo", "animFrame f=" + frameCount + " stt=" + stt +
+                AppLog.i("Plamemo", "animFrame f=" + frameCount + " stt=" + stt +
                         " t=" + f1(tNow) + " param=" + screenParam + " parts=" + parts.size +
                         " plates=[" + plates.joinToString(",") + "]" +
                         " new=[" + news.take(24).joinToString(",") + "]" +
@@ -3069,7 +3069,7 @@ class StageRenderer(
             }
             if (logKey != lastExtraLog || slotDbg++ % 60 == 0) {
                 lastExtraLog = logKey
-                android.util.Log.i("Plamemo", "extraDraw pkg=" + screenMotion +
+                AppLog.i("Plamemo", "extraDraw pkg=" + screenMotion +
                     " obj=" + extraObj + " stt=" + stt + " param=" + screenParam +
                     " vars=" + extraVars.size + " prm=" + extraPrm.size + " parts=" + parts.size +
                     " lab=" + parts.take(16).joinToString(",") { it.label + ":" + it.tex + "/" + it.icon })
@@ -3080,10 +3080,10 @@ class StageRenderer(
                 if (pendingTitleClear) {
                     pendingTitleClear = false
                     titleState = null
-                    android.util.Log.i("Plamemo", "extra: 面板首帧有内容 → 撤掉标题底（f=" + frameCount + "）")
+                    AppLog.i("Plamemo", "extra: 面板首帧有内容 → 撤掉标题底（f=" + frameCount + "）")
                 }
                 if (screenDbg++ < 3) {
-                    android.util.Log.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
+                    AppLog.i("Plamemo", "drawScreen(extra) " + screenMotion + " obj=" + extraObj +
                             "/" + stt + " t=" + f1(tNow) + " k=" + k + " parts=" + parts.size + " param=" + screenParam)
                 }
                 if (geomDump && !geomDone) dumpExtraGeom(mdoc, extraObj, stt, extraPrm, k, dyOff)
@@ -3111,7 +3111,7 @@ class StageRenderer(
             // 该帧整屏均值 1.9/255，前后两帧逐像素完全一样（`_r26ev/r29f/f0480.png`）；
             // `--ei flickdbg 1` 同时会打同帧 parts=0 + blankFrame。用户报的「开/关容器时不时闪一下」就是它。
             // 这里改成画菜单底座：宁可多露一帧菜单，也绝不留在黑屏。
-            android.util.Log.i("Plamemo", "extra: 页面板部件为空 f=" + frameCount +
+            AppLog.i("Plamemo", "extra: 页面板部件为空 f=" + frameCount +
                     " motion=" + screenMotion + " st=" + stt + " → 兜底画菜单底座（不留黑帧）")
             drawExtraBasePanel()
             return
@@ -3166,14 +3166,14 @@ class StageRenderer(
                                  clock = clk, instRoot = "pm_extra_panel/BG"))
             }
             if (parts.isNotEmpty()) {
-                if (screenDbg++ < 3) android.util.Log.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
+                if (screenDbg++ < 3) AppLog.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
                 // 逐帧取证：菜单态（② 分支）的 BG/show|hide 进度 —— 四行标签 opa 与四根横线 y
                 if (instDbgWanted && screenMotion == "pm_extra_panel") {
                     val ink = parts.filter { it.label == "base" && it.tex == "tex#001" }
                         .map { f1(it.opa * 255f) }
                     val lines = parts.filter { it.tex == "tex#011" }.map { f1(it.cy) }
                     val vert = parts.filter { it.icon == "0020" }.map { f1(it.cy) }
-                    android.util.Log.i("Plamemo", "animMenu f=" + frameCount + " bg=" + bst +
+                    AppLog.i("Plamemo", "animMenu f=" + frameCount + " bg=" + bst +
                             "@" + f1(bt) + " sel=" + extraSel + " parts=" + parts.size +
                             " ink=[" + ink.joinToString(",") + "]" +
                             " bars=" + lines.size + "[" + lines.joinToString(",") + "]" +
@@ -3191,7 +3191,7 @@ class StageRenderer(
                 if (bgPendingShow && screenMotion == "pm_extra_panel") {
                     bgPendingShow = false
                     startBgAnim("show")
-                    android.util.Log.i("Plamemo", "extra: BG/show 从这一帧开始（f=" + frameCount + "）")
+                    AppLog.i("Plamemo", "extra: BG/show 从这一帧开始（f=" + frameCount + "）")
                 }
                 return
             }
@@ -3224,25 +3224,25 @@ class StageRenderer(
                               k: Float, dyOff: Float) {
         geomDone = true
         val parts = mdoc.parts(obj, state, 0f, prm)
-        android.util.Log.i("Plamemo", "GEOMHEAD " + screenMotion + "/" + obj + "/" + state +
+        AppLog.i("Plamemo", "GEOMHEAD " + screenMotion + "/" + obj + "/" + state +
                 " n=" + parts.size + " k=" + k + " dyOff=" + dyOff +
                 " canvas=" + mdoc.w + "x" + mdoc.h)
         for ((i, p) in parts.withIndex()) {
             val ic = mdoc.icon(p.tex, p.icon)
             if (ic == null) {
-                android.util.Log.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} <no icon>")
+                AppLog.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} <no icon>")
                 continue
             }
             val x = (p.cx - ic.ox * p.sx) * k
             val y = (p.cy - ic.oy * p.sy) * k + dyOff
             val w = ic.w * p.sx * k
             val h = ic.h * p.sy * k
-            android.util.Log.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} " +
+            AppLog.i("Plamemo", "GEOM $i ${p.label} ${p.tex}/${p.icon} " +
                     "x=${f1(x)} y=${f1(y)} w=${f1(w)} h=${f1(h)} " +
                     "c=${f1(p.cx)} ${f1(p.cy)} zx=${p.sx} zy=${p.sy} opa=${f1(p.opa)} bm=${p.bm}")
         }
         for (b in mdoc.areaBoxes(obj, state, 0f, prm)) {
-            android.util.Log.i("Plamemo", "GEOMAREA ${b.label} ${b.area} x=${f1(b.x * k)} " +
+            AppLog.i("Plamemo", "GEOMAREA ${b.label} ${b.area} x=${f1(b.x * k)} " +
                     "y=${f1(b.y * k + dyOff)} w=${f1(b.w * k)} h=${f1(b.h * k)} opa=${f1(b.opa)}")
         }
     }
@@ -3269,7 +3269,7 @@ class StageRenderer(
         lumBudget = if (lumOn) 900 else 0
         lumPrev = -1f
         lumAnom = 0
-        android.util.Log.i("Plamemo", "flickdbg=" + on + " lum=" + lumOn + " 预算=" + lumBudget +
+        AppLog.i("Plamemo", "flickdbg=" + on + " lum=" + lumOn + " 预算=" + lumBudget +
                 " 帧（逐帧打 screenLum：均值 + 与上一帧的差 + 状态/帧号）")
     }
 
@@ -3284,7 +3284,7 @@ class StageRenderer(
         try {
             GLES20.glReadPixels(viewX, viewY, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "screenLum fail: " + e); lumOn = false; return
+            AppLog.i("Plamemo", "screenLum fail: " + e); lumOn = false; return
         }
         buf.rewind()
         var sum = 0L; var n = 0; var dark = 0
@@ -3310,12 +3310,12 @@ class StageRenderer(
         lumPrev = mean
         // EX33-④：黑帧取证 —— 屏幕真的黑了（且不是黑罩）就把"这一帧到底画了什么"补一行
         if (blackDbgOn && mean < 5f && fadeLv <= 0.01f) {
-            android.util.Log.i("Plamemo", "blackDetail f=" + frameCount + " mean=" + f1(mean) +
+            AppLog.i("Plamemo", "blackDetail f=" + frameCount + " mean=" + f1(mean) +
                     " motion=" + screenMotion + " tab=" + extraTab + " base=" + screenBase +
                     " tried=" + screenPartsTried + " drawn=" + screenParts +
                     " cover=" + f2(contentCover) + " last=" + lastDrawInfo)
         }
-        android.util.Log.i("Plamemo", "screenLum f=" + frameCount +
+        AppLog.i("Plamemo", "screenLum f=" + frameCount +
                 " mean=" + f1(mean) + " d=" + f1(d) + (if (anom) " ANOM" else "") +
                 " anoms=" + lumAnom + " dark%=" + f1(100f * dark / n.coerceAtLeast(1)) +
                 " motion=" + screenMotion + " st=" + screenStateName + " anim=" + lastStt +
@@ -3422,7 +3422,7 @@ class StageRenderer(
                 // 标签板滑出去了：这一帧之后回标题菜单（脚本 shutDown 的 hide 播完才返回 cancel）
                 bgExitAfterHide = false
                 // 日志里保留 "exit → title menu" 这个词（验收脚本 tools/accept_start.py:142 用它判定）
-                android.util.Log.i("Plamemo", "extra: BG/hide 播完 → exit → title menu")
+                AppLog.i("Plamemo", "extra: BG/hide 播完 → exit → title menu")
                 clearScreen()
                 // PC：title_extra(cancel) 先 sysSave()，**存完再**回 main_menu。
                 // 所以这里只把"EXTRA 已收完"告诉宿主，由它弹 SAVING → 写 0000 → 再 setTitle。
@@ -3482,7 +3482,7 @@ class StageRenderer(
                 val ink = parts.filter { it.label == "base" && it.tex == "tex#001" }
                     .map { f1(it.opa * 255f) }
                 val lines = parts.filter { it.tex == "tex#011" }.map { f1(it.cy) }
-                android.util.Log.i("Plamemo", "animTab f=" + frameCount + " n=" + basePanelDraws +
+                AppLog.i("Plamemo", "animTab f=" + frameCount + " n=" + basePanelDraws +
                         " bg=" + bst + "@" + f1(bt) + " motion=" + screenMotion + " sel=" + extraSel +
                         " vals=" + menuSelVals.joinToString(",") +
                         " ink=[" + ink.joinToString(",") + "] linesY=[" + lines.joinToString(",") + "] " +
@@ -3521,9 +3521,9 @@ class StageRenderer(
         }.getOrNull()
         if (s != null) {
             configCache["T/" + name] = s
-            android.util.Log.i("Plamemo", "config " + name + ".json " + s.length + " chars")
+            AppLog.i("Plamemo", "config " + name + ".json " + s.length + " chars")
         } else {
-            android.util.Log.i("Plamemo", "config " + name + ".json <missing>")
+            AppLog.i("Plamemo", "config " + name + ".json <missing>")
         }
         return s
     }
@@ -3735,7 +3735,7 @@ class StageRenderer(
         pageFocus = i
         // EX34-②：点格子 = 焦点**直接搬过去**（旧槽位不播 `out`），见 [applyCellFocus] 的 instantOld
         applyCellFocus(i, instantOld = true)
-        android.util.Log.i("Plamemo", "extra: cell focus=" + i + " (tap, 旧槽位直接 off) slotSel=" +
+        AppLog.i("Plamemo", "extra: cell focus=" + i + " (tap, 旧槽位直接 off) slotSel=" +
                 slotSel.take(if (extraTab == 1) 6 else 21).joinToString(","))
     }
 
@@ -3743,7 +3743,7 @@ class StageRenderer(
     private fun resetCellFocus(focus: Int = 0) {
         // EX34-② 取证：**正在播放时**若还有谁把焦点归零，日志里会直接看到这一行（f= 是逻辑帧号）。
         // 正常路径（点行播放）不该出现它；出现就说明那条路径需要修，别再靠猜。
-        if (musicSel >= 0) android.util.Log.i("Plamemo",
+        if (musicSel >= 0) AppLog.i("Plamemo",
                 "extra: resetCellFocus(" + focus + ") 时正在播放 idx=" + musicSel + "（f=" + frameCount + "）")
         // EX24：换页/重开面板时把没闪完的 press 丢掉（否则 select=4 会落到新页同号格子上）
         pressSlot = -1; pressFrame0 = -1; pressThen = null
@@ -3827,7 +3827,7 @@ class StageRenderer(
                 // 首帧只是建立基线（面板刚开，实例本来就要从 0 起），不算"动过"
                 if (!first) {
                     doc.resetInstancesUnder(label)
-                    if (instDbgWanted) android.util.Log.i("Plamemo",
+                    if (instDbgWanted) AppLog.i("Plamemo",
                         "slotChange " + key + " " + sig)
                 }
             }
@@ -3888,7 +3888,7 @@ class StageRenderer(
     fun extraMusicRepeat(): Int = musicRepeat
     fun extraMusicRepeatSet(mode: Int) {
         musicRepeat = mode.coerceIn(0, 3)
-        android.util.Log.i("Plamemo", "extra: music repeat = " + musicRepeat + "（0=off 1=all 2=single 3=random）")
+        AppLog.i("Plamemo", "extra: music repeat = " + musicRepeat + "（0=off 1=all 2=single 3=random）")
     }
     /**
      * 停止播放并清掉 ♪ 标记（EX43）。出处：脚本 `playMusic()`（override.nut:4622-4636）——
@@ -3902,7 +3902,7 @@ class StageRenderer(
         // 但实例时钟是按"路径+内容"记的（MotionDoc.instanceClock）：不清的话下次再播会从
         // 上次停下的相位接着跳，而引擎是把那棵子播放器**重新创建**（t 从 0 起）。
         motion("pm_extra_music")?.resetInstancesUnder("playing")
-        android.util.Log.i("Plamemo", "extra: music stop（同一首再点 → stopMusic + cleanUpIcon，脚本 4626-4629）")
+        AppLog.i("Plamemo", "extra: music stop（同一首再点 → stopMusic + cleanUpIcon，脚本 4626-4629）")
     }
 
     /** 第 abs 首的 BGM 名（给 MainActivity 的自动接播用） */
@@ -3936,7 +3936,7 @@ class StageRenderer(
         val cells = maxOf(1, extraCellRects().size)
         screenParam = (next / cells) * cells
         extraMusicSelect(next)
-        android.util.Log.i("Plamemo", "extra: music auto next " + (if (random) "random" else "all") +
+        AppLog.i("Plamemo", "extra: music auto next " + (if (random) "random" else "all") +
                 " " + cur + " -> " + next + "（" + (list.getOrNull(next) ?: "?") + "）")
         return next
     }
@@ -3955,7 +3955,7 @@ class StageRenderer(
             pageFocus = slot
             applyCellFocus(slot, instantOld = true)
         }
-        android.util.Log.i("Plamemo", "extra: music select idx=" + musicSel +
+        AppLog.i("Plamemo", "extra: music select idx=" + musicSel +
                 " focus=" + pageFocus + " slot=" + slot + " param=" + screenParam +
                 " name=" + (configList("musicmode").getOrNull(musicSel) ?: "<none>"))
     }
@@ -4120,7 +4120,7 @@ class StageRenderer(
                 t0, 1, fz0 + rnd.nextFloat() * (fz1 - fz0), flashLife, 0))
         }
         dragFxCt++
-        if (dragFxCt % 20 == 1) android.util.Log.i("Plamemo",
+        if (dragFxCt % 20 == 1) AppLog.i("Plamemo",
             "skinship: drag fx at " + dragFxX.toInt() + "," + dragFxY.toInt() + " n=" + dragFxCt)
     }
 
@@ -4196,7 +4196,7 @@ class StageRenderer(
             )
         }.getOrNull()
         swipeFx = d
-        if (d != null) android.util.Log.i("Plamemo",
+        if (d != null) AppLog.i("Plamemo",
             "dragfx data: emitFrames=" + d.emitFrames + " ringLife=" + d.ringLife + " flashLife=" + d.flashLife)
         return d
     }
@@ -4395,7 +4395,7 @@ class StageRenderer(
         // 从页面收起回来（keepSel）就直接是稳态。
         if (!keepSel) bgPendingShow = true else bgState = "normal"
         // 把算出来的行矩形打进日志：报告里的命中表直接抄这里，不是手写坐标
-        android.util.Log.i("Plamemo", "extra: menu (pm_extra_panel/normal) rows=" +
+        AppLog.i("Plamemo", "extra: menu (pm_extra_panel/normal) rows=" +
                 extraTabRowRects().joinToString(" | ") { r -> rectStr(r) })
     }
 
@@ -4435,12 +4435,12 @@ class StageRenderer(
     fun extraTapRow(i: Int): String {
         if (extraBusy()) {
             // 用户实机反馈：`hide` 还在播时连点左列会不停触发"收起"。过渡期间一律吞掉。
-            android.util.Log.i("Plamemo", "extra: tap row=" + i + " 过渡中 → 忽略（busy）")
+            AppLog.i("Plamemo", "extra: tap row=" + i + " 过渡中 → 忽略（busy）")
             return "busy"
         }
         if (extraTab >= 0) {
             startExtraHide()
-            android.util.Log.i("Plamemo", "extra: tap row=" + i + " (页面开着) → 收起，选中保持 " + extraSel)
+            AppLog.i("Plamemo", "extra: tap row=" + i + " (页面开着) → 收起，选中保持 " + extraSel)
             return "close"
         }
         // 用户要求：**点一下就打开**（两步式太累）；选中态同时更新为这一行。
@@ -4455,7 +4455,7 @@ class StageRenderer(
     fun extraClosePage(): Boolean {
         if (extraTab < 0) return false
         startExtraHide()
-        android.util.Log.i("Plamemo", "extra: 左列空白/取消 → 收起页面，选中保持 " + extraSel)
+        AppLog.i("Plamemo", "extra: 左列空白/取消 → 收起页面，选中保持 " + extraSel)
         return true
     }
 
@@ -4566,7 +4566,7 @@ class StageRenderer(
             val installed = scene.endsWith(".txt") && have.contains(scene + ".scn.m.json")
             if (!installed) out.add(i)
         }
-        android.util.Log.i("Plamemo", "diary: blacklist=" + out.size + " 条（dlcStorageList 命中 " + hits +
+        AppLog.i("Plamemo", "diary: blacklist=" + out.size + " 条（dlcStorageList 命中 " + hits +
                 "/" + ents.size + " 条，4 个 DLC 场景文件均在包内 ⇒ check_dlc=1 ⇒ 不拉黑；脚本 5968-6013）")
         out
     }
@@ -4641,14 +4641,14 @@ class StageRenderer(
         }
         if (hit < 0) {
             // 窗口这个方向上没有下一行（焦点已在顶/底）⇒ 静默返回，不当成"跳过失败"刷日志
-            if (room) android.util.Log.i("Plamemo", "extra: MUSIC focus=" + pageFocus + " 方向 " + dir +
+            if (room) AppLog.i("Plamemo", "extra: MUSIC focus=" + pageFocus + " 方向 " + dir +
                     " 全未解锁 → 焦点不动（isMusicOpen=0 全假）")
             return pageFocus
         }
         // 只在**真的跳过**（走了不止一步）时打这一行；普通换一根就是整一步，不刷屏
         val skipped = Math.abs(hit - pageFocus) / cols - 1
         if (skipped > 0) {
-            android.util.Log.i("Plamemo", "extra: MUSIC focus " + pageFocus + "→" + hit + " 跳过 " + skipped +
+            AppLog.i("Plamemo", "extra: MUSIC focus " + pageFocus + "→" + hit + " 跳过 " + skipped +
                     " 首未解锁（曲目 idx=" + (screenParam + pageFocus + dir * cols) + ".." +
                     (screenParam + hit - dir * cols) + "，isMusicOpen=0；脚本 4808/4836 的 while 同判据）")
         }
@@ -4807,7 +4807,7 @@ class StageRenderer(
                         sb.append(" select=").append(v[nm + "::select"] ?: 0f)
                         sb.append(" playing=").append(v[nm + "::playing"] ?: 0f)
                     }
-                    android.util.Log.i("Plamemo", "extra: music vars pos=$param sel=$musicSel " +
+                    AppLog.i("Plamemo", "extra: music vars pos=$param sel=$musicSel " +
                             "focus=$pageFocus :: $sb")
                 }
                 // ── EX46-①：逐帧取证（用户要求"停播后 select 值 + 实例时钟"）。 ──
@@ -4816,7 +4816,7 @@ class StageRenderer(
                 val selKey = (0 until 5).joinToString(",") { slotSel.getOrElse(it) { 0 }.toString() }
                 if (selKey != lastMusicSelLog) {
                     lastMusicSelLog = selKey
-                    android.util.Log.i("Plamemo", "extra: MUSIC select5=[" + selKey + "] f=" + frameCount +
+                    AppLog.i("Plamemo", "extra: MUSIC select5=[" + selKey + "] f=" + frameCount +
                             " focus=" + pageFocus + " musicSel=" + musicSel +
                             " audible=" + AudioPlayer.isBgmAudible())
                 }
@@ -4835,7 +4835,7 @@ class StageRenderer(
                         mdoc?.instanceAge("bt_%02d".format(i + 1), exclude = "playing")
                             ?.let { f1(it) } ?: "-"
                     }.joinToString(",")
-                    android.util.Log.i("Plamemo", "musicFrame f=" + frameCount + " state=" + state +
+                    AppLog.i("Plamemo", "musicFrame f=" + frameCount + " state=" + state +
                             " param=" + param + " focus=" + pageFocus + " sel=" + musicSel +
                             " sel5=[" + sels + "] no5=[" + nos + "] instSel5=[" + inst + "]" +
                             " audible=" + AudioPlayer.isBgmAudible())
@@ -5025,7 +5025,7 @@ class StageRenderer(
         // 选中值归零后焦点格给 2(over)，实例时钟清零 ⇒ `over` 从第 0 帧播起。
         resetCellFocus(0)
         if (!fromPage) transStart()
-        android.util.Log.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
+        AppLog.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
                 EXTRA_TAB_PKG[i] + (if (fromPage) " normal@0f（窗口不动）" else " show@31f") + " cells=" +
                 extraCellRects().joinToString(" | ") { r -> rectStr(r) })
     }
@@ -5052,7 +5052,7 @@ class StageRenderer(
         // EX33-③：`ignoreScrollBusy` 只给 [pumpPendingScroll]（排程的后续行）用 —— 它只放过
         // "面板自己在播 up/down/*_scroll"这一种 busy，其它门闩（hide / 黑罩 / CG / 正文关闭）照挡。
         if (diaryIdx < 0 && extraBusy() && !(ignoreScrollBusy && scrollTransActive())) {
-            android.util.Log.i("Plamemo", "extra: $via $action 过渡中 → 忽略（busy）")
+            AppLog.i("Plamemo", "extra: $via $action 过渡中 → 忽略（busy）")
             return null
         }
         if (extraCgTex > 0 || extraCgPending != null) return null     // 看 CG 时不吃方向输入
@@ -5071,14 +5071,14 @@ class StageRenderer(
             val total = diaryTotal()
             if (total <= 0) return null
             if (diaryNavState != null) {                              // 脚本 m_playing 门闩
-                android.util.Log.i("Plamemo", "extra: diary $via $action 翻篇动画中（" + diaryNavState +
+                AppLog.i("Plamemo", "extra: diary $via $action 翻篇动画中（" + diaryNavState +
                         " 第 " + diaryNavFrame() + " 帧）→ 忽略（m_playing）")
                 return "diary-busy"
             }
             // EX32-④：关闭两拍（`diary/hide` 31 帧）期间不翻篇 —— 脚本 `shutDown()` 是同步收尾，
             // 没有这个窗口；把它显式写出来（原来靠 extraBusy 顺带挡住，现在正文页不吃 extraBusy）。
             if (diaryHideT0 > 0L) {
-                android.util.Log.i("Plamemo", "extra: diary $via $action 关闭动画中 → 忽略")
+                AppLog.i("Plamemo", "extra: diary $via $action 关闭动画中 → 忽略")
                 return "diary-busy"
             }
             val old = diaryIdx
@@ -5091,15 +5091,15 @@ class StageRenderer(
                 t += d
             }
             if (found < 0) {
-                android.util.Log.i("Plamemo", "extra: diary $via $action at edge idx=" + old + "/" + total +
+                AppLog.i("Plamemo", "extra: diary $via $action at edge idx=" + old + "/" + total +
                         "（脚本 5800-5804 / 5826-5836：到边界夹住不动，不回绕）")
                 return "diary-edge"
             }
             if (found != old + d)
-                android.util.Log.i("Plamemo", "extra: diary 跳过未解锁 " + (old + d) + ".." + (found - d) +
+                AppLog.i("Plamemo", "extra: diary 跳过未解锁 " + (old + d) + ".." + (found - d) +
                         "（脚本 5806 / 5838 的 isCgOpen 判据）")
             startDiaryNav(if (d > 0) "next" else "prev", old, found)
-            android.util.Log.i("Plamemo", "extra: diary $via " + action + " → idx=" + found +
+            AppLog.i("Plamemo", "extra: diary $via " + action + " → idx=" + found +
                     " frame=t=" + (found + 1) + "/" + total + "（播 diary/" + diaryNavState + "）")
             return "diary:" + found
         }
@@ -5117,7 +5117,7 @@ class StageRenderer(
                 // ALBUM 的翻页动画在数据里是 `left`/`right`（不是 `show`）：它们把 9 格胶片放在
                 // type=7 的 `clip` 裁剪窗里横向滑动 —— 这里按方向选状态，裁剪由渲染器的 scissor 负责。
                 transStart(if (d < 0) "left" else "right")
-                android.util.Log.i("Plamemo", "extra: album $via " + action + " page " +
+                AppLog.i("Plamemo", "extra: album $via " + action + " page " +
                         (old + 1) + "→" + (screenParam + 1) + "/" + pages)
                 return "page:" + screenParam
             }
@@ -5150,7 +5150,7 @@ class StageRenderer(
                         val nf = if (extraTab == 1) musicFocusSkipLocked(-1, boxes)
                                  else (pageFocus - cols).coerceAtLeast(0)
                         pageFocus = nf; applyCellFocus(nf)
-                        android.util.Log.i("Plamemo", "extra: $head key up → 焦点 ${fr}→${pageFocus / cols}" +
+                        AppLog.i("Plamemo", "extra: $head key up → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到顶行，不滚；脚本 L" + (if (extraTab == 1) "4434" else "5534") + "）")
                         return "focus:" + pageFocus
                     }
@@ -5158,7 +5158,7 @@ class StageRenderer(
                         val nf = if (extraTab == 1) musicFocusSkipLocked(+1, boxes)
                                  else (pageFocus + cols).coerceAtMost(boxes.size - 1)
                         pageFocus = nf; applyCellFocus(nf)
-                        android.util.Log.i("Plamemo", "extra: $head key down → 焦点 ${fr}→${pageFocus / cols}" +
+                        AppLog.i("Plamemo", "extra: $head key down → 焦点 ${fr}→${pageFocus / cols}" +
                                 "（未到底行，不滚；脚本 L" + (if (extraTab == 1) "4451" else "5551") + "）")
                         return "focus:" + pageFocus
                     }
@@ -5169,7 +5169,7 @@ class StageRenderer(
                 val oldRow = old / cols
                 val newRow = oldRow + d
                 if (newRow < 0 || newRow > posMaxRows) {
-                    android.util.Log.i("Plamemo", "extra: $head $via $action 撞墙 pos=$oldRow" +
+                    AppLog.i("Plamemo", "extra: $head $via $action 撞墙 pos=$oldRow" +
                             " max=$posMaxRows（脚本夹住不动）")
                     return "scroll-edge"
                 }
@@ -5189,7 +5189,7 @@ class StageRenderer(
                     val slots = maxOf(1, rowsVisible) * maxOf(1, cols)
                     val f0 = pageFocus.coerceIn(0, slots - 1)
                     if (f0 != pageFocus) {
-                        android.util.Log.i("Plamemo", "extra: MUSIC 焦点夹回窗口 pageFocus=$pageFocus → $f0" +
+                        AppLog.i("Plamemo", "extra: MUSIC 焦点夹回窗口 pageFocus=$pageFocus → $f0" +
                                 "（槽位 0.." + (slots - 1) + "）")
                         pageFocus = f0; applyCellFocus(f0)
                     }
@@ -5198,10 +5198,10 @@ class StageRenderer(
                         val nf = musicFocusSkipLocked(d, boxes).coerceIn(0, slots - 1)
                         if (nf != f0) {
                             pageFocus = nf; applyCellFocus(nf)
-                            android.util.Log.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
+                            AppLog.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
                                     " → 焦点 $f0→$nf（新窗口槽位，夹在 0.." + (slots - 1) + "）")
                         } else {
-                            android.util.Log.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
+                            AppLog.i("Plamemo", "extra: MUSIC 滚到未解锁曲 idx=" + shown +
                                     " 但该方向没有已解锁行 → 焦点不动（isMusicOpen=0 全假）")
                         }
                     }
@@ -5218,13 +5218,13 @@ class StageRenderer(
                     else -> "up"
                 }
                 transStart(stt)
-                android.util.Log.i("Plamemo", "extra: $head $via $action → $stt pos " +
+                AppLog.i("Plamemo", "extra: $head $via $action → $stt pos " +
                         oldRow + "→" + newRow + " cell=" + screenParam + " cols=" + cols +
                         " rows=" + rowsVisible + " max=" + posMaxRows + " focus=" + pageFocus)
                 return "scroll:" + screenParam
             }
         }
-        android.util.Log.i("Plamemo", "extra: " + EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase() +
+        AppLog.i("Plamemo", "extra: " + EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase() +
                 " $via " + action + " → 无翻页（MOVIE）")
         return null
     }
@@ -5278,7 +5278,7 @@ class StageRenderer(
         if (r == null) {
             // 只有"被别的门闩挡住"（hide/黑罩/CG/正文关闭）才会 null —— 这时保留排程，下一拍再试，
             // 不能像以前那样 pendingScroll = 0 把队列丢掉（那会让"滑 4 行只动 1 行"永远复现）。
-            android.util.Log.i("Plamemo", "extra: 排程滚动暂停（被其它门闩挡住，剩 " + pendingScroll + " 行）")
+            AppLog.i("Plamemo", "extra: 排程滚动暂停（被其它门闩挡住，剩 " + pendingScroll + " 行）")
             return null
         }
         if (r == "edge" || r.startsWith("scroll-edge")) {
@@ -5286,7 +5286,7 @@ class StageRenderer(
             return r
         }
         pendingScroll -= if (pendingScroll < 0) -1 else 1
-        if (pendingScroll == 0) android.util.Log.i("Plamemo", "extra: 排程滚动结束")
+        if (pendingScroll == 0) AppLog.i("Plamemo", "extra: 排程滚动结束")
         return r
     }
 
@@ -5399,7 +5399,7 @@ class StageRenderer(
         // ACTION_UP：位移 ≤ dragdiff ⇒ `extraCgTapClose()`）。
         if (extraCgTex > 0 || extraCgPending != null) {
             if (cgCloseT0 > 0L) {
-                android.util.Log.i("Plamemo", "extra: cg swipe/点击 关闭中 → 不换图、不重启（交给点击分支）")
+                AppLog.i("Plamemo", "extra: cg swipe/点击 关闭中 → 不换图、不重启（交给点击分支）")
                 return null
             }
             val dx = x1 - x0; val dy = y1 - y0
@@ -5409,7 +5409,7 @@ class StageRenderer(
             //   · 按住上限与翻页一致放宽到 120 帧（2.0 s，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
             if (Math.abs(dx) >= FLICK_PX) {
                 if (holdFrames > FLICK_MAX_HOLD_FRAMES_PAGE) {
-                    android.util.Log.i("Plamemo", "extra: cg flick ignored (hold=" + holdFrames +
+                    AppLog.i("Plamemo", "extra: cg flick ignored (hold=" + holdFrames +
                             "f > " + FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60)")
                     return "ignored:hold"
                 }
@@ -5419,10 +5419,10 @@ class StageRenderer(
                 // EX37（用户："cg 切换上一个变体无效"）：左划 = 下一个变体（脚本 next()），
                 // 右划 = **上一个变体**（移动端新增，脚本没有 prev —— 与"点=关闭"同属移动端补充）。
                 if (dx < 0f) {
-                    android.util.Log.i("Plamemo", "extra: cg 左甩 dx=" + f1(dx) + " → 下一个变体")
+                    AppLog.i("Plamemo", "extra: cg 左甩 dx=" + f1(dx) + " → 下一个变体")
                     return "cgnext"
                 }
-                android.util.Log.i("Plamemo", "extra: cg 右甩 dx=" + f1(dx) + " → 上一个变体（移动端新增）")
+                AppLog.i("Plamemo", "extra: cg 右甩 dx=" + f1(dx) + " → 上一个变体（移动端新增）")
                 return "cgprev"
             }
             return null
@@ -5433,7 +5433,7 @@ class StageRenderer(
         // 拿 `extraBusy()` 一把挡属于过度限制（真机上刚打开正文就滑的那一下会被吞）。
         // 正文页的门闩 = [diaryNavState]（= m_playing）+ [diaryHideT0]（关闭两拍），都在下面。
         if (diaryIdx < 0 && extraBusy()) {                            // EX12-A：过渡中不吃手势
-            android.util.Log.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
+            AppLog.i("Plamemo", "extra: swipe 过渡中 → 忽略（busy）")
             return "ignored:busy"
         }
         // EX52-①：**左列（四行 + 行下方空白）不是任何列表的滚动区**，它是容器级控件区。
@@ -5444,7 +5444,7 @@ class StageRenderer(
         // 实测（EX51 装机器，MUSIC 页开着）：点左列 MUSIC 行、手指只飘 6.8 舞台 px（≈12 设备 px）就被
         // 判成纵向拖动 → "extra: MUSIC swipe dy=6.8 … steps=0 … → ignored:edge"，**容器收不起来**。
         if (extraLeftStripStart(x0)) {
-            android.util.Log.i("Plamemo", "extra: 左列起手 x=" + f1(x0) +
+            AppLog.i("Plamemo", "extra: 左列起手 x=" + f1(x0) +
                     " → 不参与滑动，交回点击（容器级控件区）")
             return null
         }
@@ -5467,7 +5467,7 @@ class StageRenderer(
             // EX34 曾把它放宽到 120 帧，那是为了修"ALBUM 左划"——但用户澄清那条指的是 CG 换变体，
             // 网格翻页本身没人报过问题 ⇒ 撤销这处偏离（120 帧现在只用于 CG，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
             if (holdFrames > FLICK_MAX_HOLD_FRAMES) {
-                android.util.Log.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
+                AppLog.i("Plamemo", "extra: flick ignored (hold=" + holdFrames + "f > " +
                         FLICK_MAX_HOLD_FRAMES + "f, 脚本 s_flick_limit)")
                 return "ignored:hold"
             }
@@ -5493,7 +5493,7 @@ class StageRenderer(
             // 与 `ady > adx` 两道位移判据，功能上不依赖这条最小按住时间。
             // （保留 `SWIPE_MIN_HOLD_FRAMES` 常量与日志格式，便于以后 A/B 回退。）
             if (swipeXGuard && (x0 > SWIPE_GUARD_X || x1 > SWIPE_GUARD_X)) {
-                android.util.Log.i("Plamemo", "extra: swipe ignored (x=" + f1(x0) + ".." + f1(x1) +
+                AppLog.i("Plamemo", "extra: swipe ignored (x=" + f1(x0) + ".." + f1(x1) +
                         " > " + SWIPE_GUARD_X + ", 脚本 SwipeControl:6104)")
                 return "ignored:xguard"
             }
@@ -5512,7 +5512,7 @@ class StageRenderer(
                              else maxOf(0, (n + cols - 1) / cols - rowsVisible)
             val target = (posNow - steps).coerceIn(0, posMaxRows)
             val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
-            android.util.Log.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " scale=" + scale +
+            AppLog.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " scale=" + scale +
                     " steps=$steps hold=${holdFrames}f pos=$posNow target=$target max=$posMaxRows")
             // 两端撞墙 / 一步都不动：脚本直接 return（L6138-6161），既不滚也不当点击
             if (target == posNow) return "ignored:edge"
@@ -5521,7 +5521,7 @@ class StageRenderer(
             // 一次手势拿到的行数**不能一次全发**（内容会瞬间跳到终态），也不能等上一段动画播完
             // 才发（中间会停住）—— 按 14 帧节拍发，见 [SWIPE_STEP_FRAMES]。
             pendingScroll = target - posNow
-            android.util.Log.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " → 排程 " +
+            AppLog.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " → 排程 " +
                     pendingScroll + " 行（每 " + SWIPE_STEP_FRAMES + " 帧一行，pos=$posNow max=$posMaxRows）")
             scrollNextAt = frameCount                  // 第一行立刻发
             val first = pumpPendingScroll()
@@ -5531,7 +5531,7 @@ class StageRenderer(
         // 位移都在 `dragdiff` 之内 ⇒ 真点击（motionpanel.nut:1111 / 1181-1204：
         // 按键/触摸移动 >5px 就进 drag，`onMouseUp` 走 `onMotionDrag`，**不**执行按钮 `exp`）
         if (adx <= DRAG_DIFF && ady <= DRAG_DIFF) return null
-        android.util.Log.i("Plamemo", "extra: gesture dx=" + f1(dx) + " dy=" + f1(dy) +
+        AppLog.i("Plamemo", "extra: gesture dx=" + f1(dx) + " dy=" + f1(dy) +
                 " hold=" + holdFrames + "f → 无匹配方向（tab=" + extraTab + " diary=" + diaryIdx + "）")
         return "ignored:axis"
     }
@@ -5556,7 +5556,7 @@ class StageRenderer(
                 // 关闭已在进行：这一下**不重启**两拍（重启会把"全黑那一拍"抹掉），只当"催一下" ——
                 // 立刻收尾并继续往下走，所以连按两次返回键仍然是"关 CG → 回页面板"
                 forceEndCgClose("back 再按一次")
-                android.util.Log.i("Plamemo", "extra: cg close（立即收尾）→ 继续收起页面")
+                AppLog.i("Plamemo", "extra: cg close（立即收尾）→ 继续收起页面")
             } else {
                 startCgClose("back")
                 return "cg"
@@ -5569,7 +5569,7 @@ class StageRenderer(
             finishDiaryHide("back 再按一次 → 立即收尾", force = true)
         }
         if (extraBusy()) {                                            // EX12-A：过渡中不吃返回键
-            android.util.Log.i("Plamemo", "extra: back 过渡中 → 忽略（busy）")
+            AppLog.i("Plamemo", "extra: back 过渡中 → 忽略（busy）")
             return "busy"
         }
         if (diaryIdx >= 0) {
@@ -5583,7 +5583,7 @@ class StageRenderer(
         if (extraTab >= 0) {
             // 出场不瞬移：先播数据里的 `hide`（31 帧），播完由 drawScreen 调 extraEnterMenu()
             startExtraHide()
-            android.util.Log.i("Plamemo", "extra: page → menu (hide transition, " +
+            AppLog.i("Plamemo", "extra: page → menu (hide transition, " +
                     EXTRA_TAB_PKG.getOrNull(extraTab).orEmpty() + ")")
             return "menu-hide"
         }
@@ -5593,7 +5593,7 @@ class StageRenderer(
         if (bgState != "hide") {
             startBgAnim("hide")
             bgExitAfterHide = true
-            android.util.Log.i("Plamemo", "extra: menu → title（BG/hide 31 帧）")
+            AppLog.i("Plamemo", "extra: menu → title（BG/hide 31 帧）")
             return "exit-hide"
         }
         clearScreen()
@@ -5716,7 +5716,7 @@ class StageRenderer(
             ))
         }
         val res = out.sortedBy { it[0] }
-        if (res.isNotEmpty()) android.util.Log.i("Plamemo", "music repeat rects: " +
+        if (res.isNotEmpty()) AppLog.i("Plamemo", "music repeat rects: " +
                 res.joinToString(" | ") { "(" + it[0].toInt() + "," + it[1].toInt() + " " +
                         it[2].toInt() + "x" + it[3].toInt() + ")" })
         return res
@@ -5809,7 +5809,7 @@ class StageRenderer(
         // 于是环不画（closeRing 留空）、只画 decide 的收尾帧（opa 已 0）——
         // 用户看到的就是「二次进房后退出键按不出来」（其实长按 1.8s 仍会退出）。
         skinCloseDecideT0 = 0L
-        android.util.Log.i("PMEmote", "close button hold start")
+        AppLog.i("PMEmote", "close button hold start")
     }
 
     fun cancelSkinshipClose() {
@@ -5842,7 +5842,7 @@ class StageRenderer(
         }
         if (skinRingDbg in 1..3) {
             skinRingDbg++
-            android.util.Log.i("PMEmote", "skinship: close ring drawn n=" + n +
+            AppLog.i("PMEmote", "skinship: close ring drawn n=" + n +
                 " center=" + SKIN_CLOSE_X.toInt() + "," + SKIN_CLOSE_Y.toInt() + " p=" + progress)
         }
     }
@@ -5868,7 +5868,7 @@ class StageRenderer(
         // PC 末尾确实会 MotionPanelLayer.show(skinship_mode)，但那是整套面板的重新入场；
         // 我们这里 R 键/好感度已经在画，再滑一次就变成"先消失再滑进来"，用户看到的是重绘两次。
         if (!b) skinEnterT0 = 0L
-        android.util.Log.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
+        AppLog.i("PMEmote", "costume " + (if (b) "open" else "close") + " anim start")
     }
 
     /** 每帧推进平移缓动（PC 的 easeOutSin，帧率 60）。 */
@@ -6012,7 +6012,7 @@ class StageRenderer(
     /** 选三张脸中的第 i 档；未解锁忽略。 */
     fun selectSkinshipAffection(i: Int): Int {
         if (i !in 0..skinAffectionUnlocked) {
-            android.util.Log.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
+            AppLog.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
             return skinLikeLimit
         }
         // 切脸只改"当前值"（koukando），**不动上限**（koukando_limit = 解锁档）：
@@ -6020,7 +6020,7 @@ class StageRenderer(
         skinLikeCur = i
         skinLikeT0 = android.os.SystemClock.uptimeMillis()
         skinUiT0 = android.os.SystemClock.uptimeMillis()
-        android.util.Log.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")")
+        AppLog.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")")
         return i
     }
 
@@ -6151,7 +6151,7 @@ class StageRenderer(
             em?.pApplyZoomToVelocity ?: 0, fxSpread(em))
         if (skinFxDbg < 8) {
             skinFxDbg++
-            android.util.Log.i("PMEmote", "touch fx: page starFx n=" + n + " at=" + x.toInt() + "," + y.toInt() +
+            AppLog.i("PMEmote", "touch fx: page starFx n=" + n + " at=" + x.toInt() + "," + y.toInt() +
                 " life=" + life + " opa=" + String.format(java.util.Locale.US, "%.3f", skinFxEmitterOpa(d)) +
                 " dataOpa=" + String.format(java.util.Locale.US, "%.3f",
                     (d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }?.opa ?: 1f)) +
@@ -6190,7 +6190,7 @@ class StageRenderer(
     fun bumpSkinshipAffection(): Boolean {
         if (skinLikeCur >= skinLikeLimit) return false
         skinLikeCur += 1
-        android.util.Log.i("PMEmote", "koukando " + (skinLikeCur - 1) + " → " + skinLikeCur + " (limit=" + skinLikeLimit + ")")
+        AppLog.i("PMEmote", "koukando " + (skinLikeCur - 1) + " → " + skinLikeCur + " (limit=" + skinLikeLimit + ")")
         return true
     }
 
@@ -6239,7 +6239,7 @@ class StageRenderer(
             spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
             spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
         }
-        android.util.Log.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + skStars.size)
+        AppLog.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + skStars.size)
     }
 
     /** 触摸特效：点在角色身上的位置炸一下 */
@@ -6419,7 +6419,7 @@ class StageRenderer(
             val t = fukiTags[fukiTagNext++]
             if (t.kind <= FukiTag.OLD) {
                 val name = when (t.kind) { FukiTag.MIEN -> "mien"; FukiTag.DIFF -> "diff"; else -> "old" }
-                android.util.Log.i("Plamemo", "fuki tag " + name + "=" + t.idx + " at char " + t.pos)
+                AppLog.i("Plamemo", "fuki tag " + name + "=" + t.idx + " at char " + t.pos)
                 onSkinshipFukiTag?.invoke(name, t.idx)
             }
         }
@@ -6578,7 +6578,7 @@ class StageRenderer(
                 em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = fxSpread(em) * 2f)
             if (skinFxDbg < 8) {
                 skinFxDbg++
-                android.util.Log.i("PMEmote", "touch fx: burst n=" + skStars.size +
+                AppLog.i("PMEmote", "touch fx: burst n=" + skStars.size +
                     " at=" + skinFxX.toInt() + "," + skinFxY.toInt() + " life=" + base +
                     " emitOpa=" + String.format(java.util.Locale.US, "%.3f", emitOpa) +
                     " f=" + (em?.pFmin ?: 0f) + ".." + (em?.pFmax ?: 0f) +
@@ -6765,7 +6765,7 @@ class StageRenderer(
      */
     fun playSkinshipReaction(zone: String) {
         val set = if (zone == "head") skinReactHead else skinReact
-        android.util.Log.i("PMEmote", "react play: zone=" + zone + " set=" + set.size + " (idle=" + skinIdle.size + " body=" + skinReact.size + " head=" + skinReactHead.size + ")")
+        AppLog.i("PMEmote", "react play: zone=" + zone + " set=" + set.size + " (idle=" + skinIdle.size + " body=" + skinReact.size + " head=" + skinReactHead.size + ")")
         // 注意：反应状态必须无条件设置 —— PNG 反应帧已经下线（几何接管），
         // 以前放在 if (set.isNotEmpty()) 里，导致 skinReact 为空时点了没反应。
         skinReactActiveName = if (zone == "head") "react_head" else "react"
@@ -6904,7 +6904,7 @@ class StageRenderer(
             val ord = ArrayList<String>()
             j.optJSONArray("order")?.let { for (i in 0 until it.length()) ord.add(it.optString(i)) }
             hitZoneOrder = if (ord.isNotEmpty()) ord else listOf("head","body","legs_l","legs_r","arm_la","arm_ra","arm_lb","arm_rb")
-            android.util.Log.i("PMEmote", "skinship: hit zones loaded " + m.keys.joinToString(","))
+            AppLog.i("PMEmote", "skinship: hit zones loaded " + m.keys.joinToString(","))
             m
         }.getOrNull().also { hitZones = it }
     }
@@ -6940,7 +6940,7 @@ class StageRenderer(
                     }
                 }
             }
-            if (skinZoneDbg++ < 12) android.util.Log.i("PMEmote",
+            if (skinZoneDbg++ < 12) AppLog.i("PMEmote",
                 "skinship: zone miss m=" + m[0].toInt() + "," + m[1].toInt() +
                 " stage=" + x.toInt() + "," + y.toInt())
             return null
@@ -7052,7 +7052,7 @@ class StageRenderer(
         skinGeoPoseIdx = next
         skinGeoPending = sets[next]
         skinGeoPoseNextAt = now + 5000L + (Math.random() * 4000L).toLong()
-        android.util.Log.i("PMEmote", "pose switch -> " + next + " of " + sets.size)
+        AppLog.i("PMEmote", "pose switch -> " + next + " of " + sets.size)
     }
 
     fun setSkinshipGeometry(frames: List<EmoteGeometry.Frame>, texPaths: Array<String>) {
@@ -7114,7 +7114,7 @@ class StageRenderer(
         val ok = IntArray(1)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
         if (ok[0] != GLES20.GL_TRUE) {
-            android.util.Log.e("PMEmote", "geometry program link failed: " + GLES20.glGetProgramInfoLog(p))
+            AppLog.e("PMEmote", "geometry program link failed: " + GLES20.glGetProgramInfoLog(p))
             GLES20.glDeleteProgram(p)
             return
         }
@@ -7144,7 +7144,7 @@ class StageRenderer(
             skinGeoTextures[i] = id[0]
         }
         skinGeoTexturesReady = true
-        android.util.Log.i("PMEmote", "geometry textures: " + skinGeoTextures.joinToString(","))
+        AppLog.i("PMEmote", "geometry textures: " + skinGeoTextures.joinToString(","))
     }
 
     /** 遮罩用的离屏缓冲（舞台尺寸，按 owner 分槽）：把 mask 批次画成白色覆盖率，再在着色器里乘 alpha。 */
@@ -7171,7 +7171,7 @@ class StageRenderer(
         val st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
-            android.util.Log.e("PMEmote", "geometry mask FBO incomplete: " + st)
+            AppLog.e("PMEmote", "geometry mask FBO incomplete: " + st)
             return
         }
         skinGeoFboTex[slot] = tex[0]
@@ -7215,9 +7215,9 @@ class StageRenderer(
             val dir = skinGeoDir ?: return
             val out = java.io.File(dir, "mask_dump_" + slot + ".png")
             java.io.FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-            android.util.Log.i("PMEmote", "mask dump saved: " + out.absolutePath)
+            AppLog.i("PMEmote", "mask dump saved: " + out.absolutePath)
         } catch (e: Throwable) {
-            android.util.Log.e("PMEmote", "mask dump failed", e)
+            AppLog.e("PMEmote", "mask dump failed", e)
         }
     }
 
@@ -7301,7 +7301,7 @@ class StageRenderer(
         val nextFrame = frames[i1]
         if (now - lastGeoLog > 1000) {
             lastGeoLog = now
-            android.util.Log.i("PMEmote", "geo play t=" + tms + " fpos=" + fpos + " i0=" + i0 + " frac=" + frac)
+            AppLog.i("PMEmote", "geo play t=" + tms + " fpos=" + fpos + " i0=" + i0 + " frac=" + frac)
         }
         // 注意：遮罩批次也要走同一个 scratch，所以取「绘制 + 遮罩」两者的最大值
         val maxFloats = (frame.drawBatches + frame.maskBatches).maxOfOrNull { it.triCount * 24 } ?: 0
@@ -7614,13 +7614,13 @@ class StageRenderer(
             st = "show"; t = age / 16.7f
         }
         val parts = d.parts("fukidashi", st, t)
-        if (fukiDbg++ < 8) android.util.Log.i("Plamemo", "fuki draw st=" + st + " t=" + t.toInt() + " parts=" + parts.size +
+        if (fukiDbg++ < 8) AppLog.i("Plamemo", "fuki draw st=" + st + " t=" + t.toInt() + " parts=" + parts.size +
             " text=" + fukiText.length + " age=" + age)
         if (parts.isNotEmpty()) {
             if (fukiDbg < 4) {
                 val q = parts[0]
                 val ic = d.icon(q.tex, q.icon)
-                android.util.Log.i("Plamemo", "fuki geo tex=" + q.tex + " icon=" + q.icon + " cx=" + q.cx + " cy=" + q.cy +
+                AppLog.i("Plamemo", "fuki geo tex=" + q.tex + " icon=" + q.icon + " cx=" + q.cx + " cy=" + q.cy +
                     " sx=" + q.sx + " icon=" + (ic?.let { "w=" + it.w + " h=" + it.h + " ox=" + it.ox + " oy=" + it.oy } ?: "null"))
             }
             shiftSkinParts(parts, -76f, 128f)          // fukiPos
@@ -7766,7 +7766,7 @@ class StageRenderer(
         val key = pkg + "/" + name
         if (pageBmpCache.containsKey(key)) return pageBmpCache[key]
         if (texFailOnce && key == "pm_skinship/tex#001" && texFailDone.compareAndSet(false, true)) {
-            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（--ei texfail 注入的一次性失败）")
+            AppLog.w("PMEmote", "overlay: 纹理缺失 " + key + "（--ei texfail 注入的一次性失败）")
             return null
         }
         var err: Throwable? = null
@@ -7779,7 +7779,7 @@ class StageRenderer(
         if (b == null) {
             // EX273：读失败**不要**把 null 缓存下来 —— 一次抖动就会让这一页（连同用它画的 R 按钮/好感度脸）
             // 永久消失，只能重启才好。下次再读。
-            android.util.Log.w("PMEmote", "overlay: 纹理缺失 " + key + "（不缓存，下次重读）" +
+            AppLog.w("PMEmote", "overlay: 纹理缺失 " + key + "（不缓存，下次重读）" +
                 (err?.let { " 原因=" + it.javaClass.simpleName + ":" + it.message } ?: ""))
             return null
         }
@@ -7979,10 +7979,10 @@ class StageRenderer(
             fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty() &&
             skinVeilT0 == 0L) {
             uiEmptyFrames++
-            if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
+            if (uiPaintFrames % 120 == 0) AppLog.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
             return
         }
-        if (uiPaintFrames % 120 == 0) android.util.Log.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
+        if (uiPaintFrames % 120 == 0) AppLog.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
         if (curtain > 0.002f) {
             val doc = motion("pm_skinship")
@@ -8153,7 +8153,7 @@ class StageRenderer(
             }
             uiStaticSig = sig
             uiStaticDraws++
-            if (uiStaticDraws % 60 == 1) android.util.Log.i("PMEmote", "overlay static rebuilds=" + uiStaticDraws)
+            if (uiStaticDraws % 60 == 1) AppLog.i("PMEmote", "overlay static rebuilds=" + uiStaticDraws)
         }
         canvasPaint.alpha = 255
         canvasPaint.xfermode = null
@@ -8408,7 +8408,7 @@ class StageRenderer(
                 //   mask 是黑色整屏遮罩 —— 它会闪一下，这里滤掉不画。
                 val rawEt = (android.os.SystemClock.uptimeMillis() - skinEnterT0) / 16.7f
                 val et = rawEt.coerceIn(0f, 21f)   // 未来时间 → 停在 t=0，UI 一直在
-                if (skinIntroDbg < 2) { skinIntroDbg++; android.util.Log.i("PMEmote", "skinship: intro show t=" + et) }
+                if (skinIntroDbg < 2) { skinIntroDbg++; AppLog.i("PMEmote", "skinship: intro show t=" + et) }
                 addSkinPanelShow(et)
             } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
                 skinEnterT0 = 0L
@@ -8453,7 +8453,7 @@ class StageRenderer(
             closeText = allClose.filter { it.label == "setsumei" }
             // 2026-11-09（⑥）：decide 的 "方框" 排查 —— 打一次各层的 bm / 实际混合 / 透明度
             if (deciding && closeDbg++ < 2) {
-                android.util.Log.i("PMEmote", "close decide parts " + closeBtn.joinToString(",") {
+                AppLog.i("PMEmote", "close decide parts " + closeBtn.joinToString(",") {
                     it.label + "/" + it.icon + "/bm" + it.bm + "→" + blendFor(it) + "/opa" + (it.opa * 255f).toInt()
                 })
             }
@@ -8497,7 +8497,7 @@ class StageRenderer(
         if (skinAffDbg < 3) {
             val g2 = parts.filter { it.icon == "0101" || it.icon == "0100" || it.icon == "0098" || it.label == "koukando_base" }
             skinAffDbg++
-            android.util.Log.i("PMEmote", "aff parts n=" + g2.size + " / all=" + parts.size + " " + g2.joinToString(",") {
+            AppLog.i("PMEmote", "aff parts n=" + g2.size + " / all=" + parts.size + " " + g2.joinToString(",") {
                 it.label + "/" + it.icon + "/" + it.tex + "@" + it.cx.toInt() + "," + it.cy.toInt() +
                     " clip=" + (it.clip?.joinToString(",") ?: "-") + " opa=" + it.opa
             })
@@ -8528,7 +8528,7 @@ class StageRenderer(
             val age = android.os.SystemClock.uptimeMillis() - skinCostumeT0
             if (age in 0L..2500L) {
                 val g = parts.filter { it.cx < 320f }
-                android.util.Log.i("PMEmote", "affmove age=" + age + " anim=" + skinCostumeAnim +
+                AppLog.i("PMEmote", "affmove age=" + age + " anim=" + skinCostumeAnim +
                     " costume=" + skinCostume + " enterT0=" + skinEnterT0 + " tier=" + skinLikeCur +
                     " all=" + parts.size + " left=" + g.size + " " +
                     g.take(8).joinToString(" | ") {
@@ -8553,7 +8553,7 @@ class StageRenderer(
             val over = d.parts(obj, "over", ag)
             // 2026-11-09（④）：一次按下打一行，用来确认 over 各层的 fx（R 的 huchi/white 应为 1）
             if (over.isNotEmpty() && pressDbg++ < 2) {
-                android.util.Log.i("PMEmote", "btn over " + obj + " ag=" + ag.toInt() + " " + over.joinToString(",") {
+                AppLog.i("PMEmote", "btn over " + obj + " ag=" + ag.toInt() + " " + over.joinToString(",") {
                     it.label + "/" + it.icon + "/fx" + (if (it.flipX) 1 else 0) + "/opa" + (it.opa * 255f).toInt()
                 })
             }
@@ -8796,7 +8796,7 @@ class StageRenderer(
         val nv = Flow.setSysArrayFlag(name, index, 1, 1)
         if (nv < 0) return -1
         val bit = index % 32
-        android.util.Log.i("Plamemo", "mark seen " + name + " idx=" + index +
+        AppLog.i("Plamemo", "mark seen " + name + " idx=" + index +
                 " " + key + " " + old + "→" + nv +
                 " bit" + bit + "=" + ((nv shr bit) and 1) +
                 "（setArraySystemFlag(name,index,1,1)）")
@@ -8863,7 +8863,7 @@ class StageRenderer(
         val byCfg = configGroups("replaymode").size
         val n = if (byCfg > 0) minOf(byFrames, byCfg) else byFrames
         if (diaryDbg == 0) {
-            android.util.Log.i("Plamemo", "diary: total frames=" + byFrames + " cfg=" + byCfg +
+            AppLog.i("Plamemo", "diary: total frames=" + byFrames + " cfg=" + byCfg +
                     " → " + n + " (page/text_base lastTime=" + d.stateLastTime("page", "text_base") + ")")
         }
         return maxOf(0, n)
@@ -8877,18 +8877,18 @@ class StageRenderer(
         if (extraTab != 3) return false          // 正文只挂在 MEMORY（左侧第 4 行 DIARY）上
         // EX28-①：正在播 `diary/hide` 的 31 帧里不接受"再开一篇"（那会让 hide 淡掉的是新页，且 diaryIdx 被改写）
         if (diaryHideT0 > 0L) {
-            android.util.Log.i("Plamemo", "diary: 关闭动画进行中 → 忽略 open idx=" + i)
+            AppLog.i("Plamemo", "diary: 关闭动画进行中 → 忽略 open idx=" + i)
             return false
         }
         // 脚本 `showDiary(n)`：13 帧 sync 之后 **先判 `isCgOpen(n)`，没解锁直接 return**（override.nut L5626-5628）。
         // 不判的话，画面上"空着的格子"（未解锁 ⇒ type/comment/unread 都是 0）点进去照样能看到正文 —— 用户实机就是这么发现的。
         if (!isMemoryEntryOpen(i)) {
-            android.util.Log.i("Plamemo", "diary: idx=" + i + " 未解锁 → 不打开（脚本 showDiary 的 isCgOpen 分支）")
+            AppLog.i("Plamemo", "diary: idx=" + i + " 未解锁 → 不打开（脚本 showDiary 的 isCgOpen 分支）")
             return false
         }
         val total = diaryTotal()
         if (total <= 0) {
-            android.util.Log.i("Plamemo", "diary: pm_extra_diary/page 取不到帧数 → 不打开")
+            AppLog.i("Plamemo", "diary: pm_extra_diary/page 取不到帧数 → 不打开")
             return false
         }
         diaryIdx = i.coerceIn(0, total - 1)
@@ -8902,7 +8902,7 @@ class StageRenderer(
         // 的第一句，打开正文就置位；MEMORY 的 `bt_NN::unread` 下一帧现算 ⇒ 返回时未读标记就没了。
         markSeenAt("diary", diaryIdx)
         diaryDbg = 1                             // 让 drawDiaryPage 打一行
-        android.util.Log.i("Plamemo", "diary: open idx=" + diaryIdx + "/" + total +
+        AppLog.i("Plamemo", "diary: open idx=" + diaryIdx + "/" + total +
                 " frame=t=" + (diaryIdx + 1) +
                 " txt=" + (configGroups("replaymode").getOrNull(diaryIdx)?.firstOrNull() ?: "<none>"))
         return true
@@ -8918,11 +8918,11 @@ class StageRenderer(
     fun extraDiaryClose(via: String): String? {
         if (diaryIdx < 0) return null
         if (diaryHideT0 > 0L) {
-            android.util.Log.i("Plamemo", "diary: 关闭动画中再点左侧（" + via + "）→ 幂等忽略")
+            AppLog.i("Plamemo", "diary: 关闭动画中再点左侧（" + via + "）→ 幂等忽略")
             return "busy"
         }
         startDiaryHide()
-        android.util.Log.i("Plamemo", "extra: diary " + via + " 点左侧 → 关闭（原版只有取消键，移动端新增入口）")
+        AppLog.i("Plamemo", "extra: diary " + via + " 点左侧 → 关闭（原版只有取消键，移动端新增入口）")
         return "diary-hide"
     }
 
@@ -8985,7 +8985,7 @@ class StageRenderer(
         // 退回 MEMORY 时 bt_NN::unread 仍是 1（= NEW 角标不消）。这里补上同两句。
         diarySeen.add(to)
         markSeenAt("diary", to)
-        android.util.Log.i("Plamemo", "diary: 翻篇 " + state + " 起（" + from + "→" + to +
+        AppLog.i("Plamemo", "diary: 翻篇 " + state + " 起（" + from + "→" + to +
                 "）播 diary/" + state + " " + motion("pm_extra_diary")?.stateLastTime("diary", state) +
                 " 帧；" + (if (state == "next") "text_base=" + (from + 1) + "（旧，垫在下面）/ test=" + (to + 1) + "（新，纸面上）"
                             else "text_base=" + (to + 1) + "（新，垫在下面）/ test=" + (from + 1) + "（旧，被卷走）") +
@@ -8998,7 +8998,7 @@ class StageRenderer(
         diaryHideT0 = android.os.SystemClock.uptimeMillis()
         diaryHideF0 = frameCount
         diaryHideDoneFrames = 0
-        android.util.Log.i("Plamemo", "extra: diary close idx=" + diaryIdx +
+        AppLog.i("Plamemo", "extra: diary close idx=" + diaryIdx +
                 " → 播 diary/hide（" + motion("pm_extra_diary")?.stateLastTime("diary", "hide") + " 帧）")
     }
 
@@ -9010,7 +9010,7 @@ class StageRenderer(
         if (diaryHideT0 == 0L) return
         diaryHideT0 = 0L
         diaryIdx = -1
-        android.util.Log.i("Plamemo", "extra: diary hide 播完（" + diaryHideDoneFrames + " 帧" +
+        AppLog.i("Plamemo", "extra: diary hide 播完（" + diaryHideDoneFrames + " 帧" +
                 (if (force) "，立即收尾" else "") + "：" + why + "）→ 回 MEMORY 21 格")
         diaryHideDoneFrames = 0
     }
@@ -9068,7 +9068,7 @@ class StageRenderer(
             val f = (frameCount - diaryNavF0).toFloat()
             val wallF = (android.os.SystemClock.uptimeMillis() - diaryNavT0) / 1000f * 60f
             if (!names.contains(nav) || navLen <= 0f || f >= navLen || wallF > 200f) {
-                android.util.Log.i("Plamemo", "diary: 翻篇 " + nav + " 播完（" + diaryNavFrame() + "/" +
+                AppLog.i("Plamemo", "diary: 翻篇 " + nav + " 播完（" + diaryNavFrame() + "/" +
                         f1(navLen) + " 帧" + (if (wallF > 200f) "，墙钟兜底" else "") + "）→ normal idx=" +
                         diaryIdx + "（脚本 onStop → Init2 清 m_playing，5750-5758）")
                 diaryNavState = null
@@ -9092,12 +9092,12 @@ class StageRenderer(
         }
         val parts = d.parts("diary", stt, stT, prm)
         if (parts.isEmpty()) {
-            if (diaryDbg <= 3) android.util.Log.i("Plamemo", "diary: draw " + stt + " parts=0（贴图没加载？）")
+            if (diaryDbg <= 3) AppLog.i("Plamemo", "diary: draw " + stt + " parts=0（贴图没加载？）")
             return
         }
         if (diaryDbg <= 3) {
             diaryDbg++
-            android.util.Log.i("Plamemo", "diary: draw " + stt + " idx=" + diaryIdx + " t=" + v +
+            AppLog.i("Plamemo", "diary: draw " + stt + " idx=" + diaryIdx + " t=" + v +
                     " parts=" + parts.size + " " + parts.joinToString(",") { p -> p.label + ":" + p.tex + "/" + p.icon })
         }
         // EX24：正文页**不走黑罩**（数据里没有 fade_out，`diary/show` 自己就是跨在 MEMORY 面板上的
@@ -9139,12 +9139,12 @@ class StageRenderer(
         // 边界判据**先于**"正在换变体"的门闩：脚本 3875 那句 if 在最外层，翻不动就是翻不动；
         // 这样在最后一变体上连甩两次，第二下仍然是"到边界"（而不是"忙"）。
         if (extraCgIdx + 1 >= extraCgList.size) {
-            android.util.Log.i("Plamemo", "extra: cg next at edge idx=" + extraCgIdx +
+            AppLog.i("Plamemo", "extra: cg next at edge idx=" + extraCgIdx +
                     "/" + (extraCgList.size - 1))
             return null
         }
         if (cgSwapPhase != 0) {
-            android.util.Log.i("Plamemo", "extra: cg next 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
+            AppLog.i("Plamemo", "extra: cg next 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
                     " 段第 " + cgSwapF + " 帧（脚本 next()：64 帧同步淡出淡入，中间收不到输入）")
             return null
         }
@@ -9153,7 +9153,7 @@ class StageRenderer(
         // 起两拍：拍A 旧图 1→0（32 帧）→ 交给宿主换图（停黑等上传）→ 拍B 新图 0→1（32 帧）。
         // 出处：override.nut:3873-3886（next）+ 3854-3871（fade_out，-8/帧）+ 3835-3852（fade_in，+8/帧）。
         startCgSwap(n)
-        android.util.Log.i("Plamemo", "extra: cg next → idx=" + extraCgIdx + "/" +
+        AppLog.i("Plamemo", "extra: cg next → idx=" + extraCgIdx + "/" +
                 (extraCgList.size - 1) + " name=" + n + "（拍A fade_out " + CG_FADE_OUT.toInt() +
                 " 帧 → 换图 → 拍B fade_in " + CG_FADE_OUT.toInt() + " 帧，override.nut:3873-3886）")
         return n
@@ -9168,18 +9168,18 @@ class StageRenderer(
     fun extraCgPrev(): String? {
         if (extraCgList.isEmpty()) return null
         if (extraCgIdx - 1 < 0) {
-            android.util.Log.i("Plamemo", "extra: cg prev at edge idx=" + extraCgIdx + "/0")
+            AppLog.i("Plamemo", "extra: cg prev at edge idx=" + extraCgIdx + "/0")
             return null
         }
         if (cgSwapPhase != 0) {
-            android.util.Log.i("Plamemo", "extra: cg prev 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
+            AppLog.i("Plamemo", "extra: cg prev 忽略 —— 换变体两拍还在第 " + cgSwapPhase +
                     " 段第 " + cgSwapF + " 帧")
             return null
         }
         extraCgIdx--
         val n = extraCgList[extraCgIdx]
         startCgSwap(n)
-        android.util.Log.i("Plamemo", "extra: cg prev → idx=" + extraCgIdx + "/" +
+        AppLog.i("Plamemo", "extra: cg prev → idx=" + extraCgIdx + "/" +
                 (extraCgList.size - 1) + " name=" + n + "（移动端新增：脚本只有 next()；两拍同 next）")
         return n
     }
@@ -9235,7 +9235,7 @@ class StageRenderer(
             // EX31：换变体（cgSwapPhase != 0）时也不要让贴图自己淡入 —— 两拍统一由 [cgSwapF] 驱动
             cgFadeT0 = if (cgRevealByFade || cgSwapPhase != 0) 0L else android.os.SystemClock.uptimeMillis()
             cgDarkLogged = false                              // 新图：黑底取证日志再打一次
-            android.util.Log.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
+            AppLog.i("Plamemo", "extraCg upload " + extraCgName + " " + extraCgW + "x" + extraCgH +
                     (if (cgRevealByFade) "（淡入交给黑罩放行，EX24）" else ""))
         }
         // ---- EX31：组内换变体的两拍（脚本 next()：fade_out 32 帧 → 换图 → fade_in 32 帧）----
@@ -9253,7 +9253,7 @@ class StageRenderer(
                         cgSwapPhase = 2; cgSwapF = 0
                         cgSwapT0 = android.os.SystemClock.uptimeMillis()   // 等图有**自己**的一份预算
                         val nm = cgSwapName
-                        android.util.Log.i("Plamemo", "extra: cg swap 拍A 完（" + outLen +
+                        AppLog.i("Plamemo", "extra: cg swap 拍A 完（" + outLen +
                                 " 帧，旧图 1→0 = fade_out）→ visible=false、m_current++、initialize()" +
                                 " → 换图 name=" + nm + "（override.nut:3877-3884）")
                         nm?.let { onCgSwap?.invoke(it) }
@@ -9272,10 +9272,10 @@ class StageRenderer(
                     if (ready) {
                         cgSwapPhase = 3; cgSwapF = 0
                         cgSwapT0 = android.os.SystemClock.uptimeMillis()
-                        android.util.Log.i("Plamemo", "extra: cg swap 拍B 起（贴图已就绪 " + extraCgName +
+                        AppLog.i("Plamemo", "extra: cg swap 拍B 起（贴图已就绪 " + extraCgName +
                                 "）→ 新图 0→1，fade_in " + inLen + " 帧（override.nut:3881-3883）")
                     } else if (wall > CG_SWAP_MAX_MS) {
-                        android.util.Log.i("Plamemo", "WARN extra: cg swap 等图超时 " + wall +
+                        AppLog.i("Plamemo", "WARN extra: cg swap 等图超时 " + wall +
                                 "ms > " + CG_SWAP_MAX_MS + "ms（pending=" + (extraCgPending != null) +
                                 " name=" + extraCgName + "）→ 强行进拍B，绝不停在黑屏")
                         cgSwapPhase = 3; cgSwapF = 0
@@ -9284,7 +9284,7 @@ class StageRenderer(
                 }
                 3 -> {
                     if (cgSwapF >= inLen) {
-                        android.util.Log.i("Plamemo", "extra: cg swap 拍B 完（" + inLen +
+                        AppLog.i("Plamemo", "extra: cg swap 拍B 完（" + inLen +
                                 " 帧，新图 0→1）→ idx=" + extraCgIdx + "/" + (extraCgList.size - 1) +
                                 " name=" + extraCgName + "（setPosition()，override.nut:3884）")
                         cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
@@ -9321,13 +9321,13 @@ class StageRenderer(
             val total = CG_FADE_OUT + hideLast
             val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
             if (closeT >= total) {
-                android.util.Log.i("Plamemo", "extra: cg close done（拍A " + CG_FADE_OUT.toInt() +
+                AppLog.i("Plamemo", "extra: cg close done（拍A " + CG_FADE_OUT.toInt() +
                         "f + 拍B " + f1(hideLast) + "f = " + total.toInt() + "f，墙钟 " + wall +
                         "ms）→ 回 ALBUM 面板（不重播 show）")
             } else if (wall > CG_CLOSE_MAX_MS) {
                 // 兜底：墙钟 2.0 s（= 63 帧 ×2）到点就强制收尾并告警 —— **绝不允许永久黑屏**
                 // （实测：关闭途中按 HOME 让 GL 停摆，回到前台第一帧就走到这里，见 notes §4）
-                android.util.Log.i("Plamemo", "WARN extra: cg close 墙钟兜底 " + wall + "ms > " +
+                AppLog.i("Plamemo", "WARN extra: cg close 墙钟兜底 " + wall + "ms > " +
                         CG_CLOSE_MAX_MS + "ms（只画到第 " + cgCloseF + "/" + total.toInt() +
                         " 帧）→ 强制收尾，绝不留在黑屏")
             }
@@ -9341,7 +9341,7 @@ class StageRenderer(
             // 逻辑帧一帧可能推进 2 帧（掉到 30 fps 时），所以用 >= + 一次性锁存，不能写 ==
             if (cgCloseF >= CG_FADE_OUT.toInt() && !cgCloseBLogged) {
                 cgCloseBLogged = true
-                android.util.Log.i("Plamemo", "extra: cg close 拍B 起（第 " + cgCloseF +
+                AppLog.i("Plamemo", "extra: cg close 拍B 起（第 " + cgCloseF +
                         " 帧）→ cgview/hide 黑 255→0，贴图已 visible=false")
             }
         }
@@ -9375,7 +9375,7 @@ class StageRenderer(
         // 一次性取证（每个 CG 实例一行）：打开期间采样到的黑底值必须是 255（= `show` 的终态）
         if (!cgDarkLogged && closeT < 0f) {
             cgDarkLogged = true
-            android.util.Log.i("Plamemo", "extra: cgview base 采样 show t=" + f1(showLast - 1e-3f) +
+            AppLog.i("Plamemo", "extra: cgview base 采样 show t=" + f1(showLast - 1e-3f) +
                     " → dark=" + f1(dark * 255f) + "/255（打开期间贴图盖在上面，所以观感不变）")
         }
         // 顺序：**先黑底、后贴图**。原版贴图是 `createPicture(..., 1)`（priority 1，override.nut:3804），
@@ -9404,7 +9404,7 @@ class StageRenderer(
     @Volatile private var extraCgUiShow = true
     fun toggleExtraCgUi(): Boolean {
         extraCgUiShow = !extraCgUiShow
-        android.util.Log.i("Plamemo", "extra: cgview disp=" + (if (extraCgUiShow) "show" else "hide"))
+        AppLog.i("Plamemo", "extra: cgview disp=" + (if (extraCgUiShow) "show" else "hide"))
         return extraCgUiShow
     }
     fun extraCgUiVisible(): Boolean = extraCgUiShow
@@ -9464,13 +9464,13 @@ class StageRenderer(
     private fun startCgClose(why: String) {
         // 关闭优先：正在换变体的两拍一律作废（否则关闭会把"半黑的换图"带进两拍黑）
         if (cgSwapPhase != 0) {
-            android.util.Log.i("Plamemo", "extra: cg swap 作废（第 " + cgSwapPhase + " 段）—— 改为关闭")
+            AppLog.i("Plamemo", "extra: cg swap 作废（第 " + cgSwapPhase + " 段）—— 改为关闭")
             cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
         }
         cgCloseT0 = android.os.SystemClock.uptimeMillis()
         cgCloseF = -1
         cgCloseBLogged = false
-        android.util.Log.i("Plamemo", "extra: cg close 开始（" + why +
+        AppLog.i("Plamemo", "extra: cg close 开始（" + why +
                 "）→ 拍A fade_out " + CG_FADE_OUT.toInt() + "f（图 1→0，黑保持 show 终态 255）+ 拍B " +
                 "cgview/hide 黑 255→0（31f），合计 63f；期间吞输入（= lockMotion）")
     }
@@ -9478,7 +9478,7 @@ class StageRenderer(
     /** 兜底收尾：清 CG 回到下面的面板。只清 CG 自己的状态，**不碰**面板的页码/焦点/选中 */
     private fun forceEndCgClose(why: String) {
         val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
-        android.util.Log.i("Plamemo", "WARN extra: cg close 强制收尾（" + why + "，墙钟 " + wall +
+        AppLog.i("Plamemo", "WARN extra: cg close 强制收尾（" + why + "，墙钟 " + wall +
                 "ms，画到第 " + cgCloseF + " 帧）→ 直接回面板")
         cgCloseT0 = 0L; cgCloseF = -1
         cgSwapPhase = 0; cgSwapName = null; cgSwapF = -1; cgSwapT0 = 0L
@@ -9499,7 +9499,7 @@ class StageRenderer(
         if (cgCloseT0 > 0L) {
             val wall = android.os.SystemClock.uptimeMillis() - cgCloseT0
             if (wall > CG_CLOSE_MAX_MS) { forceEndCgClose("再点一下且已超时"); return true }
-            android.util.Log.i("Plamemo", "extra: cg tap → 关闭已在进行（第 " + cgCloseF +
+            AppLog.i("Plamemo", "extra: cg tap → 关闭已在进行（第 " + cgCloseF +
                     " 帧，" + wall + "ms）→ 忽略，不重启动画（幂等）")
             return true
         }
@@ -9601,7 +9601,7 @@ class StageRenderer(
             titlePageTex[name] = id[0]
             id[0]
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "title page fail " + name + ": " + e)
+            AppLog.i("Plamemo", "title page fail " + name + ": " + e)
             0
         }
     }
@@ -9689,7 +9689,7 @@ class StageRenderer(
             if (v == 1 || v == 2) menuSelVals[i] = 3
         }
         if (focus in menuSelVals.indices) menuSelVals[focus] = 2
-        android.util.Log.i("Plamemo", "extra: changeCursor focus=" + focus +
+        AppLog.i("Plamemo", "extra: changeCursor focus=" + focus +
                 " → item_01..04 select=" + menuSelVals.joinToString(","))
     }
 
@@ -9726,7 +9726,7 @@ class StageRenderer(
         }
         if (sig == lineDbgSig && (lineDbgTick++ % 60 != 0)) return
         lineDbgSig = sig
-        android.util.Log.i("Plamemo", "lineDbg f=" + frameCount + " " + tag + " n=" + hits.size +
+        AppLog.i("Plamemo", "lineDbg f=" + frameCount + " " + tag + " n=" + hits.size +
                 " row=" + f1(lineRowY) + " " + sig)
     }
 
@@ -9752,7 +9752,7 @@ class StageRenderer(
             GLES20.glReadPixels(xPix, yPix, w, bandH, GLES20.GL_RGBA,
                     GLES20.GL_UNSIGNED_BYTE, buf)
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "linePx fail: " + e); return
+            AppLog.i("Plamemo", "linePx fail: " + e); return
         }
         buf.rewind()
         var n = 0
@@ -9771,13 +9771,13 @@ class StageRenderer(
             }
         }
         if (n == 0) {
-            android.util.Log.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=0（这一行没红像素）")
+            AppLog.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=0（这一行没红像素）")
             return
         }
         val top = cnt.entries.maxByOrNull { it.value }!!
         val tr = (top.key shr 16) and 0xFF; val tg = (top.key shr 8) and 0xFF; val tb = top.key and 0xFF
         // 比值 = 实测 ÷ 图集（图集 0019 的线条本体 = 252,106,127，完全不透明）
-        android.util.Log.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=" + n +
+        AppLog.i("Plamemo", "linePx f=" + frameCount + " y=" + f1(lineRowY) + " n=" + n +
                 " mean=(" + (sr / n) + "," + (sg / n) + "," + (sb / n) + ")" +
                 " top=((" + tr + "," + tg + "," + tb + ")," + top.value + ")" +
                 " ratio=" + f2((sr.toFloat() / n) / 252f) + "/" + f2((sg.toFloat() / n) / 106f) +
@@ -9817,10 +9817,10 @@ class StageRenderer(
         val d = try {
             val s = loadMotionJson(pkg)
             MotionDoc(s).also {
-                android.util.Log.i("Plamemo", "motion " + pkg + ": " + it.w + "x" + it.h + " / " + it.pages().size + " 页 / easing " + it.easingCount() + " 条")
+                AppLog.i("Plamemo", "motion " + pkg + ": " + it.w + "x" + it.h + " / " + it.pages().size + " 页 / easing " + it.easingCount() + " 条")
             }
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "motion load fail " + pkg + ": " + e); null
+            AppLog.i("Plamemo", "motion load fail " + pkg + ": " + e); null
         }
         motionDocs[pkg] = d
         return d
@@ -9855,7 +9855,7 @@ class StageRenderer(
             motionPageTex[key] = id[0]
             id[0]
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "motion page fail " + key + ": " + e); 0
+            AppLog.i("Plamemo", "motion page fail " + key + ": " + e); 0
         }
     }
 
@@ -9883,10 +9883,10 @@ class StageRenderer(
         val doc = motion(pkg) ?: return 0f
         var cover = 0f
         if (mpDbg++ < 24) {
-            android.util.Log.i("Plamemo", "drawMotionParts " + pkg + " n=" + parts.size + " k=" + k + " dy=" + dyOff + " a=" + alpha)
+            AppLog.i("Plamemo", "drawMotionParts " + pkg + " n=" + parts.size + " k=" + k + " dy=" + dyOff + " a=" + alpha)
             for (i in 0 until minOf(3, parts.size)) {
                 val q = parts[i]
-                android.util.Log.i("Plamemo", "   part " + q.label + " " + q.tex + "/" + q.icon +
+                AppLog.i("Plamemo", "   part " + q.label + " " + q.tex + "/" + q.icon +
                         " @" + q.cx.toInt() + "," + q.cy.toInt() + " " + q.sx + "x" + q.sy + " opa=" + q.opa)
             }
         }
@@ -10089,7 +10089,7 @@ class StageRenderer(
         }
         if (particlesOn && pxDbg++ % 60 == 0) {
             val lives = emitters.map { e -> e.pMotions.joinToString(",") { (o, s) -> "$o/$s=" + doc.stateLastTime(o, s) } }
-            android.util.Log.i("Plamemo", "particles n=" + pxList.size + " dropped=" + dropped +
+            AppLog.i("Plamemo", "particles n=" + pxList.size + " dropped=" + dropped +
                     " deleteOutside=" + emitters.joinToString(",") { it.pDeleteOutside.toString() } +
                     " life=" + lives.joinToString(";"))
         }
@@ -10171,7 +10171,7 @@ class StageRenderer(
                         val rl = doc.stateLastTime("TITLEMENU", "show3").let { if (it > 0f) it else 31f }
                         if (rf < rl) { passes.add(Triple("TITLEMENU", "show3", rf)); return }
                         menuReturnT0 = 0L
-                        android.util.Log.i("Plamemo", "menu return: show3 播完（" + rl.toInt() + "f）→ 稳态")
+                        AppLog.i("Plamemo", "menu return: show3 播完（" + rl.toInt() + "f）→ 稳态")
                     }
                     if (elapsed < 61f) passes.add(Triple("TITLEMENU", "show", elapsed))
                     else passes.add(Triple("TITLE_MENU_BASE", "normal", elapsed))
@@ -10206,16 +10206,16 @@ class StageRenderer(
             parts.addAll(doc.parts(o, s2, t2, pr, selectFor))
         }
         if (titleDbg++ < 2) {
-            android.util.Log.i("Plamemo", "motion " + st + " parts=" + parts.size + " t=" + elapsed.toInt())
+            AppLog.i("Plamemo", "motion " + st + " parts=" + parts.size + " t=" + elapsed.toInt())
         }
         // `--ei animdbg 1`：把标题菜单五项的实际矩形打出来（EX15 用它对准点按坐标）
         if (instDbgWanted && st == "menu" && titleRowDbg++ < 2) {
             val rows = parts.map { it.label + "@" + f1(it.cx) + "," + f1(it.cy) }
-            android.util.Log.i("Plamemo", "titleRows " + rows.joinToString(" | "))
+            AppLog.i("Plamemo", "titleRows " + rows.joinToString(" | "))
         }
         // 出场/动画期每 20 帧打一行，确认 elapsed 在走、切换点（t=61）有没有崩
         if (st == "menu" && menuDbg++ % 20 == 0) {
-            android.util.Log.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
+            AppLog.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
         }
         drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
         if (particlesOn) {
@@ -10301,7 +10301,7 @@ class StageRenderer(
         val st = titleState ?: return
         val doc = titleDoc ?: return
         val arr = doc.optJSONObject("states")?.optJSONArray(st) ?: return
-        if (titleDbg++ < 3) android.util.Log.i("Plamemo", "drawTitle " + st + " parts=" + arr.length())
+        if (titleDbg++ < 3) AppLog.i("Plamemo", "drawTitle " + st + " parts=" + arr.length())
         // 20:9 屏上 16:9 的舞台会被信箱化（左右黑边）—— 先铺一块比舞台大的底色盖住黑边：
         // 卡片屏用白、菜单用深蓝，避免出现「多出来的黑边/阴影」
         if (st.startsWith("card")) drawSolid(-400f, -400f, 1760f, 1344f, 1f, 1f, 1f, 1f)
@@ -10407,12 +10407,12 @@ class StageRenderer(
         // 编译/链接失败必须打出来：以前静默失败 ⇒ 整个舞台黑屏（用户只看到黑屏，日志里什么也没有）
         val ok = IntArray(1)
         GLES20.glGetShaderiv(vsId, GLES20.GL_COMPILE_STATUS, ok, 0)
-        if (ok[0] == 0) android.util.Log.e("Plamemo", "vertex shader FAIL: " + GLES20.glGetShaderInfoLog(vsId))
+        if (ok[0] == 0) AppLog.e("Plamemo", "vertex shader FAIL: " + GLES20.glGetShaderInfoLog(vsId))
         GLES20.glGetShaderiv(fsId, GLES20.GL_COMPILE_STATUS, ok, 0)
-        if (ok[0] == 0) android.util.Log.e("Plamemo", "fragment shader FAIL: " + GLES20.glGetShaderInfoLog(fsId))
+        if (ok[0] == 0) AppLog.e("Plamemo", "fragment shader FAIL: " + GLES20.glGetShaderInfoLog(fsId))
         GLES20.glAttachShader(p, vsId); GLES20.glAttachShader(p, fsId); GLES20.glLinkProgram(p)
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) android.util.Log.e("Plamemo", "program link FAIL: " + GLES20.glGetProgramInfoLog(p))
+        if (ok[0] == 0) AppLog.e("Plamemo", "program link FAIL: " + GLES20.glGetProgramInfoLog(p))
         return p
     }
 }

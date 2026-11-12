@@ -28,7 +28,7 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
-            try { drawOnce() } catch (t: Throwable) { android.util.Log.e("Plamemo", "dragfx canvas err", t) }
+            try { drawOnce() } catch (t: Throwable) { AppLog.e("Plamemo", "dragfx canvas err", t) }
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -43,7 +43,7 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
     }
 
     override fun surfaceCreated(h: SurfaceHolder) {
-        android.util.Log.i("Plamemo", "dragfx surface created " + width + "x" + height)
+        AppLog.i("Plamemo", "dragfx surface created " + width + "x" + height)
         running = true
         cleared = false
         Choreographer.getInstance().postFrameCallback(frame)
@@ -58,12 +58,12 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
     private fun drawOnce() {
         renderer.dragFxTick()
         val active = renderer.dragFxActive()
-        if (active && !lastActive) android.util.Log.i("Plamemo", "dragfx surface active")
+        if (active && !lastActive) AppLog.i("Plamemo", "dragfx surface active")
         if (!active && cleared && !lastActive) return
         var c: Canvas? = null
         try {
             c = holder.lockCanvas()
-            if (c == null && active) android.util.Log.e("Plamemo", "dragfx lockCanvas null active=" + active)
+            if (c == null && active) AppLog.e("Plamemo", "dragfx lockCanvas null active=" + active)
             if (c != null) {
                 c.drawColor(0, PorterDuff.Mode.CLEAR)
                 if (active) renderer.drawSkinshipDragFxSurface(c, width, height)

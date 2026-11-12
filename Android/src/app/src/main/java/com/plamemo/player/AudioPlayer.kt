@@ -58,7 +58,7 @@ object AudioPlayer {
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
         volVoice = (voiceVolume * headroom).coerceIn(0f, 1f)
         runCatching { bgm?.t?.setVolume(volBgm) }
-        android.util.Log.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
+        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
     }
 
     fun underrunCount(): Int = bgmUnderruns
@@ -193,7 +193,7 @@ object AudioPlayer {
     @Synchronized
     fun playBgm(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
         try {
-            if (src.isEmpty()) { android.util.Log.i("Plamemo", "bgm: play fail empty pcm"); return }
+            if (src.isEmpty()) { AppLog.i("Plamemo", "bgm: play fail empty pcm"); return }
             stopBgm()
             val loopStart = crossfadeLoopInPlace(src, channels, sampleRate)
             val pcm = src
@@ -215,12 +215,12 @@ object AudioPlayer {
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
             } catch (e: Throwable) {
-                android.util.Log.i("Plamemo", "bgm: play fail build " + e)
+                AppLog.i("Plamemo", "bgm: play fail build " + e)
                 return
             }
             // 建好之后先验状态：初始化失败的轨道后续每一步都可能抛 IllegalStateException
             if (t.state != AudioTrack.STATE_INITIALIZED) {
-                android.util.Log.i("Plamemo", "bgm: play fail state=" + t.state)
+                AppLog.i("Plamemo", "bgm: play fail state=" + t.state)
                 runCatching { t.release() }
                 return
             }
@@ -229,7 +229,7 @@ object AudioPlayer {
             bgm = track
             bgmRun = true
             bgmAudible = true
-            android.util.Log.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B gen=" + track.gen)
+            AppLog.i("Plamemo", "bgm start pcm=" + pcm.size + " sr=" + sampleRate + " ch=" + channels + " buf=" + bufSize + "B gen=" + track.gen)
             // 先预写半个 buffer 再 play：避免起播 underrun（那也是「啪」的来源之一）
             var preoff = loopStart
             runCatching {
@@ -242,7 +242,7 @@ object AudioPlayer {
                 }
             }
             runCatching { t.play() }.onFailure {
-                android.util.Log.i("Plamemo", "bgm: play fail play() " + it)
+                AppLog.i("Plamemo", "bgm: play fail play() " + it)
             }
             val th = Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
@@ -256,7 +256,7 @@ object AudioPlayer {
                         if (n <= 0) { off = loopStart; continue }
                         val w = t.write(pcm, off, n)
                         if (w < 0) {
-                            android.util.Log.i("Plamemo", "bgm: play fail write=" + w + " gen=" + track.gen)
+                            AppLog.i("Plamemo", "bgm: play fail write=" + w + " gen=" + track.gen)
                             break
                         }
                         if (w == 0) { Thread.sleep(2); continue }
@@ -265,20 +265,20 @@ object AudioPlayer {
                             val u = t.underrunCount
                             if (u > bgmUnderruns) {
                                 bgmUnderruns = u
-                                android.util.Log.i("Plamemo", "bgm underrun #" + u + " (卡顿把 BGM 抽干了)")
+                                AppLog.i("Plamemo", "bgm underrun #" + u + " (卡顿把 BGM 抽干了)")
                             }
                         }
                     }
                 } catch (e: Throwable) {
                     // 走到这里通常就是「轨道已经被释放」—— 正常竞态，不当崩溃
-                    android.util.Log.i("Plamemo", "bgm: play fail writer " + e)
+                    AppLog.i("Plamemo", "bgm: play fail writer " + e)
                 }
             }
             th.isDaemon = true
             bgmThread = th
             th.start()
         } catch (e: Throwable) {
-            android.util.Log.i("Plamemo", "bgm: play fail " + e)
+            AppLog.i("Plamemo", "bgm: play fail " + e)
         }
     }
 

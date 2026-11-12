@@ -37,7 +37,7 @@ object EmoteGeometry {
     fun load(path: String): Frame? = try {
         parse(File(path).readBytes())
     } catch (t: Throwable) {
-        android.util.Log.e("PMEmote", "geometry load failed: " + path + " " + t)
+        AppLog.e("PMEmote", "geometry load failed: " + path + " " + t)
         null
     }
 
@@ -68,7 +68,7 @@ object EmoteGeometry {
             val n = buf.int
             draws.add(Batch(part, owner, n, sliceVerts(buf, n)))
         }
-        android.util.Log.i(
+        AppLog.i(
             "PMEmote",
             "geometry: parts=" + parts + " masks=" + nMask + " draws=" + nDraw +
                 " tris=" + draws.sumOf { it.triCount },

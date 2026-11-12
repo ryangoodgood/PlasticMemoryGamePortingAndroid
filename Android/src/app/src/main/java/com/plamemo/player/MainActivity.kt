@@ -157,6 +157,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // EX276：日志同时落盘到 cacheDir/app.log（偶发问题事后也能取，不用一直连着 adb）
+        try {
+            AppLog.init(cacheDir)
+            AppLog.i("PMEmote", "AppLog 就绪: " + (AppLog.path ?: "?"))
+        } catch (t: Throwable) {}
         val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
         val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
         // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
@@ -768,16 +773,16 @@ class MainActivity : AppCompatActivity() {
                 val tag = "PMEmote"
                 try {
                     if (!EmoteNative.isLoaded()) {
-                        android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
+                        AppLog.e(tag, "so 未加载: " + EmoteNative.loadError())
                         return@Thread
                     }
-                    android.util.Log.i(tag, "abi=" + EmoteNative.abi())
+                    AppLog.i(tag, "abi=" + EmoteNative.abi())
                     val t0 = SystemClock.elapsedRealtime()
                     val out = EmoteNative.parseModel(p)
-                    out.lineSequence().forEach { android.util.Log.i(tag, it) }
-                    android.util.Log.i(tag, "parse done in " + (SystemClock.elapsedRealtime() - t0) + " ms")
+                    out.lineSequence().forEach { AppLog.i(tag, it) }
+                    AppLog.i(tag, "parse done in " + (SystemClock.elapsedRealtime() - t0) + " ms")
                 } catch (t: Throwable) {
-                    android.util.Log.e(tag, "emoteparse 抛异常: " + t, t)
+                    AppLog.e(tag, "emoteparse 抛异常: " + t, t)
                 }
             }.start()
         }
@@ -3791,7 +3796,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (!EmoteNative.isLoaded()) {
-                    android.util.Log.e(tag, "so 未加载: " + EmoteNative.loadError())
+                    AppLog.e(tag, "so 未加载: " + EmoteNative.loadError())
                     return@Thread
                 }
                 // PC loadEmtBgData：!fromAdv && 7<=hour<19 → noon，否则夜（skinship_bg.png）。
@@ -3843,7 +3848,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         EmoteGeometry.load(p)
                     } catch (e: Throwable) {
-                        android.util.Log.e(tag, "geo frame " + gi + " failed", e)
+                        AppLog.e(tag, "geo frame " + gi + " failed", e)
                         null
                     }
                 }
@@ -3870,7 +3875,7 @@ class MainActivity : AppCompatActivity() {
                         java.io.File(dir, "diff_tex.png").absolutePath,
                         "face_eye_open=36",
                     )
-                    if (from == 0) android.util.Log.i(tag, prefix + ": " + logText.replace("\n", " | ").take(240))
+                    if (from == 0) AppLog.i(tag, prefix + ": " + logText.replace("\n", " | ").take(240))
                     // 每帧的画布/原点：F<f> canvas=WxH origin=(x,y)
                     val meta = HashMap<Int, FloatArray>()
                     Regex("F(\\d+) canvas=(\\d+)x(\\d+) origin=\\(([-0-9.]+),([-0-9.]+)\\)").findAll(logText).forEach { m ->
@@ -3896,7 +3901,7 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 renderRange(prefix, from, to, step, tlBody, tlHead, drvTl)
                             } catch (e: Throwable) {
-                                android.util.Log.e(tag, "skinship char: " + prefix + " " + from + ".." + to + " 失败", e)
+                                AppLog.e(tag, "skinship char: " + prefix + " " + from + ".." + to + " 失败", e)
                             }
                         }
                         threads.add(th)
@@ -3904,7 +3909,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     for (th in threads) th.join()
                 }
-                android.util.Log.i(tag, "skinship char 并行度=" + skinParallel + "（核数 " + cores + "）")
+                AppLog.i(tag, "skinship char 并行度=" + skinParallel + "（核数 " + cores + "）")
                 // 只把**待机**那套同步渲完（角色先出来），两套反应帧后台补；
                 // 触摸时若反应帧还没好，playSkinshipReaction 会自动退回待机（不会崩）。
                 // 先只渲第 0 帧（带时间线的建场很贵，9 帧要 9 s）；其余帧后台补。
@@ -3920,7 +3925,7 @@ class MainActivity : AppCompatActivity() {
                     ui.post { view.requestRender() }
                 }
                 val idleMs = SystemClock.elapsedRealtime() - t0
-                android.util.Log.i(tag, "skinship char idle10 用时 " + idleMs + " ms（可交互）")
+                AppLog.i(tag, "skinship char idle10 用时 " + idleMs + " ms（可交互）")
                 Thread {
                     val t1 = SystemClock.elapsedRealtime()
                     try {
@@ -3994,7 +3999,7 @@ class MainActivity : AppCompatActivity() {
                             java.io.File(dir, "diff_tex.png").absolutePath,
                             "",
                         )
-                        android.util.Log.i(tag, "pose " + pi + " seq step=" + step + " -> " + seqLog)
+                        AppLog.i(tag, "pose " + pi + " seq step=" + step + " -> " + seqLog)
                         val grow = ArrayList<EmoteGeometry.Frame>(geoCount)
                         for (gi in 0 until geoCount) {
                             val path = seqPrefix + "_" + gi + ".bin"
@@ -4027,7 +4032,7 @@ class MainActivity : AppCompatActivity() {
                                 ),
                             )
                         }
-                        android.util.Log.i(tag, "geometry ready: frames=" + geoFrames.size + " batches=" + geoFrames[0].drawBatches.size + " tris=" + geoFrames[0].triangles)
+                        AppLog.i(tag, "geometry ready: frames=" + geoFrames.size + " batches=" + geoFrames[0].drawBatches.size + " tris=" + geoFrames[0].triangles)
                         // 反应两套也导成几何：6 帧、步长 8.13（与 PNG 反应帧同一时间跨度）
                         fun exportGeoSet(name: String, tlBody: String, tlHead: String, n: Int, varsOf: (Int) -> String) {
                             val arr = arrayOfNulls<EmoteGeometry.Frame>(n)
@@ -4054,7 +4059,7 @@ class MainActivity : AppCompatActivity() {
                                             )
                                             arr[gi] = EmoteGeometry.load(p)
                                         } catch (e: Throwable) {
-                                            android.util.Log.e(tag, "geo " + name + " " + gi + " failed", e)
+                                            AppLog.e(tag, "geo " + name + " " + gi + " failed", e)
                                         }
                                     }
                                 }
@@ -4065,7 +4070,7 @@ class MainActivity : AppCompatActivity() {
                             val list = arr.filterNotNull()
                             if (list.isNotEmpty()) {
                                 renderer.setSkinshipGeometryReact(name, list)
-                                android.util.Log.i(tag, "geo react set=" + name + " frames=" + list.size)
+                                AppLog.i(tag, "geo react set=" + name + " frames=" + list.size)
                             }
                         }
                         exportGeoSet("react", "びっくり（小）", "表情_びっくり", 6) { gi ->
@@ -4081,17 +4086,17 @@ class MainActivity : AppCompatActivity() {
                         ui.post { view.requestRender() }
                     }
                                 } catch (e: Throwable) {
-                                    android.util.Log.e(tag, "geometry export failed", e)
+                                    AppLog.e(tag, "geometry export failed", e)
                                 }
 
                         ui.post { view.requestRender() }
                     } catch (e: Throwable) {
-                        android.util.Log.e(tag, "skinship char react 补帧失败", e)
+                        AppLog.e(tag, "skinship char react 补帧失败", e)
                     }
                 }.start()
                 ui.post { view.requestRender() }
             } catch (t2: Throwable) {
-                android.util.Log.e(tag, "skinship char 失败: " + t2, t2)
+                AppLog.e(tag, "skinship char 失败: " + t2, t2)
             } finally {
                 skinCharLoading = false
             }
@@ -4609,7 +4614,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         android.webkit.WebResourceResponse(mime, "UTF-8", assets.open(path))
                     } catch (e: Throwable) {
-                        android.util.Log.w("PMEmote", "asset miss: " + path)
+                        AppLog.w("PMEmote", "asset miss: " + path)
                         null
                     }
                 }
@@ -4648,7 +4653,7 @@ class MainActivity : AppCompatActivity() {
             }
             w.webChromeClient = object : android.webkit.WebChromeClient() {
                 override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
-                    msg?.let { android.util.Log.i("PMEmote", "web: " + it.message()) }
+                    msg?.let { AppLog.i("PMEmote", "web: " + it.message()) }
                     if (msg?.message() == "curtain:se") ui.post { extraSe("curtain", "page curtain hide") }
                     return true
                 }
@@ -5210,7 +5215,7 @@ class MainActivity : AppCompatActivity() {
         return m
     }
 
-    private fun log(s: String) = android.util.Log.i("Plamemo", s)
+    private fun log(s: String) = AppLog.i("Plamemo", s)
 
     private fun loadAudioIndex() {
         log("atrac9 available=" + Atrac9.available)

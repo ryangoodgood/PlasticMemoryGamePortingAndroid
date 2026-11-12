@@ -300,7 +300,7 @@ class MotionDoc(src: String) {
         for (i in 0..3) if (!r[i].isFinite()) return null
         if (r[2] <= 0.5f || r[3] <= 0.5f) return null
         if (kotlin.math.abs(r[0]) > 20000f || kotlin.math.abs(r[1]) > 20000f) {
-            if (clipDbg++ < 5) android.util.Log.w("PMEmote",
+            if (clipDbg++ < 5) AppLog.w("PMEmote",
                 "clip: 丢弃离谱裁剪窗 " + r.joinToString(","))
             return null
         }
@@ -909,7 +909,7 @@ class MotionDoc(src: String) {
                 val rc = clipRectOf(c, ox, oy)
                 curClip = saneClip(rc)
                 if (curClip == null && clipDetailDbg++ < 8) {   // 和 saneClip 的计数器分开，否则前 5 条就把预算用光
-                    android.util.Log.w("PMEmote", "clip: 丢弃离谱裁剪窗 obj=" + obj + " state=" + state +
+                    AppLog.w("PMEmote", "clip: 丢弃离谱裁剪窗 obj=" + obj + " state=" + state +
                         " path=" + path + " rect=" + rc.joinToString(",") + " ox=" + ox + " oy=" + oy)
                 }
             }
@@ -986,10 +986,10 @@ class MotionDoc(src: String) {
         val start = if (prev != null && prev.content == ck) prev.start else curNow
         if (prev == null || prev.content != ck) {
             instStart[key] = InstKey(ck, start)
-            if (instDbg) android.util.Log.i("Plamemo",
+            if (instDbg) AppLog.i("Plamemo",
                 "inst NEW $key content=$ck start=$start now=$curNow")
         } else if (instDbg) {
-            android.util.Log.i("Plamemo", "inst t=$key content=$ck t=${curNow - start}")
+            AppLog.i("Plamemo", "inst t=$key content=$ck t=${curNow - start}")
         }
         return (curNow - start) + c.timeOffset
     }

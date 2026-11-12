@@ -302,7 +302,7 @@ object PcSave {
             if (cd != null) for (k in cd.keys()) cm[k] = cd.get(k)
             configDefaults = cm
 
-            android.util.Log.i("Plamemo", "PcSave: root=" + root.absolutePath +
+            AppLog.i("Plamemo", "PcSave: root=" + root.absolutePath +
                     " gamedata=" + schema.size("gamedata0") + " system=" + schema.size("systemdata") +
                     " rdfile=" + rdfileNames.size + " scenes=" + sceneKeys.size)
         }
@@ -319,7 +319,7 @@ object PcSave {
             if (!f.isFile) return null
             val len = f.length()
             if (len % GAME_RECORD != 0L) {
-                android.util.Log.i("Plamemo", "PcSave: " + f + " 长度 " + len + " 不是 " + GAME_RECORD + " 的整数倍")
+                AppLog.i("Plamemo", "PcSave: " + f + " 长度 " + len + " 不是 " + GAME_RECORD + " 的整数倍")
                 return null
             }
             val bytes = f.readBytes()
@@ -358,7 +358,7 @@ object PcSave {
             if (!f.isFile) return null
             val bytes = f.readBytes()
             if (bytes.size != SYSTEM_RECORD) {
-                android.util.Log.i("Plamemo", "PcSave: systemdata 长度 " + bytes.size + " 不等于 " + SYSTEM_RECORD)
+                AppLog.i("Plamemo", "PcSave: systemdata 长度 " + bytes.size + " 不等于 " + SYSTEM_RECORD)
                 return null
             }
             return schema.read("systemdata", ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), 0)

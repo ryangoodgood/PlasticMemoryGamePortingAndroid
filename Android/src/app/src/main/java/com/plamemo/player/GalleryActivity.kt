@@ -67,9 +67,9 @@ class GalleryActivity : AppCompatActivity() {
                 val name = if (e is JSONObject) e.optString("name", "") else e?.toString() ?: ""
                 if (name.isNotEmpty()) readed.add(name.lowercase())
             }
-        }.onFailure { android.util.Log.i("Plamemo", "gallery unlocks failed: " + it) }
+        }.onFailure { AppLog.i("Plamemo", "gallery unlocks failed: " + it) }
         for (x in Flow.readed) readed.add(x.lowercase())
-        android.util.Log.i("Plamemo", "gallery: readed=" + readed.size + " gp=" + (gp != null))
+        AppLog.i("Plamemo", "gallery: readed=" + readed.size + " gp=" + (gp != null))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -300,7 +300,7 @@ class GalleryActivity : AppCompatActivity() {
         holder.addView(stage, slp)
         body.addView(holder, FrameLayout.LayoutParams(-1, -1))
         body.post {
-            android.util.Log.i("Plamemo", "panel sizes: body=" + body.width + "x" + body.height +
+            AppLog.i("Plamemo", "panel sizes: body=" + body.width + "x" + body.height +
                 " holder=" + holder.width + "x" + holder.height + " stage=" + stage.width + "x" + stage.height +
                 " scale=" + scale + " bg=" + (bg?.width ?: -1) + "x" + (bg?.height ?: -1))
         }
@@ -342,7 +342,7 @@ class GalleryActivity : AppCompatActivity() {
                 }
                 cell.isClickable = true
                 val openIt = View.OnClickListener {
-                    android.util.Log.i("Plamemo", "cg cell click idx=" + idx + " name=" + name)
+                    AppLog.i("Plamemo", "cg cell click idx=" + idx + " name=" + name)
                     if (!unlocked(name)) android.widget.Toast.makeText(this, "未解锁", android.widget.Toast.LENGTH_SHORT).show()
                     else showCgFull(all.map { it.first }, idx)
                 }
@@ -435,7 +435,7 @@ class GalleryActivity : AppCompatActivity() {
         fun load(fade: Boolean) {
             val n = names[idx]
             val bmp = thumb("webp/image/" + n + ".psb.m/" + n + ".webp", 1)
-            android.util.Log.i("Plamemo", "cg full " + n + " " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "null"))
+            AppLog.i("Plamemo", "cg full " + n + " " + (bmp?.let { it.width.toString() + "x" + it.height } ?: "null"))
             iv.setImageBitmap(bmp)
             if (fade) { iv.alpha = 0f; iv.animate().alpha(1f).setDuration(220).start() } else iv.alpha = 1f
         }
@@ -728,7 +728,7 @@ class GalleryActivity : AppCompatActivity() {
                 val pcm = Atrac9.decode(b.copyOfRange(ri, ri + total)) ?: return@Thread
                 val sr = Atrac9.sampleRate()
                 val cn = Atrac9.channels()
-                android.util.Log.i("Plamemo", "gallery bgm " + name + " pcm=" + pcm.size + " sr=" + sr + " ch=" + cn)
+                AppLog.i("Plamemo", "gallery bgm " + name + " pcm=" + pcm.size + " sr=" + sr + " ch=" + cn)
                 runOnUiThread { AudioPlayer.playBgm(pcm, sr, cn) }
             } catch (ex: Throwable) { }
         }.start()
@@ -746,7 +746,7 @@ class GalleryActivity : AppCompatActivity() {
                 .setPositiveButton("关闭", null)
                 .setOnDismissListener { p.release() }
                 .show()
-        } catch (e: Throwable) { android.util.Log.i("Plamemo", "movie fail: " + e) }
+        } catch (e: Throwable) { AppLog.i("Plamemo", "movie fail: " + e) }
     }
 
     // ---------------- 回想（PC replaymode 的 81 条日记） ----------------
