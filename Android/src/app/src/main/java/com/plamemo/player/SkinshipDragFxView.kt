@@ -28,7 +28,7 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
-            try { drawOnce() } catch (t: Throwable) { android.util.Log.i("Plamemo", "dragfx err " + t) }
+            try { drawOnce() } catch (t: Throwable) { android.util.Log.e("Plamemo", "dragfx canvas err", t) }
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -63,6 +63,7 @@ class SkinshipDragFxView(ctx: Context, private val renderer: StageRenderer) :
         var c: Canvas? = null
         try {
             c = holder.lockCanvas()
+            if (c == null && active) android.util.Log.e("Plamemo", "dragfx lockCanvas null active=" + active)
             if (c != null) {
                 c.drawColor(0, PorterDuff.Mode.CLEAR)
                 if (active) renderer.drawSkinshipDragFxSurface(c, width, height)

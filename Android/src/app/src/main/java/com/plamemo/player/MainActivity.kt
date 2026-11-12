@@ -4917,6 +4917,15 @@ class MainActivity : AppCompatActivity() {
                 } catch (t: Throwable) { log("skinship: dragFx js err " + t.message) }
             }
             // EX250：台词内联动作（@mNN/@dNN/@oNN）→ 页面 isla_timeline 的 mien/diff/old
+            // 口型：PC SkinVoice 逐帧 setVariable("face_talk") 的近似（无语音数据）
+            renderer.onFukiTalk = { v ->
+                // drawFukiCanvas 在 GL 线程；evaluateJavascript 必须回 UI 线程
+                ui.post {
+                    try {
+                        w.evaluateJavascript("window.__dyn&&__dyn.setVar&&__dyn.setVar('face_talk'," + v + ")", null)
+                    } catch (_: Throwable) { }
+                }
+            }
             renderer.onSkinshipFukiTag = { type, idx ->
                 try {
                     w.evaluateJavascript("window.__dyn&&__dyn.tag('" + type + "'," + idx + ")", null)
@@ -5084,6 +5093,7 @@ class MainActivity : AppCompatActivity() {
         skinTouchZone = null
         skinPetting = false
         skinOnChar = false
+        renderer.onFukiTalk = null
         renderer.resetSkinshipDragFx()
         skinDragFxView?.visibility = android.view.View.GONE
         skinHoldGen++

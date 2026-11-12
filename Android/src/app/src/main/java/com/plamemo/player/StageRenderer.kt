@@ -4115,6 +4115,7 @@ class StageRenderer(
     /** Surface 渲染线程用：还在发射或还有存活粒子 */
     fun dragFxActive(): Boolean = dragFxEmit || synchronized(dragFxList) { dragFxList.isNotEmpty() }
 
+    // PC 主环就是 6 色（ring_2/2c/2e/2g/2i/2k = 0081..0086），0086 也参与；闪烁同样是 0086
     private val FX_RING_ICONS = arrayOf("0081", "0082", "0083", "0084", "0085", "0086")
     private val fxBmps = HashMap<String, android.graphics.Bitmap>()
     private fun fxPng(name: String): android.graphics.Bitmap? {
@@ -4190,6 +4191,9 @@ class StageRenderer(
     }
 
     /** 闪：zx .75→.45@25，原地不动；L0 alpha(100) 在下、L1 加法(128) 在上 */
+    private val dragFlashFilter = android.graphics.ColorMatrixColorFilter(
+        android.graphics.ColorMatrix().apply { setSaturation(0.30f) })
+
     private fun drawDragFlash(c: Canvas, p: DragP, now: Long, s: Float, ox: Float, oy: Float) {
         val f = (now - p.t0) / 16.7f
         val fade = 1f - (f / 25f).coerceIn(0f, 1f)
@@ -4202,12 +4206,12 @@ class StageRenderer(
         val sx0 = (p.x + p.vx * f) * s + ox
         val sy0 = (p.y + p.vy * f) * s + oy
         dragDst.set(sx0 - w / 2f, sy0 - h / 2f, sx0 + w / 2f, sy0 + h / 2f)
-        canvasPaint.colorFilter = null
+        canvasPaint.colorFilter = dragFlashFilter
         canvasPaint.xfermode = null
         canvasPaint.alpha = (100f / 255f * fade * 255f).toInt().coerceIn(0, 255)
         c.drawBitmap(bm, null, dragDst, canvasPaint)
         canvasPaint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD)
-        canvasPaint.alpha = (128f / 255f * fade * 255f).toInt().coerceIn(0, 255)
+        canvasPaint.alpha = (96f / 255f * fade * 255f).toInt().coerceIn(0, 255)
         c.drawBitmap(bm, null, dragDst, canvasPaint)
         canvasPaint.xfermode = null
     }
@@ -6218,6 +6222,19 @@ class StageRenderer(
     /** `--ei fukifrz N`：把气泡 hide 钉在第 N 帧（0..12），用于逐帧核对"字随气泡一起消失" */
     @Volatile private var fukiFrzFrame = -1
     fun setSkinshipFukiFrz(f: Int) { fukiFrzFrame = f }
+    /** 台词口型：逐字推进时回调页面 `face_talk`（PC SkinVoice 的近似，无语音数据） */
+    @Volatile var onFukiTalk: ((Float) -> Unit)? = null
+    private var fukiTalkN = -1
+    private var fukiTalkMouth = 0f
+    private fun emitFukiTalk(n: Int) {
+        val sink = onFukiTalk ?: return
+        val mouth = when { n <= 0 -> 0f; (n / 2) % 2 == 0 -> 0.9f; else -> 0.2f }
+        if (n != fukiTalkN || mouth != fukiTalkMouth) {
+            fukiTalkN = n
+            fukiTalkMouth = mouth
+            sink(mouth)
+        }
+    }
 
     /** 显示一句台词；charMs = 每字毫秒（PC 侧是 (tlen+1)*24/vfrm）；返回去掉内联标签后的文本 */
     fun showSkinshipFuki(raw: String, charMs: Long = 60L): String {
@@ -7382,6 +7399,7 @@ class StageRenderer(
         }
         if (st == "show") return
         var n = fukiRevealCount(age)
+        emitFukiTalk(n)
         if (st == "hide") {
             // EX251：hide 期间冻住已显示字数（PC 是直接 clearText），且不再触发剩余标签
             if (fukiHideN < 0) fukiHideN = n
@@ -7475,6 +7493,7 @@ class StageRenderer(
         if (st != "show") {
             // 文字区：气泡底 0017（407×115）内缩一点；逐字显示
             var n = fukiRevealCount(age)
+            emitFukiTalk(n)
             if (st == "hide") {
                 if (fukiHideN < 0) fukiHideN = n
                 n = minOf(n, fukiHideN)
