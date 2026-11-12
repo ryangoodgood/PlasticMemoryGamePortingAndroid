@@ -6002,6 +6002,14 @@ class StageRenderer(
     /** 换装格被点了：在面板下沿显示这套制服的名字，2.6 s 后淡出 */
     // ===== 说话气泡（PC: motFuki = MotionPicture(chara="fukidashi")，fukiPos=(-76,128)、opacity 207）=====
     @Volatile private var fukiText = ""
+    /**
+     * 气泡的额外纵向偏移（stage px）：PC 的 `fukiPos=(-76,128)` 是**固定**的（motFuki 挂在面板层、
+     * 不跟人物缩放/位移）。用户 2026-11-12 要求"和人物的纵坐标对齐"，所以这里跟着角色的
+     * `CAM_Y + charDy`（由 MainActivity 轮询页面 `__native.charOffset()` 换算成舞台 px 后写入）。
+     */
+    @Volatile private var fukiDyStage = 0f
+    // 夹一下：人物被拖到顶/底时气泡不该飞出画面（基准 y=128，舞台高 544）
+    fun setSkinshipFukiOffsetStage(dy: Float) { fukiDyStage = dy.coerceIn(-70f, 300f) }
     private var fukiT0 = 0L
     private var fukiHideT0 = 0L
     private var fukiCharMs = 60L
@@ -7040,7 +7048,7 @@ class StageRenderer(
         }
         val parts = d.parts("fukidashi", st, t)
         if (parts.isNotEmpty()) {
-            shiftSkinParts(parts, -76f, 128f)          // PC fukiPos
+            shiftSkinParts(parts, -76f, 128f + fukiDyStage)   // PC fukiPos + 跟人物纵坐标（EX246）
             drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
         }
         if (st == "show") return

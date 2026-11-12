@@ -3632,8 +3632,30 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!inSkinship) return
             view.requestRender()
+            // 气泡显示期间跟随人物纵坐标（每 90ms 问一次页面，成本可忽略）
+            if (renderer.skinshipFukiShowing()) pollFukiOffset()
             ui.postDelayed(this, 90)
         }
+    }
+
+    /**
+     * 2026-11-12（EX246）：台词气泡跟人物纵坐标。
+     * 页面里角色的纵向偏移 = `CAM_Y + charDy`（CSS px，含缩放带来的相机平移和拖动）；
+     * 换成舞台 px 要除以"舞台→CSS"的系数 k = min(cssW/960, cssH/544)。
+     */
+    private fun pollFukiOffset() {
+        val w = skinWeb ?: return
+        try {
+            w.evaluateJavascript("(function(){ if(!window.__native||!__native.charOffset) return ''; " +
+                "var o=__native.charOffset(); return (o.camY+o.charDy).toFixed(2); })()") { r ->
+                val s = r?.trim('"')?.toFloatOrNull() ?: return@evaluateJavascript
+                val dm = resources.displayMetrics
+                val cssW = w.width / dm.density
+                val cssH = w.height / dm.density
+                val k = minOf(cssW / 960f, cssH / 544f).coerceAtLeast(0.0001f)
+                renderer.setSkinshipFukiOffsetStage(s / k)
+            }
+        } catch (t: Throwable) {}
     }
     private fun loadSkinshipCharacter() {
         if (skinCharLoading || renderer.hasSkinshipCharacter()) return
