@@ -8403,8 +8403,12 @@ class StageRenderer(
         // huchi 在 t=9/15 淡出、white 在 t=9 淡出。只叠 huchi/white 的话 R/L 看起来一模一样，
         // 所以这里把原按钮从 parts 里摘掉，再按 pressAge 画整条 over（含自己的 icon）。
         val btnCx = when (skinBtnPressWhich) { 1 -> 900f; 2 -> 60f; else -> 0f }
-        if (pressing) {
-            parts.removeAll { kotlin.math.abs(it.cx - btnCx) < 80f && kotlin.math.abs(it.cy - 276f) < 70f }
+        // 按下期间 + 结束后 900ms 内，按 **icon** 摘掉 R/L 本体（0019=R、0018=L）。
+        // 之前按坐标摘会把换装面板右列衣服一起删掉；而只摘 pressing 那 280ms 又会让 R 在
+        // press 结束到面板打开之间重新以 255 弹出来一帧（就是那下"白闪"）。
+        val btnAge = android.os.SystemClock.uptimeMillis() - skinBtnPressT0
+        if (skinBtnPressWhich != 0 && btnAge in 0L..900L) {
+            parts.removeAll { it.icon == "0019" || it.icon == "0018" }
         }
         if (parts.isNotEmpty()) {
             // EX165：**所有**房间 UI（面板帧 + 房间态 R 按钮/好感度）都交给 overlay 画在角色之上；
