@@ -856,6 +856,23 @@ class MainActivity : AppCompatActivity() {
         renderer.setExtraGridFlickPx(intent?.getIntExtra("gridflick", 0) ?: 0)
         // --ei swipetrig N：MUSIC/MEMORY 竖滑滚一行的最小位移（舞台 px；默认 0 = scale/6）
         renderer.setExtraSwipeTriggerPx(intent?.getIntExtra("swipetrig", 0) ?: 0)
+        // ── EX303：CONFIG 的值要能**跨进程读回**（以前只有 cfgSink 写，没有读 ⇒ 重启后全回默认）──
+        runCatching {
+            val spCfg = getSharedPreferences("plamemo_config", MODE_PRIVATE)
+            StageRenderer.cfgSource = { k ->
+                if (spCfg.contains("cfg." + k)) spCfg.getFloat("cfg." + k, 0f) else null
+            }
+            StageRenderer.cfgSink = { k, v ->
+                spCfg.edit().putFloat("cfg." + k, v).apply()
+                applyConfigValue(k, v)
+            }
+            renderer.configInit()
+            val nSaved = renderer.configApplySaved()
+            if (nSaved > 0) for ((k, v) in renderer.configValues()) applyConfigValue(k, v)
+            log("config 载入已保存设置 " + nSaved + " 键")
+        }.onFailure { log("config 载入失败: " + it) }
+        // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
+        renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
         renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)
         // --ei titledbg 1：打印 MEMORY 底部标题条的落点（EX302 取证）

@@ -2175,6 +2175,8 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
+    /** EX303：实测到的页签列右缘（数据矩形；没量到就退回 [CONFIG_TAB_STRIP_RIGHT]） */
+    @Volatile private var configTabStripRight = CONFIG_TAB_STRIP_RIGHT
     private var cfgTransT0 = 0L
 
     fun titlePanelOpen(): Boolean = titlePanel != null
@@ -2310,6 +2312,13 @@ class StageRenderer(
         @JvmStatic var cfgSink: ((String, Float) -> Unit)? = null
 
         /**
+         * 已保存值的读入口（MainActivity 注入 `plamemo_config` 的 `cfg.*`）；null = 只读默认。
+         * 以前**只有写**（[cfgSink]）没有读 ⇒ 进程重启后全部回落到 `backup.psb` 默认值，
+         * 用户看到"是否选项全变否、可调的都回到最低"（EX303）。
+         */
+        @JvmStatic var cfgSource: ((String) -> Float?)? = null
+
+        /**
          * CG 撤黑后的"逐渐显示"帧数 = 32（8/255 每帧，`Init2()` 的 `fade_in`，override.nut:3808-3818）。
          * 给 [startFade] 的 `upFrames` 用（只有 CG 走这条路，其它入口一帧撤掉）。
          */
@@ -2326,6 +2335,15 @@ class StageRenderer(
          * 只在**起点落在左列**时用；列表区的 dragdiff=5 不动（那里要靠它区分点击与滚动）。
          */
         const val EXTRA_LEFT_SLOP = 12f
+
+        /**
+         * EX303：CONFIG 左侧页签列（BASIC/TEXT/SOUND/VOICE）的**右边缘**（舞台 px）。
+         * 数据里四个页签文字（`backlog`）落在 cx≈28、宽≈103，实测可见文字到 stage≈155，
+         * 再留一指宽 ⇒ 取 **200**。作用：页签命中**必须**落在这一列里 ——
+         * 以前只判 y，右侧设置行与页签同高时会被判成"切页签"（实测点第二行直接跳 SOUND）。
+         * 右侧那些行文字从 stage≈250 起，不会与这列重叠。
+         */
+        const val CONFIG_TAB_STRIP_RIGHT = 200f
     }
 
     /** 当前值（0..1 归一化）与 backup 初值，键名就是 `backup.psb.m.json` 的 51 个键 */
@@ -2337,6 +2355,26 @@ class StageRenderer(
         name.startsWith("voice", true) -> 7
         else -> 6
     }
+    /**
+     * 把已保存的值读回 `cfgVal`（覆盖 `backup.psb` 的默认值）。返回读回的键数。
+     * 只认 `0..1` 的有限值；没存过的键保持默认。
+     */
+    fun configApplySaved(): Int {
+        val src = cfgSource ?: return 0
+        var n = 0
+        for (k in cfgVal.keys.toList()) {
+            val v = runCatching { src(k) }.getOrNull() ?: continue
+            if (!v.isFinite()) continue
+            cfgVal[k] = v.coerceIn(0f, 1f)
+            n++
+        }
+        AppLog.i("Plamemo", "config 读回存档 " + n + "/" + cfgVal.size + " 键")
+        return n
+    }
+
+    /** 当前全部配置值（键 = backup.psb 的 51 个键；0..1 归一化）—— 启动时用来把音量/速度打回去 */
+    fun configValues(): Map<String, Float> = HashMap(cfgVal)
+
     /** 量化（规格 §4）：`tointeger(v*(n-1)+0.5)/(n-1)` */
     fun configInit() {
         if (cfgVal.isNotEmpty()) return
@@ -2553,6 +2591,16 @@ class StageRenderer(
                 clock = frameCount.toFloat(), instRoot = pkg, layerState = stFor, layerParam = prmFor)
         } else doc.parts(obj, st, t, prm)
         lastTitleParts = parts
+        // EX303 取证（`--ei cfgdbg 1`）：把 CONFIG 面板的部件名/落点/尺寸打出来，
+        // 用来量"左侧页签列有多宽"（页签命中要按数据矩形判，不能只看 y 的 ±16 带）。
+        if (cfgDbgWanted && cfgDbgN++ < 90) {
+            AppLog.i("Plamemo", "cfgPart st=" + st + " t=" + f1(t) + " n=" + parts.size + " :: " +
+                parts.joinToString(",") {
+                    it.label + "@" + f1(it.cx) + "," + f1(it.cy) +
+                        "(" + f1(motionPartSize(pkg, it)?.first ?: 0f) + "x" +
+                        f1(motionPartSize(pkg, it)?.second ?: 0f) + ")"
+                })
+        }
         if (instDbgWanted) {
             // §4.1 诊断：条目到底有没有进 parts、opa 是多少（cursor_/toggle_/slider_ 单独列）
             val hit = parts.filter {
@@ -2596,23 +2644,30 @@ class StageRenderer(
         // ① 左侧页签列（先于行命中）：页签的圈/点/文字在数据里是
         // `外まる非選択B/T/S/V`（未选中四个圈）+ `外まる選択`/`中丸選択`（选中那行），
         // 按 cy 聚成 ≤4 组、组序 = BASIC/TEXT/SOUND/VOICE。x 限制在左侧列，避免和行内同名字层打架。
+        //
+        // EX303（用户："左侧四个选项的选择方式直接搬 EXTRA 的选择方式"）：
+        // 旧实现**只判 y**（`|sy-cy| <= 16`，不看 x）⇒ 右侧任何一条设置行只要和页签同高，点上去就跳页签
+        // （实测：点第二行的「是/否」→ 日志 `config tap 776,186 → tab:2`，直接跳到 SOUND）。
+        // 现在照 EXTRA 的口径：**左列是控件区**（x 到列右缘为止，见 [configTabStripRight]），
+        // y 用数据里的四个行带（±22 舞台 px，带间距 47 ⇒ 不会互相吃掉）。
         run {
-            val tabPs = lastTitleParts.filter {
-                it.cx < 300f && (it.label.startsWith("外まる非選択") || it.label.startsWith("外まる選択") ||
-                    it.label.equals("中丸選択"))
-            }
-            if (tabPs.isNotEmpty()) {
-                val groups = ArrayList<MutableList<MotionDoc.Part>>()
-                for (p in tabPs.sortedBy { it.cy }) {
-                    val g = groups.lastOrNull()
-                    if (g != null && Math.abs(g[0].cy - p.cy) < 16f) g.add(p) else groups.add(mutableListOf(p))
+            val bands = ArrayList<Float>()
+            for (p in lastTitleParts) {
+                if (p.cx < 200f && (p.label == "backlog" || p.label.startsWith("外まる非選択") ||
+                        p.label.startsWith("外まる選択") || p.label.equals("中丸選択"))) {
+                    if (bands.none { Math.abs(it - p.cy) < 20f }) bands.add(p.cy)
                 }
-                for ((i, g) in groups.withIndex()) {
-                    val cy = g.map { it.cy }.average().toFloat()
-                    if (Math.abs(sy - cy) <= 16f) {
-                        AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i)
-                        return "tab:" + i
-                    }
+            }
+            if (bands.isNotEmpty()) {
+                val sorted = bands.sorted()
+                val i = sorted.indexOfFirst { Math.abs(sy - it) <= 22f }
+                if (i in 0..3 && sx >= -10f && sx <= CONFIG_TAB_STRIP_RIGHT) {
+                    AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i +
+                        "（左列控件区 x≤" + CONFIG_TAB_STRIP_RIGHT.toInt() + "）")
+                    configTabStripRight = lastTitleParts.filter { it.cx < 200f }.maxOfOrNull {
+                        it.cx + (motionPartSize("config", it)?.first ?: 0f) / 2f
+                    } ?: CONFIG_TAB_STRIP_RIGHT
+                    return "tab:" + i
                 }
             }
         }
@@ -2653,7 +2708,11 @@ class StageRenderer(
                     cand.minByOrNull { Math.abs(it.second - sx) }?.first ?: idxs[0]
                 }
                 val r = rows[chosen]
-                val sel = g.filter { rowOf(it) == chosen }
+                // EX303：`rowOf` 只能认出"层名里带 row 名"的部件（`cursor_QSEnable` 这种）；
+                // 数据里还有一批叫 `on` / `off` / `togglebt` / `toggle_waku` 的子层认不出来 ⇒
+                // 以前 `sel` 是空的、`minY > maxY` 直接 continue，于是**点开关根本不反应**（实测 miss）。
+                // 认不出来时就用整组当"这一行的带"。
+                val sel = if (idxs.isEmpty()) g else g.filter { rowOf(it) == chosen }
                 var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
                 for (p in sel) {
                     val sz = motionPartSize(pkg, p) ?: continue
@@ -4532,6 +4591,10 @@ class StageRenderer(
         instDbgWanted = b
     }
     @Volatile private var instDbgWanted = false
+    /** EX303：`--ei cfgdbg 1` 打印 CONFIG 面板部件（量页签列宽用） */
+    @Volatile private var cfgDbgWanted = false
+    @Volatile private var cfgDbgN = 0
+    fun setCfgDbg(b: Boolean) { cfgDbgWanted = b; cfgDbgN = 0 }
     /** EX302：`--ei titledbg 1` 打印 MEMORY 底部标题条的落点 */
     @Volatile private var titledbgWanted = false
     /** EX302：MEMORY 标题条在 `normal` 状态下的 cx（滚动时用它钉住，避免 1px 抖动） */
