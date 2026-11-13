@@ -2423,7 +2423,9 @@ class StageRenderer(
             cfgPanelT0 = 0L
             AppLog.i("Plamemo", "config: 右面板 " + (if (target > 0.5f) "展开" else "收起") + "完成 p=" + f1(target))
         } else {
-            val e = f * f * (3f - 2f * f)          // smoothstep：起步/收尾都不突兀
+            // EX314（用户："前面几乎不动，后面突然冲进来"）：smoothstep 起步太慢 ⇒ 换成幂曲线 p^0.7，
+            // 前 25% 就有 ~40% 位移（EXTRA 的页面滑入是全程匀速，两者前段观感这才对得上）。
+            val e = Math.pow(f.coerceIn(0f, 1f).toDouble(), 0.7).toFloat()
             cfgPanelP = cfgPanelFrom + (target - cfgPanelFrom) * e
         }
     }
@@ -2631,10 +2633,13 @@ class StageRenderer(
         const val CFG_COL_GAP = 150f
 
         /**
-         * EX311（用户："最右边的判定往左来一点点"）：滑条取值的映射范围左右各内缩这么多舞台 px
-         * （≈滑条宽 203 的 5%）。否则必须点到最边缘才出满档。
+         * 滑条取值的映射范围内缩（舞台 px）。只改**识别**，不改可视位置/刻度。
+         *   · 左端：10（≈5% 宽，EX311 起）
+         *   · 右端：24（≈12% 宽）—— 用户 2026-11-13 要求「滑块最右侧**识别**位置再往左一点」，
+         *     让"距右边缘 ~50 设备 px"就能出满档。
          */
-        const val CFG_SLIDER_INSET = 10f
+        const val CFG_SLIDER_INSET_L = 10f
+        const val CFG_SLIDER_INSET_R = 24f
 
         /** EX308：行命中允许超出本列部件 x 跨度的余量（舞台 px）；点在更远处（空格）不算命中 */
         const val CFG_COL_PAD = 120f
@@ -2744,9 +2749,9 @@ class StageRenderer(
         if (span < 1f) return -1
         val nSteps = cfgSteps(n).coerceAtLeast(2)
         // EX311：左右各内缩 [CFG_SLIDER_INSET]，让"点到端头内侧一点"也能到 1/n 与 n/n
-        val inset = if (span > CFG_SLIDER_INSET * 3f) CFG_SLIDER_INSET else 0f
-        val lEnd = cfgDragL + inset
-        val rEnd = cfgDragR - inset
+        val ok = span > (CFG_SLIDER_INSET_L + CFG_SLIDER_INSET_R) * 2f
+        val lEnd = cfgDragL + (if (ok) CFG_SLIDER_INSET_L else 0f)
+        val rEnd = cfgDragR - (if (ok) CFG_SLIDER_INSET_R else 0f)
         val frac = ((sx - lEnd) / (rEnd - lEnd)).coerceIn(0f, 1f)
         val k = Math.round(frac * (nSteps - 1)).coerceIn(0, nSteps - 1)
         val v = k.toFloat() / (nSteps - 1)
@@ -2990,7 +2995,11 @@ class StageRenderer(
             val showFrames = if (pkg == "config") minOf(sl, CFG_OPEN_FRAMES) else sl
             if (st == "normal" && sl > 0f && openT < showFrames) {
                 st = "show"
-                t = if (showFrames < sl) openT * (sl / showFrames) else openT
+                // EX314：原来线性压时间轴 ⇒ 右面板（数据 t=31..43 才滑）落在最后 1/3，看起来"突然冲进来"。
+                // 改成幂曲线 p^0.7 压时间轴：进度前移，面板在中段就开始滑，和 EXTRA 的全程在动一致。
+                val pp = (openT / showFrames).coerceIn(0f, 1f)
+                t = if (showFrames < sl)
+                    (Math.pow(pp.toDouble(), 0.7) * sl).toFloat() else openT
             }
         }
         val k = 960f / doc.w
@@ -3133,6 +3142,27 @@ class StageRenderer(
                     it.icon == "0075" || it.icon == "0076")
             }
         }
+        // EX313（用户：选中行刻度条被蓝底盖住）：**刻度条必须最后画**（蓝底/胶囊都在它下面）。
+        // 0073 = `btn_slider_bar`（BASIC/TEXT/SOUND）、0074 = `btn_slider_chr_bar`（VOICE）。
+        // 数据里这两层与 cursor 的先后会随 select 态变化（`over` 的 `レイヤ1` 还会把高亮拉宽），
+        // 所以不靠数据顺序：直接把刻度条稳到列表末尾。
+        if (pkg == "config") {
+            val bars = cfgDraw2.filter { it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074") }
+            if (cfgDbgWanted && cfgDbgN < 200) {
+                AppLog.i("Plamemo", "cfgBar n=" + bars.size + " :: " + bars.joinToString(",") {
+                    "icon=" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) + " opa=" + f1(it.opa * 255f) +
+                        " clip=" + (it.clip?.joinToString(",") { c -> f1(c) } ?: "-")
+                })
+            }
+            if (bars.isNotEmpty()) {
+                // EX313：刻度条被 `slider` 的 mask 裁剪窗切掉了（实测选中行 clip=600..760 而 bar 在 755..914），
+                // 用户要求「三态都必须可见」⇒ 刻度条**不参与裁剪**、并且最后画（在蓝底之上）。
+                for (q in bars) { q.clip = null; if (q.opa < 0.999f) q.opa = 1f }
+                cfgDraw2 = cfgDraw2.filterNot {
+                    it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
+                } + bars
+            }
+        }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
     }
 
@@ -3140,6 +3170,23 @@ class StageRenderer(
      * EX310：把「同一行（cy 相近）里 `cursor*` 的部件排到本行最前」—— 蓝底永远在滑条/开关下面。
      * 只动**行内**相对顺序，跨行顺序不变（因此不影响面板/窗框的层级）。
      */
+    /**
+     * EX314：行内**固定** z 序 —— `cursorbase`(0070，带虚线边的 L/边框) → `cursor_highlight`(0069，实心蓝)
+     * → 刻度条(0073/0074) → 其它(文字等)。
+     * 用户要求「把 0069 压在 0070 的虚线上，把虚线遮掉」：数据里 `cursor_*.on` 的顺序是 0069 在前、0070 在后，
+     * 所以虚线边框会露在实心蓝外面；这里显式把 0070 排到 0069 之前。
+     */
+    private fun cfgPartRank(p: MotionDoc.Part): Int {
+        val te = p.tex; val ic = p.icon
+        return when {
+            te == "tex#000" && ic == "0070" -> 0     // cursorbase（先画，被盖）
+            te == "tex#000" && ic == "0069" -> 1     // cursor_highlight（实心蓝盖上去）
+            te == "tex#000" && (ic == "0073" || ic == "0074") -> 2   // 刻度条
+            p.label.trim().startsWith("cursor") -> 1
+            else -> 3
+        }
+    }
+
     private fun cfgOrderByRow(list: List<MotionDoc.Part>): List<MotionDoc.Part> {
         if (list.size < 2) return list
         val out = ArrayList<MotionDoc.Part>(list.size)
@@ -3149,14 +3196,8 @@ class StageRenderer(
             var j = i + 1
             while (j < list.size && Math.abs(list[j].cy - cy0) < 12f) j++
             val seg = list.subList(i, j)
-            var moved = false
-            for (p in seg) if (p.label.trim().startsWith("cursor")) { moved = true; break }
-            if (!moved) {
-                out.addAll(seg)
-            } else {
-                for (p in seg) if (p.label.trim().startsWith("cursor")) out.add(p)
-                for (p in seg) if (!p.label.trim().startsWith("cursor")) out.add(p)
-            }
+            // EX314：行内按固定 rank 稳定排序（0 = 最底）：0070 → 0069 → 刻度条 → 其它
+            out.addAll(seg.sortedBy { cfgPartRank(it) })
             i = j
         }
         return out
