@@ -194,11 +194,8 @@ class MainActivity : AppCompatActivity() {
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
         if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
-        // --ei lblshift 3：左侧标签灰字右移量（舞台 px，默认 2；0 = 数据原样）
-        renderer.setLblShift(intent?.getIntExtra("lblshift", 0)?.toFloat() ?: 0f)
-        // --ei lblflush 1：选项卡文字"视觉对齐"模式（红字+过渡灰字一起右移；默认 0 = PC 原样）
-        renderer.setLblFlush((intent?.getIntExtra("lblflush", 0) ?: 0) == 1)
-        // PC 的 title_help/title_config 会先让 title menu 退出（temp.open 返回），
+        // --ei lblox 0：关掉 EX289 的"帧级 ox/oy 不参与位移"修正（默认 1 = 开，0 = 回到 EX288 行为对照）
+        renderer.setLblOxFix((intent?.getIntExtra("lblox", 1) ?: 1) != 0)
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
         renderer.onTitlePanelClosed = {
             ui.post {

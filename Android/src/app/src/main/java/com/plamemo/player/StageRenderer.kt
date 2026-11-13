@@ -3381,19 +3381,12 @@ class StageRenderer(
     /** `--ei animdbg 1` 时统计"本帧第几次画左侧标签板"（用来抓一帧画两次） */
     private var basePanelDraws = 0
 
-    /** `--ei lbldbg 1`：逐帧打印左侧标签（tex#007/0008 那两版文字）的落点，查"选中后左移" */
-    /** EX281：灰字（未选中标签）的静态右移量，舞台 px。`--ei lblshift N` 调（默认 2.0） */
-    @Volatile private var lblShift = 0f
-    fun setLblShift(v: Float) { lblShift = v }
-
-    /** EX286：`true` = "视觉对齐"模式（红字与过渡灰字一起按行右移，代价是点击瞬间跳 3px）；
-     *  `false`（默认）= PC 原样（零位移、无重影、无跳变，红字保留斜体天生的 3px 左探）。 */
-    @Volatile private var lblFlush = false
-    fun setLblFlush(b: Boolean) { lblFlush = b }
-    /** EX283：**选中红字**（斜体 icon 0008）的静态右移量。实测红字左缘比灰字左 `6`7 设备 px（=3 舞台 px），
-     *  而灰字本身与 PC 参考帧对齐（PC 四行左缘 x=59，我们灰字 ≈60），所以只挪红字，灰字一律不动。 */
-    @Volatile private var lblRedShift = 3f
-    fun setLblRedShift(v: Float) { lblRedShift = v }
+    /** `--ei lbldbg 1`：逐帧打印左侧标签四行文字层的落点（cx / ox / lx / opa），排查对齐用 */
+    // EX280–EX287 的 `lblShift/lblFlush/lblRedShift` 三个实验开关已在 EX289 删除：
+    // 根因是帧级 `ox`（见 [drawExtraBasePanel] 里 EX289 那段），不需要任何补偿位移。
+    /** EX289：`false` = 回到 EX288 的行为（帧上的 `ox/oy` 照旧当位移用）。默认 true，`--ei lblox 0` 可关。 */
+    @Volatile private var lblOxFix = true
+    fun setLblOxFix(b: Boolean) { lblOxFix = b }
     @Volatile private var lblDbg = false
     fun setLblDbg(b: Boolean) { lblDbg = b }
     private var lblDbgKey = ""
@@ -3484,11 +3477,38 @@ class StageRenderer(
             parts.addAll(base.partsWithVars(o, stt, bt, prm, itemVars, selFor,
                 clock = frameCount.toFloat(), instRoot = "pm_extra_panel/BG"))
         }
-        // EX288（用户要求回退 EX280–EX287 的全部标签位移实验）：**恢复数据原样**，不做任何偏移。
-        // 这一串实验的结论写在 docs/进度总览.md #138–#144 与 工作记录 533–542；后续由子代理重新做。
+        // EX288：用户要求回退 EX280–EX287 的全部**位移补偿**实验 —— 这里不做任何 cx 偏移。
+        //
+        // EX289（根因，见 work/_tab_report.md）：选中红字那 2px 左偏**不是字模、也不是字距**，
+        // 而是帧数据里的 `ox/oy`（锚点偏移）。事实链：
+        //   · 四对字模 tex#001/002、003/004、005/006、007/008 的 **alpha 位图逐像素相同**
+        //     （PIL 比对 alphaDiff=0，ink 列范围也一致），同一行灰/红的 icon originX 也相同
+        //     ⇒ 不存在"斜体字模左探"，任何红/灰位置差都是我们算出来的；
+        //   · 整个 pm_extra_panel 只有 `bt_music` 的 6 帧带 ox：on/press 的红字 ox=2、
+        //     over 的红字 ox=2、over 的灰字 ox=1 —— 其余三行一帧都没有；
+        //   · [MotionDoc] 把帧上的 ox 当"图标原点偏移"（x = (cx − (icon.originX+ox)·sx)），
+        //     于是 MUSIC 红字被画到 x=1、灰字 x=3：差 2 舞台 px（设备 4px），
+        //     就是用户从 EX35 起反复报的"选中后左移 / 过渡错位 / 点一下跳一下"；
+        //   · 数据里 `over` 灰字是 `coord=(3,0) ox=1`、`off` 灰字是 `coord=(2,0) ox=0`：
+        //     coord 与 ox **成对**同增同减 = 编辑器里"拖锚点"（画面不动、锚点动）。
+        //     也就是说 ox 在这四行上只是锚点元数据，**不是位移**。
+        //   · PC 参考帧（960×544）逐像素验证：同一帧里 MUSIC 红字与 MOVIE 灰字的笔迹左缘
+        //     **完全同列**（st_32.50 都是 x=58，前 6 列 ink 曲线同形；st_20.00 都是 x=59），
+        //     即 PC 不做这个位移。
+        // 所以这里把帧级 ox/oy **清掉**（不是加补偿量）：off/on/over/press/out 六个状态的文字
+        // 全都落在 x=3，静态齐、过渡期只有同一点在变色（无重影）、点击/切行不跳变 —— 三条同时成立。
+        // `--ei lblox 0` 关掉本修正 = 回到 EX288 行为（对照用）。
+        if (lblOxFix) {
+            // 作用域刻意收窄到 MUSIC 那两版字模（icon 0007 灰 / 0008 红）。数据侧证明：整个包只有
+            // bt_music 的 6 帧带 ox（见上），这里再加一道 icon 白名单，保证别的行/别的部件不会被顺手改到。
+            for (p in parts) if (p.hasOxy && (p.icon == "0007" || p.icon == "0008")) p.hasOxy = false
+        }
         if (lblDbg) {
+            // lx = **真正落笔的锚点 x** = cx − ox（ox 只在 hasOxy 时参与，见 drawMotionParts）：
+            // 这一列才是"字画在哪"，比 cx 硬（红字历史上 cx 一直和灰字一样，差的是 ox）。
             val key = parts.joinToString("|") { it.label + "/" + it.tex + "/" + it.icon +
-                    "@" + f1(it.cx) + "," + f1(it.cy) + " s=" + f1(it.sx) + " o=" + f1(it.opa) }
+                    "@" + f1(it.cx) + "," + f1(it.cy) + " s=" + f1(it.sx) + " o=" + f1(it.opa) +
+                    " ox=" + f1(it.ox) + " lx=" + f1(it.cx - (if (it.hasOxy) it.ox else 0f) * it.sx) }
             if (key != lblDbgKey) {
                 lblDbgKey = key
                 AppLog.i("Plamemo", "extra: label dbg bg=" + bst + "@" + f1(bt) + " base=" + base.w + "x" + base.h +
