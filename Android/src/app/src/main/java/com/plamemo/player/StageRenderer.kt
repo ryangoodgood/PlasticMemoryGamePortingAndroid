@@ -2210,6 +2210,22 @@ class StageRenderer(
     @Volatile private var cfgPanelT0 = 0L
     /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
     @Volatile private var cfgRevealAfterTrans = false
+    //
+    // ===== EX307：底部引导条（蓝条上的文字）=====
+    // 数据链（`--ei cfgdbg 1` 里能看到 `guide@…` 与 `guidetext@…`）：
+    //   CONFIG/* → 层 `guide`(type3, src=guide) → 对象 `guide/guide` → 层 `guidetext`(src=gui_text, icon=guide)
+    //   → 对象 `gui_text/guide`（参数 `guide` 0/1：0=normal 静态、1=on 滑入动画）
+    //   → `gui_text/normal`（参数 `type` 0..27，`g0` 层 28 帧 = 27 张引导文字 + 1 张空）。
+    // 我们以前**从没喂过** `guide`/`type` ⇒ type 恒 0 ⇒ 蓝条一直空。参数 id 全包唯一（只在 gui_text 里），
+    // 但仍用 `layerVars` 的 `guide::type` / `guide::guide` 精确喂到 `guide` 那棵子树，避免以后串味。
+    // PC 口径：changeNaviMsg（override.nut:2332-2362）算序号、updateGuide（2852-2876）喂值并做
+    // 「先清零、下一帧再喂新值」的滑入动画。
+    /** 当前喂给 `gui_text/guide` 的 `guide`（0/1）与 `gui_text/normal` 的 `type`（0..27） */
+    @Volatile private var cfgGuideOn = 0f
+    @Volatile private var cfgGuideType = 0f
+    /** 上一次的引导序号（-1 = 还没算过）；变化时先清零再喂，触发 `on` 的滑入 */
+    private var cfgGuidePrev = -1
+    private var cfgGuideTrig = false
 
     fun titlePanelOpen(): Boolean = titlePanel != null
     fun titlePanelName(): String? = titlePanel
@@ -2238,6 +2254,11 @@ class StageRenderer(
             cfgPanelFrom = 0f
             cfgPanelT0 = 0L
             cfgRevealAfterTrans = false
+            // EX307：引导条重新算（cfgGuidePrev=-1 ⇒ 下一帧喂 type=tab+1）
+            cfgGuideOn = 0f
+            cfgGuideType = 0f
+            cfgGuidePrev = -1
+            cfgGuideTrig = false
         }
         AppLog.i("Plamemo", "title panel open: " + pkg)
     }
@@ -2298,6 +2319,23 @@ class StageRenderer(
 
     /** 当前是否 level 2（右面板开着）。level 1 = 只有左列四页签。 */
     fun configPanelOpen(): Boolean = cfgPanelOpen
+
+    /**
+     * EX307（调试）：直接以 **level 2** 打开某一页（`--ei cfgpanel 1 --ei cfgtab 0..3`）。
+     * 只为逐页截图/位置核对用，不影响正式交互。
+     */
+    fun configDebugOpenTab(n: Int) {
+        if (titlePanel != "config") return
+        cfgTab = n.coerceIn(0, 3)
+        cfgOnTab = true
+        cfgFocus = 0
+        cfgPanelOpen = true
+        cfgPanelP = 1f
+        cfgPanelT0 = 0L
+        cfgRevealAfterTrans = false
+        cfgGuidePrev = -1
+        AppLog.i("Plamemo", "config(cfgtab=" + n + ") → level 2 直开第 " + (n + 1) + " 页")
+    }
 
     /** EX306：收起/展开动画进行中（或 trans 播完待拉起）→ 点击一律吞掉，与 EXTRA 的 extraBusy 同口径 */
     fun configPanelBusy(): Boolean = cfgPanelT0 != 0L || cfgRevealAfterTrans
@@ -2386,9 +2424,53 @@ class StageRenderer(
             l == "backlog" || l == "backlog_on" || l.startsWith("線選択")
     }
 
-    /** EX306：底部导航带/页头说明 —— 收起时**只淡出**不横滑（整宽部件滑出去会露出空白） */
+    /**
+     * EX306/EX307：底部导航带 + 引导条 —— 两级模型里**两个级别都画、也不参与右面板收起动画**
+     * （用户："config 下面蓝框…先改为一直显示，不随面板收起"）。
+     */
     private fun cfgChromePart(p: MotionDoc.Part): Boolean =
-        p.label == "nav_ガイド帯" || p.label.startsWith("guide")
+        p.label == "nav_ガイド帯" || p.label.startsWith("guide") ||
+            // EX307：引导文字自己（`gui_text/normal` 的 `g0`）+ 滑入时的三角标；
+            // 两个层名全包唯一（`g0` 只在 gui_text/normal，`index_triangle` 只在 gui_text/on）。
+            p.label == "g0" || p.label == "index_triangle"
+
+    /**
+     * EX307：当前该显示第几条引导（= 数据里的 `type`）。逐字照抄 `changeNaviMsg`（override.nut:2332-2362）：
+     *   · 页签栏（我们：level 1，或 level 2 但焦点不在行上）→ `m_tab + 1`，1..4；
+     *   · 行焦点 → `m_menu_cursor + {basic:5, text:7, sound:10, voice:16}`；
+     * `m_menu_cursor` 是**原始按钮表**下标（含 VOICE 第 10 项的 null），所以用 [CfgRow.rawIdx]。
+     */
+    private fun cfgGuideWanted(): Int {
+        if (!cfgPanelOpen || cfgOnTab) return cfgTab + 1
+        val row = configRowCfg().getOrNull(cfgFocus)?.rawIdx ?: 0
+        val off = when (cfgTab) { 0 -> 5; 1 -> 7; 2 -> 10; else -> 16 }
+        return row + off
+    }
+
+    /**
+     * EX307：`updateGuide`（override.nut:2852-2876）的移植。
+     *   · 不可见（转场中）→ guide=0 + type=0；
+     *   · 序号变了 → 先 guide=0 + type=0，下一帧再喂新 `type` 且 `guide=1`（= 数据 `on` 状态的滑入）；
+     *   · 稳定后一直保持 guide=1 + type=N（静止态必须一直有字）。
+     */
+    private fun tickCfgGuide(visible: Boolean) {
+        if (!visible) {
+            if (cfgGuideOn != 0f || cfgGuideType != 0f)
+                AppLog.i("Plamemo", "config guide: 转场中 → guide=0 type=0")
+            // `cfgGuideTrig = true`：转场结束后（type 仍是 0）要能重新把字喂回去，
+            // 否则转场结束那一帧 want 没变 → 引导条永远空着。
+            cfgGuideOn = 0f; cfgGuideType = 0f; cfgGuideTrig = true
+            return
+        }
+        val want = cfgGuideWanted()
+        if (want != cfgGuidePrev) {
+            cfgGuideOn = 0f; cfgGuideType = 0f; cfgGuideTrig = true; cfgGuidePrev = want
+        } else if (cfgGuideTrig && cfgGuideType == 0f) {
+            cfgGuideType = want.toFloat(); cfgGuideOn = 1f; cfgGuideTrig = false
+            AppLog.i("Plamemo", "config guide: guide=1 type=" + want +
+                "（tab=" + cfgTab + " onTab=" + cfgOnTab + " focus=" + cfgFocus + "）")
+        }
+    }
 
     // ---- CONFIG 四个页签 = 数据里 `motioninfo` 的四张表（EX16）----
     //
@@ -2406,7 +2488,13 @@ class StageRenderer(
     // slider* → `slider`+param `value`。
     private var cfgRows: List<List<CfgRow>>? = null
 
-    class CfgRow(val label: String, val part: String, val varName: String?, val kind: Int)
+    /**
+     * 一行配置。
+     * @param rawIdx 在 `MenuButtonList` **原始表**里的下标（含 null 占位；EX307：PC `m_menu_cursor` 用的就是这个，
+     *               VOICE 页第 10 项是 null ⇒ 过滤后下标会比原始小 1，底部引导条的 `type` 映射必须用原始下标）
+     */
+    class CfgRow(val label: String, val part: String, val varName: String?, val kind: Int,
+                 val rawIdx: Int = 0)
 
     private fun cfgTable(): List<List<CfgRow>> {
         cfgRows?.let { return it }
@@ -2429,7 +2517,7 @@ class StageRenderer(
                 if (label.isEmpty() || label == "null") continue
                 val part = p.optString(i, "")
                 val vn = if (v.isNull(i)) null else v.optString(i, "")
-                rows.add(CfgRow(label, part, vn, if (part.contains("toggle")) 1 else 0))
+                rows.add(CfgRow(label, part, vn, if (part.contains("toggle")) 1 else 0, i))
             }
             out.add(rows)
         }
@@ -2754,7 +2842,12 @@ class StageRenderer(
         // 所以每行喂 `disable=0` + 焦点行的 `select`；toggle/slider 再补 `state`/`value` 参数。
         val parts = if (pkg == "config") {
             val (stFor, prmFor) = cfgOverrides()
-            doc.partsWithVars(obj, st, t, prm, cfgLayerVars(), emptyMap(),
+            // EX307：底部引导条 —— 转场（trans）期间按 PC 的 m_guide_visible=false 隐藏，静止态常显。
+            tickCfgGuide(cfgTransName == null)
+            val lv = HashMap<String, Float>(cfgLayerVars())
+            lv["guide::guide"] = cfgGuideOn
+            lv["guide::type"] = cfgGuideType
+            doc.partsWithVars(obj, st, t, prm, lv, emptyMap(),
                 clock = frameCount.toFloat(), instRoot = pkg, layerState = stFor, layerParam = prmFor)
         } else doc.parts(obj, st, t, prm)
         lastTitleParts = parts
@@ -2781,12 +2874,14 @@ class StageRenderer(
                 val pr = cfgPanelP.coerceIn(0f, 1f)
                 if (pr <= 0.001f) {
                     val only = ArrayList<MotionDoc.Part>(parts.size)
-                    for (q in parts) if (cfgLeftColumnPart(q)) only.add(q)
+                    // EX307：底栏/引导条是 chrome —— level 1 也留着（用户："蓝框…一直显示"）。
+                    for (q in parts) if (cfgLeftColumnPart(q) || cfgChromePart(q)) only.add(q)
                     cfgDraw = only
                 } else {
                     for (q in parts) {
-                        if (cfgLeftColumnPart(q)) continue
-                        if (cfgChromePart(q)) { q.opa *= pr; continue }
+                        // 左列 + 底栏都不参与右面板的滑出：底栏是整宽部件，跟着滑会露空白，
+                        // 引导文字在"收起/展开"期间也应当一直挂在原地。
+                        if (cfgLeftColumnPart(q) || cfgChromePart(q)) continue
                         val e = pr * pr * (3f - 2f * pr)
                         q.cx += (1f - e) * CFG_PANEL_SLIDE
                         q.opa *= e

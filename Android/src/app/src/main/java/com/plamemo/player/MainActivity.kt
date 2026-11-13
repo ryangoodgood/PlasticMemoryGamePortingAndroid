@@ -1027,6 +1027,9 @@ class MainActivity : AppCompatActivity() {
                             renderer.startFade(hold = { renderer.titlePanelReady() }, why = "config") {
                                 renderer.setTitle(null)
                                 renderer.openTitlePanel("config")
+                                // --ei cfgtab 0..3：直接以 level 2 打开某一页（EX307 逐页截图/位置核对用）
+                                val ct = intent.getIntExtra("cfgtab", -1)
+                                if (ct in 0..3) renderer.configDebugOpenTab(ct)
                             }
                             view.requestRender()
                             log("cfgpanel=1 → 走 CONFIG 转场（同 EXTRA：32f 淡到黑）")
