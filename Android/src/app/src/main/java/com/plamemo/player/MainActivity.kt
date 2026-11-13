@@ -126,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var skipBtn: Button
     /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
     private var swallowUp = false
+    /** EX310：CONFIG 滑条拖动中（按下落在滑条框内 → 抬起前都归滑条，不再派发点击） */
+    private var cfgDrag = false
     /** EX278：CG 鉴赏的捏合/拖动状态（双指起始间距、上一次单指位置、本次是否拖动过） */
     private var cgPinchSpan = 0f
     private var cgPanX = 0f
@@ -271,6 +273,16 @@ class MainActivity : AppCompatActivity() {
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
                         downX = e.x; downY = e.y; downFrame = renderer.frameNo()
                         downAt = SystemClock.uptimeMillis()
+                        // EX310：CONFIG 滑条 —— 按下落在滑条框内就「点哪调哪 + 进入拖动」
+                        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            if (renderer.configSliderDown(pd[0], pd[1])) {
+                                cfgDrag = true
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
+                        }
                         // EX278：CG 鉴赏的手势基准（双指间距 / 单指位置）
                         cgPinchSpan = 0f; cgPanned = false
                         cgPanX = e.x; cgPanY = e.y
@@ -354,6 +366,14 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        // EX310：CONFIG 滑条拖动 —— 实时跟手（同一手势内不再派发点击）
+                        if (cfgDrag) {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            if (renderer.configSliderMove(pd[0])) {
+                                view.requestRender()
+                            }
+                            return@setOnTouchListener true
+                        }
                         // EX278：看 CG 时的缩放/平移（PC MyCGViewFunction：X/Y 缩放 0.1..5.0、方向键平移）
                         if (renderer.extraCgOpen()) {
                             if (e.pointerCount >= 2) {
@@ -534,6 +554,13 @@ class MainActivity : AppCompatActivity() {
                         renderer.stopSkinshipDragFx()
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        // EX310：滑条拖动结束 —— 这一下不再当点击派发
+                        if (cfgDrag) {
+                            cfgDrag = false
+                            renderer.configSliderUp()
+                            view.requestRender()
+                            return@setOnTouchListener true
+                        }
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
                         // EX278：这次手势松开前做过 CG 缩放/平移 ⇒ 不当点击（不关闭、不翻变体）
                         if (cgPanned) {
@@ -875,14 +902,9 @@ class MainActivity : AppCompatActivity() {
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）
         renderer.setCfgHitDbg((intent?.getIntExtra("cfghit", 0) ?: 0) == 1)
-        // --ei fadeslow N：把引导条换字放慢 N 倍（EX309 截图取证用；默认 1 = 发布行为）
-        run {
-            val fs = intent?.getIntExtra("fadeslow", 0) ?: 0
-            if (fs in 2..20) {
-                StageRenderer.guideFadeScale = fs.toFloat()
-                log("EX309: guideFadeScale=" + fs + "（8+8 帧 × " + fs + "）")
-            }
-        }
+        // --ei guidedbg 1：换字后逐帧打引导文字/三角的位置与不透明度（EX310 取证）
+        renderer.setGuideDbg((intent?.getIntExtra("guidedbg", 0) ?: 0) == 1)
+
 
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
         renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)
@@ -1695,6 +1717,9 @@ class MainActivity : AppCompatActivity() {
             // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
             // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
             if (renderer.titlePanelBack(8f)) {
+                // EX310（用户："CONFIG 返回要和 EXTRA 一样"）：EXTRA 每条 back 分支都有一声 `cancel`
+                // （`extraSe("cancel", …)`），CONFIG 关面板这条路以前**没有音效** —— 补齐。
+                extraSe("cancel", "back → 关 " + closingPanel + " 面板（数据 hide 26f）")
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: back → " + closingPanel + " hide（PC 13/26f，菜单在下面）")

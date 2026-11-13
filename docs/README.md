@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-13**，对应 **EX309** / 全量包 `pm-player-full-EX309.apk`（1,509,375,662 B / `F395D8F49EF8F57DCC92BFD66CA1DCDE`）。
+> 最后整理：**2026-11-13**，对应 **EX310** / 全量包 `pm-player-full-EX310.apk`（1,509,192,128 B / `AFEF7496DF5ACFE3FDF55B403B255491`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,24 +9,24 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…166**；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…167**；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **564**（EX309） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **565**（EX310） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX309.apk`，1,509,375,662 B，MD5 `F395D8F49EF8F57DCC92BFD66CA1DCDE`（= CONFIG 打开压到 31 帧与 EXTRA 同速 + 引导条换字 8+8 帧淡出淡入） |
+| 全量包 | `pm-player-full-EX310.apk`，1,509,192,128 B，MD5 `AFEF7496DF5ACFE3FDF55B403B255491`（= 引导条换字走数据 `gui_text/on` 20 帧滑入 + 蓝框层级/滑条点哪调哪+拖动 + BACK 音效对齐） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX309 = 6 个**（EX304–EX309；出 EX309 后按约删掉 EX303）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
+| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX310 = 6 个**（EX305–EX310；出 EX310 后按约删掉 EX304）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -65,7 +65,10 @@
 | EXTRA 进入默认选中 | 进菜单（`extraEnterMenu(keepSel=false)`）= **ALBUM 红字选中、不打开容器**（`extraSel=0` + `changeCursor` 的 `select=2,0,0,0`），说明条显示 ALBUM 那句；收起容器（`keepSel=true`）仍保持原选中、不清实例时钟 | EX308；日志 `changeCursor focus=0` / `extra guide: comment=0`，截图 `_shots/ex308/enter_default.png` |
 | 两条蓝条共用 | EXTRA 的 `comment`(0..3) 与 CONFIG 的 `guide`(0/1)+`type`(0..27) 走同一个私有状态机 `GuideBar(tag, clearFirst)`：统一「索引→参数值 / 序号变化先清零再下一帧喂 / 转场期隐藏」；绘制仍各自数据驱动（BG 面板 prm vs `layerVars[guide::*]`），因为两套对象树和参数名完全不同 | EX308；`tickExtraGuide()` / `tickCfgGuide(visible)` |
 | CONFIG 打开耗时 | EX309 起与 EXTRA **同帧**：标题→CONFIG 31~32f（`CONFIG/show` 46 帧按时间轴等比压到 31）、点当前页签 31f、点另一个页签 32f（数据 `trans_XtoY` 30 帧压到 24 + 滑入 7）；EXTRA 基准 31~32f。探针日志 `openProbe config → Nf` / `openProbe extra → Nf` | EX309；`_shots/ex309/open_*.png` |
-| CONFIG 底部引导条 | 蓝条（`nav_ガイド帯`）**level 1/2 都画、不随面板收起**；文字由 `guide`/`type` 两个参数驱动（`gui_text/normal` 的 `type` 0..27 = 27 条引导 + 1 空）。序号照 PC `changeNaviMsg`：页签栏 = tab+1，行焦点 = 光标+5/7/10/16（用 `MenuButtonList` 原始下标）；序号变化先清 0 再下一帧喂（走数据 `on` 的滑入）；`trans_XtoY` 的 30 帧期间隐藏。**EX309**：换字改成 8 帧淡出 + 8 帧淡入（渲染侧 alpha，只压引导文字不压蓝条），共 16 帧 ≈267 ms（EXTRA 的 `comment_*` 交叉是 20 帧） | EX307；日志 `config guide: guide=1 type=N` / `换字 → 淡出` / `换字完成`，截图 `_shots/ex307/guide_1..5`、`_shots/ex309/fade_*` |
+| CONFIG 滑条交互 | **点哪调哪 + 按住拖动**：按下落在滑条框内 → `frac=(x-barLeft)/barWidth` 量化到 6/7/11 档并立即写值，MOVE 实时跟手、UP 结束；几何复用 `cfgRowAtPoint`（行/列/控件 bbox 全来自实际画出的部件） | EX310；日志 `config drag <var> x=… → 0.5 (6/11)`、`config drag start/end` |
+| CONFIG 行内层级 | 同一行里 `cursor*`（整行蓝底）**永远画在滑条/开关下面**：数据里同行 cursor/slider 的先后不逐行一致，`cfgOrderByRow()` 按行稳定把 `cursor*` 排到本行最前 | EX310；截图 `_shots/ex310/zorder_zoom.png` |
+| 选中行「虚线」 | 是**数据设计**，不是裁坏：`btn_slider_frame` 的 on/over/press 状态里的 `gauge_sound_ring`(tex#000/0075) 贴图本身就是虚线圆角框（`cursor_highlight` 0069 是纯蓝实心、`cursorbase` 0070 是 L 形边） | EX310；`_shots/ex310/tex_0075.png` |
+| CONFIG 底部引导条 | 蓝条（`nav_ガイド帯`）**level 1/2 都画、不随面板收起**；文字由 `guide`/`type` 两个参数驱动（`gui_text/normal` 的 `type` 0..27 = 27 条引导 + 1 空）。序号照 PC `changeNaviMsg`：页签栏 = tab+1，行焦点 = 光标+5/7/10/16（用 `MenuButtonList` 原始下标）；序号变化先清 0 再下一帧喂（走数据 `on` 的滑入）；`trans_XtoY` 的 30 帧期间隐藏。**EX310**：换字**不再用渲染侧 alpha**（EX309 那版把数据滑入盖掉了），改回 PC 两帧顺序并保持 guide=1，让 `gui_text/on` 自己播 20 帧：文字 x 16→6 从右往左滑、`index_triangle` 闪；换字时 `resetInstancesUnder("guidetext")` 重置实例时钟（否则它在末帧、滑入被跳过） | EX307/EX310；`--ei guidedbg 1` 逐帧打 `guide trace … g0@59.0 o0 → 49.0 o255`，截图 `_shots/ex310/guide_*` |
 | CONFIG 两级模型 | **级别 1 = 自创「无面板」**：只画左列四页签（背景/竖线/未选圈/已选红字+短长线），右面板与底部导航带不画；**级别 2 = 右面板开着**。进 CONFIG 落级别 1；级别 1 点页签 = 选中（数据 `over`/`out` 照播）+ 拉起右面板 `ok`；级别 2 点左列任意一行（含当前行）= 收起回级别 1、选中不变 `cancel`；BACK 同语义（级别 2 收起 / 级别 1 才关面板）。收起展开 **31 帧**右滑 260 + 淡出（EX309 从 16 帧改成 31，与 EXTRA 页面 `show`/`hide` 同值）。命中仍用 EX305 口径（列右缘=字模右缘，行带=相邻中点） | EX306；对照表 `work/_cfg_extra_parity.md` §7，截图 `_shots/ex306/` |
 
 ## 2c. 常用调试开关（`adb shell am start ... --ei <key> <v>`）
@@ -95,7 +98,7 @@
 | `--ei cfgpanel 1` | 直接走「标题 → CONFIG」转场，落在**级别 1（只有左列）**（EX305/EX306；免去跳 boot 卡 + 点菜单两步，截图/命中测试用） |
 | `--ei cfgtab 0..3` | 配合 `cfgpanel`：直接以**级别 2** 打开 BASIC/TEXT/SOUND/VOICE（EX307；逐页截图/选项位置核对用） |
 | `--ei cfghit 1` | CONFIG 行命中**只报不改**：`config hit (x,y) → row=/slot=/col=/var=`（EX308 逐格核对 VOICE 2 列 × 6 行用） |
-| `--ei fadeslow N` | 把引导条换字放慢 N 倍（2..20）——EX309 截图取证用；默认 1 = 发布行为（8+8 帧） |
+| `--ei guidedbg 1` | CONFIG 换字后逐帧打引导文字/三角的 cx 与 opa（`guide trace`；EX310 取证） |
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；**EX301 起按下会取一张 120×72 alpha 掩膜**判"点空隙"（不再靠包围盒兜底），矩形全 miss 时取最近区；姿态变化仍会略偏（逐帧形状要 A6-B 的 eluna 采样）。

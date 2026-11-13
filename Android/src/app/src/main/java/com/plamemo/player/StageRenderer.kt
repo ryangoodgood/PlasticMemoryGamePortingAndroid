@@ -2228,6 +2228,11 @@ class StageRenderer(
      */
     private val guideCfg = GuideBar("config", clearFirst = true)
 
+    /** EX310 取证（`--ei guidedbg 1`）：换字后逐帧打引导文字/三角的位置与不透明度 */
+    @Volatile private var guideDbg = false
+    private var guideTrace = 0
+    fun setGuideDbg(b: Boolean) { guideDbg = b }
+
     fun titlePanelOpen(): Boolean = titlePanel != null
     fun titlePanelName(): String? = titlePanel
 
@@ -2435,9 +2440,6 @@ class StageRenderer(
      * EX306/EX307：底部导航带 + 引导条 —— 两级模型里**两个级别都画、也不参与右面板收起动画**
      * （用户："config 下面蓝框…先改为一直显示，不随面板收起"）。
      */
-    /** EX309：引导文字本体（换字时按 `GuideBar.alpha` 淡出/淡入；不含底下的蓝条） */
-    private fun cfgGuideTextPart(p: MotionDoc.Part): Boolean =
-        p.label.startsWith("guide") || p.label == "g0" || p.label == "index_triangle"
 
     private fun cfgChromePart(p: MotionDoc.Part): Boolean =
         p.label == "nav_ガイド帯" || p.label.startsWith("guide") ||
@@ -2465,17 +2467,25 @@ class StageRenderer(
      *   · 序号变了 → 先 guide=0 + type=0，下一帧再喂新 `type` 且 `guide=1`（= 数据 `on` 状态的滑入）；
      *   · 稳定后一直保持 guide=1 + type=N（静止态必须一直有字）。
      */
-    private fun tickCfgGuide(visible: Boolean, now: Long) {
+    private fun tickCfgGuide(visible: Boolean) {
         val want = if (visible) cfgGuideWanted() else 0
-        when (guideCfg.tick(visible, want, now)) {
+        when (guideCfg.tick(visible, want)) {
             "clear" -> AppLog.i("Plamemo", "config guide: 转场中 → guide=0 type=0")
-            "change" -> AppLog.i("Plamemo", "config guide: 换字 → 淡出 " + f1(CFG_GUIDE_FADE) +
-                "f（旧 type=" + guideCfg.value.toInt() + " → 新 " + want + "）")
-            "swap" -> AppLog.i("Plamemo", "config guide: 换字中段 → type=" + guideCfg.value.toInt() +
-                " guide=1，淡入 " + f1(CFG_GUIDE_FADE) + "f")
-            "feed" -> AppLog.i("Plamemo", "config guide: guide=1 type=" + guideCfg.value.toInt() +
-                "（tab=" + cfgTab + " onTab=" + cfgOnTab + " focus=" + cfgFocus + "）")
-            "fade-done" -> AppLog.i("Plamemo", "config guide: 换字完成 type=" + guideCfg.value.toInt())
+            // EX310：换字只打"清零"与"喂新值"两拍 —— 之后 20 帧滑入由数据 `gui_text/on` 自己播
+            "change" -> {
+                // EX310：`gui_text/on` 的滑入靠**实例时钟从 0 开始**。这个实例的 (src|icon) 一直是
+                // `gui_text|normal`，不重置的话时钟从面板打开那一刻就在走 ⇒ 换字时它已经在末帧，
+                // 滑入被跳过（实测 trace 里 cx 一直是 49、三角一直 o255）。所以换字时把它踢掉重建。
+                motion("config")?.resetInstancesUnder("guidetext")
+                AppLog.i("Plamemo", "config guide: 换字 → guide=0 type=0（旧 type=" +
+                    guideCfg.value.toInt() + " → 新 " + want + "，下一帧喂 + 重置实例时钟）")
+            }
+            "feed" -> {
+                guideTrace = 26        // 数据 `gui_text/on` 是 20 帧，多留几帧
+                motion("config")?.resetInstancesUnder("guidetext")
+                AppLog.i("Plamemo", "config guide: guide=1 type=" + guideCfg.value.toInt() +
+                    "（tab=" + cfgTab + " onTab=" + cfgOnTab + " focus=" + cfgFocus + "）")
+            }
         }
     }
 
@@ -2598,20 +2608,6 @@ class StageRenderer(
         const val CFG_EXPAND_REVEAL = 7f
 
         /**
-         * EX309：引导条换字的淡出/淡入帧数（各 8 帧，共 16 帧 ≈ 267 ms）。
-         * 对照：EXTRA 的 `comment_*` 是 20 帧交叉淡入 —— 同一量级。
-         * 逐字换 `type` 时数据本身只有 `gui_text/on` 的 4 个关键帧（观感近"瞬切"），
-         * 所以这层 alpha 由渲染器补（CONFIG 专用，EXTRA 不叠）。
-         */
-        const val CFG_GUIDE_FADE = 8f
-
-        /**
-         * 取证用（`--ei fadeslow N`）：把引导条换字的淡出/淡入放慢 N 倍，便于截图看清曲线。
-         * 默认 1 = 发布行为（8+8 帧）；只有调试入口会改它。
-         */
-        @JvmStatic @Volatile var guideFadeScale = 1f
-
-        /**
          * EX306：收起时右面板向右滑出的距离（舞台 px）。白卡 `basic_win` 宽 745，滑 260 ≈ 542 设备 px，
          * 配合同时淡到 0 足够读成"收起来了"；不滑到屏外是因为 16 帧内滑 745 会像瞬移。
          */
@@ -2715,6 +2711,62 @@ class StageRenderer(
         Companion.cfgSink?.invoke(n, stored)
         AppLog.i("Plamemo", "config toggle " + n + " → " + f1(stored) + "（" + (if (next >= 0.5f) "开" else "关") + "）")
         return true
+    }
+
+    // ================= EX310：滑条「点哪调哪 + 按住拖动」 =================
+    //
+    // 用户要求：点滑条任意位置就跳到那个值，按住拖动实时跟手。
+    // 取值照 PC 的连续参数量化：`frac = (x - barLeft) / barWidth` → 量化到 6/7/11 档
+    // （档位数与 [configChange] 完全同一套 [cfgSteps]，别处不许再写一份）。
+    // 命中几何复用 [cfgRowAtPoint]（滑条 bbox 来自实际画出来的部件，不写死坐标）。
+    @Volatile private var cfgDragRow = -1
+    private var cfgDragL = 0f
+    private var cfgDragR = 1f
+
+    fun configDragging(): Boolean = cfgDragRow >= 0
+
+    /** 把舞台 x 换算成档位并写值（写内存 + 落盘）；返回档位下标（-1 = 该行不可调） */
+    fun configSetByX(row: Int, sx: Float): Int {
+        val r = configRowCfg().getOrNull(row) ?: return -1
+        val n = r.varName ?: return -1
+        if (r.kind != 0) return -1
+        val span = cfgDragR - cfgDragL
+        if (span < 1f) return -1
+        val nSteps = cfgSteps(n).coerceAtLeast(2)
+        val frac = ((sx - cfgDragL) / span).coerceIn(0f, 1f)
+        val k = Math.round(frac * (nSteps - 1)).coerceIn(0, nSteps - 1)
+        val v = k.toFloat() / (nSteps - 1)
+        val stored = if (n == "skipMode") 1f - v else v
+        cfgVal[n] = stored
+        Companion.cfgSink?.invoke(n, stored)
+        if (n == "seVolume") { cfgVal["sysseVolume"] = stored; Companion.cfgSink?.invoke("sysseVolume", stored) }
+        AppLog.i("Plamemo", "config drag " + n + " x=" + f1(sx) + " → " + f1(stored) +
+            " (" + (k + 1) + "/" + nSteps + ")")
+        return k
+    }
+
+    /** 按下：落在滑条控件区内 ⇒ 立即跳到该值并进入拖动（返回 true = 本手势归滑条） */
+    fun configSliderDown(sx: Float, sy: Float): Boolean {
+        if (titlePanel != "config" || !cfgPanelOpen) return false
+        val h = cfgRowAtPoint(sx, sy) ?: return false
+        if (h.kind != 0 || h.px0 > h.px1 || sx !in h.px0..h.px1) return false
+        cfgDragRow = h.row; cfgDragL = h.px0; cfgDragR = h.px1
+        configFocusStep(h.row - cfgFocus)
+        val k = configSetByX(h.row, sx)
+        AppLog.i("Plamemo", "config drag start row=" + h.row + " bar=" + f1(h.px0) + ".." + f1(h.px1) +
+            " step=" + k)
+        return true
+    }
+
+    /** 拖动中：持续按 x 更新（只在档位变化时才写盘/重绘） */
+    fun configSliderMove(sx: Float): Boolean {
+        if (cfgDragRow < 0) return false
+        return configSetByX(cfgDragRow, sx) >= 0
+    }
+
+    fun configSliderUp() {
+        if (cfgDragRow >= 0) AppLog.i("Plamemo", "config drag end row=" + cfgDragRow)
+        cfgDragRow = -1
     }
 
     /** Y 键恢复默认（`setDefaultValue()` override.nut:2737-2760） */
@@ -2935,7 +2987,7 @@ class StageRenderer(
         val parts = if (pkg == "config") {
             val (stFor, prmFor) = cfgOverrides()
             // EX307：底部引导条 —— 转场（trans）期间按 PC 的 m_guide_visible=false 隐藏，静止态常显。
-            tickCfgGuide(cfgTransName == null, now)
+            tickCfgGuide(cfgTransName == null)
             val lv = HashMap<String, Float>(cfgLayerVars())
             lv["guide::guide"] = guideCfg.gate
             lv["guide::type"] = guideCfg.value
@@ -2980,10 +3032,7 @@ class StageRenderer(
                     }
                 }
             }
-            // EX309：换字淡出/淡入 —— 只压引导文字（`g0`/`guidetext`/`index_triangle`），不碰蓝条。
-            if (guideCfg.alpha < 0.999f) {
-                for (q in cfgDraw) if (cfgGuideTextPart(q)) q.opa *= guideCfg.alpha
-            }
+
         }
         // EX303 取证（`--ei cfgdbg 1`）：把 CONFIG 面板的部件名/落点/尺寸打出来，
         // 用来量"左侧页签列有多宽"（页签命中要按数据矩形判，不能只看 y 的 ±16 带）。
@@ -3023,7 +3072,47 @@ class StageRenderer(
         // 不能等 `show` 播完 —— 那 16 帧（`help_title/show` 的 opa 0→255）会被黑罩整个盖住，
         // 撤罩时图已经满不透明，看起来就是"啪"一下出现。改成第一帧就撤，让淡入曲线露出来。
         if (cfgDraw.isNotEmpty()) titlePanelDrawn = true
-        drawMotionParts(pkg, cfgDraw, k, dyOff, 1f)
+        // EX310（用户："选中行的蓝框要压在滑条下面"）：数据里 cursor 与 slider 的先后**不是逐行一致的**
+        // （实测 TEXT 选中行：cursorbase → 文字 → 滑条；未选中行：滑条 → cursorbase），
+        // 所以按行稳定重排：同一行内 `cursor*`（整行高亮底）一律排在本行其它部件之前 = 永远在下层。
+        // EX310 取证（`--ei guidedbg 1`）：换字后逐帧打引导文字/三角的 cx 与 opa ——
+        // 数据 `gui_text/on` 的滑入看这个（文字 x 从 16 走到 6、三角只在前 4 帧有 opa）。
+        if (guideDbg && pkg == "config" && guideTrace > 0) {
+            guideTrace--
+            val g = cfgDraw.filter {
+                it.label == "g0" || it.label.startsWith("guide") || it.label == "index_triangle"
+            }
+            AppLog.i("Plamemo", "guide trace t=" + f1(t) + " n=" + g.size + " :: " +
+                g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
+        }
+        val cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
+        drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+    }
+
+    /**
+     * EX310：把「同一行（cy 相近）里 `cursor*` 的部件排到本行最前」—— 蓝底永远在滑条/开关下面。
+     * 只动**行内**相对顺序，跨行顺序不变（因此不影响面板/窗框的层级）。
+     */
+    private fun cfgOrderByRow(list: List<MotionDoc.Part>): List<MotionDoc.Part> {
+        if (list.size < 2) return list
+        val out = ArrayList<MotionDoc.Part>(list.size)
+        var i = 0
+        while (i < list.size) {
+            val cy0 = list[i].cy
+            var j = i + 1
+            while (j < list.size && Math.abs(list[j].cy - cy0) < 12f) j++
+            val seg = list.subList(i, j)
+            var moved = false
+            for (p in seg) if (p.label.trim().startsWith("cursor")) { moved = true; break }
+            if (!moved) {
+                out.addAll(seg)
+            } else {
+                for (p in seg) if (p.label.trim().startsWith("cursor")) out.add(p)
+                for (p in seg) if (!p.label.trim().startsWith("cursor")) out.add(p)
+            }
+            i = j
+        }
+        return out
     }
 
     /** 上一次画出来的面板部件（点按命中用；绘制与命中同序，见 EX17 的 rank 排序） */
@@ -3093,94 +3182,93 @@ class StageRenderer(
         if (hit.startsWith("tab:")) return hit
         // EX306：level 1 没有右面板（那批 part 根本没画），行不参与命中 —— 否则点在空白处会改隐藏的行。
         if (!cfgPanelOpen) return hit
+        // EX310：行/列的解析抽到 [cfgRowAtPoint]（点按与拖动共用同一份几何，不许两套）
+        val rh = cfgRowAtPoint(sx, sy)
+        if (rh == null) {
+            AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → miss（parts=" +
+                lastTitleParts.size + " rows=" + configRowCfg().size + "）")
+            return "miss"
+        }
+        if (cfgHitDbg) {
+            AppLog.i("Plamemo", "config hit (" + sx.toInt() + "," + sy.toInt() + ") → row=" + rh.row +
+                " var=" + (configRowCfg().getOrNull(rh.row)?.varName ?: "-") +
+                " kind=" + rh.kind + " ctrl=" + f1(rh.px0) + ".." + f1(rh.px1))
+            return "row:" + rh.row
+        }
+        return when {
+            rh.kind == 1 ->
+                if (rh.px0 <= rh.px1 && sx in rh.px0..rh.px1) "toggle:" + rh.row else "row:" + rh.row
+            rh.px0 <= rh.px1 && sx in rh.px0..rh.px1 ->
+                "slider:" + rh.row + ":" + (if (sx > (rh.px0 + rh.px1) / 2f) "+1" else "-1")
+            else -> "row:" + rh.row
+        }
+    }
+
+    /** EX310：一次行命中的结果（行号 + 控件 bbox；`px0 > px1` = 该行没有控件） */
+    private class CfgHit(val row: Int, val kind: Int, val px0: Float, val px1: Float)
+
+    /**
+     * EX310：把「点 (sx,sy) 落在哪一行、哪一列、哪个控件上」解析出来 —— **点按与拖动共用**。
+     * 几何全部来自实际画出来的部件（[lastTitleParts]），不写死坐标：
+     *   · 行 = 按 cy 聚类；VOICE 两列同 y ⇒ 再按 x 聚类分列（列数来自 `genBtnDef`）；
+     *   · 格号 = 视觉行号 × 列数 + 列号，用 [CfgRow.rawIdx] 反查（VOICE 第 10 项是 null ⇒ 空格不命中）；
+     *   · 控件 bbox = 本格里除 `cursor*`（整行高亮底）以外、位于文字右侧的那批部件。
+     */
+    private fun cfgRowAtPoint(sx: Float, sy: Float): CfgHit? {
+        if (!cfgPanelOpen || titlePanel != "config") return null
+        val pkg = "config"
         val rowPs = lastTitleParts.filter {
             it.label.startsWith("toggle_") || it.label.startsWith("cursor_") ||
                 it.label.startsWith("slider") || it.label.startsWith("off") || it.label.startsWith("on")
         }
         val rows = configRowCfg()
-        if (rowPs.isNotEmpty() && rows.isNotEmpty()) {
-            // 按 cy 聚类（同行的差 < 12px）
-            val groups = ArrayList<MutableList<MotionDoc.Part>>()
-            for (p in rowPs.sortedBy { it.cy }) {
-                val g = groups.lastOrNull()
-                if (g != null && Math.abs(g[0].cy - p.cy) < 12f) g.add(p) else groups.add(mutableListOf(p))
-            }
-            // EX308：每页列数（BASIC/TEXT/SOUND=1、VOICE=2）从 motioninfo 的 genBtnDef 解析。
-            // VOICE 的两列 y 完全相同（数据：layer_MainVoice1Vol x=0 / MainVoice2Vol x=193），
-            // 只按 cy 聚组会把两列并成一组 ⇒ 右列永远落到左列那一行上（实测 12 个点全落左列）。
-            val cols = cfgCols(cfgTab)
-            for ((gi, g) in groups.withIndex()) {
-                // 组内按 x 聚类分列（VOICE 两列中心差 ≈260 舞台 px；同列内最大 46）
-                val buckets = ArrayList<MutableList<MotionDoc.Part>>()
-                if (cols <= 1) {
-                    buckets.add(g)
-                } else {
-                    for (p in g.sortedBy { it.cx }) {
-                        val b = buckets.lastOrNull()
-                        if (b != null && p.cx - b.last().cx <= CFG_COL_GAP) b.add(p)
-                        else buckets.add(mutableListOf(p))
-                    }
-                }
-                // 取离手指最近的那一列；并**限制在该列的 x 跨度内** —— 数据里 VOICE 第 10 项是 null
-                // （右下角空格），手指点在空格上时不能落到左列的 MainVoice9 上。
-                var col = -1; var best = Float.MAX_VALUE
-                for ((ci, b) in buckets.withIndex()) {
-                    val c = b.sumOf { it.cx.toDouble() }.toFloat() / b.size
-                    if (Math.abs(c - sx) < best) { best = Math.abs(c - sx); col = ci }
-                }
-                if (col < 0 || col >= cols) continue
-                val bsel = buckets[col]
-                if (sx !in (bsel.minOf { it.cx } - CFG_COL_PAD)..(bsel.maxOf { it.cx } + CFG_COL_PAD)) continue
-                // 格号 = 视觉行号 × 列数 + 列号；用 `CfgRow.rawIdx`（MenuButtonList 原始下标）反查，
-                // 这样 VOICE 的空格和 null 占位都自然对上（row4 右 = 原始下标 9 = null）。
-                val slot = gi * cols + col
-                val chosen = rows.indexOfFirst { it.rawIdx == slot }
-                if (chosen < 0) continue
-                val r = rows[chosen]
-                // `sel` = 这一列这一行的部件（1 列页 = 整组）。y 带、滑条矩形都按它算。
-                val sel = bsel
-                var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-                for (p in sel) {
-                    val sz = motionPartSize(pkg, p) ?: continue
-                    minY = minOf(minY, p.cy - sz.second / 2f); maxY = maxOf(maxY, p.cy + sz.second / 2f)
-                }
-                if (minY > maxY || sy !in (minY - 14f)..(maxY + 14f)) continue
-                // EX308 取证（`--ei cfghit 1`）：只报"命中了哪一行/哪个变量"，**不改值**。
-                // 用来逐格核 VOICE 的 2 列 × 6 行（24 个位置）到底落到哪个 varName 上。
-                if (cfgHitDbg) {
-                    AppLog.i("Plamemo", "config hit (" + sx.toInt() + "," + sy.toInt() + ") → row=" + chosen +
-                        " slot=" + slot + " col=" + col + "/" + cols + " var=" + (r.varName ?: "-") +
-                        " label=" + r.label + " parts=" + sel.size + " :: " +
-                        sel.joinToString(",") { it.label + "@" + f1(it.cx) })
-                    hit = "row:" + chosen
-                    break
-                }
-                // EX308：控件区（滑条/开关）的 x 范围 = 本格里「除 `cursorbase`（整行高亮底，533 宽）以外、
-                // 且在本行文字右侧」的那批部件。旧实现写死 `sx > 700`：在 VOICE 两列里会把**左列滑条**
-                // （427..569）判成"点文字"（滑条调不动）、把右列空格判成滑条。
-                // 实测四页的格子：SOUND 文字 259..451 / 滑条 733..936；VOICE 左 文字 359..424 / 滑条 427..569；
-                // VOICE 右 文字 727..788 / 滑条 794..936 —— 都满足"文字在最左、控件在其右"。
-                // `cursor*` 是整行的高亮底（`cursor_highlight` 511 宽 / `cursorbase` 533 宽），不算控件；
-                val nonBase = sel.filter { !it.label.trim().startsWith("cursor") }
-                val labelCx = nonBase.minOfOrNull { it.cx } ?: sx
-                var px0 = Float.MAX_VALUE; var px1 = -Float.MAX_VALUE
-                for (p in nonBase) {
-                    if (p.cx <= labelCx + 1f) continue
-                    val sz = motionPartSize(pkg, p) ?: continue
-                    px0 = minOf(px0, p.cx - sz.first / 2f); px1 = maxOf(px1, p.cx + sz.first / 2f)
-                }
-                val mid = (px0 + px1) / 2f
-                hit = when {
-                    r.kind == 1 -> if (px0 <= px1 && sx in px0..px1) "toggle:" + chosen else "row:" + chosen
-                    px0 <= px1 && sx in px0..px1 -> "slider:" + chosen + ":" + (if (sx > mid) "+1" else "-1")
-                    else -> "row:" + chosen
-                }
-                break
-            }
+        if (rowPs.isEmpty() || rows.isEmpty()) return null
+        val groups = ArrayList<MutableList<MotionDoc.Part>>()
+        for (p in rowPs.sortedBy { it.cy }) {
+            val g = groups.lastOrNull()
+            if (g != null && Math.abs(g[0].cy - p.cy) < 12f) g.add(p) else groups.add(mutableListOf(p))
         }
-        if (hit == "miss") AppLog.i("Plamemo",
-            "config tap " + sx.toInt() + "," + sy.toInt() + " → miss（parts=" + lastTitleParts.size + " rowPs=" + rowPs.size + " rows=" + rows.size + " ys=" + rowPs.sortedBy { it.cy }.map { f1(it.cy) }.distinct().joinToString(",") + "）")
-        return hit
+        val cols = cfgCols(cfgTab)
+        for ((gi, g) in groups.withIndex()) {
+            val buckets = ArrayList<MutableList<MotionDoc.Part>>()
+            if (cols <= 1) {
+                buckets.add(g)
+            } else {
+                for (p in g.sortedBy { it.cx }) {
+                    val b = buckets.lastOrNull()
+                    if (b != null && p.cx - b.last().cx <= CFG_COL_GAP) b.add(p)
+                    else buckets.add(mutableListOf(p))
+                }
+            }
+            var col = -1; var best = Float.MAX_VALUE
+            for ((ci, b) in buckets.withIndex()) {
+                val c = b.sumOf { it.cx.toDouble() }.toFloat() / b.size
+                if (Math.abs(c - sx) < best) { best = Math.abs(c - sx); col = ci }
+            }
+            if (col < 0 || col >= cols) continue
+            val bsel = buckets[col]
+            if (sx !in (bsel.minOf { it.cx } - CFG_COL_PAD)..(bsel.maxOf { it.cx } + CFG_COL_PAD)) continue
+            val slot = gi * cols + col
+            val chosen = rows.indexOfFirst { it.rawIdx == slot }
+            if (chosen < 0) continue
+            val sel = bsel
+            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+            for (p in sel) {
+                val sz = motionPartSize(pkg, p) ?: continue
+                minY = minOf(minY, p.cy - sz.second / 2f); maxY = maxOf(maxY, p.cy + sz.second / 2f)
+            }
+            if (minY > maxY || sy !in (minY - 14f)..(maxY + 14f)) continue
+            val nonBase = sel.filter { !it.label.trim().startsWith("cursor") }
+            val labelCx = nonBase.minOfOrNull { it.cx } ?: sx
+            var px0 = Float.MAX_VALUE; var px1 = -Float.MAX_VALUE
+            for (p in nonBase) {
+                if (p.cx <= labelCx + 1f) continue
+                val sz = motionPartSize(pkg, p) ?: continue
+                px0 = minOf(px0, p.cx - sz.first / 2f); px1 = maxOf(px1, p.cx + sz.first / 2f)
+            }
+            return CfgHit(chosen, rows[chosen].kind, px0, px1)
+        }
+        return null
     }
 
     /**
@@ -4046,76 +4134,41 @@ class StageRenderer(
     private class GuideBar(val tag: String, val clearFirst: Boolean) {
         /** 喂给数据的值：EXTRA = `comment`(0..3)；CONFIG = `type`(0..27) */
         var value = 0f
-        /** CONFIG 专用：`guide`(0/1)。0 = 隐藏，1 = 显示并播 `on` 的滑入 */
+        /** CONFIG 专用：`guide`(0/1)。0 = 隐藏，1 = 显示并播 `gui_text/on` 的 20 帧滑入 */
         var gate = 0f
-        /**
-         * EX309：文字本体的透明度（0..1）。只由 CONFIG 用 —— 换字时先淡出旧字、再淡入新字，
-         * 让"换一句"有 8+8 帧的动态（EXTRA 的 `comment_*` 是 20 帧交叉，同一量级）。
-         * EXTRA 恒 1（它的数据自己会交叉淡入）。
-         */
-        var alpha = 1f
         private var shown = Int.MIN_VALUE
-        /** 0 = 稳定；1 = 淡出中；2 = 淡入中 */
-        private var phase = 0
-        private var phaseT0 = 0L
+        private var trig = false
 
-        fun reset() {
-            shown = Int.MIN_VALUE; value = 0f; gate = 0f; alpha = 1f; phase = 0; phaseT0 = 0L
-        }
-
-        private fun frames(now: Long): Float = (now - phaseT0) / 1000f * 60f
+        fun reset() { shown = Int.MIN_VALUE; value = 0f; gate = 0f; trig = false }
 
         /**
          * @param visible 过渡期传 false（PC `m_guide_visible=false`）
          * @param want    这一帧该显示的序号（EXTRA 0..3 / CONFIG 1..27）
-         * @param now     uptimeMillis（淡出/淡入按真实时间推进）
-         * @return "" 没变化 / "feed" 刚喂进新值 / "clear" 转场清空 / "change" 开始淡出 /
-         *         "swap" 淡出结束、换上新字 / "fade-done" 淡入结束
+         * @return "" 没变化 / "feed" 刚喂进新值 / "clear" 转场清空 / "change" 序号变了、下一帧才喂
+         *
+         * EX310：**不再自己补 alpha 淡入淡出**（那是 EX309 的错误方向 —— 把数据的滑入盖掉了）。
+         * 换字 = PC `updateGuide()` 的两帧顺序：先 `guide=0 type=0`，下一帧 `type=N guide=1`，
+         * 之后**保持** `guide=1`，让 `gui_text/on` 自己的 20 帧跑完（文字从 x=16 滑到 6、三角闪 4 帧）。
          */
-        fun tick(visible: Boolean, want: Int, now: Long): String {
+        fun tick(visible: Boolean, want: Int): String {
             if (!visible) {
                 val had = value != 0f || gate != 0f
-                value = 0f; gate = 0f; phase = 0; alpha = 1f
+                value = 0f; gate = 0f; trig = true
                 return if (had) "clear" else ""
-            }
-            if (!clearFirst) {
-                // EXTRA：直接喂，数据自己的 comment_* 状态做 20 帧交叉淡入
-                if (want == shown) return ""
-                shown = want; value = want.toFloat(); gate = 1f
-                return "feed"
-            }
-            // ---- CONFIG：淡出 → 换字 → 淡入（EX309）----
-            val fadeLen = CFG_GUIDE_FADE * guideFadeScale
-            if (phase == 1) {
-                val fr = frames(now)
-                alpha = (1f - fr / fadeLen).coerceIn(0f, 1f)
-                if (fr < fadeLen) return ""
-                phase = 2; phaseT0 = now; alpha = 0f
-                value = want.toFloat(); gate = 1f; shown = want
-                return "swap"
-            }
-            if (phase == 2) {
-                val fr = frames(now)
-                alpha = (fr / fadeLen).coerceIn(0f, 1f)
-                if (fr < fadeLen) return ""
-                phase = 0; alpha = 1f
-                return "fade-done"
             }
             if (want != shown) {
                 shown = want
-                if (value == 0f && gate == 0f) {
-                    // 现在没字（首次 / 转场刚结束）⇒ 没有旧字可淡出，直接进淡入
-                    value = want.toFloat(); gate = 1f
-                    phase = 2; phaseT0 = now; alpha = 0f
+                if (!clearFirst) {
+                    // EXTRA：直接喂，数据自己的 `comment_*` 状态做 20 帧交叉淡入
+                    value = want.toFloat(); gate = 1f; trig = false
                     return "feed"
                 }
-                phase = 1; phaseT0 = now
+                // CONFIG：先清零，下一帧再喂（updateGuide 2869-2875）⇒ 数据 `on` 从第 0 帧播
+                value = 0f; gate = 0f; trig = true
                 return "change"
             }
-            if (value == 0f && gate == 0f && want != 0) {
-                // 转场结束：序号没变但要重新喂回去
-                value = want.toFloat(); gate = 1f
-                phase = 2; phaseT0 = now; alpha = 0f
+            if (trig && value == 0f && want != 0) {
+                value = want.toFloat(); gate = 1f; trig = false
                 return "feed"
             }
             return ""
@@ -5236,7 +5289,7 @@ class StageRenderer(
      */
     private fun tickExtraGuide() {
         val want = if (extraSel >= 0) extraSel else 0
-        if (guideExtra.tick(true, want, android.os.SystemClock.uptimeMillis()) == "feed") {
+        if (guideExtra.tick(true, want) == "feed") {
             AppLog.i("Plamemo", "extra guide: comment=" + guideExtra.value.toInt() +
                 "（sel=" + extraSel + " " + EXTRA_TAB_NAMES.getOrElse(want) { "?" } + "）")
         }
