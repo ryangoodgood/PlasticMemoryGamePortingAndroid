@@ -829,6 +829,22 @@ class MotionDoc(src: String) {
         var childMesh = mesh
         var childRect = meshRect
         val nested = c.src.isNotEmpty() && !c.src.startsWith("tex#") && objects.containsKey(c.src)
+        // EX291：type=3 实例层「src/icon 都空、但**层名 = 本对象的一个状态名**」⇒ 实例化本对象的那个状态。
+        // 数据里共 14 处这样写（bt_panel/playing 的 nowplaying = ♪NOW PLAYING 的 11 个字母弹跳、
+        // bt_memory/onunread 的 NEW、config 按钮的 on/out）。PC 引擎按**层名**解析，我们以前因为 src 空
+        // 直接落到 icon("", "") = null 而**整棵子树跳过** ⇒ MUSIC 的 ♪NOW PLAYING 一直没画出来。
+        val labelState = if (!nested && c.src.isEmpty() && c.icon.isEmpty() &&
+            objects[obj]?.has(L.label) == true) L.label else null
+        if (labelState != null) {
+            // 这条状态是**循环**的（bt_panel/nowplaying lastTime=81，帧末尾是终止帧）：
+            // 按实例时钟取模，才能像 PC 那样一直弹。
+            var instT = instanceClock(p2, c)
+            val last = stateLastTime(obj, labelState)
+            if (last > 0.5f && instT > last) instT %= last
+            sample(obj, labelState, instT, instT, vars, ox + c.cx, oy + c.cy,
+                opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2, mesh, meshRect)
+            return
+        }
         if (nested) {
             // 嵌套状态用**自己的时钟**：该实例被创建 / 换内容的那一刻归零，之后按
             // `(现在 − 起始帧) + timeOffset` 推进（见 [instanceClock]）。

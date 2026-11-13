@@ -4011,6 +4011,8 @@ class StageRenderer(
      * 播放走 `selectMusic(n)` + `playMusic()`。这里只记下标 + 高亮，播放由 MainActivity 调。
      */
     @Volatile private var musicSel = -1
+    /** 调试（`--ei musicforce 1`）：把"正在播放"强行点亮，用来截图/回归 ♪NOW PLAYING（免去真放音） */
+    @Volatile var musicForce = false
     /**
      * MUSIC 播放模式（PC `MyMusicModeFunction.musicRepeat`）：0=不循环、1=全部循环、
      * 2=单曲循环、3=随机。PC 每次打开 MUSIC 都是新对象、初值 0；这里由 MainActivity 在进页时重置。
@@ -4905,7 +4907,7 @@ class StageRenderer(
                     // 落到"无 content 的帧"直接返回 null（MotionDoc.kt 的 segAt L392-410）⇒ 那一层
                     // 根本不会被画出来，动画自然停。
                     v[nm + "::playing"] =
-                        if (musicSel == idx && AudioPlayer.isBgmAudible()) 1f else 0f
+                        if (musicSel == idx && (AudioPlayer.isBgmAudible() || musicForce)) 1f else 0f
                     // `select` = **格内焦点**（引擎 `setSelect`，motionpanel.nut:849-910）：
                     //   2(over) = 60 帧淡入动画（帧末就是高亮底板 `tex#000/0011`，674×58），
                     //   3(out)  = 16 帧淡出，0(off) = `tex#000/0010`，1(on) = 静态高亮。
@@ -4922,7 +4924,7 @@ class StageRenderer(
                         if (val0 - 1 in 0 until n && musicOpen(names.getOrNull(val0 - 1))) val0.toFloat() else 0f
                     // EX44：判据同主 5 行（必须真的在放音，见上面 playing 的注释）
                     v[nm + "::playing"] =
-                        if (musicSel == val0 - 1 && AudioPlayer.isBgmAudible()) 1f else 0f
+                        if (musicSel == val0 - 1 && (AudioPlayer.isBgmAudible() || musicForce)) 1f else 0f
                 }
                 // 一条**变即打**的摘要：MUSIC 的三件事（曲名帧号 `no` / 选中 `select` / 播放 `playing`）
                 // 逐行落日志，验收时不用猜画面。低频：只在 (pos, sel, focus) 变化时打一行。
