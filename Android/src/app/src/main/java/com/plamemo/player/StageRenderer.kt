@@ -2175,20 +2175,41 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
-    // EX305（用户："左边四个选项和 extra 的四个选项一摸一样"）：**删掉 EX304 的两步式**。
-    // 依据（数据 + 脚本，不是猜）：
-    //   · `config.json` 的 motioninfo 里四个页签是**一个** `{"type":"toggle","layer":"left_pane,left_toggle",
-    //     "varname":"state2","setfunc":"setTabPosition(state2)","getfunc":"getTabPositon()"}`
-    //     （`pageSelect`，max=3）；`MyConfigModeFunction.changePage()`（override.nut:2323-2326）
-    //     在 `m_tab != m_tab_prev` 时 `setMotion("trans_<a>to<b>")` —— **一次点击就地切页**，
-    //     原版没有"先收起再重开"这条路径。
-    //   · CONFIG 也没有可停的"只有左列"状态：`CONFIG/normal` 的四个 `state2` 变体都带 `right_pane`
-    //     （见下方 cfgTable 上方的注释），EX304 的"收起"只能把整个面板 hide 掉 —— 实测就是
-    //     "点一下页签、整个 CONFIG 消失回标题"（`_shots/ex305/cfg_tap_text_2s.png`），用户否了。
-    // ⇒ 点击 = 走数据自己的 `trans_XtoY`（旧页签 out 16 帧 / 新页签 over 61 帧，与 EXTRA 同一张帧表）。
+    // ===== EX306：CONFIG 两级模型（用户拍板："点页签要像 EXTRA 那样先把容器收起来，
+    //        这肯定能做到，我们可以自创无面板作为状态"）=====
+    //
+    // level 1（自创"无面板"）：**只画左列四页签**（背景 / 竖线 / 未选圈 / 已选的红字+短长线），
+    //        右面板（白卡 `basic_win`、页头 `basic_caption`、各行 `cursorbase`/`on`/`off`/
+    //        `toggle_wbtaku`/`togglebt`/`slider*`...）以及底部 `nav_ガイド帯` **一律不画**。
+    //        依据：`--ei cfgdbg 1` 实测一帧（`CONFIG/normal state2=0`，31 个部件）——
+    //        左列全部在 `cx ≤ 58`（`backlog@58,98(103x21)`、`外まる*@37`、`縦ライン@40`），
+    //        唯一的例外是选中行长红线 `線選択2@562,98(795x22)`（它属于左列的"选中下划线"，要留）；
+    //        右面板的部件 cx 从 `on@352` 到 `basic_caption@888`，加上 `basic_win@588(745x471)`。
+    //        所以判据用**层名白名单**（不是 cx 阈值：`線選択2` 的 562 会误伤）。
+    // level 2：右面板开着（= EX305 的状态）。
+    //
+    // 交互（与 EXTRA 的"菜单 ↔ 容器"同构）：
+    //   · 从标题进来 → level 1；
+    //   · level 1 点页签 → 选中（数据 trans 的 over/out 动画照播）+ **拉起右面板**，`ok`；
+    //   · level 2 点左列任意一行（含当前行）→ **收起右面板回 level 1**、选中不变，`cancel`；
+    //   · BACK：level 2 → 收起回 level 1；level 1 → 才关整个 CONFIG（沿用 hide 8f）。
+    //
+    // 动画：收起 = 右面板那批 part 在 [CFG_PANEL_ANIM_FRAMES] 帧内向**右滑 + 淡出**（滑完不再画）；
+    //       展开：切页签时先用数据 `trans_XtoY`（左列动画 30 帧、右面板此时不画），trans 播完再
+    //       用同一套"滑入 + 淡入"把人拉起来 —— 与 EXTRA"点行先变红、页面再滑进来"是同一个两拍。
     /** EX303/EX305：页签列右缘（**由每帧实际画出的字模右缘算**；没量到就退回 [CONFIG_TAB_STRIP_RIGHT]） */
     @Volatile private var configTabStripRight = CONFIG_TAB_STRIP_RIGHT
     private var cfgTransT0 = 0L
+
+    /** EX306：true = level 2（右面板开着）；false = level 1（自创的无面板状态） */
+    @Volatile private var cfgPanelOpen = false
+    /** EX306：右面板**视觉**进度 0..1（0 = 完全收起、不画；1 = 完整显示） */
+    @Volatile private var cfgPanelP = 0f
+    private var cfgPanelFrom = 0f
+    /** 动画起点（uptimeMillis；0 = 没在动）。UI 线程读它判 busy ⇒ volatile */
+    @Volatile private var cfgPanelT0 = 0L
+    /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
+    @Volatile private var cfgRevealAfterTrans = false
 
     fun titlePanelOpen(): Boolean = titlePanel != null
     fun titlePanelName(): String? = titlePanel
@@ -2206,11 +2227,17 @@ class StageRenderer(
         cfgConfirmRestore = false
         if (pkg == "config") {
             // EX305：PC 的 `openConfig()` 每次 `::MyConfigModeFunction()` 都是新实例（m_tab = 0），
-            // 所以每次打开都落在第 1 页 BASIC —— 与 EX304 的两步式"记住目标页"一起删掉。
+            // 所以每次打开都落在第 1 页 BASIC。
+            // EX306：从标题进来落在 **level 1**（只有左列），右面板等用户点页签才拉起。
             cfgTab = 0
             cfgTransName = null
             cfgFocus = 0
             cfgOnTab = true
+            cfgPanelOpen = false
+            cfgPanelP = 0f
+            cfgPanelFrom = 0f
+            cfgPanelT0 = 0L
+            cfgRevealAfterTrans = false
         }
         AppLog.i("Plamemo", "title panel open: " + pkg)
     }
@@ -2266,6 +2293,102 @@ class StageRenderer(
     }
 
     fun configTab(): Int = cfgTab
+
+    // ================= EX306：CONFIG 两级模型（level 1 = 自创"无面板"） =================
+
+    /** 当前是否 level 2（右面板开着）。level 1 = 只有左列四页签。 */
+    fun configPanelOpen(): Boolean = cfgPanelOpen
+
+    /** EX306：收起/展开动画进行中（或 trans 播完待拉起）→ 点击一律吞掉，与 EXTRA 的 extraBusy 同口径 */
+    fun configPanelBusy(): Boolean = cfgPanelT0 != 0L || cfgRevealAfterTrans
+
+    /**
+     * EX306：点左列第 i 行（与 EXTRA 的 [extraTapRow] 同构）。返回：
+     *   "open"       level 1 → 拉起右面板（点的是当前页签，没有切页，直接滑入）；
+     *   "open-anim"  level 1 → 选中了**另一个**页签（先播数据 `trans_XtoY`，播完再拉起）；
+     *   "close"      level 2 → 收起右面板回 level 1（**选中不变**）；
+     *   "busy"       动画/转场中，吞掉。
+     * 音效由 MainActivity 按返回值播（open* → ok，close → cancel）。
+     */
+    fun configTabClick(i: Int): String {
+        if (titlePanel != "config" || i !in 0..3) return "miss"
+        if (cfgPanelT0 != 0L) {
+            AppLog.i("Plamemo", "config: 左列点击 i=" + i + " 动画中 → 忽略（busy）")
+            return "busy"
+        }
+        if (cfgPanelOpen) {
+            startCfgPanel(false)
+            AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 2）→ 收起右面板回 level 1，选中保持 " + cfgTab)
+            return "close"
+        }
+        if (cfgRevealAfterTrans) {
+            AppLog.i("Plamemo", "config: 左列点击 i=" + i + " trans 还在播 → 忽略（busy）")
+            return "busy"
+        }
+        if (i == cfgTab) {
+            cfgFocus = 0
+            cfgOnTab = true          // 刚点了页签 ⇒ 焦点回到页签栏（PC changePage → onStart 的 moveFocusToTab）
+            startCfgPanel(true)
+            AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 1，当前页签）→ 拉起右面板")
+            return "open"
+        }
+        // 点了另一个页签：先让左列变红（数据 trans 的 over/out），播完再拉起右面板 ——
+        // 与 EXTRA「点行先变红、页面再滑进来」的两拍同构。
+        val moved = configTabTo(i)
+        cfgRevealAfterTrans = moved
+        AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 1）→ 选中第 " + (i + 1) +
+            " 页，trans 播完拉起右面板")
+        return if (moved) "open-anim" else "open"
+    }
+
+    /** EX306：BACK / B —— level 2 收起回 level 1（不关面板）；level 1 返回 false 交给调用方关面板。 */
+    fun configCollapsePanel(why: String): Boolean {
+        if (titlePanel != "config" || !cfgPanelOpen || cfgPanelT0 != 0L) return false
+        startCfgPanel(false)
+        AppLog.i("Plamemo", "config: 收起右面板（" + why + "）→ level 1，选中保持 " + cfgTab)
+        return true
+    }
+
+    private fun startCfgPanel(open: Boolean) {
+        cfgPanelOpen = open
+        cfgPanelFrom = cfgPanelP
+        cfgPanelT0 = android.os.SystemClock.uptimeMillis()
+        if (Math.abs(cfgPanelFrom - (if (open) 1f else 0f)) < 0.001f) {
+            cfgPanelP = if (open) 1f else 0f
+            cfgPanelT0 = 0L
+        }
+    }
+
+    /** EX306：把右面板的视觉进度往目标推一帧（`now` = uptimeMillis） */
+    private fun tickCfgPanel(now: Long) {
+        if (cfgPanelT0 == 0L) return
+        val target = if (cfgPanelOpen) 1f else 0f
+        val f = ((now - cfgPanelT0).toFloat() / 1000f * 60f) / CFG_PANEL_ANIM_FRAMES
+        if (f >= 1f) {
+            cfgPanelP = target
+            cfgPanelT0 = 0L
+            AppLog.i("Plamemo", "config: 右面板 " + (if (target > 0.5f) "展开" else "收起") + "完成 p=" + f1(target))
+        } else {
+            val e = f * f * (3f - 2f * f)          // smoothstep：起步/收尾都不突兀
+            cfgPanelP = cfgPanelFrom + (target - cfgPanelFrom) * e
+        }
+    }
+
+    /**
+     * EX306：这个部件属不属于**左列四页签**（level 1 要保留的那一批）。
+     * 判据是**层名白名单**，不是 cx 阈值 —— 实测一帧 31 个部件里，左列全在 cx≤58，
+     * 但选中行的长红线 `線選択2` 在 cx=562（宽 795、横穿整屏），用 cx 筛会把它误删。
+     */
+    private fun cfgLeftColumnPart(p: MotionDoc.Part): Boolean {
+        val l = p.label
+        return l == "pm_config_bg" || l == "縦ライン" ||
+            l.startsWith("外まる") || l == "中丸選択" ||
+            l == "backlog" || l == "backlog_on" || l.startsWith("線選択")
+    }
+
+    /** EX306：底部导航带/页头说明 —— 收起时**只淡出**不横滑（整宽部件滑出去会露出空白） */
+    private fun cfgChromePart(p: MotionDoc.Part): Boolean =
+        p.label == "nav_ガイド帯" || p.label.startsWith("guide")
 
     // ---- CONFIG 四个页签 = 数据里 `motioninfo` 的四张表（EX16）----
     //
@@ -2357,6 +2480,15 @@ class StageRenderer(
          * 右侧那些行文字从 stage≈250 起，不会与这列重叠。
          */
         const val CONFIG_TAB_STRIP_RIGHT = 200f
+
+        /** EX306：右面板收起/展开的帧数（16 帧 ≈ 267 ms —— 用户要求"别瞬移、要肉眼顺"） */
+        const val CFG_PANEL_ANIM_FRAMES = 16f
+
+        /**
+         * EX306：收起时右面板向右滑出的距离（舞台 px）。白卡 `basic_win` 宽 745，滑 260 ≈ 542 设备 px，
+         * 配合同时淡到 0 足够读成"收起来了"；不滑到屏外是因为 16 帧内滑 745 会像瞬移。
+         */
+        const val CFG_PANEL_SLIDE = 260f
 
         /**
          * EX305：页签列右缘在"实际画出的字模右缘"上再加的一指宽（舞台 px）。
@@ -2532,15 +2664,9 @@ class StageRenderer(
         AppLog.i("Plamemo", "config YESNO_INIT → 取消，未改动")
     }
 
-    fun configBackToTab(): Boolean {
-        if (titlePanel != "config") return false
-        if (!cfgOnTab) {
-            cfgOnTab = true
-            AppLog.i("Plamemo", "config B → 回页签（不关闭，ret=\"\"）")
-            return true
-        }
-        return false
-    }
+    // 【EX306 取代】原 `configBackToTab()`（EX18：光标在条目上时 B 只回页签栏、不关闭）已删除 ——
+    // 用户新口径是两级模型：**面板开着按 B = 收起右面板回 level 1**（见 [configCollapsePanel]），
+    // 已经在 level 1 时才关整个 CONFIG。原语义（B 先回页签栏）在新模型里没有对应状态。
 
     @Volatile private var cfgFocus = 0
     fun configFocus(): Int = cfgFocus
@@ -2610,6 +2736,13 @@ class StageRenderer(
                     if (tt >= 1f) AppLog.i("Plamemo", "config tab trans 播完 " + f1(minOf(tt, tl)) +
                         "f → normal state2=" + cfgTab)
                     cfgTransName = null
+                    // EX306：level 1 的"选中另一个页签"走的就是这条路 —— 左列变完红，再把右面板拉起来。
+                    if (cfgRevealAfterTrans) {
+                        cfgRevealAfterTrans = false
+                        cfgPanelP = 0f
+                        startCfgPanel(true)
+                        AppLog.i("Plamemo", "config: trans 播完 → 拉起右面板（level 1 → 2，tab=" + cfgTab + "）")
+                    }
                 }
             }
             if (st == "normal" && sl > 0f && openT < sl) { st = "show"; t = openT }
@@ -2638,6 +2771,29 @@ class StageRenderer(
             }
             if (inkR > 0f) configTabStripRight = inkR + CONFIG_TAB_STRIP_PAD
         }
+        // EX306：两级模型的实际绘制裁剪 —— level 1 只留左列；收起/展开时右面板横滑 + 淡出。
+        // `parts` 是每帧新采样的对象，这里直接改 cx/opa 不会污染下一帧；`lastTitleParts` 与它同引用，
+        // 但命中逻辑已经在 level 1 时把"行"整段挡掉了（见 titlePanelTap），列右缘只用未变动的 backlog。
+        var cfgDraw: List<MotionDoc.Part> = parts
+        if (pkg == "config") {
+            tickCfgPanel(now)
+            if (!cfgPanelOpen || cfgPanelP < 0.999f) {
+                val pr = cfgPanelP.coerceIn(0f, 1f)
+                if (pr <= 0.001f) {
+                    val only = ArrayList<MotionDoc.Part>(parts.size)
+                    for (q in parts) if (cfgLeftColumnPart(q)) only.add(q)
+                    cfgDraw = only
+                } else {
+                    for (q in parts) {
+                        if (cfgLeftColumnPart(q)) continue
+                        if (cfgChromePart(q)) { q.opa *= pr; continue }
+                        val e = pr * pr * (3f - 2f * pr)
+                        q.cx += (1f - e) * CFG_PANEL_SLIDE
+                        q.opa *= e
+                    }
+                }
+            }
+        }
         // EX303 取证（`--ei cfgdbg 1`）：把 CONFIG 面板的部件名/落点/尺寸打出来，
         // 用来量"左侧页签列有多宽"（页签命中要按数据矩形判，不能只看 y 的 ±16 带）。
         if (cfgDbgWanted && cfgDbgN++ < 90) {
@@ -2665,8 +2821,8 @@ class StageRenderer(
         // EX298（用户："help 图片显示也是曲线变化吧"）：面板**画出第一帧**就算"可以撤黑"，
         // 不能等 `show` 播完 —— 那 16 帧（`help_title/show` 的 opa 0→255）会被黑罩整个盖住，
         // 撤罩时图已经满不透明，看起来就是"啪"一下出现。改成第一帧就撤，让淡入曲线露出来。
-        if (parts.isNotEmpty()) titlePanelDrawn = true
-        drawMotionParts(pkg, parts, k, dyOff, 1f)
+        if (cfgDraw.isNotEmpty()) titlePanelDrawn = true
+        drawMotionParts(pkg, cfgDraw, k, dyOff, 1f)
     }
 
     /** 上一次画出来的面板部件（点按命中用；绘制与命中同序，见 EX17 的 rank 排序） */
@@ -2734,6 +2890,8 @@ class StageRenderer(
         }
         // EX305：页签命中就直接返回 —— 不再落到右侧设置行的命中逻辑（改前靠 return，现在只在这里收口）。
         if (hit.startsWith("tab:")) return hit
+        // EX306：level 1 没有右面板（那批 part 根本没画），行不参与命中 —— 否则点在空白处会改隐藏的行。
+        if (!cfgPanelOpen) return hit
         val rowPs = lastTitleParts.filter {
             it.label.startsWith("toggle_") || it.label.startsWith("cursor_") ||
                 it.label.startsWith("slider") || it.label.startsWith("off") || it.label.startsWith("on")

@@ -1665,10 +1665,16 @@ class MainActivity : AppCompatActivity() {
         }
         // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）
         if (renderer.titlePanelOpen()) {
-            // CONFIG 的 B 语义（EX18）：光标在条目上时只回页签、不关闭
-            // （脚本 pushB，override.nut:2244-2281；关闭返回空串 ""，见 motionpanel.nut:4403）
-            if (renderer.configBackToTab()) {
-                log("config B → 回页签（不关闭）")
+            // EX306（两级模型）：面板开着时 B 只**收起右面板**回 level 1，不关整个面板；
+            // 已经在 level 1 才走下面那条 `hide` 回标题菜单。（取代 EX18 的"B 先回页签栏"）
+            if (renderer.titlePanelName() == "config" && renderer.configPanelBusy()) {
+                log("config B：右面板动画中 → 忽略")
+                view.requestRender(); return
+            }
+            if (renderer.configCollapsePanel("back")) {
+                log("config B：面板开着 → 收起右面板回 level 1（不关面板）")
+                extraSe("cancel", "收起 CONFIG 右面板（B）")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
@@ -1768,6 +1774,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
+            // EX306：level 1 没有右面板，行/页签的键盘导航都没有对象（B 才关面板，走 onBackPressed）
+            if (!renderer.configPanelOpen()) return super.onKeyDown(keyCode, event)
             when (keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
                     // EX305：焦点落到页签栏（configFocusStep 到边界返回 false）时切页签 = 与点击同一条
@@ -2495,19 +2503,24 @@ class MainActivity : AppCompatActivity() {
             } else if (r == "dialog") {
                 log("dialog tap → 对话框外/非按钮，吞掉")
             } else if (r.startsWith("tab:")) {
-                // EX305（用户："左边四个选项和 extra 的四个选项一摸一样"）：**就地切页**，不再收起面板。
-                // 渲染器只负责命中（titlePanelTap 返回 "tab:N"）；动画/选中态全在数据里：
-                //   config.json 的 four btn_* + trans_XtoY（旧页签 out 16 帧 / 新页签 over 61 帧），
-                //   与 EXTRA 的 bt_album/over|out 是同一张帧表。
+                // EX306（用户拍板的两级模型）：
+                //   level 1（只有左列）点页签 = 选中 + **拉起右面板**；
+                //   level 2（面板开着）点左列任意一行（含当前行）= **收起右面板回 level 1**，选中不变。
+                // 渲染器只判命中/层与层之间的切换（configTabClick），动画与选中态都在数据里
+                // （config.json 的 btn_* + trans_XtoY，与 EXTRA 的 bt_album/over|out 同一张帧表）。
                 val n = r.removePrefix("tab:").toIntOrNull() ?: 0
-                val moved = renderer.configTabTo(n)
-                // 音效与 EXTRA 同口径：点一下 = 按下确认 = sysse "ok"
-                // （脚本 defaultMotionInfo.touchEnable.change → this.sysse.play("ok")，override.nut:63；
-                //   四个页签在 config.json 的 motioninfo 里是同一个 type:"toggle" 的 pageSelect 控件）。
-                // 点的是当前页签：原版 setTabPosition 值没变 ⇒ changePage 不播动画，但按键仍然响一下。
                 val tabName = CONFIG_TAB_LOG.getOrElse(n) { "tab=" + n }
-                extraSe("ok", "CONFIG 页签 → " + tabName + (if (moved) "" else "（已是该页，不重播动画）"))
-                log("config tap → " + r + " moved=" + moved + " tab=" + tabName)
+                val act = renderer.configTabClick(n)
+                when (act) {
+                    // 音效与 EXTRA 同口径：展开/确认 = ok，收起/取消 = cancel
+                    // （脚本 defaultMotionInfo.touchEnable.change → sysse.play("ok")，override.nut:63；
+                    //   收起 = EXTRA 的 leftclose 语义，用 cancel）
+                    "close" -> extraSe("cancel", "收起 CONFIG 右面板（点左列 " + tabName + "，选中保持）")
+                    "open", "open-anim" -> extraSe("ok", "CONFIG 左列 " + tabName +
+                        if (act == "open-anim") "（先播 trans 再拉起右面板）" else "（拉起右面板）")
+                    "busy" -> log("config tap → 右面板过渡中，吞掉")
+                }
+                log("config tap → " + act + " tab=" + tabName + " open=" + renderer.configPanelOpen())
             } else if (r.startsWith("slider:")) {
                 val a = r.split(":")
                 val i = a[1].toIntOrNull() ?: 0
