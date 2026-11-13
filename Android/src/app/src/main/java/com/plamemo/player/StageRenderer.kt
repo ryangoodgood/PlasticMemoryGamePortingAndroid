@@ -1975,6 +1975,8 @@ class StageRenderer(
     @Volatile private var cgRevealByFade = false
     /** CONFIG / HELP 的 `show` 是否播完（[panelReady] 的判据，由 [drawTitlePanel] 每帧置位） */
     @Volatile private var titlePanelSettled = false
+    /** EX298：面板是否**已经画出过至少一帧**（撤黑判据用它，让 show 的淡入曲线可见） */
+    @Volatile private var titlePanelDrawn = false
 
     /**
      * 面板类入口的撤黑判据（EXTRA 菜单）：新画面已经真的画出 ≥1/4 屏的实心部件。
@@ -1990,7 +1992,7 @@ class StageRenderer(
      * `drawMotionParts` 在 ①② 分支赋值），标题面板走另一条路 ⇒ 永远 false，黑罩会一直等到
      * [FADE_HOLD_MAX]（4 s）。标题面板的就绪信号是 `titlePanelSettled`（`show` 播完才置 true）。
      */
-    fun titlePanelReady(): Boolean = titlePanelSettled
+    fun titlePanelReady(): Boolean = titlePanelDrawn
 
     /**
      * CONFIG / HELP 的撤黑判据（EX24）：数据里的 `show` **播完**。
@@ -2183,7 +2185,8 @@ class StageRenderer(
         tpOpenT0 = android.os.SystemClock.uptimeMillis()
         tpClosing = false
         tpCloseT0 = 0L
-        titlePanelSettled = false        // EX24：`show` 还没播完，撤黑判据从 false 起算
+        titlePanelSettled = false        // EX24：`show` 还没播完
+        titlePanelDrawn = false          // EX298：撤黑判据（画出第一帧即放行）从 false 起算
         // 2026-11-09（交叉检查·确定 3）：YESNO_INIT 的 flag 只在「是/否」里清 —— 打开/关闭面板时
         // 必须一并清掉，否则“按 Y 弹确认 → BACK 关面板”之后 flag 残留，下一次任意弹窗里按 Y
         // 会被当成「确认复原」把设置清掉。
@@ -2564,6 +2567,10 @@ class StageRenderer(
         // EX24：CONFIG/HELP 的撤黑判据 —— `show` 播完（st 落回 normal/别的状态）才算面板就位，
         // 播到一半撤黑会重新露出下面的标题（见 [panelReady]）。
         titlePanelSettled = st != "show"
+        // EX298（用户："help 图片显示也是曲线变化吧"）：面板**画出第一帧**就算"可以撤黑"，
+        // 不能等 `show` 播完 —— 那 16 帧（`help_title/show` 的 opa 0→255）会被黑罩整个盖住，
+        // 撤罩时图已经满不透明，看起来就是"啪"一下出现。改成第一帧就撤，让淡入曲线露出来。
+        if (parts.isNotEmpty()) titlePanelDrawn = true
         drawMotionParts(pkg, parts, k, dyOff, 1f)
     }
 

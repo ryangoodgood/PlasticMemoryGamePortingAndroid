@@ -947,6 +947,7 @@ class MainActivity : AppCompatActivity() {
                     // --ei helppanel 1：直接走"标题 → HELP"那条转场（截图/回归用，免去点菜单的命中测试）
                     if (intent?.getIntExtra("helppanel", 0) == 1) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        titleMode = true          // 与"从菜单点 HELP"同状态，关闭后才会回菜单
                         renderer.setTitle("menu")
                         ui.postDelayed({
                             renderer.startFade(hold = { renderer.titlePanelReady() }, why = "help") {
@@ -2365,6 +2366,16 @@ class MainActivity : AppCompatActivity() {
         }
         // EXTRA 面板的行命中已由 tapAt 的 renderer.extraIsOpen() 分支接管（数据矩形，
         // 见 StageRenderer.extraHit）；这里不再有「点行 → 跳 GalleryActivity」的第二条路径。
+        // EX298（用户："顺便加上点击一下就退出的功能"）：HELP 面板**点任意位置就退出**。
+        // PC 的 help 是"任意键/触摸 → hide(13f) → 回标题菜单"，我们复用返回键同一条路径。
+        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "pm_help") {
+            if (renderer.titlePanelBack(8f)) {
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("help tap → 关闭（hide 13f，同返回键）")
+            }
+            return
+        }
         // CONFIG 面板开着：先走面板内命中（EX19，顺序：行/滑条 → 未命中再落回标题）
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
             val r = renderer.titlePanelTap(p[0], p[1])
