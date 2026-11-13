@@ -828,6 +828,20 @@ class MainActivity : AppCompatActivity() {
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
+        // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
+        //    `--ei helppanel/extra/skinship` 这些直通入口里根本不执行，放那儿会静默失效）──
+        // --ei occ 0：关掉"不透明度走 occ 缓动"（A/B 用，默认开）
+        com.plamemo.player.occEasingOn = (intent?.getIntExtra("occ", 1) ?: 1) != 0
+        // --ei occdbg 1：逐条打印带 occ 的 content 的 f/of/opa（最多 60 条）
+        com.plamemo.player.occDbg = (intent?.getIntExtra("occdbg", 0) ?: 0) == 1
+        com.plamemo.player.occDbgLeft = 60
+        // --ei gridflick N：ALBUM 网格页横扫翻页门槛（舞台 px；默认 60，120 = 脚本原值）
+        renderer.setExtraGridFlickPx(intent?.getIntExtra("gridflick", 0) ?: 0)
+        // --ei swipetrig N：MUSIC/MEMORY 竖滑滚一行的最小位移（舞台 px；默认 0 = scale/6）
+        renderer.setExtraSwipeTriggerPx(intent?.getIntExtra("swipetrig", 0) ?: 0)
+        log("EX300: occ=" + com.plamemo.player.occEasingOn + " occdbg=" + com.plamemo.player.occDbg +
+            " gridflick=" + intent?.getIntExtra("gridflick", 0) +
+            " swipetrig=" + intent?.getIntExtra("swipetrig", 0))
         // 调试：--ei bench 1 强制连续渲染，用来看帧耗时基线（否则 WHEN_DIRTY 帧数太少）
         if (intent?.getIntExtra("bench", 0) == 1) {
             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY

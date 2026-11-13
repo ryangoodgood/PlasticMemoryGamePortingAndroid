@@ -5496,9 +5496,28 @@ class StageRenderer(
      * 动了会连带 ALBUM/DIARY 翻页手感）；CG 里只有"换变体"一件事，门槛可以放宽到 60。
      */
     @Volatile var cgFlickPx = 60f
+    /**
+     * EX300：**ALBUM 网格页**横扫翻页的位移门槛（舞台 px）。用户 2026-11-13："把 album 的网格页
+     * 滑动翻页判断弄小点"。脚本 `FlickControl(120)` 的 120 舞台 px ≈ 250 设备 px，手机上要甩很远
+     * 才翻页，手感发钝 ⇒ 默认 **60**（≈125 设备 px，与 CG 换变体的 [cgFlickPx] 同一量级）。
+     * **只放宽网格页**：DIARY 正文页仍用脚本原值 [FLICK_PX]=120（那是"翻一篇正文"，误触代价更高）。
+     * `--ei gridflick N` 可覆盖（填 120 = 回到脚本原值）。
+     */
+    @Volatile private var extraGridFlickPx = 60f
+    fun setExtraGridFlickPx(v: Int) { if (v > 0) extraGridFlickPx = v.toFloat() }
     /** `SwipeControl(this, 60)`（4306 MUSIC）= 60 px 一行；`SwipeControl(this, 80)`（5345 MEMORY）= 80 px 一行 */
     private val SWIPE_PX_MUSIC = 60f
     private val SWIPE_PX_MEMORY = 80f
+    /**
+     * EX300：MUSIC/MEMORY 竖滑"滚一行"的**最小位移**（舞台 px）。0 = 现算 `scale/6`。
+     * 用户 2026-11-13："music 和 memory 竖滑判断弄小点"。
+     * 原来是脚本 `m_scale/4` 的因子（MUSIC 15 / MEMORY 20 舞台 px ≈ 31/42 设备 px），实测偏钝 ⇒
+     * 改 `scale/6`（10 / 13.3 舞台 px ≈ 21/28 设备 px）。
+     * **只动"算不算一次滚动"**：每行对应的位移 `scale` 不动（那是"一滑滚几行"的手感，脚本原值）。
+     * `--ei swipetrig N` 可填绝对舞台 px 覆盖。
+     */
+    @Volatile private var extraSwipeTriggerPx = 0f
+    fun setExtraSwipeTriggerPx(v: Int) { if (v > 0) extraSwipeTriggerPx = v.toFloat() }
     /** Flick 的时长上限：`s_flick_limit = 60`（6253），按住超过 60 帧松手就不算甩动（6318） */
     private val FLICK_MAX_HOLD_FRAMES = 60
     /**
@@ -5631,7 +5650,9 @@ class StageRenderer(
         //   dx=-269.7 dy=280.0 → 改前 `无匹配方向（tab=0 diary=-1）` / 改后 `page:1`。
         // ⇒ 删掉 `adx >= ady`。hold ≤ 60 帧（= 1.0 s，6318）照旧保留。
         val horizTarget = diaryIdx >= 0 || extraTab == 0
-        if (horizTarget && adx >= FLICK_PX) {
+        // EX300：**网格页（ALBUM）用 60**（用户要求"判断弄小点"）；DIARY 正文页仍用脚本原值 120。
+        val horizThPx = if (diaryIdx < 0 && extraTab == 0) extraGridFlickPx else FLICK_PX
+        if (horizTarget && adx >= horizThPx) {
             // EX35：网格翻页这一支**回退到脚本的 60 帧上限**（`FlickControl:6318` s_flick_limit=60）。
             // EX34 曾把它放宽到 120 帧，那是为了修"ALBUM 左划"——但用户澄清那条指的是 CG 换变体，
             // 网格翻页本身没人报过问题 ⇒ 撤销这处偏离（120 帧现在只用于 CG，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
@@ -5671,7 +5692,9 @@ class StageRenderer(
             var steps = (dy / scale).toInt()
             // `_pos == 0` 但位移够大 ⇒ 补 ±1。反编译里 `_pos_adjust = _pos`（L6112）把这段写成了死代码，
             // 按规格 §6.3/§8 与 `m_scale/4` 这个因子的原意，用**原始位移**判。
-            if (steps == 0 && ady >= scale / 4f) steps = if (dy > 0f) 1 else -1
+            // EX300：因子 /4 → /6（用户"竖滑判断弄小点"），`--ei swipetrig N` 可填绝对值覆盖。
+            val oneRow = if (extraSwipeTriggerPx > 0f) extraSwipeTriggerPx else scale / 6f
+            if (steps == 0 && ady >= oneRow) steps = if (dy > 0f) 1 else -1
             val cols = extraCols()
             val posNow = screenParam / cols
             // `m_target = m_pos - _pos`，夹到 [0, m_pos_max]（L6126-6136）
@@ -5682,7 +5705,8 @@ class StageRenderer(
             val target = (posNow - steps).coerceIn(0, posMaxRows)
             val head = EXTRA_TAB_PKG[extraTab].removePrefix("pm_extra_").uppercase()
             AppLog.i("Plamemo", "extra: $head swipe dy=" + f1(dy) + " scale=" + scale +
-                    " steps=$steps hold=${holdFrames}f pos=$posNow target=$target max=$posMaxRows")
+                    " oneRow=" + f1(oneRow) + " steps=$steps hold=${holdFrames}f pos=$posNow" +
+                    " target=$target max=$posMaxRows")
             // 两端撞墙 / 一步都不动：脚本直接 return（L6138-6161），既不滚也不当点击
             if (target == posNow) return "ignored:edge"
             // 逐行"排程"：脚本是每帧 `m_swipe_val += 1/14`、攒满一行就发一次

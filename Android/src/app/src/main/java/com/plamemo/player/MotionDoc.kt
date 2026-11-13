@@ -12,6 +12,29 @@ import org.json.JSONObject
 @Volatile var zccEasingOn = true
 
 /**
+ * 不透明度通道（`opa`）是否走帧上的 `occ` → 顶层 `easing` 曲线（PC 口径）。
+ *
+ * 2026-11-13（EX300）。依据 `work/_easingreport_引擎easing.md` 的反汇编结论 —— 引擎每帧直算
+ * 自然三次样条、索引是**五个键** `ccc/occ/acc/zcc/scc`，段内只取**起始帧**的索引，`cc < 0` 即线性；
+ * content 上的 `occ` 就是 opa 通道。
+ *
+ * 全库（13 个 json）只有 **48 个 content** 带 `occ`，且全在这几处：
+ *  · `pm_skinship.swipe_effect` 的六个色环 + 闪（拖动拖尾，36 处，索引 8/9）
+ *  · `pm_extra_album` / `pm_extra_movie` 的 `thumbnail` over/press（10 处，索引 1）
+ *  · `pm_help.help_title` 的 show/hide（2 处，索引 1/2）
+ *  · `pm_skinship.mask/hide`（1 处，索引 3 —— 这条我们本来就不画）
+ * 其余帧没有这个键 ⇒ `of = f`，与旧版逐字节一致。
+ *
+ * `--ei occ 0` 可关掉回到线性插值做 A/B。
+ */
+@Volatile var occEasingOn = true
+
+/** `--ei occdbg 1`：逐条打印带 `occ` 的 content 在段内的 f/of/opa（最多 [occDbgLeft] 条，之后静音）。
+ *  用于对 PC 录屏做 A/B：默认为关。 */
+@Volatile var occDbg = false
+@Volatile var occDbgLeft = 0
+
+/**
  * 直接解释 E-mote `pm_*.psb.m.json`（FreeMote 反编译产物）的 motion 面板。
  *
  * 为什么不用烘焙好的部件表：原版的开始界面几乎全是「时间线」——
@@ -93,7 +116,14 @@ class MotionDoc(src: String) {
          * 换装名 popup 是 -100/36）。不生效的话「抜ける」会比原版高 23 单位、压住按钮。
          */
         val ox: Float = 0f, val oy: Float = 0f, val hasOxy: Boolean = false,
-        val fx: Float = 0f, val fy: Float = 0f
+        val fx: Float = 0f, val fy: Float = 0f,
+        /**
+         * **不透明度通道**（`opa`）的曲线索引（帧上的 `occ`）：<0 = 没写，保持线性。
+         * 与 [ccc]（位置）/ [zcc]（缩放）是**同一张 easing 表的不同通道**；
+         * 放在参数表最后是为了不动现有构造点（有默认值）。
+         * 数据面与语义见文件头的 [occEasingOn]。
+         */
+        val occ: Int = -1
 
     )
     class Layer(
@@ -528,7 +558,9 @@ class MotionDoc(src: String) {
             meshOf(c),
             c.optDouble("ox", 0.0).toFloat(), c.optDouble("oy", 0.0).toFloat(),
             c.has("ox") || c.has("oy"),
-            c.optDouble("fx", 0.0).toFloat(), c.optDouble("fy", 0.0).toFloat()
+            c.optDouble("fx", 0.0).toFloat(), c.optDouble("fy", 0.0).toFloat(),
+            // EX300：不透明度通道的曲线索引（只有 opa 走它，见 [occEasingOn]）
+            c.optInt("occ", -1)
         )
     }
 
@@ -561,13 +593,26 @@ class MotionDoc(src: String) {
      */
     var easeFor: Map<String, (Float, Float, Float) -> Float> = emptyMap()
 
-    /** 在 [t0,t1] 段内插值两个 content（f 是已经过缓动的进度） */
-    private fun lerp(a: Content, b: Content, f: Float, zf: Float = f): Content {
-        if (f <= 0f && zf <= 0f) return a
-        if (f >= 1f && zf >= 1f) return b
+    /**
+     * 在 [t0,t1] 段内插值两个 content。
+     *
+     * **三条进度各自独立**（PC 引擎每个通道各带一个曲线索引）：
+     *  · `f`  —— 位置/角度/时间偏移（帧上的 `ccc`）
+     *  · `zf` —— 缩放 zx/zy（帧上的 `zcc`，EX243）
+     *  · `of` —— 不透明度 opa（帧上的 `occ`，EX300）
+     * 三者默认相等 ⇒ 没写曲线索引的帧仍是线性，行为与旧版一致。
+     *
+     * ⚠️ 段首/段尾的早退必须**三个通道一起判**：否则"位置已经到位、opa 还没走完"的段
+     * 会被当成终点直接返回 b（抖动一帧）。
+     */
+    private fun lerp(a: Content, b: Content, f: Float, zf: Float = f, of: Float = f): Content {
+        if (f <= 0f && zf <= 0f && of <= 0f) return a
+        if (f >= 1f && zf >= 1f && of >= 1f) return b
         fun m(x: Float, y: Float) = x + (y - x) * f
         /** 缩放通道（zx/zy）单独一条进度：PC 用帧上的 `zcc`→easing，**不是** `ccc` */
         fun mz(x: Float, y: Float) = x + (y - x) * zf
+        /** 不透明度通道（opa）单独一条进度：PC 用帧上的 `occ`→easing */
+        fun mo(x: Float, y: Float) = x + (y - x) * of
         // mesh：两边都有就逐顶点插值；只有一边有 ⇒ 沿用有值的那一边（中间帧没写 mesh 视为不变）。
         // 依据：`diary/next` 的 `left_mesh` f0 是**终止帧**（t<8 根本不画），f1..f3 每帧都写了 bp；
         // `prev/right_mesh` 的 f0 也是终止帧。真正需要「沿用」的只是段首有、段尾没写的写法。
@@ -577,13 +622,13 @@ class MotionDoc(src: String) {
             else -> b.mesh
         }
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), mz(a.zx, b.zx), mz(a.zy, b.zy),
-            m(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
+            mo(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
             a.ccc, a.zcc, a.bmExplicit, a.hasColor,
             // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
             // 到下一帧（段首）才切换 —— 这正是 press 闪层「4 帧亮 / 4 帧灭」的节拍（见 [Content.color]）
             if (a.hasColor) a.color else 0, mesh,
             if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy,
-            a.fx, a.fy)
+            a.fx, a.fy, a.occ)
     }
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
@@ -821,7 +866,19 @@ class MotionDoc(src: String) {
                 // 且 touch_effect 的 3 层环在开头 5–10 帧会因线性插值**凭空多出一个内小环**）。
                 // `--ei zcc 0` 可关掉做 A/B。
                 val zf = if (zccEasingOn && cur.zcc >= 0) easeAt(cur.zcc, f) else ef
-                c = lerp(cur, nxt, ef, zf)
+                // 2026-11-13（EX300）：**不透明度通道**走帧上的 `occ`（同一张 easing 表）。
+                // 全库 48 处：拖动拖尾的环/闪、ALBUM/MOVIE 缩略图 over/press、HELP 的 title 淡入淡出。
+                // 索引取自**段首帧**（与 ccc/zcc 同口径）；没写就是 `ef`（线性）。`--ei occ 0` 回退。
+                val of = if (occEasingOn && cur.occ >= 0) easeAt(cur.occ, f) else ef
+                c = lerp(cur, nxt, ef, zf, of)
+                if (occDbg && cur.occ >= 0 && occDbgLeft > 0) {
+                    occDbgLeft--
+                    AppLog.i("PMEmote", "occ: " + obj + "/" + state + "/" + L.label +
+                            " idx=" + cur.occ + " f=" + String.format("%.3f", f) +
+                            " of=" + String.format("%.3f", of) +
+                            " opa=" + String.format("%.1f", c.opa) +
+                            " (" + cur.opa + "→" + nxt.opa + ")")
+                }
             }
         }
         // 先画**自身**、再画 children —— 顺序依据是数据里的扁平层序：
