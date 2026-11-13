@@ -659,21 +659,9 @@ class MainActivity : AppCompatActivity() {
                         // 所以"点一下关闭"是移动端新增交互，但复用 `done()` 的关闭动画
                         // （fade_out + `cgview/hide`，见 StageRenderer.extraCgTapClose）。
                         if (renderer.extraCgOpen()) {
-                            // EX294：右下角三个屏幕按钮（放大 / 缩小 / 复位）—— 手机没有 PC 的 X/Y/START 键
-                            val btn = renderer.extraCgButtonAt(pa[0], pa[1])
-                            if (btn != null) {
-                                when (btn) {
-                                    0 -> renderer.extraCgZoom(1.25f)
-                                    1 -> renderer.extraCgZoom(0.8f)
-                                    else -> renderer.extraCgResetView()
-                                }
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                                view.requestRender()
-                                log("extra: cg button " + listOf("zoom-in", "zoom-out", "reset")[btn] +
-                                        " → " + renderer.extraCgScaleText())
-                                return@setOnTouchListener true
-                            }
-                            // EX278：放大/平移过时，点一下 = **复位**（PC 的 initialize()）；否则才是关闭
+                            // EX295（用户口径）：点按按状态分派 ——
+                            //   1:1（没缩放）⇒ 退出；缩小 ⇒ 复位；放大 ⇒ 复位。
+                            // 横甩：图没超出屏幕时切变体（next/prev），超出屏幕时平移图片（见上面 ACTION_MOVE）。
                             if (renderer.extraCgZoomed()) {
                                 renderer.extraCgResetView()
                                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
