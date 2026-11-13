@@ -3382,6 +3382,9 @@ class StageRenderer(
     private var basePanelDraws = 0
 
     /** `--ei lbldbg 1`：逐帧打印左侧标签（tex#007/0008 那两版文字）的落点，查"选中后左移" */
+    /** EX281：灰字（未选中标签）的静态右移量，舞台 px。`--ei lblshift N` 调（默认 2.0） */
+    @Volatile private var lblShift = 0f
+    fun setLblShift(v: Float) { lblShift = v }
     @Volatile private var lblDbg = false
     fun setLblDbg(b: Boolean) { lblDbg = b }
     private var lblDbgKey = ""
@@ -3472,37 +3475,13 @@ class StageRenderer(
             parts.addAll(base.partsWithVars(o, stt, bt, prm, itemVars, selFor,
                 clock = frameCount.toFloat(), instRoot = "pm_extra_panel/BG"))
         }
-        // EX280：左侧标签的"选中后左移"（用户报告）。
-        // 实测（--ei lbldbg 1）：未选中行 base(tex#007) 在舞台 x=56，选中的 backlog_on(tex#008) 在 x=58，
-        // 另有 out 渐隐副本在 x≈116`118（opa=0）。数据里两版文字层都写 coord (2,0)，
-        // 那 2px 来自 over/on 状态链上的实例偏移 ⇒ 稳态下把四行文字对齐到同一 x（取未选中的值）。
-        // 只在 bst=="normal"（稳定态）做，show/hide 的滑入滑出不动。
-        if (bst == "normal") {
-            // 四行文字分别是不同贴图页：ALBUM=tex#001/0001、MOVIE=tex#005/0005、DIARY=tex#003/0003、
-            // MUSIC 灰=tex#007/0007、MUSIC 红=tex#008/0008（选中）。所以按 **icon** 认，不按 tex 页认。
-            val lblIcons = setOf("0001", "0003", "0005", "0007", "0008")
-            var canon = Float.MAX_VALUE
-            for (pt in parts) {
-                val isLbl = pt.icon in lblIcons &&
-                        (pt.label == "base" || pt.label == "backlog" || pt.label == "backlog_on")
-                if (isLbl && pt.opa > 0.01f && pt.cx < canon) canon = pt.cx
-            }
-            if (canon < Float.MAX_VALUE) {
-                var moved = 0
-                for (pt in parts) {
-                    val isLbl = pt.icon in lblIcons &&
-                            (pt.label == "base" || pt.label == "backlog" || pt.label == "backlog_on")
-                    if (isLbl) {
-                        if (kotlin.math.abs(pt.cx - canon) > 0.01f) moved++
-                        pt.cx = canon
-                    }
-                }
-                // 选中的红字（icon 0008）是**斜体**字模，同一锚点下左缘比罗马体灰字再往左约 9 设备 px
-                // （=4.5 舞台 px，实测：锚 56 → 差 9px、锚 58 → 差 5px，线性 ⇒ 需要 +4.5 才对齐）。
-                // PC 参考帧 work/_rec_extra_tmp/st_32.50.png 里四行左缘都在 x=59，所以这里按 PC 的观感对齐。
-                for (pt in parts) if (pt.icon == "0008") pt.cx = canon + 4.5f
-                if (moved > 0 && lblDbg) AppLog.i("Plamemo", "extra: label snap → x=" + f1(canon) + "（校正 " + moved + " 层；红字另 +4.5）")
-            }
+        // EX281（按用户要求回退 EX280 的"逐帧吸附"）：吸附只作用在 bst=="normal"，
+        // 点下去那一瞬 over/press 状态里文字坐标与稳态不同 ⇒ 看起来"跳一下"。
+        // 改成**静态位移**：灰字（未选中的 ALBUM/MOVIE/DIARY/MUSIC 罗马体，icon 0001/0003/0005/0007）
+        // 整体右移 lblShift 舞台 px；红字（选中，斜体 icon 0008）保持数据原样 ⇒ 任何状态都没有跳变。
+        for (pt in parts) {
+            val isGray = pt.icon == "0001" || pt.icon == "0003" || pt.icon == "0005" || pt.icon == "0007"
+            if (isGray && (pt.label == "base" || pt.label == "backlog")) pt.cx += lblShift
         }
         if (lblDbg) {
             // EX280：查"选中后标签左移"。只打 item_* 里那两版文字层（tex#007 灰 / tex#008 红）
