@@ -3165,6 +3165,8 @@ class StageRenderer(
                              else mdoc.partsWithVars(o, stt, t0, prm, itemVars, selFor,
                                  clock = clk, instRoot = "pm_extra_panel/BG"))
             }
+            // EX290：菜单态（选中了某行、还没进页面）也走同一个 ox 修正，否则那一帧的红字要比页面里偏 2px
+            if (screenMotion == "pm_extra_panel") fixTabLabelOx(parts)
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) AppLog.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
                 // 逐帧取证：菜单态（② 分支）的 BG/show|hide 进度 —— 四行标签 opa 与四根横线 y
@@ -3446,6 +3448,23 @@ class StageRenderer(
         return st to t
     }
 
+    /**
+     * EX289/EX290：`bt_music` 的六帧带**帧级 `ox`**（红字 ox=2、over 灰字 ox=1），`MotionDoc` 把它当
+     * "图标原点偏移"从锚点里减掉（`落笔x = cx − (originX+ox)`）⇒ 红字落 57、灰字落 59，差 2 舞台 px。
+     * 数据里 `coord` 与 `ox` 是**成对增减**（编辑器拖锚点，画面不动），所以 ox 在这里只是锚点元数据。
+     *
+     * ⚠️ 两个绘制分支都要过这一道：
+     *   · 进页面/进 EXTRA 的合成路径 → [drawExtraBasePanel]；
+     *   · **EXTRA 菜单态（选中了某行但没打开界面）** → `drawScreen` 的通用合成分支（`screenMotion == "pm_extra_panel"`）。
+     * 当初只加在第一个分支，于是"选中 MUSIC 但没打开界面"时红字比别处左偏 2px（用户 2026-11-13 抓到）。
+     *
+     * 作用域收窄到 MUSIC 那两版字模（icon 0007 灰 / 0008 红）；`--ei lblox 0` 可整体关掉对照。
+     */
+    private fun fixTabLabelOx(parts: List<MotionDoc.Part>) {
+        if (!lblOxFix) return
+        for (p in parts) if (p.hasOxy && (p.icon == "0007" || p.icon == "0008")) p.hasOxy = false
+    }
+
     private fun drawExtraBasePanel() {
         val base = motion("pm_extra_panel") ?: return
         val bk = 960f / base.w
@@ -3498,11 +3517,7 @@ class StageRenderer(
         // 所以这里把帧级 ox/oy **清掉**（不是加补偿量）：off/on/over/press/out 六个状态的文字
         // 全都落在 x=3，静态齐、过渡期只有同一点在变色（无重影）、点击/切行不跳变 —— 三条同时成立。
         // `--ei lblox 0` 关掉本修正 = 回到 EX288 行为（对照用）。
-        if (lblOxFix) {
-            // 作用域刻意收窄到 MUSIC 那两版字模（icon 0007 灰 / 0008 红）。数据侧证明：整个包只有
-            // bt_music 的 6 帧带 ox（见上），这里再加一道 icon 白名单，保证别的行/别的部件不会被顺手改到。
-            for (p in parts) if (p.hasOxy && (p.icon == "0007" || p.icon == "0008")) p.hasOxy = false
-        }
+        fixTabLabelOx(parts)
         if (lblDbg) {
             // lx = **真正落笔的锚点 x** = cx − ox（ox 只在 hasOxy 时参与，见 drawMotionParts）：
             // 这一列才是"字画在哪"，比 cx 硬（红字历史上 cx 一直和灰字一样，差的是 ox）。
@@ -7923,6 +7938,7 @@ class StageRenderer(
     private fun drawMotionPartsCanvas(c: Canvas, pkg: String, parts: List<MotionDoc.Part>,
                                       k: Float, dyOff: Float, alpha: Float) {
         if (alpha <= 0.004f || parts.isEmpty()) return
+        if (pkg == "pm_extra_panel") fixTabLabelOx(parts)   // EX290：同 [drawMotionParts]
         val doc = motion(pkg) ?: return
         for (p in parts) {
             val opa = p.opa * alpha
@@ -9997,6 +10013,9 @@ class StageRenderer(
     private fun drawMotionParts(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float,
                                 alpha: Float, dy: Float = 0f): Float {
         if (alpha <= 0.004f) return 0f
+        // EX290：EXTRA 左侧标签的 ox 修正放在**这个总出口**——菜单态（选中但没开页面）不走进页面那条分支，
+        // 只在 drawExtraBasePanel 里加会漏（用户 2026-11-13 抓到的就是这个状态）。
+        if (pkg == "pm_extra_panel") fixTabLabelOx(parts)
         // EX30：本帧"真的交给 GL 的部件数"——`screenParts` 以前只声明、只归零、**从不赋值**，
         // 于是 `blankFrame` 每帧都误报、`flickdbg` 的 `parts=` 永远是 0（排查黑帧时被它误导过）。
         //
