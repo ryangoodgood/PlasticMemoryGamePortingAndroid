@@ -2210,6 +2210,9 @@ class StageRenderer(
     @Volatile private var cfgPanelT0 = 0L
     /** 本次滑入/滑出的时长（帧）。EX309：不同入口不同（收起/同页签 31、换页签 7） */
     private var cfgPanelDur = CFG_PANEL_ANIM_FRAMES
+
+    /** EX311：右面板刚起来时的"蓝框首帧门闩"（剩几帧不画 cursor，防整屏蓝底闪一下） */
+    private var cfgCursorGate = 0
     /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
     @Volatile private var cfgRevealAfterTrans = false
     //
@@ -2399,6 +2402,7 @@ class StageRenderer(
      *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
      */
     private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
+        if (open && !cfgPanelOpen) cfgCursorGate = 2    // EX311：只在"从无到有"那一下上闩
         cfgPanelOpen = open
         cfgPanelFrom = cfgPanelP
         cfgPanelDur = dur
@@ -2626,6 +2630,12 @@ class StageRenderer(
         /** EX308：CONFIG 行命中时"同列相邻部件"的最大 x 间距（舞台 px）。VOICE 同列内 ≤46、两列间 ≈220 */
         const val CFG_COL_GAP = 150f
 
+        /**
+         * EX311（用户："最右边的判定往左来一点点"）：滑条取值的映射范围左右各内缩这么多舞台 px
+         * （≈滑条宽 203 的 5%）。否则必须点到最边缘才出满档。
+         */
+        const val CFG_SLIDER_INSET = 10f
+
         /** EX308：行命中允许超出本列部件 x 跨度的余量（舞台 px）；点在更远处（空格）不算命中 */
         const val CFG_COL_PAD = 120f
     }
@@ -2733,7 +2743,11 @@ class StageRenderer(
         val span = cfgDragR - cfgDragL
         if (span < 1f) return -1
         val nSteps = cfgSteps(n).coerceAtLeast(2)
-        val frac = ((sx - cfgDragL) / span).coerceIn(0f, 1f)
+        // EX311：左右各内缩 [CFG_SLIDER_INSET]，让"点到端头内侧一点"也能到 1/n 与 n/n
+        val inset = if (span > CFG_SLIDER_INSET * 3f) CFG_SLIDER_INSET else 0f
+        val lEnd = cfgDragL + inset
+        val rEnd = cfgDragR - inset
+        val frac = ((sx - lEnd) / (rEnd - lEnd)).coerceIn(0f, 1f)
         val k = Math.round(frac * (nSteps - 1)).coerceIn(0, nSteps - 1)
         val v = k.toFloat() / (nSteps - 1)
         val stored = if (n == "skipMode") 1f - v else v
@@ -3085,7 +3099,29 @@ class StageRenderer(
             AppLog.i("Plamemo", "guide trace t=" + f1(t) + " n=" + g.size + " :: " +
                 g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
         }
-        val cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
+        var cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
+        // EX311（用户："面板出来后所有选项会闪一下蓝框"）：右面板刚拉起来的前 2 帧，
+        // 各行 cursor 的 select/opa 还没被 cfgLayerVars 稳定下来（第一帧可能全是 2=over），
+        // 于是整屏蓝底闪一下。这里给 cursor 一个**首帧门闩**：2 帧内不画蓝底，之后正常。
+        if (pkg == "config" && cfgCursorGate > 0) {
+            cfgCursorGate--
+            for (q in cfgDraw2) if (q.label.trim().startsWith("cursor")) q.opa = 0f
+        }
+        // EX311 诊断：逐帧画一批就记一次耗时（st + 部件数 + ms），用来区分"掉帧"与"帧数被拉长"
+        if (slowDbg && slowLeft > 0 && pkg == "config") {
+            slowLeft--
+            val t0 = android.os.SystemClock.uptimeMillis()
+            drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+            val dt = android.os.SystemClock.uptimeMillis() - t0
+            AppLog.i("Plamemo", "cfgSlow f=" + frameCount + " st=" + st + " t=" + f1(t) +
+                " parts=" + cfgDraw2.size + " draw=" + dt + "ms panelOpen=" + cfgPanelOpen +
+                " p=" + f2(cfgPanelP))
+            return
+        }
+        // EX311（用户："虚线肯定有问题，pc 版没虚线"）：这圈虚线是数据 `gauge_sound_ring`
+        // （tex#000/0075，本身就是虚线圆角框），由 `btn_slider_frame` 的 on/over/press 叠加；
+        // PC 版滑条静止/选中都没有它 ⇒ 统一不画（按下态我们也没做，见 _cfg_extra_parity §12.1）。
+        if (pkg == "config") cfgDraw2 = cfgDraw2.filter { it.label != "gauge_sound_ring" }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
     }
 
@@ -5190,15 +5226,28 @@ class StageRenderer(
     //   标题 → CONFIG = `show` 压缩后落回 normal；level 1 点页签 = 右面板 P=1。
     @Volatile private var openProbeKind = ""
     private var openProbeT0 = 0
+    private var openProbeMs0 = 0L
+
+    /** EX311 诊断（`--ei slowdbg 1`）：逐帧打 drawMotionParts 的耗时与部件数（找出掉帧/上传） */
+    @Volatile private var slowDbg = false
+    private var slowLeft = 0
+    fun setSlowDbg(b: Boolean) { slowDbg = b; if (b) slowLeft = 120 }
 
     /** 记下「点击那一刻」的帧号；kind = "extra" / "config" / "config-title" */
-    fun startOpenProbe(kind: String) { openProbeKind = kind; openProbeT0 = frameCount }
+    fun startOpenProbe(kind: String) {
+        openProbeKind = kind; openProbeT0 = frameCount
+        openProbeMs0 = android.os.SystemClock.uptimeMillis()
+        slowLeft = 120
+    }
 
     /** 打开动画落定的那一帧打一行耗时（同一 kind 只打一次） */
     private fun finishOpenProbe(where: String) {
         if (openProbeKind.isEmpty()) return
-        AppLog.i("Plamemo", "openProbe " + openProbeKind + " → " + (frameCount - openProbeT0) +
-            "f（" + where + "）")
+        val frames = frameCount - openProbeT0
+        val ms = android.os.SystemClock.uptimeMillis() - openProbeMs0
+        AppLog.i("Plamemo", "openProbe " + openProbeKind + " → " + frames + "f / " + ms + "ms（" +
+            "帧均 " + String.format(java.util.Locale.US, "%.1f", ms.toFloat() / frames.coerceAtLeast(1)) +
+            "ms，理想 16.7ms）（" + where + "）")
         openProbeKind = ""
     }
 

@@ -904,6 +904,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setCfgHitDbg((intent?.getIntExtra("cfghit", 0) ?: 0) == 1)
         // --ei guidedbg 1：换字后逐帧打引导文字/三角的位置与不透明度（EX310 取证）
         renderer.setGuideDbg((intent?.getIntExtra("guidedbg", 0) ?: 0) == 1)
+        // --ei slowdbg 1：逐帧打 drawMotionParts 的耗时/部件数（EX311 打开慢诊断）
+        renderer.setSlowDbg((intent?.getIntExtra("slowdbg", 0) ?: 0) == 1)
 
 
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
@@ -1716,7 +1718,11 @@ class MainActivity : AppCompatActivity() {
             // EX305：EX304 的"两步式待定页签"已删（点击就地切页）—— 这里不再需要清标记。
             // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
             // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
-            if (renderer.titlePanelBack(8f)) {
+            // EX311（用户："四个选项逐个向右渐变消失没出来"）：CONFIG 关面板**按数据的 26 帧**播，
+            // 不再压成 8 帧 —— 压缩后四页签的错峰（数据 t=8/10/12/14 各淡出一行）只剩 1~2 帧，
+            // 看起来就是"瞬间没了"。HELP 仍按 8 帧（它没有四行错峰）。
+            val closeFrames = if (closingPanel == "config") 0f else 8f
+            if (renderer.titlePanelBack(closeFrames)) {
                 // EX310（用户："CONFIG 返回要和 EXTRA 一样"）：EXTRA 每条 back 分支都有一声 `cancel`
                 // （`extraSe("cancel", …)`），CONFIG 关面板这条路以前**没有音效** —— 补齐。
                 extraSe("cancel", "back → 关 " + closingPanel + " 面板（数据 hide 26f）")
