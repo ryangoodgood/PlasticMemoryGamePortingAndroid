@@ -9346,6 +9346,50 @@ class StageRenderer(
         return configGroups("cgmode").getOrNull(k).orEmpty()
     }
 
+    /**
+     * EX294：CG 鉴赏的屏幕按钮（放大 / 缩小 / 复位）。PC 用 X/Y/START 三个键，手机只有双指捏合 ——
+     * 用户实机反馈「放大复位怎么没了」（捏合不直观、也不容易触发），所以在图右下角固定画三个按钮，
+     * 给一个看得见、点得到的入口。返回三块矩形（舞台坐标 x,y,w,h），顺序 = ＋ / － / 复位。
+     */
+    private fun cgButtonRects(): Array<FloatArray> {
+        val s = 46f; val gap = 10f
+        val bottom = 544f - 18f - s
+        var x = 960f - 18f - s
+        val r2 = floatArrayOf(x, bottom, s, s); x -= (s + gap)
+        val r1 = floatArrayOf(x, bottom, s, s); x -= (s + gap)
+        val r0 = floatArrayOf(x, bottom, s, s)
+        return arrayOf(r0, r1, r2)
+    }
+
+    /** 点按是否命中 CG 按钮：0=＋ 1=－ 2=复位，null=没命中 */
+    fun extraCgButtonAt(sx: Float, sy: Float): Int? {
+        if (extraCgTex <= 0 && extraCgPending == null) return null
+        cgButtonRects().forEachIndexed { i, r ->
+            if (sx >= r[0] && sx <= r[0] + r[2] && sy >= r[1] && sy <= r[1] + r[3]) return i
+        }
+        return null
+    }
+
+    /** 在 CG 图上画出三个按钮（drawExtraCg 末尾调） */
+    private fun drawExtraCgButtons() {
+        val rects = cgButtonRects()
+        for ((i, r) in rects.withIndex()) {
+            drawSolid(r[0], r[1], r[2], r[3], 0f, 0f, 0f, 0.45f)
+            val cx = r[0] + r[2] / 2f; val cy = r[1] + r[3] / 2f
+            val t = 3f; val half = 11f
+            if (i == 0 || i == 1) {
+                drawSolid(cx - half, cy - t / 2f, half * 2f, t, 1f, 1f, 1f, 0.95f)
+                if (i == 0) drawSolid(cx - t / 2f, cy - half, t, half * 2f, 1f, 1f, 1f, 0.95f)
+            } else {
+                drawSolid(cx - half, cy - half, half * 2f, t, 1f, 1f, 1f, 0.95f)
+                drawSolid(cx - half, cy + half - t, half * 2f, t, 1f, 1f, 1f, 0.95f)
+                drawSolid(cx - half, cy - half, t, half * 2f, 1f, 1f, 1f, 0.95f)
+                drawSolid(cx + half - t, cy - half, t, half * 2f, 1f, 1f, 1f, 0.95f)
+                drawSolid(cx - t / 2f, cy - t / 2f, t, t, 1f, 1f, 1f, 0.95f)
+            }
+        }
+    }
+
     /** 只在 GL 线程调用（由 [drawScreen] 在页面板之后调） */
     private fun drawExtraCg() {
         if (extraCgClear) {
@@ -9545,6 +9589,8 @@ class StageRenderer(
                 extraCgW.toFloat(), extraCgH.toFloat(),
                 cx - w / 2f, cy - h / 2f, w, h, 1f, 1f, 1f, cgAlpha)
             setBlend(0)
+            // EX294：放大/缩小/复位 三个屏幕按钮（PC 是 X/Y/START 键，手机没键盘）
+            drawExtraCgButtons()
         }
     }
 
