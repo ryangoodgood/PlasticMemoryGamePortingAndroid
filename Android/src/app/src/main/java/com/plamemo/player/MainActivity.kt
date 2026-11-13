@@ -944,6 +944,20 @@ class MainActivity : AppCompatActivity() {
                         renderer.setBlackDbg(true)
                         log("blackdbg=1 → 空帧附带 lastDraw 摘要")
                     }
+                    // --ei helppanel 1：直接走"标题 → HELP"那条转场（截图/回归用，免去点菜单的命中测试）
+                    if (intent?.getIntExtra("helppanel", 0) == 1) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        renderer.setTitle("menu")
+                        ui.postDelayed({
+                            renderer.startFade(hold = { renderer.titlePanelReady() }, why = "help") {
+                                renderer.setTitle(null)
+                                renderer.openTitlePanel("pm_help")
+                            }
+                            view.requestRender()
+                            log("helppanel=1 → 走 HELP 转场（同 EXTRA：32f 淡到黑）")
+                        }, 1500)
+                        return@runOnUiThread
+                    }
                     // --ei extra 1 [--ei extratab 1..4]：直接进**可交互**的 EXTRA（里程碑 3 的截图/命中测试入口）
                     if (intent?.getIntExtra("extra", 0) == 1) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -2447,18 +2461,24 @@ class MainActivity : AppCompatActivity() {
                     sp.edit().putFloat("cfg." + k, v).apply()
                     applyConfigValue(k, v)
                 }
-                // PC title_config：先退出 title menu（temp.open 返回），面板开在**黑屏**上；
-                // CONFIG/show 46f 从黑里出来，没有额外 32f 淡黑/中间等待。
-                renderer.setTitle(null)
-                renderer.openTitlePanel("config")
+                // EX297（用户："进入 help 的黑屏速度不对，直接套用进入 extra 的黑屏曲线"）：
+                // 原来这里是 setTitle(null) + openTitlePanel 两步**同帧**做 —— 菜单瞬间消失、黑屏
+                // "啪"一下出现，和 EXTRA 那种 32 帧（8/255 每帧）淡到黑再接面板的观感不一致。
+                // 改成与 EXTRA 同一条曲线：startFade(32f 淡到黑) → 黑里切面板 → 面板 show 播完 → 一帧撤黑。
+                renderer.startFade(hold = { renderer.titlePanelReady() }, why = "config") {
+                    renderer.setTitle(null)
+                    renderer.openTitlePanel("config")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
             "help" -> {
-                // PC title_help：菜单先退出（黑屏），help_title/show 16f 从黑里出来。
-                renderer.setTitle(null)
-                renderer.openTitlePanel("pm_help")
+                // EX297：同 CONFIG —— 套 EXTRA 的"32 帧淡到黑 + 黑里切换 + 面板就绪即撤"曲线。
+                renderer.startFade(hold = { renderer.titlePanelReady() }, why = "help") {
+                    renderer.setTitle(null)
+                    renderer.openTitlePanel("pm_help")
+                }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender()
                 log("title: help → help_title/show 16f（PC：直接叠菜单）")

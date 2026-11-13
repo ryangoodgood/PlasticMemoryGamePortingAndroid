@@ -1804,7 +1804,16 @@ class StageRenderer(
     fun startFade(hold: (() -> Boolean)? = null, upFrames: Float = 0f,
                   why: String = "", downFrames: Float = 32f,
                   then: (() -> Unit)? = null) {
-        if (fadePhase != FADE_IDLE) return
+        if (fadePhase != FADE_IDLE) {
+            // EX297 诊断：以前这里静默 return —— 只要上一段黑罩没回到 IDLE，后来的入口
+            // （HELP/CONFIG）就**永远没有淡黑过程**，表现就是"黑屏速度不对/啪一下变黑"。
+            AppLog.i("Plamemo", "fade ignored（why=" + why + "）：上一段还在 phase=" + fadePhase +
+                    "，强制接管")
+            fadePhase = FADE_IDLE
+            fadeHold = null
+            fadePending = null
+            fadeReleaseFlag = false
+        }
         fadeFrames = downFrames
         fadeT0 = android.os.SystemClock.uptimeMillis()
         fadePending = then
@@ -1974,6 +1983,14 @@ class StageRenderer(
      *  15 帧淡入（opa 0→255），见 MainActivity 的 DIARY 分支说明。）
      */
     fun contentReady(): Boolean = contentCover >= COVER_READY
+
+    /**
+     * EX297：**标题面板（CONFIG / HELP）** 的撤黑判据。
+     * 不能用 [contentReady]：那个覆盖率只在 EXTRA 的绘制分支里更新（`contentCover` 由
+     * `drawMotionParts` 在 ①② 分支赋值），标题面板走另一条路 ⇒ 永远 false，黑罩会一直等到
+     * [FADE_HOLD_MAX]（4 s）。标题面板的就绪信号是 `titlePanelSettled`（`show` 播完才置 true）。
+     */
+    fun titlePanelReady(): Boolean = titlePanelSettled
 
     /**
      * CONFIG / HELP 的撤黑判据（EX24）：数据里的 `show` **播完**。
