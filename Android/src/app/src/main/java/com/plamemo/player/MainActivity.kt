@@ -277,6 +277,15 @@ class MainActivity : AppCompatActivity() {
                         // アイラの部屋：PC checkInputTouch 的按下分支（override.nut:11288-11324）
                         if (renderer.skinshipOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
+                            // EX301（A6-A）：按下时向页面要一张**粗 alpha 掩膜**（120×72，约 11 KB base64）。
+                            // 单点实时查是异步的、实测赶不上松手，所以改成"按下推全图、松手同步查"。
+                            skinHitGen++
+                            val hitGen = skinHitGen
+                            skinDownPx = e.x; skinDownPy = e.y
+                            skinWeb?.evaluateJavascript(
+                                "(window.__native && __native.hitMask) ? __native.hitMask(120,72) : \"\"") { v ->
+                                if (hitGen == skinHitGen) decodeSkinMask(v)
+                            }
                             val z = renderer.skinshipCharacterZone(pd[0], pd[1])
                             skinTouchZone = z
                             skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
@@ -571,7 +580,15 @@ class MainActivity : AppCompatActivity() {
                             }
                             skinHoldGen++
                             // 收尾体检 B：从 UI 上起手、滑到身体再松手时不该判定为点击/甩动
-                            if (zDown != null && !skinDownOnUi) {
+                            // EX301（A6-A）：用**按下时**那张掩膜判"是不是点在角色旁边的空隙上"。
+                            // 掩膜没取到（-1）就保持旧行为 —— 绝不因为一次取图失败把反应吞掉。
+                            val downAlpha = skinMaskAlphaAt(skinDownPx, skinDownPy)
+                            val onGap = downAlpha in 0..SKIN_MASK_MIN
+                            if (onGap && skinMaskDbg++ < 8) {
+                                log("skinship: 点空隙 (alpha=" + downAlpha + " mask " +
+                                    skinMaskW + "x" + skinMaskH + ") → 不抽台词")
+                            }
+                            if (zDown != null && !skinDownOnUi && !onGap) {
                                 val zUp = renderer.skinshipCharacterZone(pb[0], pb[1])
                                 if (zUp == zDown) {
                                     val dx = pb[0] - skinTouchDownX
@@ -839,6 +856,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setExtraGridFlickPx(intent?.getIntExtra("gridflick", 0) ?: 0)
         // --ei swipetrig N：MUSIC/MEMORY 竖滑滚一行的最小位移（舞台 px；默认 0 = scale/6）
         renderer.setExtraSwipeTriggerPx(intent?.getIntExtra("swipetrig", 0) ?: 0)
+        // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
+        renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)
         log("EX300: occ=" + com.plamemo.player.occEasingOn + " occdbg=" + com.plamemo.player.occDbg +
             " gridflick=" + intent?.getIntExtra("gridflick", 0) +
             " swipetrig=" + intent?.getIntExtra("swipetrig", 0))
@@ -1073,6 +1092,32 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { status.text = "init fail: ${e.javaClass.simpleName}" }
             }
         }
+    }
+
+    /** 掩膜里 alpha ≤ 这个值就算"空隙"（和 StageRenderer 的 SKIN_ALPHA_MIN 同一口径） */
+    private val SKIN_MASK_MIN = 8
+
+    /** EX301：解页面回传的 base64 掩膜（120×72 的 alpha 单通道） */
+    private fun decodeSkinMask(raw: String?) {
+        try {
+            val s = raw?.trim()?.trim('"') ?: ""
+            if (s.isEmpty()) { skinMask = null; return }
+            val b = android.util.Base64.decode(s, android.util.Base64.DEFAULT)
+            if (b.size != 120 * 72) { skinMask = null; return }
+            skinMask = b; skinMaskW = 120; skinMaskH = 72
+        } catch (t: Throwable) {
+            skinMask = null
+        }
+    }
+
+    /** 掩膜查表：设备像素 → 掩膜格；没有掩膜返回 -1（调用方保持旧行为） */
+    private fun skinMaskAlphaAt(px: Float, py: Float): Int {
+        val m = skinMask ?: return -1
+        if (skinMaskW <= 0 || skinMaskH <= 0 || skinMaskH * skinMaskW != m.size) return -1
+        if (px < 0f || py < 0f) return -1
+        val cx = (px / view.width * skinMaskW).toInt().coerceIn(0, skinMaskW - 1)
+        val cy = (py / view.height * skinMaskH).toInt().coerceIn(0, skinMaskH - 1)
+        return m[cy * skinMaskW + cx].toInt() and 0xFF
     }
 
     private fun beginGame() {
@@ -3835,6 +3880,20 @@ class MainActivity : AppCompatActivity() {
     // ===== 触摸状态机（PC override.nut:11155-11348）=====
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
+    /** EX301：按下点 alpha 探针的代次（同一手势内旧回调不覆盖新结果） */
+    private var skinHitGen = 0
+    /**
+     * EX301（A6-A）：角色像素的**粗 alpha 掩膜**（按下时由页面推一次，松手时同步查）。
+     * 为什么不用单点实时查：evaluateJavascript 是异步的，实测回调比松手还晚。
+     */
+    private var skinMask: ByteArray? = null
+    private var skinMaskW = 0
+    private var skinMaskH = 0
+    /** 本次手势按下点的**设备像素**（掩膜就是在整屏设备像素上采的） */
+    private var skinDownPx = -1f
+    private var skinDownPy = -1f
+    /** EX301：掩膜拒绝点按的调试计数（只打前 8 条） */
+    private var skinMaskDbg = 0
     private var skinDragging = false
     private var lastCamSentScale = -1f
     private var lastCamSentDy = Float.MIN_VALUE

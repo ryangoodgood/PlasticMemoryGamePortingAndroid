@@ -5068,12 +5068,20 @@ class StageRenderer(
                 // ── 滚动预填：bt_21..bt_27（`_col + m_rows*m_columns`）· L5430-5475 ──
                 val move = when (state) { "up" -> -1; "down" -> +1; "up_scroll" -> -1; "down_scroll" -> +1; else -> 0 }
                 if (move != 0) {
-                    val row = if (move < 0) 2 else -1                 // `_row = m_rows-1` / `-1`
-                    val pos = if (move < 0) param + 1 else param - 1  // `_pos = m_pos+1` / `m_pos-1`
+                    // EX301：**预填行的下标口径修正**。PC 的 `m_pos` 是**行**
+                    // （override.nut:5437 / 5460 的 `_val = _col + _row*m_columns + _pos*m_columns`），
+                    // 我们的 `param` 是**格**（= 行×7），旧移植把 `_row*7`、`_pos*7` 一起照抄 ⇒ 又乘了一次 7。
+                    // 结果只有 `m_pos=0` 恰好对上，其余全落到视口外 ⇒ 滚动那一行画的是**空白格**
+                    // （用户 2026-11-13："memory 往下滑时，三列最下面那行直接消失，观感是空白格子滑下去"）。
+                    // 把 PC 的两支换成格：
+                    //   move < 0（up_scroll，m_pos 减）：`_row=2`、`_pos=m_pos+1` ⇒ (m_pos+3) 行 = param + 21
+                    //   move > 0（down_scroll，m_pos 加）：`_row=-1`、`_pos=m_pos-1` ⇒ (m_pos-1) 行 = param - 7
+                    val base = if (move < 0) param + 21 else param - 7
+                    var filled = 0
                     for (c in 0 until 7) {
                         val nm = "bt_%02d".format(c + 21)
                         v[nm + "::disable"] = 1f
-                        val idx = c + row * 7 + pos * 7
+                        val idx = base + c
                         if (idx < 0 || idx >= entries.size) continue
                         v[nm + "::type"] = 0f
                         v[nm + "::disable"] = 0f
@@ -5082,6 +5090,13 @@ class StageRenderer(
                         if (id <= 0) continue
                         v[nm + "::type"] = (id / 1000).toFloat()
                         v[nm + "::comment"] = (id % 1000).toFloat()
+                        filled++
+                    }
+                    // EX301 取证（`--ei memdbg 1`）：预填行的**下标与命中数** —— 全 0 就是"空白格滑进来"
+                    if (memDbg && memDbgLeft > 0) {
+                        memDbgLeft--
+                        AppLog.i("Plamemo", "memory prefill: move=" + move + " param=" + param +
+                                " base=" + base + " filled=" + filled + "/7 total=" + entries.size)
                     }
                 }
             }
@@ -7119,6 +7134,12 @@ class StageRenderer(
 
     /** PC checkTouch：按 touchList 顺序命中 8 个形状，arm_la/lb → arm_l、arm_ra/rb → arm_r、legs_l/r → legs */
     fun skinshipCharacterZone(x: Float, y: Float): String? {
+        // EX301：页面已经明确测出"这个点上没有角色像素" ⇒ 直接不算命中（不再靠包围盒兜底）
+        if (skinHitAlpha in 0..SKIN_ALPHA_MIN) {
+            if (skinZoneDbg++ < 12) AppLog.i("PMEmote",
+                "skinship: zone 拒(alpha=" + skinHitAlpha + ") stage=" + x.toInt() + "," + y.toInt())
+            return null
+        }
         val zones = loadHitZones()
         val m = if (zones != null) stageToModel(x, y) else null
         if (zones != null && m != null) {
@@ -7133,9 +7154,19 @@ class StageRenderer(
                     }
                 }
             }
+            // EX301：alpha 说"这里有角色像素"、8 个矩形却都没命中（姿势偏离静息姿态）⇒ 取**最近的区**，
+            // 比旧行为（交给调用方 `?: "body"` 兜底）更接近 PC 的逐帧形状包含测试。
+            if (skinHitAlpha > SKIN_ALPHA_MIN) {
+                val nz = nearestHitZone(m)
+                if (nz != null) {
+                    if (skinZoneDbg++ < 12) AppLog.i("PMEmote",
+                        "skinship: zone 最近区 " + nz + " m=" + m[0].toInt() + "," + m[1].toInt())
+                    return nz
+                }
+            }
             if (skinZoneDbg++ < 12) AppLog.i("PMEmote",
                 "skinship: zone miss m=" + m[0].toInt() + "," + m[1].toInt() +
-                " stage=" + x.toInt() + "," + y.toInt())
+                " stage=" + x.toInt() + "," + y.toInt() + " alpha=" + skinHitAlpha)
             return null
         }
         // 兜底（页面还没报变换时）：旧的 5 段分带
@@ -7156,8 +7187,48 @@ class StageRenderer(
     }
 
     private var skinZoneDbg = 0
+    /** EX301：`--ei memdbg 1` 时打印 MEMORY 滚动预填行的下标与命中数（最多 12 条） */
+    @Volatile private var memDbg = false
+    @Volatile private var memDbgLeft = 0
+    fun setMemScrollDbg(b: Boolean) { memDbg = b; memDbgLeft = 12 }
+
+    /**
+     * EX301（A6-A）：本次按下点上的**角色像素 alpha**（0..255）。
+     * · -1 = 还没测出来（刚按下、JS 回调没回来）· -2 = 越界 · 其它 = 页面 `gl.readPixels` 的实测值。
+     * 画布就是整屏 ⇒ 原生直接把**设备像素**交给页面 `__native.hitAlpha(px,py)`，页面只取 1×1，
+     * **不经舞台换算** —— 这样它和命中矩形的口径不会互相打架。
+     * 作用：把"点在角色旁边的空隙上也触发反应"这种包围盒兜底掉。
+     */
+    @Volatile private var skinHitAlpha = -1
+    fun setSkinshipHitAlpha(a: Int) { skinHitAlpha = a }
+    /** alpha ≤ 该值视为"空隙"（预乘/抗锯齿把边缘压到个位数） */
+    private val SKIN_ALPHA_MIN = 8
+
+    /** 8 个命中矩形里离 (mx,my) 最近的那个；超过 150 模型 px 认为"离人太远"⇒ null */
+    private fun nearestHitZone(m: FloatArray): String? {
+        val zones = loadHitZones() ?: return null
+        var best: String? = null
+        var bestD = Float.MAX_VALUE
+        for (name in hitZoneOrder) {
+            val z = zones[name] ?: continue
+            val dx = when { m[0] < z[0] -> z[0] - m[0]; m[0] > z[2] -> m[0] - z[2]; else -> 0f }
+            val dy = when { m[1] < z[1] -> z[1] - m[1]; m[1] > z[3] -> m[1] - z[3]; else -> 0f }
+            val d = dx * dx + dy * dy
+            if (d < bestD) { bestD = d; best = name }
+        }
+        val b = best ?: return null
+        if (bestD > 150f * 150f) return null
+        return when (b) {
+            "arm_la", "arm_lb" -> "arm_l"
+            "arm_ra", "arm_rb" -> "arm_r"
+            "legs_l", "legs_r" -> "legs"
+            else -> b
+        }
+    }
 
     fun skinshipCharacterHit(x: Float, y: Float): Boolean {
+        // EX301：有了 alpha 探针就不再靠"包围盒 10%..90%"近似 —— 空隙里不触发反应
+        if (skinHitAlpha in 0..SKIN_ALPHA_MIN) return false
         val r = skinshipCharRect() ?: return false
         // 只认人所在的中段（避免点到头顶长发/背景边缘）
         // 画布含长发，实际身体只占中间一段；给宽一点，别让人点空

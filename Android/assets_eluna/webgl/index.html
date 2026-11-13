@@ -346,6 +346,63 @@ window.__native = {
     var y1 = (c2[1] + ( 346) * s2 + h2 / 2) * inv2;
     return { left: x0, top: y0, right: x1, bottom: y1, dpr: PAGE_DPR, src: "modelBox" };
   },
+  // EX301（A6-A）：这个点上到底有没有角色像素。原生传**设备像素**（画布就是整屏，不做舞台换算）。
+  // 返回 0..255 的 alpha；-1 = 未就绪/读不到；-2 = 越界。
+  // · 本作的播放器把角色画在 **2D canvas** 上（`scanBounds` 那条路），所以优先 getImageData；
+  //   WebGL 那条（`scanBoundsGL`）留着当后备 —— 两者 y 轴方向相反，别混用。
+  // · 关键防护：alpha==0 有两种可能 —— "真的是空隙" 或 "这一帧读不到"（读不到时整屏都是 0）。
+  //   用角色包围盒中心再读一次做对照：中心也是 0 ⇒ 判定"读不到"，返回 -1 让原生退回旧逻辑，
+  //   免得一次读失败把所有触摸都判成"点空"。
+  // EX301（A6-A）：**粗 alpha 掩膜**。把角色画布缩到 mw×mh 再取 alpha，base64 回传原生。
+  // 为什么不是"单点 1×1 实时查"：原生按下那一刻要同步知道结果，而 evaluateJavascript 是异步的
+  // （实测回调比松手还晚），所以改成"按下时整张掩膜推一次、松手时同步查"。
+  // 成本：drawImage + getImageData(mw×mh) ≈ 1ms，120×72 的 base64 约 11 KB。
+  hitMask: function(mw, mh){
+    try{
+      if (!ready || !player) return "";
+      var c = document.getElementById("canvas");
+      if (!c) return "";
+      var oc = document.createElement("canvas");
+      oc.width = mw; oc.height = mh;
+      var g = oc.getContext("2d");
+      g.drawImage(c, 0, 0, mw, mh);
+      var d = g.getImageData(0, 0, mw, mh).data;
+      var s = "";
+      for (var i = 0; i < mw * mh; i++) s += String.fromCharCode(d[i * 4 + 3]);
+      return btoa(s);
+    }catch(e){ return ""; }
+  },
+  hitAlpha: function(px, py){
+    try{
+      if (!ready || !player) return -1;
+      var c = document.getElementById("canvas");
+      if (!c) return -1;
+      var x = Math.round(px), y = Math.round(py);
+      if (x < 0 || y < 0 || x >= c.width || y >= c.height) return -2;
+      var g = null, gl = null;
+      try{ g = c.getContext("2d"); }catch(e0){}
+      if (!g){
+        gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+        if (!gl) return -1;
+      }
+      function alphaAt(qx, qy){
+        if (qx < 0 || qy < 0 || qx >= c.width || qy >= c.height) return -1;
+        if (g) return g.getImageData(qx, qy, 1, 1).data[3];
+        var bb2 = new Uint8Array(4);
+        gl.readPixels(qx, c.height - 1 - qy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, bb2);
+        return bb2[3];
+      }
+      var a = alphaAt(x, y);
+      if (a > 8) return a;
+      var bb = null;
+      try{ bb = __native.bounds(); }catch(e2){}
+      if (!bb || bb.left == null) return a;
+      var cx = Math.round((bb.left + bb.right) / 2 * PAGE_DPR);
+      var cy = Math.round((bb.top + bb.bottom) / 2 * PAGE_DPR);
+      if (alphaAt(cx, cy) <= 8) return -1;
+      return a;
+    }catch(e){ return -1; }
+  },
   touch: function(x, y){
     console.log("native touch " + x.toFixed(1) + "," + y.toFixed(1));
     // EX251：这里原来调 reactToTouch()（fuki 接入前的占位：摸一下随机播一个短表情 + 2.5s 后 endReact）。
