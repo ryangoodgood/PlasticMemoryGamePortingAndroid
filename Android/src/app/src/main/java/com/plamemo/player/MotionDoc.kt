@@ -480,6 +480,13 @@ class MotionDoc(src: String) {
         // 落在终止帧上（或其后）⇒ 这一层此刻不存在
         if (frames.getJSONObject(i).optJSONObject("content") == null) return null
         val t0 = frames.getJSONObject(i).optDouble("time", 0.0).toFloat()
+        // EX293（引擎语义，源码出处 `third_party/eluna/crates/eluna/src/emote.rs:3756-3808`）：
+        // **只有"当前帧 type==3 且下一帧不是 type 0"才允许补间**（原文注释：`Only a current type-3 frame
+        // is allowed to interpolate to its immediate successor`）。type==2 是**关键帧/保持**：
+        // 值在这一帧瞬间生效、一直保持到下一帧。以前我们对所有帧都线性补间 ⇒
+        // ♪NOW PLAYING 的字母变成"慢慢升 + 慢慢落"（三角波），而原版是"瞬间弹起 + 缓落"，
+        // 看起来上下幅度更大、更脆（用户："弹的没 pc 版上下动的大，频率是对的"）。
+        if (frames.getJSONObject(i).optInt("type", 3) != 3) return floatArrayOf(i.toFloat(), t0, t0)
         var t1 = t0
         for (j in i + 1 until frames.length()) {
             val n = frames.getJSONObject(j)
