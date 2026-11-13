@@ -1656,6 +1656,8 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
+            // EX304：用返回键关的，不算"两步式的第一步" ⇒ 清掉待定页签，下次从第 1 页打开
+            if (closingPanel == "config") renderer.clearPendingConfigTab()
             // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
             // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
             if (renderer.titlePanelBack(8f)) {
@@ -2470,6 +2472,9 @@ class MainActivity : AppCompatActivity() {
                 renderer.configConfirmNo(); log("dialog tap → 否（取消）")
             } else if (r == "dialog") {
                 log("dialog tap → 对话框外/非按钮，吞掉")
+            } else if (r.startsWith("tab-collapse:")) {
+                // EX304：两步式的第一步（渲染器已把 hide 起播并记下目标页）—— 这里只补日志/出帧
+                log("config tap → 两步式收起（目标页 " + r.removePrefix("tab-collapse:") + "），下次打开落到该页")
             } else if (r.startsWith("tab:")) {
                 val n = r.removePrefix("tab:").toIntOrNull() ?: 0
                 renderer.configTabTo(n)          // 绝对跳转，走 trans_XtoY；点已选中的页签不重播

@@ -2175,6 +2175,12 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
+    /**
+     * EX304（用户选定"两步式"）：页面开着时点左列任意一行 = **先收起**，记住目标页签；
+     * 下次打开 CONFIG 直接落到那一页（与 EXTRA 的 `extraTapRow` 同口径）。-1 = 没记。
+     */
+    @Volatile private var pendingCfgTab = -1
+    fun clearPendingConfigTab() { pendingCfgTab = -1 }
     /** EX303：实测到的页签列右缘（数据矩形；没量到就退回 [CONFIG_TAB_STRIP_RIGHT]） */
     @Volatile private var configTabStripRight = CONFIG_TAB_STRIP_RIGHT
     private var cfgTransT0 = 0L
@@ -2194,7 +2200,9 @@ class StageRenderer(
         // 会被当成「确认复原」把设置清掉。
         cfgConfirmRestore = false
         if (pkg == "config") {
-            cfgTab = 0
+            // EX304：两步式落在上次点的那一页（`pendingCfgTab`；-1 = 从头开始 ⇒ 第 0 页）
+            cfgTab = if (pendingCfgTab in 0..3) pendingCfgTab else 0
+            pendingCfgTab = -1
             cfgTransName = null
             cfgFocus = 0
             cfgOnTab = true
@@ -2662,12 +2670,20 @@ class StageRenderer(
                 val sorted = bands.sorted()
                 val i = sorted.indexOfFirst { Math.abs(sy - it) <= 22f }
                 if (i in 0..3 && sx >= -10f && sx <= CONFIG_TAB_STRIP_RIGHT) {
+                    // EX304：**两步式**（用户选定"和 EXTRA 完全一致"）—— 页面开着时点左列任意一行
+                    // = 先收起（CONFIG 的 hide 8 帧），**不切页**；目标页记下来，下次打开直接落在那里。
+                    // EXTRA 的对应实现是 `extraTapRow`：`if (extraTab >= 0) startExtraHide()`。
                     AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i +
                         "（左列控件区 x≤" + CONFIG_TAB_STRIP_RIGHT.toInt() + "）")
                     configTabStripRight = lastTitleParts.filter { it.cx < 200f }.maxOfOrNull {
                         it.cx + (motionPartSize("config", it)?.first ?: 0f) / 2f
                     } ?: CONFIG_TAB_STRIP_RIGHT
-                    return "tab:" + i
+                    pendingCfgTab = i
+                    if (titlePanelBack(8f)) {
+                        AppLog.i("Plamemo", "config tap tab:" + i +
+                            " → 两步式：先收起（下次打开落到第 " + (i + 1) + " 页）")
+                        return "tab-collapse:" + i
+                    }
                 }
             }
         }
@@ -3160,8 +3176,15 @@ class StageRenderer(
             if (screenMotion == "pm_extra_memory") {
                 val bar = parts.firstOrNull { it.label == "Comment" }
                 if (bar != null) {
-                    if (stt == "normal" || stt == "show") memBarCxNormal = bar.cx
-                    else if (!memBarCxNormal.isNaN() && Math.abs(bar.cx - memBarCxNormal) > 0.01f) {
+                    // ⚠️ EX304 修正：只在**滚动状态**钉住。EX302 原来写成"非 normal 一律钉"，
+                    // 于是 `hide`（面板收起）也被钉回 591 ⇒ 说明文字不跟着面板滑走
+                    // （用户 2026-11-13："memory 页面里的说明文字在关闭面板时不随着面板一起运动"；
+                    //  日志 `memBar 钉住: stt=hide cx 1193.8 → 591.0` 就是它）。`show` 同理。
+                    val scrolling = stt == "down_scroll" || stt == "up_scroll" ||
+                        stt == "down" || stt == "up"
+                    if (stt == "normal") memBarCxNormal = bar.cx
+                    else if (scrolling && !memBarCxNormal.isNaN() &&
+                        Math.abs(bar.cx - memBarCxNormal) > 0.01f) {
                         if (titleBarDbgN++ < 8) AppLog.i("Plamemo",
                             "memBar 钉住: stt=" + stt + " cx " + f1(bar.cx) + " → " + f1(memBarCxNormal))
                         bar.cx = memBarCxNormal
