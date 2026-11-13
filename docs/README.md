@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-13**，对应 **EX311** / 全量包 `pm-player-full-EX311.apk`（1,509,375,662 B / `82A701A786499C8B43CA316A2F9BD660`）。
+> 最后整理：**2026-11-13**，对应 **EX312** / 全量包 `pm-player-full-EX312.apk`（1,509,375,662 B / `4F116F140990728E9C0F5953A2A9AC4A`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,24 +9,24 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…168**；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…169**；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **566**（EX311） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **567**（EX312） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX311.apk`，1,509,375,662 B，MD5 `82A701A786499C8B43CA316A2F9BD660`（= 滑条虚线定位到贴图 + 右端判定内缩 10px + CONFIG 关闭按 26 帧逐行淡出 + 首帧蓝框门闩） |
+| 全量包 | `pm-player-full-EX312.apk`，1,509,375,662 B，MD5 `4F116F140990728E9C0F5953A2A9AC4A`（= 滑条底框贴图 0071/0072 只在按下/拖动时画，静止与选中不再有虚线） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX311 = 6 个**（EX306–EX311；出 EX311 后按约删掉 EX305）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
+| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX312 = 6 个**（EX307–EX312；出 EX312 后按约删掉 EX306）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -70,7 +70,7 @@
 | CONFIG 打开耗时（结论） | 墙钟 **30~32f / 521~528ms**、帧均 16.4~17.6ms（EXTRA 32f/518ms）；逐帧 `drawMotionParts` **0~1ms**、无掉帧/无上传尖峰 ⇒ 慢在**动画本身 520ms**，不在渲染（本轮只诊断未改） | EX311；`--ei slowdbg 1` |
 | CONFIG 滑条交互 | **点哪调哪 + 按住拖动**：按下落在滑条框内 → `frac=(x-L)/(R-L)` 量化到 6/7/11 档并立即写值，MOVE 实时跟手、UP 结束；几何复用 `cfgRowAtPoint`。**EX311**：映射范围左右各内缩 `CFG_SLIDER_INSET=10` 舞台 px ⇒ 右端内侧 10 设备 px 也能出满档（实测 11/11），左端同理 1/11 | EX310/EX311；日志 `config drag <var> x=… → 0.5 (6/11)` |
 | CONFIG 行内层级 | 同一行里 `cursor*`（整行蓝底）**永远画在滑条/开关下面**：数据里同行 cursor/slider 的先后不逐行一致，`cfgOrderByRow()` 按行稳定把 `cursor*` 排到本行最前 | EX310；截图 `_shots/ex310/zorder_zoom.png` |
-| 选中行「虚线」 | 是**数据设计**，不是裁坏：`btn_slider_frame` 的 on/over/press 状态里的 `gauge_sound_ring`(tex#000/0075) 贴图本身就是虚线圆角框（`cursor_highlight` 0069 是纯蓝实心、`cursorbase` 0070 是 L 形边） | EX310；`_shots/ex310/tex_0075.png` |
+| 滑条「虚线」 | **已去掉**：虚线是两个来源 —— ① `gauge_sound_ring`(0075/0076) 虚线圆环；② **滑条底框贴图本身** `btn_slider_frame`=0071 / `btn_slider_chr_frame`=0072（203×35，圆角胶囊 + 两端虚线弧 + 底部虚线刻度）。现在**非拖动状态**一律不画这四张（0071/0072/0075/0076），只有按下/拖动时才画；开关行的干净胶囊 0077/0078 不受影响 | EX311/EX312；`_shots/ex312/three_states.png` |
 | CONFIG 底部引导条 | 蓝条（`nav_ガイド帯`）**level 1/2 都画、不随面板收起**；文字由 `guide`/`type` 两个参数驱动（`gui_text/normal` 的 `type` 0..27 = 27 条引导 + 1 空）。序号照 PC `changeNaviMsg`：页签栏 = tab+1，行焦点 = 光标+5/7/10/16（用 `MenuButtonList` 原始下标）；序号变化先清 0 再下一帧喂（走数据 `on` 的滑入）；`trans_XtoY` 的 30 帧期间隐藏。**EX310**：换字**不再用渲染侧 alpha**（EX309 那版把数据滑入盖掉了），改回 PC 两帧顺序并保持 guide=1，让 `gui_text/on` 自己播 20 帧：文字 x 16→6 从右往左滑、`index_triangle` 闪；换字时 `resetInstancesUnder("guidetext")` 重置实例时钟（否则它在末帧、滑入被跳过） | EX307/EX310；`--ei guidedbg 1` 逐帧打 `guide trace … g0@59.0 o0 → 49.0 o255`，截图 `_shots/ex310/guide_*` |
 | CONFIG 两级模型 | **级别 1 = 自创「无面板」**：只画左列四页签（背景/竖线/未选圈/已选红字+短长线），右面板与底部导航带不画；**级别 2 = 右面板开着**。进 CONFIG 落级别 1；级别 1 点页签 = 选中（数据 `over`/`out` 照播）+ 拉起右面板 `ok`；级别 2 点左列任意一行（含当前行）= 收起回级别 1、选中不变 `cancel`；BACK 同语义（级别 2 收起 / 级别 1 才关面板）。收起展开 **31 帧**右滑 260 + 淡出（EX309 从 16 帧改成 31，与 EXTRA 页面 `show`/`hide` 同值）。命中仍用 EX305 口径（列右缘=字模右缘，行带=相邻中点） | EX306；对照表 `work/_cfg_extra_parity.md` §7，截图 `_shots/ex306/` |
 

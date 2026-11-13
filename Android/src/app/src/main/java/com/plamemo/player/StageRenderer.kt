@@ -3122,6 +3122,17 @@ class StageRenderer(
         // （tex#000/0075，本身就是虚线圆角框），由 `btn_slider_frame` 的 on/over/press 叠加；
         // PC 版滑条静止/选中都没有它 ⇒ 统一不画（按下态我们也没做，见 _cfg_extra_parity §12.1）。
         if (pkg == "config") cfgDraw2 = cfgDraw2.filter { it.label != "gauge_sound_ring" }
+        // EX312（用户拍板，贴图已核实）：`btn_slider_frame` 的底框贴图 tex#000/0071（203×35）
+        // **本身就印着虚线**（两端虚线弧 + 底部一排虚线刻度），而 off/on/out/over/press 五个状态都用它，
+        // 所以静止/选中态也会有虚线。PC 没有 ⇒ 这层只在**按下/拖动**时画；开关行的 0077 不受影响。
+        if (pkg == "config" && cfgDragRow < 0) {
+            // 0071 = `btn_slider_frame`（SETTINGS 页的滑条底框）、0072 = `btn_slider_chr_frame`（VOICE 页）；
+            // 0075/0076 = 两者各自的 `gauge_*_ring`（虚线圆环）。这四张都是"滑条框"层。
+            cfgDraw2 = cfgDraw2.filterNot {
+                it.tex == "tex#000" && (it.icon == "0071" || it.icon == "0072" ||
+                    it.icon == "0075" || it.icon == "0076")
+            }
+        }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
     }
 
