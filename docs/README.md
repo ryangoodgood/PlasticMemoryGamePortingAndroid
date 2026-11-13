@@ -9,10 +9,10 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 1…128；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…156**；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
-| [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | **给人眼看的那几项**（6 项 P0 + 6 项回归）、已知差异、剩余目标 | **现行**（EX270 新增 6b“收起滑入”、EX271 新增 6a“按 R 滑出”、EX272 新增 6c“气泡随面板”） |
+| [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
@@ -27,7 +27,7 @@
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 
-## 2. アイラの部屋：当前行为速查（EX279）
+## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
 | 项 | 现状 | 证据 |
 |---|---|---|
@@ -50,6 +50,36 @@
 | 对话口型 | 读 `config/skinship_mouth.psb.m.json[voice]` 的逐帧 `face_talk`，按 PC 每 5 帧/差值>1 下发 | EX260；CDP 实测 4.57→4.62→1.87→2.24 |
 | 台词内联动作 | **已做（EX250）**：按 PC `ExConsole.parseTag` 解析 `@mNN`/`@dNN`/`@oNN`（mien/diff/old）与 `@sNN`/`@r`（打字速度），逐字显示到该位置时回调页面 `__dyn.tag()` 播 `isla_timeline`；标签不再显示 | logcat `fuki tag mien=56 at char 4`；截图 `_shots/ex250/fuki_tag_mien56.png` |
 
+## 2b. EXTRA / CG / HELP 速查（EX269–EX299 这一轮的结论）
+
+| 项 | 现状 | 证据 |
+|---|---|---|
+| 左侧选项卡对齐 | `bt_music` 六帧带帧级 `ox`（红 2 / over 灰 1），引擎把 `ox` 当**锚点偏移**从锚点里减掉 ⇒ 红字落 57、灰 59。修法：对 MUSIC 两版字模（icon 0007/0008）**清掉 `hasOxy`**，四个绘制出口都要过（`drawExtraBasePanel` / `drawScreen` ②分支 / `drawMotionParts` / `drawMotionPartsCanvas`）。灰色四行**一律不动**（数据本来对齐 PC） | EX289/290；`work/_tab_report.md`；`--ei lblox 0` 可回退 |
+| ♪NOW PLAYING | `bt_panel/playing → playing_lay(-306) → nowplaying`，而 `nowplaying` 是 **type=3、src/icon 全空、层名=同对象状态名**的实例 —— 以前直接跳过（只剩 ‖ 图标）。现在按层名实例化；全库同类 14 处（config 按钮 on/out、`bt_memory/onunread` 的 NEW） | EX291；`--ei musicforce 1` 免放音截图；`--ei nploop 40` 去静止半拍 |
+| 动画插值规则 | 引擎源码 `third_party/eluna/crates/eluna/src/emote.rs:3749-3808`：**只有当前帧 `type==3` 且下一帧非 0 才插值**；`type==2` 是关键帧（保持）。以前一律线性插值 ⇒ 字母变三角波 | EX293 |
+| CG 鉴赏手势 | 1:1 点按=退出；缩小/放大 点按=复位；横甩：图未超屏幕时切变体（**门槛 60 舞台 px**，`cgFlickPx`），超出时平移（**`CG_PAN_SLOP=18` 设备 px** 内仍算点击）。无屏幕控件（EX294 加过又按用户要求撤掉） | EX295/296 |
+| HELP 进入 | 与 EXTRA 同一条曲线：`startFade` **32 帧淡到黑** → 黑里切面板 → **面板画出第一帧即撤黑**（让 `help_title/show` 的 16 帧 opa 0→255 露出来） | EX297/298；`--ei helppanel 1` 直通 |
+| HELP 退出 | 点任意位置 = 返回键同一条路（播 `help_title/hide` 13f → 回标题菜单）；`onTitlePanelClosed` 不再要求 `titleMode` | EX298/299 |
+| 菜单/EXTRA 字体位置 | 四行文字层：未选中在舞台 x=56、选中红字 x=58（+斜体字模差异）；`--ei lbldbg 1` 逐帧打 `cx/ox/lx/opa` | EX280–EX290 的排查过程在 `工作记录` 533–542 |
+
+## 2c. 常用调试开关（`adb shell am start ... --ei <key> <v>`）
+
+| 开关 | 作用 |
+|---|---|
+| `--ei skinship 1` | 跳过开场直接进アイラの部屋 |
+| `--ei extra 1 [--ei extratab 1..4]` | 直接进 EXTRA（1=ALBUM 2=MUSIC 3=MOVIE 4=DIARY） |
+| `--ei helppanel 1` | 直接走"标题 → HELP"转场（含淡黑曲线） |
+| `--ei cgzoom N` | CG 打开时的初始缩放百分比（捏合没法用 adb 模拟，截图/回归用） |
+| `--ei musicforce 1` | 强点"正在播放"（免真放音截 ♪NOW PLAYING） |
+| `--ei nploop N` | ♪ 循环周期覆盖（默认用数据的 81 帧；40 = 连续弹） |
+| `--ei lbldbg 1` | 逐帧打印左侧四行文字层的 `cx/ox/lx/opa` |
+| `--ei lblox 0` | 关掉 MUSIC 红字的 `ox` 修正（EX288 行为，对照用） |
+| `--ei lblshift N` / `--ei lblred N` | 已删除（EX289 起不再需要） |
+| `--ei panelfx 0` | 关掉"收起换装面板后播 skinship_mode/show" |
+| `--ei frame 1/2` | 全身 / 旧特写取景 |
+| `--ei uioverlay 0` | 房间 UI 退回 GL（A/B 用） |
+| `--ei affmove 1` / `--ei texfail 1` / `--ei linedbg 1` / `--ei musicdbg 1` / `--ei animdbg 1` | 逐帧取证：好感度块落点 / 纹理失败注入 / 长红线 / MUSIC 槽位 / 实例时钟 |
+| `--ei panelfx 0`、`--ei uifx 0`、`--ei dragfx 0`、`--ei fxopa N`、`--ei fxring N` | skinship 特效开关（见 §2） |
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；姿态变化时略偏。
@@ -60,6 +90,9 @@
 - 好感度 **−1** 不做（2026-11-12 用户决定），只保留三张脸切档。
 - CONFIG/HELP 面板触摸已修（EX206），但 **YESNO_INIT 确认框**在当前入口没有触发路径。
 - EXTRA 横甩翻页未验证（日志 `无匹配方向`，疑为数据绑定问题）。
+- ~~左侧选项卡红字左偏 / 过渡重影 / 点击跳变~~ **已修**（EX289–EX293：帧级 `ox` + 按层名实例化 + 类型插值规则），见 §2b。
+- ~~HELP 进入黑屏速度不对 / 退出黑屏~~ **已修**（EX297–EX299），见 §2b。
+- ~~CG 放大复位没有入口~~ **已改为手势**（EX295/296）：无屏幕控件，见 §2b。
 
 ## 4. 专题文档
 
