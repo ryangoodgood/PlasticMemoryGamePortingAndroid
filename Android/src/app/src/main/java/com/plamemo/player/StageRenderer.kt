@@ -3484,33 +3484,8 @@ class StageRenderer(
             parts.addAll(base.partsWithVars(o, stt, bt, prm, itemVars, selFor,
                 clock = frameCount.toFloat(), instRoot = "pm_extra_panel/BG"))
         }
-        // EX286：选项卡文字的对齐策略（用户 2026-11-13：静态不齐 + 过渡重影"两个都有"）。
-        //
-        // 【为什么这两件事互斥】红字是**斜体字模**：同一个锚点下，它的笔迹左缘比罗马体灰字再往左约 3 舞台 px。
-        //   · 想让"选中(红) 与 未选中(灰) 看起来齐" ⇒ 必须让红字的**锚点**与灰字不同（+3）；
-        //     但 `over` 的 61 帧里灰 `backlog` 与红 `backlog_on` 是**同时画着交叉淡入淡出**的，
-        //     两者锚点不同 ⇒ 过渡期出现"重影/错位"（用户看到的现象）。
-        //   · 想让过渡期不重影、点击不跳 ⇒ 三层（`base`/`backlog`/`backlog_on`）必须同一锚点
-        //     ⇒ 红字就只能保留它天生的 3px 左探（PC 原版就是这样：PC 帧里红字 58、灰字 59`60）。
-        //
-        // 默认取 **PC 原样**（`lblFlush=false`）：零位移、无重影、无跳变，代价是选中行红字比灰字左 `3px。
-        // `--ei lblflush 1` 切到"视觉对齐"：红字 + 过渡灰字一起按行偏移（MUSIC +3 / MOVIE +1 / ALBUM·DIARY +0.5），
-        // 过渡期不再重影，但**点下去那一瞬**该行文字会右移 3px（一次性）。
-        // EX287：红字按**自身不透明度**渐进位移，同时解决"静态不齐"和"过渡重影"：
-        //   · 稳态（`on`/`press`，opa=1）⇒ 位移满额 ⇒ 视觉上与灰字齐；
-        //   · `over` 的 61 帧里红字 opa 0→1 ⇒ 位移也从 0 滑到满额，而灰 `backlog` 同期淡出且位移为 0
-        //     ⇒ 两者**起点重合**，不再出现"两个位置各画一个字"的重影；
-        //   · `out` 里 opa 1→0 ⇒ 位移回到 0，正好接回未选中态 `base` 的位置，没有跳变。
-        // 行偏移来自实测：MUSIC +3、MOVIE +1、ALBUM/DIARY +0.5（舞台 px）。
-        for (pt in parts) {
-            if (pt.label != "backlog_on") continue
-            val rowShift = when (pt.icon) {
-                "0007", "0008" -> 3f
-                "0005", "0006" -> 1f
-                else -> 0.5f
-            }
-            pt.cx += rowShift * pt.opa
-        }
+        // EX288（用户要求回退 EX280–EX287 的全部标签位移实验）：**恢复数据原样**，不做任何偏移。
+        // 这一串实验的结论写在 docs/进度总览.md #138–#144 与 工作记录 533–542；后续由子代理重新做。
         if (lblDbg) {
             val key = parts.joinToString("|") { it.label + "/" + it.tex + "/" + it.icon +
                     "@" + f1(it.cx) + "," + f1(it.cy) + " s=" + f1(it.sx) + " o=" + f1(it.opa) }
