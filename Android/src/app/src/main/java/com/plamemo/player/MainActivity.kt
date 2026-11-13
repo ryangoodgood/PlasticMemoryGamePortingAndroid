@@ -873,6 +873,7 @@ class MainActivity : AppCompatActivity() {
         }.onFailure { log("config 载入失败: " + it) }
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
+
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
         renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)
         // --ei titledbg 1：打印 MEMORY 底部标题条的落点（EX302 取证）
@@ -1014,6 +1015,21 @@ class MainActivity : AppCompatActivity() {
                             }
                             view.requestRender()
                             log("helppanel=1 → 走 HELP 转场（同 EXTRA：32f 淡到黑）")
+                        }, 1500)
+                        return@runOnUiThread
+                    }
+                    // --ei cfgpanel 1：直接走"标题 → CONFIG"那条转场（EX305 取证用，
+                    // 免去"点两下跳 boot 卡 + 点 CONFIG 行"两步；与从菜单点进去同一条 fade → openTitlePanel 路径）
+                    if (intent?.getIntExtra("cfgpanel", 0) == 1) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        renderer.setTitle("menu")
+                        ui.postDelayed({
+                            renderer.startFade(hold = { renderer.titlePanelReady() }, why = "config") {
+                                renderer.setTitle(null)
+                                renderer.openTitlePanel("config")
+                            }
+                            view.requestRender()
+                            log("cfgpanel=1 → 走 CONFIG 转场（同 EXTRA：32f 淡到黑）")
                         }, 1500)
                         return@runOnUiThread
                     }
@@ -1656,8 +1672,7 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
-            // EX304：用返回键关的，不算"两步式的第一步" ⇒ 清掉待定页签，下次从第 1 页打开
-            if (closingPanel == "config") renderer.clearPendingConfigTab()
+            // EX305：EX304 的"两步式待定页签"已删（点击就地切页）—— 这里不再需要清标记。
             // PC 关闭只播面板自己的 hide（HELP 13f / CONFIG 26f），菜单一直在下面，
             // 没有整屏淡黑，也没有"图先消失、菜单再黑一下"。
             if (renderer.titlePanelBack(8f)) {
@@ -1755,13 +1770,17 @@ class MainActivity : AppCompatActivity() {
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
             when (keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (!renderer.configFocusStep(1)) renderer.configTabStep(1)
+                    // EX305：焦点落到页签栏（configFocusStep 到边界返回 false）时切页签 = 与点击同一条
+                    // `changePage` 路径；音效按脚本 defaultMotionInfo.enter → sysse "cursor"（override.nut:32）。
+                    val onTab = !renderer.configFocusStep(1)
+                    if (onTab && renderer.configTabStep(1)) extraSe("cursor", "CONFIG 页签 ↓")
                     log("config ↓ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (!renderer.configFocusStep(-1)) renderer.configTabStep(-1)
+                    val onTab = !renderer.configFocusStep(-1)
+                    if (onTab && renderer.configTabStep(-1)) extraSe("cursor", "CONFIG 页签 ↑")
                     log("config ↑ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender(); return true
@@ -1782,12 +1801,12 @@ class MainActivity : AppCompatActivity() {
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_PAGE_DOWN -> {
-                    renderer.configTabStep(1)
+                    if (renderer.configTabStep(1)) extraSe("cursor", "CONFIG 页签 PageDown")
                     log("config page → tab=" + renderer.configTab())
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_PAGE_UP -> {
-                    renderer.configTabStep(-1)
+                    if (renderer.configTabStep(-1)) extraSe("cursor", "CONFIG 页签 PageUp")
                     log("config page → tab=" + renderer.configTab())
                     view.requestRender(); return true
                 }
@@ -2027,6 +2046,9 @@ class MainActivity : AppCompatActivity() {
 
     /** 日志用的页名（顺序 = 左侧四行：album/music/movie/diary） */
     private val EXTRA_PAGE_LOG = arrayOf("ALBUM", "MUSIC", "MOVIE", "MEMORY")
+
+    /** CONFIG 四个页签的名字（只用于日志/SE 说明；顺序 = config.json 的 state2 0..3） */
+    private val CONFIG_TAB_LOG = arrayOf("BASIC", "TEXT", "SOUND", "VOICE")
 
     /** 只有 MUSIC / MOVIE 是"进页就停 BGM"的两页（脚本 6715 / 6728） */
     private fun extraTabStopsBgm(tab: Int): Boolean = tab == 1 || tab == 2
@@ -2472,12 +2494,20 @@ class MainActivity : AppCompatActivity() {
                 renderer.configConfirmNo(); log("dialog tap → 否（取消）")
             } else if (r == "dialog") {
                 log("dialog tap → 对话框外/非按钮，吞掉")
-            } else if (r.startsWith("tab-collapse:")) {
-                // EX304：两步式的第一步（渲染器已把 hide 起播并记下目标页）—— 这里只补日志/出帧
-                log("config tap → 两步式收起（目标页 " + r.removePrefix("tab-collapse:") + "），下次打开落到该页")
             } else if (r.startsWith("tab:")) {
+                // EX305（用户："左边四个选项和 extra 的四个选项一摸一样"）：**就地切页**，不再收起面板。
+                // 渲染器只负责命中（titlePanelTap 返回 "tab:N"）；动画/选中态全在数据里：
+                //   config.json 的 four btn_* + trans_XtoY（旧页签 out 16 帧 / 新页签 over 61 帧），
+                //   与 EXTRA 的 bt_album/over|out 是同一张帧表。
                 val n = r.removePrefix("tab:").toIntOrNull() ?: 0
-                renderer.configTabTo(n)          // 绝对跳转，走 trans_XtoY；点已选中的页签不重播
+                val moved = renderer.configTabTo(n)
+                // 音效与 EXTRA 同口径：点一下 = 按下确认 = sysse "ok"
+                // （脚本 defaultMotionInfo.touchEnable.change → this.sysse.play("ok")，override.nut:63；
+                //   四个页签在 config.json 的 motioninfo 里是同一个 type:"toggle" 的 pageSelect 控件）。
+                // 点的是当前页签：原版 setTabPosition 值没变 ⇒ changePage 不播动画，但按键仍然响一下。
+                val tabName = CONFIG_TAB_LOG.getOrElse(n) { "tab=" + n }
+                extraSe("ok", "CONFIG 页签 → " + tabName + (if (moved) "" else "（已是该页，不重播动画）"))
+                log("config tap → " + r + " moved=" + moved + " tab=" + tabName)
             } else if (r.startsWith("slider:")) {
                 val a = r.split(":")
                 val i = a[1].toIntOrNull() ?: 0

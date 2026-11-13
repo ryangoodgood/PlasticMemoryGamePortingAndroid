@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-13**，对应 **EX304** / 全量包 `pm-player-full-EX304.apk`（1,509,375,662 B / `02143BE375C70C1353114F1350CBD2F3`）。
+> 最后整理：**2026-11-13**，对应 **EX305** / 全量包 `pm-player-full-EX305.apk`（1,509,192,132 B / `006F4B1A65D40B7C522B59DACF89686F`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,24 +9,24 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…161**；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…162**；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **559**（EX304） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **560**（EX305） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX304.apk`，1,509,375,662 B，MD5 `02143BE375C70C1353114F1350CBD2F3`（= CONFIG 页签两步式 + MEMORY 说明文字跟随收起） |
+| 全量包 | `pm-player-full-EX305.apk`，1,509,192,132 B，MD5 `006F4B1A65D40B7C522B59DACF89686F`（= CONFIG 左列四页签 ≡ EXTRA 四行：就地切页 + 同一套 `over`/`out` 选中动画 + `ok`/`cursor` 音效；撤掉 EX304 的两步式） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX304 = 6 个**（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
+| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX305 = 6 个**（EX300–EX305；出 EX305 后按约删掉 EX299）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -62,6 +62,7 @@
 | HELP 进入 | 与 EXTRA 同一条曲线：`startFade` **32 帧淡到黑** → 黑里切面板 → **面板画出第一帧即撤黑**（让 `help_title/show` 的 16 帧 opa 0→255 露出来） | EX297/298；`--ei helppanel 1` 直通 |
 | HELP 退出 | 点任意位置 = 返回键同一条路（播 `help_title/hide` 13f → 回标题菜单）；`onTitlePanelClosed` 不再要求 `titleMode` | EX298/299 |
 | 菜单/EXTRA 字体位置 | 四行文字层：未选中在舞台 x=56、选中红字 x=58（+斜体字模差异）；`--ei lbldbg 1` 逐帧打 `cx/ox/lx/opa` | EX280–EX290 的排查过程在 `工作记录` 533–542 |
+| CONFIG 左列四页签 | 与 EXTRA 四行**同一套**：数据 `btn_*/over`(61f)/`out`(16f) 交叉淡入淡出（红字+圈+长短红线，可见部分在数据 `trans_XtoY` 的 30 帧内走完）；点一下 = **就地切页** + `ok` 音；键盘切页 = `cursor`；命中 = 整条左列（列右缘由字模右缘算，行带取相邻行中心中点，无缝）；每次打开落 BASIC | EX305；对照表 `work/_cfg_extra_parity.md`，截图 `_shots/ex305/` |
 
 ## 2c. 常用调试开关（`adb shell am start ... --ei <key> <v>`）
 
@@ -87,6 +88,7 @@
 | `--ei memdbg 1` | 打印 MEMORY 滚动预填行的下标与命中数（`memory prefill: move=… base=… filled=n/7`，EX301 取证） |
 | `--ei titledbg 1` | 打印 MEMORY 底部标题条的落点（`memBar stt=… :: Comment/tex#002/00NN@cx,cy`，EX302 取证） |
 | `--ei cfgdbg 1` | 打印 CONFIG 面板全部部件（`cfgPart … label@cx,cy(宽x高)`，EX303 量左列页签宽度用） |
+| `--ei cfgpanel 1` | 直接走「标题 → CONFIG」转场（EX305；免去跳 boot 卡 + 点菜单两步，截图/命中测试用） |
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；**EX301 起按下会取一张 120×72 alpha 掩膜**判"点空隙"（不再靠包围盒兜底），矩形全 miss 时取最近区；姿态变化仍会略偏（逐帧形状要 A6-B 的 eluna 采样）。

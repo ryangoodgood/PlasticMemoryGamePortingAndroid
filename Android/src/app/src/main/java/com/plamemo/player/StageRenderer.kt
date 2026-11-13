@@ -2175,13 +2175,18 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
-    /**
-     * EX304（用户选定"两步式"）：页面开着时点左列任意一行 = **先收起**，记住目标页签；
-     * 下次打开 CONFIG 直接落到那一页（与 EXTRA 的 `extraTapRow` 同口径）。-1 = 没记。
-     */
-    @Volatile private var pendingCfgTab = -1
-    fun clearPendingConfigTab() { pendingCfgTab = -1 }
-    /** EX303：实测到的页签列右缘（数据矩形；没量到就退回 [CONFIG_TAB_STRIP_RIGHT]） */
+    // EX305（用户："左边四个选项和 extra 的四个选项一摸一样"）：**删掉 EX304 的两步式**。
+    // 依据（数据 + 脚本，不是猜）：
+    //   · `config.json` 的 motioninfo 里四个页签是**一个** `{"type":"toggle","layer":"left_pane,left_toggle",
+    //     "varname":"state2","setfunc":"setTabPosition(state2)","getfunc":"getTabPositon()"}`
+    //     （`pageSelect`，max=3）；`MyConfigModeFunction.changePage()`（override.nut:2323-2326）
+    //     在 `m_tab != m_tab_prev` 时 `setMotion("trans_<a>to<b>")` —— **一次点击就地切页**，
+    //     原版没有"先收起再重开"这条路径。
+    //   · CONFIG 也没有可停的"只有左列"状态：`CONFIG/normal` 的四个 `state2` 变体都带 `right_pane`
+    //     （见下方 cfgTable 上方的注释），EX304 的"收起"只能把整个面板 hide 掉 —— 实测就是
+    //     "点一下页签、整个 CONFIG 消失回标题"（`_shots/ex305/cfg_tap_text_2s.png`），用户否了。
+    // ⇒ 点击 = 走数据自己的 `trans_XtoY`（旧页签 out 16 帧 / 新页签 over 61 帧，与 EXTRA 同一张帧表）。
+    /** EX303/EX305：页签列右缘（**由每帧实际画出的字模右缘算**；没量到就退回 [CONFIG_TAB_STRIP_RIGHT]） */
     @Volatile private var configTabStripRight = CONFIG_TAB_STRIP_RIGHT
     private var cfgTransT0 = 0L
 
@@ -2200,9 +2205,9 @@ class StageRenderer(
         // 会被当成「确认复原」把设置清掉。
         cfgConfirmRestore = false
         if (pkg == "config") {
-            // EX304：两步式落在上次点的那一页（`pendingCfgTab`；-1 = 从头开始 ⇒ 第 0 页）
-            cfgTab = if (pendingCfgTab in 0..3) pendingCfgTab else 0
-            pendingCfgTab = -1
+            // EX305：PC 的 `openConfig()` 每次 `::MyConfigModeFunction()` 都是新实例（m_tab = 0），
+            // 所以每次打开都落在第 1 页 BASIC —— 与 EX304 的两步式"记住目标页"一起删掉。
+            cfgTab = 0
             cfgTransName = null
             cfgFocus = 0
             cfgOnTab = true
@@ -2352,6 +2357,16 @@ class StageRenderer(
          * 右侧那些行文字从 stage≈250 起，不会与这列重叠。
          */
         const val CONFIG_TAB_STRIP_RIGHT = 200f
+
+        /**
+         * EX305：页签列右缘在"实际画出的字模右缘"上再加的一指宽（舞台 px）。
+         * 实测最长的是 SOUND（`tex#000/0005` 127 宽、字左缘 ≈37）⇒ 右缘 ≈185，+14 ≈ 199 ≈ 常量 200。
+         * 之所以不写死：字模宽度来自数据，换语言/换包时列宽会跟着变。
+         */
+        const val CONFIG_TAB_STRIP_PAD = 14f
+
+        /** EX305：页签 `trans_XtoY` 的帧数 = 数据 `CONFIG/trans_*to*.lastTime`（12 个 trans 状态全是 30） */
+        const val CONFIG_TAB_TRANS_FRAMES = 30f
     }
 
     /** 当前值（0..1 归一化）与 backup 初值，键名就是 `backup.psb.m.json` 的 51 个键 */
@@ -2582,9 +2597,20 @@ class StageRenderer(
             val openT = frames(tpOpenT0)
             val tr = cfgTransName
             if (tr != null && doc.stateNames(obj).contains(tr)) {
-                val tl = doc.stateLastTime(obj, tr)
+                // 30 帧（面板层）；数据缺 lastTime 时退回常量（同值）
+                val tl = doc.stateLastTime(obj, tr).let { if (it > 0f) it else CONFIG_TAB_TRANS_FRAMES }
                 val tt = frames(cfgTransT0)
-                if (tl > 0f && tt < tl) { st = tr; t = tt } else cfgTransName = null
+                // EX305：**必须停在数据自己的 30 帧**。试过"保持到按钮 over 的 61 帧"（为让长红线的
+                // 擦出 t=24..38 走完）：面板层 t 超过 lastTime 后每帧都会重建右面板里那批行实例，
+                // `cursor_*.out`（16 帧淡出）永远停在第 0 帧 ⇒ 三条行高亮白字蓝条**一直亮着**
+                // （`_shots/ex305/ex305_full_text.png` 抓到的就是这个）。而长红线在 CONFIG 里被右面板
+                // 整个盖住（x>447 画不出来），收不收尾都看不见 ⇒ 保持 30 帧才是对的。
+                if (tl > 0f && tt < tl) { st = tr; t = tt } else {
+                    // 取证：一行/次，证明切页动画走完了数据的 30 帧（不是"瞬间切"）。
+                    if (tt >= 1f) AppLog.i("Plamemo", "config tab trans 播完 " + f1(minOf(tt, tl)) +
+                        "f → normal state2=" + cfgTab)
+                    cfgTransName = null
+                }
             }
             if (st == "normal" && sl > 0f && openT < sl) { st = "show"; t = openT }
         }
@@ -2599,6 +2625,19 @@ class StageRenderer(
                 clock = frameCount.toFloat(), instRoot = pkg, layerState = stFor, layerParam = prmFor)
         } else doc.parts(obj, st, t, prm)
         lastTitleParts = parts
+        // EX305：页签列右缘 = 本帧实际画出的**页签字模**右缘 + 一指宽（数据，不是常量）。
+        // 只认 `backlog`/`backlog_on`：右侧设置行的层名是 cursor_*/toggle_*/slider*，不会混进来；
+        // 这两个层名在 CONFIG 里**只**出现在 `left_pane` 的四个 btn_* 实例里（数据核对过）。
+        if (pkg == "config") {
+            var inkR = 0f
+            for (p in parts) {
+                if (p.label != "backlog" && p.label != "backlog_on") continue
+                val sz = motionPartSize(pkg, p) ?: continue
+                val ox = if (p.hasOxy) p.ox else 0f
+                inkR = maxOf(inkR, p.cx - ox * p.sx + sz.first * p.sx)
+            }
+            if (inkR > 0f) configTabStripRight = inkR + CONFIG_TAB_STRIP_PAD
+        }
         // EX303 取证（`--ei cfgdbg 1`）：把 CONFIG 面板的部件名/落点/尺寸打出来，
         // 用来量"左侧页签列有多宽"（页签命中要按数据矩形判，不能只看 y 的 ±16 带）。
         if (cfgDbgWanted && cfgDbgN++ < 90) {
@@ -2657,36 +2696,44 @@ class StageRenderer(
         // 旧实现**只判 y**（`|sy-cy| <= 16`，不看 x）⇒ 右侧任何一条设置行只要和页签同高，点上去就跳页签
         // （实测：点第二行的「是/否」→ 日志 `config tap 776,186 → tab:2`，直接跳到 SOUND）。
         // 现在照 EXTRA 的口径：**左列是控件区**（x 到列右缘为止，见 [configTabStripRight]），
-        // y 用数据里的四个行带（±22 舞台 px，带间距 47 ⇒ 不会互相吃掉）。
+        // y 用数据里的四个行带（EX305 起取相邻行中心的中点 ⇒ 连续无缝，见下面的 lo/hi）。
         run {
             val bands = ArrayList<Float>()
             for (p in lastTitleParts) {
-                if (p.cx < 200f && (p.label == "backlog" || p.label.startsWith("外まる非選択") ||
-                        p.label.startsWith("外まる選択") || p.label.equals("中丸選択"))) {
+                if (p.label == "backlog" || p.label.startsWith("外まる非選択") ||
+                        p.label.startsWith("外まる選択") || p.label.equals("中丸選択")) {
                     if (bands.none { Math.abs(it - p.cy) < 20f }) bands.add(p.cy)
                 }
             }
             if (bands.isNotEmpty()) {
                 val sorted = bands.sorted()
-                val i = sorted.indexOfFirst { Math.abs(sy - it) <= 22f }
-                if (i in 0..3 && sx >= -10f && sx <= CONFIG_TAB_STRIP_RIGHT) {
-                    // EX304：**两步式**（用户选定"和 EXTRA 完全一致"）—— 页面开着时点左列任意一行
-                    // = 先收起（CONFIG 的 hide 8 帧），**不切页**；目标页记下来，下次打开直接落在那里。
-                    // EXTRA 的对应实现是 `extraTapRow`：`if (extraTab >= 0) startExtraHide()`。
+                // EX305：行带改成**相邻行中心的中点**（首/末行按行距外扩半格）= 连续、无缝。
+                // 依据：EXTRA 四行的数据矩形是 48 高、行距 47（extraTabRowRects），本来就没有缝；
+                // 改前这里用 ±22（行距 47 ⇒ 留 3px 死缝），点在缝里什么都不发生 —— 与 EXTRA 不一致。
+                val lo = FloatArray(sorted.size)
+                val hi = FloatArray(sorted.size)
+                for (k in sorted.indices) {
+                    val gapUp = if (k > 0) (sorted[k] - sorted[k - 1]) / 2f else
+                        (if (sorted.size > 1) (sorted[1] - sorted[0]) / 2f else 23.5f)
+                    val gapDn = if (k < sorted.size - 1) (sorted[k + 1] - sorted[k]) / 2f else gapUp
+                    lo[k] = sorted[k] - gapUp
+                    hi[k] = sorted[k] + gapDn
+                }
+                var i = -1
+                for (k in sorted.indices) if (sy >= lo[k] && sy <= hi[k]) { i = k; break }
+                if (i in 0..3 && sx >= -10f && sx <= configTabStripRight) {
+                    // EX305：**就地切页**（不是 EX304 的收起）。真正起播动画的是
+                    // MainActivity → configTabTo(i) → 数据 trans_<当前>to<目标>（30 帧），
+                    // 其中四个 btn_* 实例由数据自己切成 out(16f)/over(61f) —— 与 EXTRA 同一张帧表。
                     AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() + " → tab:" + i +
-                        "（左列控件区 x≤" + CONFIG_TAB_STRIP_RIGHT.toInt() + "）")
-                    configTabStripRight = lastTitleParts.filter { it.cx < 200f }.maxOfOrNull {
-                        it.cx + (motionPartSize("config", it)?.first ?: 0f) / 2f
-                    } ?: CONFIG_TAB_STRIP_RIGHT
-                    pendingCfgTab = i
-                    if (titlePanelBack(8f)) {
-                        AppLog.i("Plamemo", "config tap tab:" + i +
-                            " → 两步式：先收起（下次打开落到第 " + (i + 1) + " 页）")
-                        return "tab-collapse:" + i
-                    }
+                        "（左列控件区 x≤" + f1(configTabStripRight) + "，行带 " +
+                        f1(lo[i]) + ".." + f1(hi[i]) + "）")
+                    hit = "tab:" + i
                 }
             }
         }
+        // EX305：页签命中就直接返回 —— 不再落到右侧设置行的命中逻辑（改前靠 return，现在只在这里收口）。
+        if (hit.startsWith("tab:")) return hit
         val rowPs = lastTitleParts.filter {
             it.label.startsWith("toggle_") || it.label.startsWith("cursor_") ||
                 it.label.startsWith("slider") || it.label.startsWith("off") || it.label.startsWith("on")
