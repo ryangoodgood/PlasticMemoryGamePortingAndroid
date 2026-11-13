@@ -3383,7 +3383,7 @@ class StageRenderer(
 
     /** `--ei lbldbg 1`：逐帧打印左侧标签（tex#007/0008 那两版文字）的落点，查"选中后左移" */
     /** EX281：灰字（未选中标签）的静态右移量，舞台 px。`--ei lblshift N` 调（默认 2.0） */
-    @Volatile private var lblShift = 0f
+    @Volatile private var lblShift = -2f
     fun setLblShift(v: Float) { lblShift = v }
     @Volatile private var lblDbg = false
     fun setLblDbg(b: Boolean) { lblDbg = b }
