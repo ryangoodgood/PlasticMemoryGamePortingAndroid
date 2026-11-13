@@ -3091,6 +3091,36 @@ class StageRenderer(
                         " new=[" + news.take(24).joinToString(",") + "]" +
                         " tab=[" + tabs.take(6).joinToString(",") + "]")
             }
+            // EX302：**MEMORY 底部标题条在滚动状态里偏 1px**（用户："滑动后停止字的位置有像素偏差"）。
+            // 实测（`--ei titledbg 1`，同一个 icon 0020、同一个 param 7）：
+            //   `stt=normal`     → Comment@**591**,450
+            //   `stt=down_scroll`→ Comment@**592**,450
+            // 根因在数据：`title` 层在 `normal` 里是顶层兄弟（coord 111,178），
+            // 在 `*_scroll` 里被挪到 `list_lay` 底下、坐标按父级补偿过 ⇒ 累加后多 1px。
+            // 标题条不属于滚动内容，观感上应该钉住 ⇒ 统一用 `normal` 那一帧的落点。
+            if (screenMotion == "pm_extra_memory") {
+                val bar = parts.firstOrNull { it.label == "Comment" }
+                if (bar != null) {
+                    if (stt == "normal" || stt == "show") memBarCxNormal = bar.cx
+                    else if (!memBarCxNormal.isNaN() && Math.abs(bar.cx - memBarCxNormal) > 0.01f) {
+                        if (titleBarDbgN++ < 8) AppLog.i("Plamemo",
+                            "memBar 钉住: stt=" + stt + " cx " + f1(bar.cx) + " → " + f1(memBarCxNormal))
+                        bar.cx = memBarCxNormal
+                    }
+                }
+            }
+            // EX302 取证（`--ei titledbg 1`）：MEMORY 底部那条"格子名 + 说明"的落点。
+            // 用户报"滑动停下后字有 1px 偏差" —— 先把每个状态的 (cx,cy) 打出来再动代码。
+            if (titledbgWanted && screenMotion == "pm_extra_memory") {
+                val bars = parts.filter {
+                    it.srcLayer.contains("title") || it.label == "title" || it.label == "Comment"
+                }
+                AppLog.i("Plamemo", "memBar stt=" + stt + " t=" + f1(tNow) + " param=" + screenParam +
+                    " n=" + parts.size + " :: " + bars.joinToString(" | ") {
+                        it.srcLayer + ":" + it.label + "/" + it.tex + "/" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) +
+                            " s=" + f1(it.sx) + "," + f1(it.sy) + " o=" + f1(it.opa * 255f)
+                    })
+            }
             if (logKey != lastExtraLog || slotDbg++ % 60 == 0) {
                 lastExtraLog = logKey
                 AppLog.i("Plamemo", "extraDraw pkg=" + screenMotion +
@@ -4502,6 +4532,12 @@ class StageRenderer(
         instDbgWanted = b
     }
     @Volatile private var instDbgWanted = false
+    /** EX302：`--ei titledbg 1` 打印 MEMORY 底部标题条的落点 */
+    @Volatile private var titledbgWanted = false
+    /** EX302：MEMORY 标题条在 `normal` 状态下的 cx（滚动时用它钉住，避免 1px 抖动） */
+    @Volatile private var memBarCxNormal = Float.NaN
+    @Volatile private var titleBarDbgN = 0
+    fun setTitleBarDbg(b: Boolean) { titledbgWanted = b }
 
     /** 进 EXTRA 菜单：只画左侧标签板（`pm_extra_panel` 的 BG + PANEL），不画页面板 */
     /** 面板这一帧画出了几个部件（0 = 空帧，见 onDrawFrame 的 blankFrame 诊断） */

@@ -858,6 +858,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setExtraSwipeTriggerPx(intent?.getIntExtra("swipetrig", 0) ?: 0)
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
         renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)
+        // --ei titledbg 1：打印 MEMORY 底部标题条的落点（EX302 取证）
+        renderer.setTitleBarDbg((intent?.getIntExtra("titledbg", 0) ?: 0) == 1)
         log("EX300: occ=" + com.plamemo.player.occEasingOn + " occdbg=" + com.plamemo.player.occDbg +
             " gridflick=" + intent?.getIntExtra("gridflick", 0) +
             " swipetrig=" + intent?.getIntExtra("swipetrig", 0))
