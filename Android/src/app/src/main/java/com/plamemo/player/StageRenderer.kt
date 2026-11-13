@@ -3488,7 +3488,17 @@ class StageRenderer(
         // 依据：实测灰字左缘 ≈125`126 设备 px（=60 舞台 px，与 PC 参考帧 x=59 一致），
         // 红字左缘只有 119（≈57 舞台 px）⇒ 差的 3 舞台 px 是斜体字模的左探，挪红字即可，灰字保持数据原样。
         for (pt in parts) {
-            if (pt.icon == "0008" && (pt.label == "backlog_on" || pt.label == "backlog")) pt.cx += lblRedShift
+            // 四行的"选中文字"各有各的字模：ALBUM=0001/0002、MUSIC=0007/0008、MOVIE=0005/0006、DIARY=0003/0004
+            // （`*_lay/on|over|press` 用红字，`out` 淡出时用的是**灰字模 + label=backlog_on**）。
+            // 所以按 **label=="backlog_on"** 认（覆盖所有状态），再按行给静态偏移：
+            // 实测（设备 px，灰字基准 125）：MUSIC 红字 119（缺 6）→ +3 舞台；MOVIE 红字 ≈123 → +1；
+            // ALBUM/DIARY 红字本来就与灰字齐 → 0。
+            val rowShift = when (pt.icon) {
+                "0007", "0008" -> lblRedShift          // MUSIC（默认 +3）
+                "0005", "0006" -> 1f                   // MOVIE
+                else -> 0.5f                           // ALBUM 0001/0002、DIARY 0003/0004（实测各差 1 设备 px）
+            }
+            if (pt.label == "backlog_on") pt.cx += rowShift
             else {
                 val isGray = pt.icon == "0001" || pt.icon == "0003" || pt.icon == "0005" || pt.icon == "0007"
                 if (isGray && (pt.label == "base" || pt.label == "backlog")) pt.cx += lblShift
