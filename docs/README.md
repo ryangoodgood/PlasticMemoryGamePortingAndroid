@@ -26,6 +26,7 @@
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
+| 历史包 | 仓库根目录堆了 **59 个 `pm-player-full-EX*.apk`（≈83 GB，E: 盘已满）**。每个都 1.5 GB，只有最近 1–3 个有回收价值；删除前先确认用户同意（这是唯一的交付物副本）。装包前先看 `/data` 余量，`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
