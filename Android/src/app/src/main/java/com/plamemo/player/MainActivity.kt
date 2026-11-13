@@ -131,6 +131,8 @@ class MainActivity : AppCompatActivity() {
     private var cgPanX = 0f
     private var cgPanY = 0f
     private var cgPanned = false
+    /** EX296：放大态下"开始平移"的手指位移门槛（设备 px）。低于它 = 仍按点击处理 */
+    private val CG_PAN_SLOP = 18f
 
     /** EXTRA 手势：按下点（Surface 像素）与按下时的 GL 帧号（甩动判定用，见 StageRenderer.extraSwipe） */
     private var downX = 0f
@@ -358,6 +360,15 @@ class MainActivity : AppCompatActivity() {
                             // EX279：只有"图真的比舞台大"才吃手指做平移；
                             // **缩小时图比屏幕小 ⇒ 不拦**，让下面的横甩继续换变体（用户 2026-11-12 要求）。
                             if (renderer.extraCgCanPanX() || renderer.extraCgCanPanY()) {
+                                // EX296（用户："放大点击还是不行，感觉点击被识别成滑动了"）：
+                                // 以前只要 MOVE 一次就当平移（cgPanned=true）⇒ 放大后"点一下"因为手指
+                                // 抖 1~2 px 就被吞成拖动，复位永远触发不了。现在先过 **slop**：
+                                // 累计位移 < CG_PAN_SLOP 时既不平移、也不置 cgPanned（保持"点击"身份）。
+                                val moved = kotlin.math.hypot((e.x - downX).toDouble(), (e.y - downY).toDouble()).toFloat()
+                                if (!cgPanned && moved < CG_PAN_SLOP) {
+                                    cgPanX = e.x; cgPanY = e.y
+                                    return@setOnTouchListener true
+                                }
                                 val st = minOf(view.width / 960f, view.height / 544f).coerceAtLeast(0.0001f)
                                 renderer.extraCgPan((e.x - cgPanX) / st, (e.y - cgPanY) / st)
                                 cgPanX = e.x; cgPanY = e.y

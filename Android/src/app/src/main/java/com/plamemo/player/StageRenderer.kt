@@ -5465,6 +5465,13 @@ class StageRenderer(
      * 判据同脚本：`if (abs(_move) >= m_scale) flick = ±1`（6329-6342）。
      */
     private val FLICK_PX = 120f
+
+    /**
+     * EX296：**CG 鉴赏**专用的甩动门槛（舞台 px）。用户 2026-11-13："滑动距离检测再小点"。
+     * 网格翻页/滚动仍用脚本原值 [FLICK_PX]=120（那是 `FlickControl(120)` 的原文，
+     * 动了会连带 ALBUM/DIARY 翻页手感）；CG 里只有"换变体"一件事，门槛可以放宽到 60。
+     */
+    @Volatile var cgFlickPx = 60f
     /** `SwipeControl(this, 60)`（4306 MUSIC）= 60 px 一行；`SwipeControl(this, 80)`（5345 MEMORY）= 80 px 一行 */
     private val SWIPE_PX_MUSIC = 60f
     private val SWIPE_PX_MEMORY = 80f
@@ -5545,7 +5552,7 @@ class StageRenderer(
             //   · 位移门槛仍是脚本 FlickControl(120) 的 **120 舞台 px**，且**只判 x**（6329/6332）；
             //   · **不再要求 `adx >= ady`** —— 真机顺手一划是斜的，加了这条就会被判成"无方向"；
             //   · 按住上限与翻页一致放宽到 120 帧（2.0 s，见 [FLICK_MAX_HOLD_FRAMES_PAGE]）。
-            if (Math.abs(dx) >= FLICK_PX) {
+            if (Math.abs(dx) >= cgFlickPx) {
                 if (holdFrames > FLICK_MAX_HOLD_FRAMES_PAGE) {
                     AppLog.i("Plamemo", "extra: cg flick ignored (hold=" + holdFrames +
                             "f > " + FLICK_MAX_HOLD_FRAMES_PAGE + "f = 2.0s, 脚本 s_flick_limit=60)")
