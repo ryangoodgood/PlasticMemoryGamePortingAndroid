@@ -22,7 +22,7 @@
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX290.apk`，1,509,192,133 B，MD5 `A0BB457EF99FE6AAEB392B77402D2614`（= `ox` 修正在菜单态也生效；**设备空间不足未装全量包**，当前装的是精简包 EX290） |
+| 全量包 | `pm-player-full-EX290.apk`，1,509,192,133 B，MD5 `A0BB457EF99FE6AAEB392B77402D2614`（= `ox` 修正在菜单态也生效；设备已装全量包，7/7 PASS） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
