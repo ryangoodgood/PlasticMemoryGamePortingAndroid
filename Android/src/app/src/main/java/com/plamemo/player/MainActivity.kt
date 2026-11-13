@@ -875,6 +875,14 @@ class MainActivity : AppCompatActivity() {
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）
         renderer.setCfgHitDbg((intent?.getIntExtra("cfghit", 0) ?: 0) == 1)
+        // --ei fadeslow N：把引导条换字放慢 N 倍（EX309 截图取证用；默认 1 = 发布行为）
+        run {
+            val fs = intent?.getIntExtra("fadeslow", 0) ?: 0
+            if (fs in 2..20) {
+                StageRenderer.guideFadeScale = fs.toFloat()
+                log("EX309: guideFadeScale=" + fs + "（8+8 帧 × " + fs + "）")
+            }
+        }
 
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
         renderer.setMemScrollDbg((intent?.getIntExtra("memdbg", 0) ?: 0) == 1)

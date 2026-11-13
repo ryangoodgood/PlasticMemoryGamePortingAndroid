@@ -2208,6 +2208,8 @@ class StageRenderer(
     private var cfgPanelFrom = 0f
     /** 动画起点（uptimeMillis；0 = 没在动）。UI 线程读它判 busy ⇒ volatile */
     @Volatile private var cfgPanelT0 = 0L
+    /** 本次滑入/滑出的时长（帧）。EX309：不同入口不同（收起/同页签 31、换页签 7） */
+    private var cfgPanelDur = CFG_PANEL_ANIM_FRAMES
     /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
     @Volatile private var cfgRevealAfterTrans = false
     //
@@ -2255,6 +2257,7 @@ class StageRenderer(
             cfgRevealAfterTrans = false
             // EX307/EX308：引导条重新算（reset ⇒ 下一帧喂 type=tab+1）
             guideCfg.reset()
+            startOpenProbe("config-title")   // EX309：从标题进 CONFIG 的耗时（show 压缩后）
         }
         AppLog.i("Plamemo", "title panel open: " + pkg)
     }
@@ -2363,6 +2366,7 @@ class StageRenderer(
             cfgFocus = 0
             cfgOnTab = true          // 刚点了页签 ⇒ 焦点回到页签栏（PC changePage → onStart 的 moveFocusToTab）
             startCfgPanel(true)
+            startOpenProbe("config") // EX309：同页签展开 = 31 帧滑入
             AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 1，当前页签）→ 拉起右面板")
             return "open"
         }
@@ -2370,6 +2374,7 @@ class StageRenderer(
         // 与 EXTRA「点行先变红、页面再滑进来」的两拍同构。
         val moved = configTabTo(i)
         cfgRevealAfterTrans = moved
+        if (moved) startOpenProbe("config")   // EX309：换页签展开 = 24 帧 trans + 7 帧滑入
         AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 1）→ 选中第 " + (i + 1) +
             " 页，trans 播完拉起右面板")
         return if (moved) "open-anim" else "open"
@@ -2383,9 +2388,15 @@ class StageRenderer(
         return true
     }
 
-    private fun startCfgPanel(open: Boolean) {
+    /**
+     * EX306/EX309：右面板的滑入/滑出。`dur` 是个案时长（帧）：
+     *   · 收起 / 同页签展开 = [CFG_PANEL_ANIM_FRAMES]（31，与 EXTRA 的页面 show/hide 同值）；
+     *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
+     */
+    private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
         cfgPanelOpen = open
         cfgPanelFrom = cfgPanelP
+        cfgPanelDur = dur
         cfgPanelT0 = android.os.SystemClock.uptimeMillis()
         if (Math.abs(cfgPanelFrom - (if (open) 1f else 0f)) < 0.001f) {
             cfgPanelP = if (open) 1f else 0f
@@ -2397,7 +2408,7 @@ class StageRenderer(
     private fun tickCfgPanel(now: Long) {
         if (cfgPanelT0 == 0L) return
         val target = if (cfgPanelOpen) 1f else 0f
-        val f = ((now - cfgPanelT0).toFloat() / 1000f * 60f) / CFG_PANEL_ANIM_FRAMES
+        val f = ((now - cfgPanelT0).toFloat() / 1000f * 60f) / cfgPanelDur.coerceAtLeast(1f)
         if (f >= 1f) {
             cfgPanelP = target
             cfgPanelT0 = 0L
@@ -2424,6 +2435,10 @@ class StageRenderer(
      * EX306/EX307：底部导航带 + 引导条 —— 两级模型里**两个级别都画、也不参与右面板收起动画**
      * （用户："config 下面蓝框…先改为一直显示，不随面板收起"）。
      */
+    /** EX309：引导文字本体（换字时按 `GuideBar.alpha` 淡出/淡入；不含底下的蓝条） */
+    private fun cfgGuideTextPart(p: MotionDoc.Part): Boolean =
+        p.label.startsWith("guide") || p.label == "g0" || p.label == "index_triangle"
+
     private fun cfgChromePart(p: MotionDoc.Part): Boolean =
         p.label == "nav_ガイド帯" || p.label.startsWith("guide") ||
             // EX307：引导文字自己（`gui_text/normal` 的 `g0`）+ 滑入时的三角标；
@@ -2450,12 +2465,17 @@ class StageRenderer(
      *   · 序号变了 → 先 guide=0 + type=0，下一帧再喂新 `type` 且 `guide=1`（= 数据 `on` 状态的滑入）；
      *   · 稳定后一直保持 guide=1 + type=N（静止态必须一直有字）。
      */
-    private fun tickCfgGuide(visible: Boolean) {
+    private fun tickCfgGuide(visible: Boolean, now: Long) {
         val want = if (visible) cfgGuideWanted() else 0
-        when (guideCfg.tick(visible, want)) {
+        when (guideCfg.tick(visible, want, now)) {
             "clear" -> AppLog.i("Plamemo", "config guide: 转场中 → guide=0 type=0")
+            "change" -> AppLog.i("Plamemo", "config guide: 换字 → 淡出 " + f1(CFG_GUIDE_FADE) +
+                "f（旧 type=" + guideCfg.value.toInt() + " → 新 " + want + "）")
+            "swap" -> AppLog.i("Plamemo", "config guide: 换字中段 → type=" + guideCfg.value.toInt() +
+                " guide=1，淡入 " + f1(CFG_GUIDE_FADE) + "f")
             "feed" -> AppLog.i("Plamemo", "config guide: guide=1 type=" + guideCfg.value.toInt() +
                 "（tab=" + cfgTab + " onTab=" + cfgOnTab + " focus=" + cfgFocus + "）")
+            "fade-done" -> AppLog.i("Plamemo", "config guide: 换字完成 type=" + guideCfg.value.toInt())
         }
     }
 
@@ -2556,8 +2576,40 @@ class StageRenderer(
          */
         const val CONFIG_TAB_STRIP_RIGHT = 200f
 
-        /** EX306：右面板收起/展开的帧数（16 帧 ≈ 267 ms —— 用户要求"别瞬移、要肉眼顺"） */
-        const val CFG_PANEL_ANIM_FRAMES = 16f
+        /**
+         * EX306 的右面板收起/展开帧数；EX309 从 16 改成 **31** —— 与 EXTRA 的页面 `show`/`hide`
+         * （31 帧）对齐，这样"收起来 / 拉起来"两条动画的节奏也和 EXTRA 一致。
+         */
+        const val CFG_PANEL_ANIM_FRAMES = 31f
+
+        /**
+         * EX309：CONFIG 「打开」的总时长目标 = **31 帧**（EXTRA 四个页面板的 `show` 也是 31 帧）。
+         * 三个入口都要落在这附近：
+         *   · 标题 → CONFIG：数据的 `CONFIG/show` 是 **46 帧**，按 46/31 等比压缩（形态不变）；
+         *   · level 1 点**当前**页签：右面板直接滑入 31 帧（= [CFG_PANEL_ANIM_FRAMES]）；
+         *   · level 1 点**另一个**页签：数据 `trans_XtoY` 30 帧压到 24 帧 + 右面板滑入 7 帧 = 31。
+         */
+        const val CFG_OPEN_FRAMES = 31f
+
+        /** EX309：level 1 点另一个页签时，数据 `trans_XtoY` 实际播的帧数（原 30 帧等比压到 24） */
+        const val CFG_EXPAND_TRANS = 24f
+
+        /** EX309：trans 播完后右面板滑入的帧数（24 + 7 = 31） */
+        const val CFG_EXPAND_REVEAL = 7f
+
+        /**
+         * EX309：引导条换字的淡出/淡入帧数（各 8 帧，共 16 帧 ≈ 267 ms）。
+         * 对照：EXTRA 的 `comment_*` 是 20 帧交叉淡入 —— 同一量级。
+         * 逐字换 `type` 时数据本身只有 `gui_text/on` 的 4 个关键帧（观感近"瞬切"），
+         * 所以这层 alpha 由渲染器补（CONFIG 专用，EXTRA 不叠）。
+         */
+        const val CFG_GUIDE_FADE = 8f
+
+        /**
+         * 取证用（`--ei fadeslow N`）：把引导条换字的淡出/淡入放慢 N 倍，便于截图看清曲线。
+         * 默认 1 = 发布行为（8+8 帧）；只有调试入口会改它。
+         */
+        @JvmStatic @Volatile var guideFadeScale = 1f
 
         /**
          * EX306：收起时右面板向右滑出的距离（舞台 px）。白卡 `basic_win` 宽 745，滑 260 ≈ 542 设备 px，
@@ -2842,27 +2894,38 @@ class StageRenderer(
             if (tr != null && doc.stateNames(obj).contains(tr)) {
                 // 30 帧（面板层）；数据缺 lastTime 时退回常量（同值）
                 val tl = doc.stateLastTime(obj, tr).let { if (it > 0f) it else CONFIG_TAB_TRANS_FRAMES }
-                val tt = frames(cfgTransT0)
+                val ttReal = frames(cfgTransT0)
+                // EX309：level 1 点**另一个**页签时，数据 trans（30 帧）等比压到 24 帧，
+                // 余下 7 帧留给右面板滑入 ⇒ 打开总长 31 帧（与 EXTRA 的页面 `show` 同值）。
+                val tt = if (cfgRevealAfterTrans) ttReal * (tl / CFG_EXPAND_TRANS) else ttReal
                 // EX305：**必须停在数据自己的 30 帧**。试过"保持到按钮 over 的 61 帧"（为让长红线的
                 // 擦出 t=24..38 走完）：面板层 t 超过 lastTime 后每帧都会重建右面板里那批行实例，
                 // `cursor_*.out`（16 帧淡出）永远停在第 0 帧 ⇒ 三条行高亮白字蓝条**一直亮着**
                 // （`_shots/ex305/ex305_full_text.png` 抓到的就是这个）。而长红线在 CONFIG 里被右面板
                 // 整个盖住（x>447 画不出来），收不收尾都看不见 ⇒ 保持 30 帧才是对的。
                 if (tl > 0f && tt < tl) { st = tr; t = tt } else {
-                    // 取证：一行/次，证明切页动画走完了数据的 30 帧（不是"瞬间切"）。
-                    if (tt >= 1f) AppLog.i("Plamemo", "config tab trans 播完 " + f1(minOf(tt, tl)) +
-                        "f → normal state2=" + cfgTab)
+                    // 取证：一行/次，证明切页动画走完了（不是"瞬间切"）。
+                    if (ttReal >= 1f) AppLog.i("Plamemo", "config tab trans 播完 实际 " + f1(ttReal) +
+                        "f（数据 " + f1(minOf(tt, tl)) + "f）→ normal state2=" + cfgTab)
                     cfgTransName = null
                     // EX306：level 1 的"选中另一个页签"走的就是这条路 —— 左列变完红，再把右面板拉起来。
+                    // EX309：滑入只留 7 帧（前面 trans 已经占了 24 帧），总长 = 31 帧。
                     if (cfgRevealAfterTrans) {
                         cfgRevealAfterTrans = false
                         cfgPanelP = 0f
-                        startCfgPanel(true)
-                        AppLog.i("Plamemo", "config: trans 播完 → 拉起右面板（level 1 → 2，tab=" + cfgTab + "）")
+                        startCfgPanel(true, CFG_EXPAND_REVEAL)
+                        AppLog.i("Plamemo", "config: trans 播完 → 拉起右面板（level 1 → 2，tab=" + cfgTab +
+                            "，滑入 " + f1(CFG_EXPAND_REVEAL) + "f）")
                     }
                 }
             }
-            if (st == "normal" && sl > 0f && openT < sl) { st = "show"; t = openT }
+            // EX309：CONFIG 的 `show` 是 46 帧，而 EXTRA 的页面 `show` 只有 31 帧 —— 按数据时间轴
+            // 等比压缩到 [CFG_OPEN_FRAMES] 帧（t 乘 46/31），形态完全不变、时长与 EXTRA 对齐。
+            val showFrames = if (pkg == "config") minOf(sl, CFG_OPEN_FRAMES) else sl
+            if (st == "normal" && sl > 0f && openT < showFrames) {
+                st = "show"
+                t = if (showFrames < sl) openT * (sl / showFrames) else openT
+            }
         }
         val k = 960f / doc.w
         val dyOff = (544f - doc.h * k) / 2f
@@ -2872,7 +2935,7 @@ class StageRenderer(
         val parts = if (pkg == "config") {
             val (stFor, prmFor) = cfgOverrides()
             // EX307：底部引导条 —— 转场（trans）期间按 PC 的 m_guide_visible=false 隐藏，静止态常显。
-            tickCfgGuide(cfgTransName == null)
+            tickCfgGuide(cfgTransName == null, now)
             val lv = HashMap<String, Float>(cfgLayerVars())
             lv["guide::guide"] = guideCfg.gate
             lv["guide::type"] = guideCfg.value
@@ -2917,6 +2980,10 @@ class StageRenderer(
                     }
                 }
             }
+            // EX309：换字淡出/淡入 —— 只压引导文字（`g0`/`guidetext`/`index_triangle`），不碰蓝条。
+            if (guideCfg.alpha < 0.999f) {
+                for (q in cfgDraw) if (cfgGuideTextPart(q)) q.opa *= guideCfg.alpha
+            }
         }
         // EX303 取证（`--ei cfgdbg 1`）：把 CONFIG 面板的部件名/落点/尺寸打出来，
         // 用来量"左侧页签列有多宽"（页签命中要按数据矩形判，不能只看 y 的 ±16 带）。
@@ -2939,6 +3006,16 @@ class StageRenderer(
         }
         if (instDbgWanted) AppLog.i("Plamemo", "titlePanel " + pkg + "/" + obj + " st=" + st +
                 " t=" + f1(t) + " tab=" + cfgTab + " parts=" + parts.size)
+        // EX309：打开耗时探针的收口（真机帧数）。
+        //   · config-title：`show`（已压缩到 31 帧）落回 normal 的那一帧；
+        //   · config：右面板 P 到 1 且没有 trans / 动画在跑。
+        if (pkg == "config") {
+            if (openProbeKind == "config-title" && st != "show" && !tpClosing)
+                finishOpenProbe("CONFIG 从标题打开，show 播完")
+            if (openProbeKind == "config" && cfgPanelOpen && cfgPanelP >= 0.999f &&
+                cfgTransName == null && cfgPanelT0 == 0L)
+                finishOpenProbe("CONFIG 右面板稳定")
+        }
         // EX24：CONFIG/HELP 的撤黑判据 —— `show` 播完（st 落回 normal/别的状态）才算面板就位，
         // 播到一半撤黑会重新露出下面的标题（见 [panelReady]）。
         titlePanelSettled = st != "show"
@@ -3969,37 +4046,76 @@ class StageRenderer(
     private class GuideBar(val tag: String, val clearFirst: Boolean) {
         /** 喂给数据的值：EXTRA = `comment`(0..3)；CONFIG = `type`(0..27) */
         var value = 0f
-        /** CONFIG 专用：`guide`(0/1)。0 = 隐藏/等下一帧，1 = 显示并播 `on` 的滑入 */
+        /** CONFIG 专用：`guide`(0/1)。0 = 隐藏，1 = 显示并播 `on` 的滑入 */
         var gate = 0f
+        /**
+         * EX309：文字本体的透明度（0..1）。只由 CONFIG 用 —— 换字时先淡出旧字、再淡入新字，
+         * 让"换一句"有 8+8 帧的动态（EXTRA 的 `comment_*` 是 20 帧交叉，同一量级）。
+         * EXTRA 恒 1（它的数据自己会交叉淡入）。
+         */
+        var alpha = 1f
         private var shown = Int.MIN_VALUE
-        private var trig = false
+        /** 0 = 稳定；1 = 淡出中；2 = 淡入中 */
+        private var phase = 0
+        private var phaseT0 = 0L
 
-        fun reset() { shown = Int.MIN_VALUE; value = 0f; gate = 0f; trig = false }
+        fun reset() {
+            shown = Int.MIN_VALUE; value = 0f; gate = 0f; alpha = 1f; phase = 0; phaseT0 = 0L
+        }
+
+        private fun frames(now: Long): Float = (now - phaseT0) / 1000f * 60f
 
         /**
          * @param visible 过渡期传 false（PC `m_guide_visible=false`）
          * @param want    这一帧该显示的序号（EXTRA 0..3 / CONFIG 1..27）
-         * @return "" 没变化 / "feed" 刚喂进新值 / "clear" 转场清空 / "change" 序号变了、下一帧才喂
+         * @param now     uptimeMillis（淡出/淡入按真实时间推进）
+         * @return "" 没变化 / "feed" 刚喂进新值 / "clear" 转场清空 / "change" 开始淡出 /
+         *         "swap" 淡出结束、换上新字 / "fade-done" 淡入结束
          */
-        fun tick(visible: Boolean, want: Int): String {
+        fun tick(visible: Boolean, want: Int, now: Long): String {
             if (!visible) {
                 val had = value != 0f || gate != 0f
-                value = 0f; gate = 0f; trig = true
+                value = 0f; gate = 0f; phase = 0; alpha = 1f
                 return if (had) "clear" else ""
+            }
+            if (!clearFirst) {
+                // EXTRA：直接喂，数据自己的 comment_* 状态做 20 帧交叉淡入
+                if (want == shown) return ""
+                shown = want; value = want.toFloat(); gate = 1f
+                return "feed"
+            }
+            // ---- CONFIG：淡出 → 换字 → 淡入（EX309）----
+            val fadeLen = CFG_GUIDE_FADE * guideFadeScale
+            if (phase == 1) {
+                val fr = frames(now)
+                alpha = (1f - fr / fadeLen).coerceIn(0f, 1f)
+                if (fr < fadeLen) return ""
+                phase = 2; phaseT0 = now; alpha = 0f
+                value = want.toFloat(); gate = 1f; shown = want
+                return "swap"
+            }
+            if (phase == 2) {
+                val fr = frames(now)
+                alpha = (fr / fadeLen).coerceIn(0f, 1f)
+                if (fr < fadeLen) return ""
+                phase = 0; alpha = 1f
+                return "fade-done"
             }
             if (want != shown) {
                 shown = want
-                if (!clearFirst) {
-                    // EXTRA：直接喂，数据自己的 comment_* 状态做交叉淡入
-                    value = want.toFloat(); gate = 1f; trig = false
+                if (value == 0f && gate == 0f) {
+                    // 现在没字（首次 / 转场刚结束）⇒ 没有旧字可淡出，直接进淡入
+                    value = want.toFloat(); gate = 1f
+                    phase = 2; phaseT0 = now; alpha = 0f
                     return "feed"
                 }
-                // CONFIG：先清零，下一帧再喂（updateGuide 2869-2875）
-                value = 0f; gate = 0f; trig = true
+                phase = 1; phaseT0 = now
                 return "change"
             }
-            if (trig && value == 0f && want != 0) {
-                value = want.toFloat(); gate = 1f; trig = false
+            if (value == 0f && gate == 0f && want != 0) {
+                // 转场结束：序号没变但要重新喂回去
+                value = want.toFloat(); gate = 1f
+                phase = 2; phaseT0 = now; alpha = 0f
                 return "feed"
             }
             return ""
@@ -5006,9 +5122,31 @@ class StageRenderer(
         val f = (android.os.SystemClock.uptimeMillis() - transT0) / 1000f * 60f
         if (f >= len) {
             transOn = false
+            finishOpenProbe("EXTRA 页面 show 播完")   // EX309 耗时探针
             return -1f
         }
         return f
+    }
+
+    // ================= EX309：打开耗时探针（真机逐帧量） =================
+    //
+    // 用户要求「CONFIG 打开要和 EXTRA 一样快（±2 帧）」，所以必须用**真机帧数**对：
+    //   · 点击那一帧记下 [frameCount]（逻辑 60fps 墙钟帧，不是 GL 帧）；
+    //   · 目标动画播完那一帧算差，打一行 `openProbe <kind> → Nf`。
+    // EXTRA 的「打开」= 页面板 `show`（`extraTransFrame` 播完）；CONFIG 的两个入口：
+    //   标题 → CONFIG = `show` 压缩后落回 normal；level 1 点页签 = 右面板 P=1。
+    @Volatile private var openProbeKind = ""
+    private var openProbeT0 = 0
+
+    /** 记下「点击那一刻」的帧号；kind = "extra" / "config" / "config-title" */
+    fun startOpenProbe(kind: String) { openProbeKind = kind; openProbeT0 = frameCount }
+
+    /** 打开动画落定的那一帧打一行耗时（同一 kind 只打一次） */
+    private fun finishOpenProbe(where: String) {
+        if (openProbeKind.isEmpty()) return
+        AppLog.i("Plamemo", "openProbe " + openProbeKind + " → " + (frameCount - openProbeT0) +
+            "f（" + where + "）")
+        openProbeKind = ""
     }
 
     /** 调试：`--ei animdbg 1` 打开逐帧实例时钟日志（见 MotionDoc.instanceClock） */
@@ -5098,7 +5236,7 @@ class StageRenderer(
      */
     private fun tickExtraGuide() {
         val want = if (extraSel >= 0) extraSel else 0
-        if (guideExtra.tick(true, want) == "feed") {
+        if (guideExtra.tick(true, want, android.os.SystemClock.uptimeMillis()) == "feed") {
             AppLog.i("Plamemo", "extra guide: comment=" + guideExtra.value.toInt() +
                 "（sel=" + extraSel + " " + EXTRA_TAB_NAMES.getOrElse(want) { "?" } + "）")
         }
@@ -5746,7 +5884,10 @@ class StageRenderer(
         // `MyMemoryModeFunction.Init → setupPanel`，override.nut:4321-4324 / 5373-5376）：
         // 选中值归零后焦点格给 2(over)，实例时钟清零 ⇒ `over` 从第 0 帧播起。
         resetCellFocus(0)
-        if (!fromPage) transStart()
+        if (!fromPage) {
+            transStart()
+            startOpenProbe("extra")      // EX309：从点击到页面板 show 播完的帧数
+        }
         AppLog.i("Plamemo", "extra: open tab=" + i + " (" + EXTRA_TAB_NAMES[i] + ") → " +
                 EXTRA_TAB_PKG[i] + (if (fromPage) " normal@0f（窗口不动）" else " show@31f") + " cells=" +
                 extraCellRects().joinToString(" | ") { r -> rectStr(r) })
