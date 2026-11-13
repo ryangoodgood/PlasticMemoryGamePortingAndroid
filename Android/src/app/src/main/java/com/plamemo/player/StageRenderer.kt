@@ -4011,6 +4011,8 @@ class StageRenderer(
      * 播放走 `selectMusic(n)` + `playMusic()`。这里只记下标 + 高亮，播放由 MainActivity 调。
      */
     @Volatile private var musicSel = -1
+    /** EX292：♪NOW PLAYING 的循环周期（帧）。<=0 = 用数据；`--ei nploop N` 可覆盖（推给 MotionDoc） */
+    @Volatile var nowPlayingLoop = -1f
     /** 调试（`--ei musicforce 1`）：把"正在播放"强行点亮，用来截图/回归 ♪NOW PLAYING（免去真放音） */
     @Volatile var musicForce = false
     /**
@@ -4804,6 +4806,8 @@ class StageRenderer(
      * @param state 当前播的状态名（只有 album 的 `left`/`right` 会让 `bt_09..17` 参与动画）
      */
     private fun extraPanelVars(obj: String, param: Int, state: String): Map<String, Float> {
+        // EX292：把 nploop 覆盖值推给 MUSIC 的 MotionDoc（每帧赋值，doc 是懒加载的）
+        if (obj.startsWith("pm_extra_music")) motion(obj)?.nowPlayingLoop = nowPlayingLoop
         val v = HashMap<String, Float>()
         when (obj) {
             "album" -> {

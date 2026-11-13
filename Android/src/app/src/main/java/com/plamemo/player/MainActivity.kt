@@ -196,6 +196,8 @@ class MainActivity : AppCompatActivity() {
         if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
         // --ei lblox 0：关掉 EX289 的"帧级 ox/oy 不参与位移"修正（默认 1 = 开，0 = 回到 EX288 行为对照）
         renderer.setLblOxFix((intent?.getIntExtra("lblox", 1) ?: 1) != 0)
+        // --ei nploop 40：♪NOW PLAYING 循环周期（帧），默认 -1 = 用数据（81 帧）
+        renderer.nowPlayingLoop = (intent?.getIntExtra("nploop", -1) ?: -1).toFloat()
         // --ei musicforce 1：强点"正在播放"（截图 ♪NOW PLAYING 用，不真放音）
         if ((intent?.getIntExtra("musicforce", 0) ?: 0) == 1) {
             renderer.musicForce = true

@@ -364,6 +364,10 @@ class MotionDoc(src: String) {
 
     fun hasObject(name: String) = objects.containsKey(name)
 
+    /** EX292：♪NOW PLAYING 的循环周期（帧）。<=0 = 用数据里的 loopTime/lastTime；
+     *  `--ei nploop 40` 可以试"连续弹"的观感（数据 81 帧里有 0~40 弹跳 + 40~81 静止）。 */
+    @Volatile var nowPlayingLoop = -1f
+
     /** 某个 `tex#00N/icon` 的像素宽高（取自 `source.<page>.icon.<name>.width/height`） */
     fun iconSize(tex: String, icon: String): Pair<Float, Float>? {
         val pg = pages[tex] ?: return null
@@ -836,11 +840,12 @@ class MotionDoc(src: String) {
         val labelState = if (!nested && c.src.isEmpty() && c.icon.isEmpty() &&
             objects[obj]?.has(L.label) == true) L.label else null
         if (labelState != null) {
-            // 这条状态是**循环**的（bt_panel/nowplaying lastTime=81，帧末尾是终止帧）：
-            // 按实例时钟取模，才能像 PC 那样一直弹。
+            // 循环交给 [sample] 里的 loopTime 回绕（bt_panel/nowplaying：loopTime=0、lastTime=81）。
+            // EX292：`nowPlayingLoop > 0` 时用**它**当循环周期覆盖数据（A/B 用：PC 的 ♪ 波纹看着更连续，
+            // 数据里 81 帧中 0..40 是 11 个字母错开弹、40..81 是静止 ⇒ 观感是"弹完停半拍"。
             var instT = instanceClock(p2, c)
-            val last = stateLastTime(obj, labelState)
-            if (last > 0.5f && instT > last) instT %= last
+            if (labelState == "nowplaying" && nowPlayingLoop > 0.5f && instT > nowPlayingLoop)
+                instT %= nowPlayingLoop
             sample(obj, labelState, instT, instT, vars, ox + c.cx, oy + c.cy,
                 opaMul * (c.opa / 255f), out, depth + 1, selectFor, p2, mesh, meshRect)
             return
