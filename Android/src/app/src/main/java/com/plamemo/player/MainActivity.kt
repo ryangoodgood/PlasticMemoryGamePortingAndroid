@@ -208,8 +208,14 @@ class MainActivity : AppCompatActivity() {
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
         renderer.onTitlePanelClosed = {
             ui.post {
-                if (titleMode && renderer.titlePanelName() == null &&
+                // EX299（用户："help 退出时会一直黑屏"）：原来这里要求 `titleMode == true`。
+                // 从卡片/直接入口进来时它可能是 false，于是面板 hide 播完、图淡到 0，
+                // 回调却不接管 ⇒ 停在纯黑。改成只在"对局/房间/存档面板"里才不接管，
+                // 其余情况一律把标题菜单接回来（幂等：已经在菜单里也没副作用）。
+                val inGame = renderer.titleStateName() == null && !renderer.titlePanelOpen()
+                if (renderer.titlePanelName() == null &&
                     !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
+                    if (!titleMode && inGame) log("title: panel closed → 非标题上下文，跳过接回菜单")
                     renderer.setTitle("menu", fromExtra = true)
                     startTitleBgm()
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
