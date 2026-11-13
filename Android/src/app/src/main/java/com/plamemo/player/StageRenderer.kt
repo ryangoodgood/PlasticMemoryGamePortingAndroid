@@ -3383,8 +3383,12 @@ class StageRenderer(
 
     /** `--ei lbldbg 1`：逐帧打印左侧标签（tex#007/0008 那两版文字）的落点，查"选中后左移" */
     /** EX281：灰字（未选中标签）的静态右移量，舞台 px。`--ei lblshift N` 调（默认 2.0） */
-    @Volatile private var lblShift = -2f
+    @Volatile private var lblShift = 0f
     fun setLblShift(v: Float) { lblShift = v }
+    /** EX283：**选中红字**（斜体 icon 0008）的静态右移量。实测红字左缘比灰字左 `6`7 设备 px（=3 舞台 px），
+     *  而灰字本身与 PC 参考帧对齐（PC 四行左缘 x=59，我们灰字 ≈60），所以只挪红字，灰字一律不动。 */
+    @Volatile private var lblRedShift = 3f
+    fun setLblRedShift(v: Float) { lblRedShift = v }
     @Volatile private var lblDbg = false
     fun setLblDbg(b: Boolean) { lblDbg = b }
     private var lblDbgKey = ""
@@ -3479,9 +3483,16 @@ class StageRenderer(
         // 点下去那一瞬 over/press 状态里文字坐标与稳态不同 ⇒ 看起来"跳一下"。
         // 改成**静态位移**：灰字（未选中的 ALBUM/MOVIE/DIARY/MUSIC 罗马体，icon 0001/0003/0005/0007）
         // 整体右移 lblShift 舞台 px；红字（选中，斜体 icon 0008）保持数据原样 ⇒ 任何状态都没有跳变。
+        // EX283（用户："怎么所有黑字都动了"）：**灰字不再动**（`lblShift` 默认 0），
+        // 只把**选中的红字**（斜体 icon 0008）右移 `lblRedShift`（默认 3 舞台 px）。
+        // 依据：实测灰字左缘 ≈125`126 设备 px（=60 舞台 px，与 PC 参考帧 x=59 一致），
+        // 红字左缘只有 119（≈57 舞台 px）⇒ 差的 3 舞台 px 是斜体字模的左探，挪红字即可，灰字保持数据原样。
         for (pt in parts) {
-            val isGray = pt.icon == "0001" || pt.icon == "0003" || pt.icon == "0005" || pt.icon == "0007"
-            if (isGray && (pt.label == "base" || pt.label == "backlog")) pt.cx += lblShift
+            if (pt.icon == "0008" && (pt.label == "backlog_on" || pt.label == "backlog")) pt.cx += lblRedShift
+            else {
+                val isGray = pt.icon == "0001" || pt.icon == "0003" || pt.icon == "0005" || pt.icon == "0007"
+                if (isGray && (pt.label == "base" || pt.label == "backlog")) pt.cx += lblShift
+            }
         }
         if (lblDbg) {
             // EX280：查"选中后标签左移"。只打 item_* 里那两版文字层（tex#007 灰 / tex#008 红）
