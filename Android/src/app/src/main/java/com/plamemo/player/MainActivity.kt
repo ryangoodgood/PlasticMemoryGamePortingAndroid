@@ -196,8 +196,8 @@ class MainActivity : AppCompatActivity() {
         if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
         // --ei lblshift 3：左侧标签灰字右移量（舞台 px，默认 2；0 = 数据原样）
         renderer.setLblShift(intent?.getIntExtra("lblshift", 0)?.toFloat() ?: 0f)
-        // --ei lblred N：选中红字右移量（舞台 px，默认 3）
-        renderer.setLblRedShift(intent?.getIntExtra("lblred", 3)?.toFloat() ?: 3f)
+        // --ei lblflush 1：选项卡文字"视觉对齐"模式（红字+过渡灰字一起右移；默认 0 = PC 原样）
+        renderer.setLblFlush((intent?.getIntExtra("lblflush", 0) ?: 0) == 1)
         // PC 的 title_help/title_config 会先让 title menu 退出（temp.open 返回），
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
         renderer.onTitlePanelClosed = {

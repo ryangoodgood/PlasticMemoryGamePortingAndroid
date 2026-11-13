@@ -3385,6 +3385,11 @@ class StageRenderer(
     /** EX281：灰字（未选中标签）的静态右移量，舞台 px。`--ei lblshift N` 调（默认 2.0） */
     @Volatile private var lblShift = 0f
     fun setLblShift(v: Float) { lblShift = v }
+
+    /** EX286：`true` = "视觉对齐"模式（红字与过渡灰字一起按行右移，代价是点击瞬间跳 3px）；
+     *  `false`（默认）= PC 原样（零位移、无重影、无跳变，红字保留斜体天生的 3px 左探）。 */
+    @Volatile private var lblFlush = false
+    fun setLblFlush(b: Boolean) { lblFlush = b }
     /** EX283：**选中红字**（斜体 icon 0008）的静态右移量。实测红字左缘比灰字左 `6`7 设备 px（=3 舞台 px），
      *  而灰字本身与 PC 参考帧对齐（PC 四行左缘 x=59，我们灰字 ≈60），所以只挪红字，灰字一律不动。 */
     @Volatile private var lblRedShift = 3f
@@ -3479,33 +3484,34 @@ class StageRenderer(
             parts.addAll(base.partsWithVars(o, stt, bt, prm, itemVars, selFor,
                 clock = frameCount.toFloat(), instRoot = "pm_extra_panel/BG"))
         }
-        // EX281（按用户要求回退 EX280 的"逐帧吸附"）：吸附只作用在 bst=="normal"，
-        // 点下去那一瞬 over/press 状态里文字坐标与稳态不同 ⇒ 看起来"跳一下"。
-        // 改成**静态位移**：灰字（未选中的 ALBUM/MOVIE/DIARY/MUSIC 罗马体，icon 0001/0003/0005/0007）
-        // 整体右移 lblShift 舞台 px；红字（选中，斜体 icon 0008）保持数据原样 ⇒ 任何状态都没有跳变。
-        // EX283（用户："怎么所有黑字都动了"）：**灰字不再动**（`lblShift` 默认 0），
-        // 只把**选中的红字**（斜体 icon 0008）右移 `lblRedShift`（默认 3 舞台 px）。
-        // 依据：实测灰字左缘 ≈125`126 设备 px（=60 舞台 px，与 PC 参考帧 x=59 一致），
-        // 红字左缘只有 119（≈57 舞台 px）⇒ 差的 3 舞台 px 是斜体字模的左探，挪红字即可，灰字保持数据原样。
+        // EX286：选项卡文字的对齐策略（用户 2026-11-13：静态不齐 + 过渡重影"两个都有"）。
+        //
+        // 【为什么这两件事互斥】红字是**斜体字模**：同一个锚点下，它的笔迹左缘比罗马体灰字再往左约 3 舞台 px。
+        //   · 想让"选中(红) 与 未选中(灰) 看起来齐" ⇒ 必须让红字的**锚点**与灰字不同（+3）；
+        //     但 `over` 的 61 帧里灰 `backlog` 与红 `backlog_on` 是**同时画着交叉淡入淡出**的，
+        //     两者锚点不同 ⇒ 过渡期出现"重影/错位"（用户看到的现象）。
+        //   · 想让过渡期不重影、点击不跳 ⇒ 三层（`base`/`backlog`/`backlog_on`）必须同一锚点
+        //     ⇒ 红字就只能保留它天生的 3px 左探（PC 原版就是这样：PC 帧里红字 58、灰字 59`60）。
+        //
+        // 默认取 **PC 原样**（`lblFlush=false`）：零位移、无重影、无跳变，代价是选中行红字比灰字左 `3px。
+        // `--ei lblflush 1` 切到"视觉对齐"：红字 + 过渡灰字一起按行偏移（MUSIC +3 / MOVIE +1 / ALBUM·DIARY +0.5），
+        // 过渡期不再重影，但**点下去那一瞬**该行文字会右移 3px（一次性）。
+        // EX287：红字按**自身不透明度**渐进位移，同时解决"静态不齐"和"过渡重影"：
+        //   · 稳态（`on`/`press`，opa=1）⇒ 位移满额 ⇒ 视觉上与灰字齐；
+        //   · `over` 的 61 帧里红字 opa 0→1 ⇒ 位移也从 0 滑到满额，而灰 `backlog` 同期淡出且位移为 0
+        //     ⇒ 两者**起点重合**，不再出现"两个位置各画一个字"的重影；
+        //   · `out` 里 opa 1→0 ⇒ 位移回到 0，正好接回未选中态 `base` 的位置，没有跳变。
+        // 行偏移来自实测：MUSIC +3、MOVIE +1、ALBUM/DIARY +0.5（舞台 px）。
         for (pt in parts) {
-            // 四行的"选中文字"各有各的字模：ALBUM=0001/0002、MUSIC=0007/0008、MOVIE=0005/0006、DIARY=0003/0004
-            // （`*_lay/on|over|press` 用红字，`out` 淡出时用的是**灰字模 + label=backlog_on**）。
-            // 所以按 **label=="backlog_on"** 认（覆盖所有状态），再按行给静态偏移：
-            // 实测（设备 px，灰字基准 125）：MUSIC 红字 119（缺 6）→ +3 舞台；MOVIE 红字 ≈123 → +1；
-            // ALBUM/DIARY 红字本来就与灰字齐 → 0。
+            if (pt.label != "backlog_on") continue
             val rowShift = when (pt.icon) {
-                "0007", "0008" -> lblRedShift          // MUSIC（默认 +3）
-                "0005", "0006" -> 1f                   // MOVIE
-                else -> 0.5f                           // ALBUM 0001/0002、DIARY 0003/0004（实测各差 1 设备 px）
+                "0007", "0008" -> 3f
+                "0005", "0006" -> 1f
+                else -> 0.5f
             }
-            if (pt.label == "backlog_on") pt.cx += rowShift
-            else {
-                val isGray = pt.icon == "0001" || pt.icon == "0003" || pt.icon == "0005" || pt.icon == "0007"
-                if (isGray && (pt.label == "base" || pt.label == "backlog")) pt.cx += lblShift
-            }
+            pt.cx += rowShift * pt.opa
         }
         if (lblDbg) {
-            // EX280：查"选中后标签左移"。只打 item_* 里那两版文字层（tex#007 灰 / tex#008 红）
             val key = parts.joinToString("|") { it.label + "/" + it.tex + "/" + it.icon +
                     "@" + f1(it.cx) + "," + f1(it.cy) + " s=" + f1(it.sx) + " o=" + f1(it.opa) }
             if (key != lblDbgKey) {
