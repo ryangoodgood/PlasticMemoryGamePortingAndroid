@@ -2981,11 +2981,14 @@ class StageRenderer(
         if (titlePanel != "config" || !cfgPanelOpen) return false
         val h = cfgRowAtPoint(sx, sy) ?: return false
         if (h.kind != 0 || h.px0 > h.px1 || sx !in h.px0..h.px1) return false
+        // EX332（用户："目前点一下内环就消失"）：**先挪焦点再点亮**。
+        // 以前是先 `cfgLitRow = h.row` 再 `configFocusStep()`，而 focusStep 里"焦点换行 ⇒ 熄上一行"的判据是
+        // `cfgLitRow != cfgFocus` —— 此刻焦点还是旧行 ⇒ 刚点亮就被自己熄掉（还顺手 arm 了 out）⇒ 点一下环就没了。
+        configFocusStep(h.row - cfgFocus)
         cfgDragRow = h.row; cfgDragL = h.px0; cfgDragR = h.px1
         // EX325：按下就点亮这一行（松手后继续亮，直到别的行被点/蓝框消失/面板收起）
         cfgLitRow = h.row
         AppLog.i("Plamemo", "config slider lit row=" + h.row)
-        configFocusStep(h.row - cfgFocus)
         val k = configSetByX(h.row, sx)
         AppLog.i("Plamemo", "config drag start row=" + h.row + " bar=" + f1(h.px0) + ".." + f1(h.px1) +
             " step=" + k)
@@ -3487,16 +3490,12 @@ class StageRenderer(
                 } + bars + rings)
             }
         }
-        // EX331（用户："没看到渐变"）：数据 `btn_slider_frame/out` 里**内圈没有 opa 关键帧**
-        // （t=0 和 t=11 都是满不透明，t=12 那帧直接空）⇒ 环是"啪"一下消失的，只有胶囊的 color 在渐变。
-        // 这里给 `out` 期间的环**自己补一条淡出**：alpha 随 `out` 的进度 1→0（12 帧）。
-        if (pkg == "config" && cfgSliderOutRow >= 0) {
-            val total = 12f * 1000f / 60f
-            val pr = 1f - ((cfgSliderOutUntil - now) / total).coerceIn(0f, 1f)
-            if (pr > 0f) {
-                for (q in cfgDraw2) if (q.label == "gauge_sound_ring") q.opa *= (1f - pr)
-            }
-        }
+        // EX332（用户："环肯定有数据，翻源码"）：**数据里确实有环的淡出**，EX331 那条自补淡出是多余的，已删。
+        // `btn_slider_frame/out` 的 `gauge_sound_ring` 层：
+        //   t=0  {icon:0075, mask:0}            ← 满不透明
+        //   t=11 {icon:0075, mask:1024, opa:0}  ← mask 的 0x400 位 = "这一帧写了 opa"，值 0 ⇒ 完全透明
+        // 我们的解析一直是按 `content.opa` 读的（lerp 里 `mo()` 用 `occ` 曲线插），所以只要真的进 `out`，
+        // 环就会**自己淡出**；之前"没看到"是 EX332 上面那个"点亮被自己熄掉"的手势 bug 造成的观感。
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
         // EX321（用户："TEXT 面板下选中设置后原版会出现明显的字"）：TEXT 页的示例文字是**逐字打出来的**。
         if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
