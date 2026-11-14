@@ -2224,6 +2224,9 @@ class StageRenderer(
     private var cfgSelOutUntil = LongArray(0)
     /** 光标 `out` 的帧数（数据里 cursor 对象 out 状态的 lastTime = 16） */
     private val CFG_CURSOR_OUT_FRAMES = 16f
+    /** EX322：滑条 press 松开后播 `out`（数据 12 帧，点线环淡出）用的"哪一行 + 到什么时候" */
+    private var cfgSliderOutRow = -1
+    private var cfgSliderOutUntil = 0L
     /**
      * EX318：把面板动画/关闭钉在第 N 帧（-1 = 正常）。截图对照「收起 15 帧 / 关闭 26 帧」用，
      * 与 `--ei dragfx`/`fxfrz` 同类的一次性取证开关。
@@ -2287,6 +2290,8 @@ class StageRenderer(
             // EX318：打开时清光标状态 —— 所有行从 off 起步，绝不能出现"先亮一下再缩回"
             cfgSelWas = BooleanArray(0)
             cfgSelOutUntil = LongArray(0)
+            cfgSliderOutRow = -1
+            cfgSliderOutUntil = 0L
             // EX307/EX308：引导条重新算（reset ⇒ 下一帧喂 type=tab+1）
             guideCfg.reset()
             startOpenProbe("config-title")   // EX309：从标题进 CONFIG 的耗时（show 压缩后）
@@ -2851,7 +2856,12 @@ class StageRenderer(
     }
 
     fun configSliderUp() {
-        if (cfgDragRow >= 0) AppLog.i("Plamemo", "config drag end row=" + cfgDragRow)
+        if (cfgDragRow >= 0) {
+            AppLog.i("Plamemo", "config drag end row=" + cfgDragRow)
+            // EX322：松手后 12 帧 `out`（press 的点线环淡出），与数据 `btn_slider_frame/out` 的 lastTime 一致
+            cfgSliderOutRow = cfgDragRow
+            cfgSliderOutUntil = android.os.SystemClock.uptimeMillis() + (12 * 1000f / 60f).toLong()
+        }
         cfgDragRow = -1
     }
 
@@ -2897,12 +2907,19 @@ class StageRenderer(
                 sel = 3f
             }
             v[r.label + "::select"] = sel
-            // EX321（用户："滑块还有一个选中状态"）：`select` 以前只喂给 `cursor_*`（按钮名），
-            // 而滑条/开关的实例层名是 `MenuPartsList` 里的 `sliderText_*` / `toggle_*` —— 名字不同，
-            // `varsFor` 的前缀匹配就不会命中它 ⇒ 滑条永远停在 `off`（不亮、不压暗）。
-            // 这里把同一个 `select` 也喂给部件层：滑条的 `frame`/`bar` 都有 `select` 参数
-            //（0 off / 1 on / 2 over / 3 out / 4 press），跟按钮是同一套编码。
-            if (r.part.isNotEmpty() && r.part != r.label) v[r.part + "::select"] = sel
+            // EX322（用户："只有点击或拖动滑块时才出现滑块的选中态，而且不该是紫的"）：
+            // 滑条/开关的实例层名是 `MenuPartsList` 的 `sliderText_*` / `toggle_*`，与按钮名 `cursor_*` **不同**
+            // ⇒ 以前 `select` 完全没喂到它（永远 `off`）；EX321 改成跟焦点走（2/3）又变成"选中就压暗"（数据
+            // 里 `on/over/press` 带 `color 0x999999` 乘算压暗 ⇒ 看着发紫），用户不要。
+            // 现在按 PC 的**触摸语义**：`onEnter`（鼠标悬停）在触屏上不存在，只有 `onMouseDown` → `press`：
+            // 按下/拖动这一根滑条时喂 `select = 4`（press → 出 `gauge_sound_ring` 点线环），松手后喂 3(out) 12 帧淡出，其余一律 0(off)。
+            if (r.part.isNotEmpty() && r.part != r.label) {
+                v[r.part + "::select"] = when {
+                    i == cfgDragRow -> 4f
+                    i == cfgSliderOutRow && nowMs < cfgSliderOutUntil -> 3f
+                    else -> 0f
+                }
+            }
         }
         return v
     }
@@ -3243,7 +3260,10 @@ class StageRenderer(
         // EX311（用户："虚线肯定有问题，pc 版没虚线"）：这圈虚线是数据 `gauge_sound_ring`
         // （tex#000/0075，本身就是虚线圆角框），由 `btn_slider_frame` 的 on/over/press 叠加；
         // PC 版滑条静止/选中都没有它 ⇒ 统一不画（按下态我们也没做，见 _cfg_extra_parity §12.1）。
-        if (pkg == "config") cfgDraw2 = cfgDraw2.filter { it.label != "gauge_sound_ring" }
+        // EX322：`gauge_sound_ring`（0075 点线环）**不再无条件过滤**。数据里它只在 `on/over/press/out`
+        // 这些状态里出现（`off` 没有），而我们现在只对"正在按/拖的那一根"喂 `press` ⇒ 平时不会有环、
+        // 按下才出现（这就是用户要的"选中态"，并且不再靠压暗表达）。
+
         // EX318（用户："未使用应为灰色、下方应该有虚线"）：滑条的**底框就用数据给的 0071/0072**。
         // 离线逐像素核实过：0071（203×35）= 蓝胶囊边框 + **一整排灰色刻度**（未使用的刻度，灰度 ≈ (200,200,200)）
         // + **底部一排蓝色虚线**（y≈25/26）；0072（142×35）是 VOICE 两列的窄版。它们的刻度栅格与
@@ -3290,6 +3310,14 @@ class StageRenderer(
                 // 而采样器对带连续参数的状态会自动把时间轴定在 `t = value`（`ParamSpec.frameOf`），
                 // 于是 mask 的 coord 帧间插值就是"原版填充"，`p.clip` 由数据给出。
                 // 所以这里**只做 z 序**（刻度条最后画，压在高亮底上），clip / opa 一律用数据给的。
+                // EX322：数据 `on/over/press/out` 给滑条帧/条挂 `color 0x999999`（乘算压暗）—— 实机看着发紫，
+                // 用户明确不要。这里只对滑条的这四张图（0071/0072 帧、0073/0074 条）**忽略这层 tint**，
+                // 于是"按下"只剩数据自己的 `gauge_sound_ring` 点线环（+ 条按 value 变化），不再变色。
+                for (q in cfgDraw2) {
+                    if (q.tex != "tex#000") continue
+                    if (q.icon != "0071" && q.icon != "0072" && q.icon != "0073" && q.icon != "0074") continue
+                    if (q.hasColor && q.color == -1717986817) { q.hasColor = false; q.color = 0 }
+                }
                 cfgDraw2 = cfgDraw2.filterNot {
                     it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
                 } + bars

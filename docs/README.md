@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-14**，对应 **EX321** / 全量包 `pm-player-full-EX321.apk`（1,509,192,129 B / `C8834630EC9F03A66A362B9DB5CB673A`）。
+> 最后整理：**2026-11-14**，对应 **EX322** / 全量包 `pm-player-full-EX322.apk`（1,509,375,662 B / `A609E2E42D101A238FD0CDE60D8E0AFC`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,24 +9,24 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…178**；106/110/118 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…179**；106/110/118 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **576**（EX321） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **577**（EX322） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX321.apk`，1,509,192,129 B，MD5 `C8834630EC9F03A66A362B9DB5CB673A`（= TEXT 页示例文字逐字打出、滑条选中态（`select` 也喂部件层）、裁剪窗随面板平移；见进度总览 178） |
+| 全量包 | `pm-player-full-EX322.apk`，1,509,375,662 B，MD5 `A609E2E42D101A238FD0CDE60D8E0AFC`（= 滑条选中态改为**只在按下/拖动时**出现的点线环、不再压暗发紫；见进度总览 179） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX321 = 6 个**（EX316 / 317 / 318 / 319 / 320 / 321；缺 313 是因为它与 314 同一提交、没有独立包；EX311 本轮已删）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
+| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX322 = 6 个**（EX317 / 318 / 319 / 320 / 321 / 322；缺 313 是因为它与 314 同一提交、没有独立包；EX311 本轮已删）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -70,7 +70,7 @@
 | CONFIG 收起 / 展开的曲线 | **与 EXTRA 完全同一条曲线 + 同一时长**：`panelEase(pr)` 是 `pm_extra_album/album/show` 的 `list_lay` 用的那张 `easing[0]`（10 节点 + 二阶导原样嵌入；u=0.1→0.444、0.2→0.625、0.5→0.875，强 ease-out），位移 `CFG_PANEL_SLIDE=744` 舞台 px、**不淡出**；**展开 / 收起 / 换页签后滑入全是 15 帧**（EX320 把 31/7 统一成 15）。注意 `config` 包自己的 `easing[0]` 是**另一条**（u=0.2 只走 0.51），EX319 取错表所以"看着像但总差点" | EX319/EX320；`--ei cfganim 1` → 收起 246ms |
 | 首帧蓝框（选中框闪一下再缩） | 真因：**没被选中的行也在喂 `out`**，而 `out` 第 0 帧是全亮（`レイヤ1` 153→-389、`cursorbase` 15 帧淡出）。改 `cfgLayerVars`：加「上次是否焦点 + out 播到何时」（`CFG_CURSOR_OUT_FRAMES=16`），**只在真失去焦点时播一次 out**，没选过的行喂 `0(off)`。EX311 的 2 帧门闩、EX316 的静态终态都已删（只是把 flash 推后一帧） | EX318；`work/_cfgfix/e1_*.png` / `f1_row0.png` / `f2_row2_early.png` |
 | 滑条皮肤 + 填充（原版做法） | 皮肤**全部来自数据**：`0071`(203×35)/`0072`(142×35) = 蓝胶囊边框 + **整排灰色刻度**（未使用）+ **底部一排蓝色虚线**；`0073`(159×15)/`0074`(97×15) = **蓝色**刻度条。填充 = **原版 mask**：蓝条画在 `slider/slider/mask`(type=7) 的 children 里，窗宽 `zx×32`（5×32=160 ≈ 159；VOICE 3.1×32=99.2 ≈ 97）、窗心 `coord.x` 从 **−155 → 0** 随参数 `value` 线性滑（脚本只 `setVariable("value", pos)`，override.nut:974）；采样器对连续参数自动 `t = value`（`ParamSpec.frameOf`），所以 `p.clip` 由数据给。**渲染侧不再自算 clip**（EX313–EX317 那套 `barRect × value` 已删） | EX319；`--ei cfgdbg 1` → `cfgBar … clip=662,114.8,160,22.4`（value 0.4）；`_cfgfix/q_drag.png` |
-| 滑条"选中态" | 滑条实例是 `MenuPartsList` 的 `sliderText_*` / `toggle_*`，与按钮名（`cursor_*`）**不同名** ⇒ 以前 `select` 只喂了按钮那一路，滑条永远停在 `off`（亮蓝、不压暗）。现在同一个 `select` 也喂给部件层：聚焦行 = 2(over)、其余 0(off)、离开时 3(out) 播满 16 帧 | EX321；`_cfgfix/r1_typing.png`（聚焦行滑条明显压暗） |
+| 滑条"选中态"（只在按下/拖动时） | 滑条实例是 `MenuPartsList` 的 `sliderText_*`，与按钮名 `cursor_*` **不同名** ⇒ `select` 以前根本没喂到它。现在按 PC 的**触屏语义**（`onEnter` 鼠标悬停不存在，只有 `onMouseDown` → press）：**正在按/拖的那一根**喂 `select=4(press)`，松手后 3(out) 12 帧淡出，其余 0(off)。press 态的数据表现是 `gauge_sound_ring`（0075 **点线环**），并且 `on/over/press` 自带的 `color 0x999999` 压暗 tint **对滑条四张图一律忽略**（否则就是用户说的"发紫"） | EX322；`_cfgfix/s1_focus_nodim.png`（聚焦不压暗）、`s2_press_zoom.png`（按下出点线环） |
 | 滑条随面板平移 | 面板收缩时部件 `cx` 会挪，但滑条的**裁剪窗**（type=7 mask 给的 `p.clip`，舞台坐标）不会自己动 ⇒ "条留在原地被面板带走"。现在同位移平移到 `q.clip[0]`（每个部件 copy 一份再改，因为同一 mask 下是共享引用） | EX321；50ms 抓帧 `_cfgfix/y3_collapse_50.png`（四条滑条整体跟着面板） |
 | TEXT 页示例文字（逐字） | 原版 `onMain → updateTextCount()`（override.nut:2878）+ `calcTextCount()`（system.nut:928）：`chStep=(1-textSpeed)*50` ms/字、`autoWait=(1-autoSpeed)*2000` ms，**0 逐字 → 1 整句停留 → 2 空白 → 循环**；只在 TEXT 页且焦点在行上出字。文字 = `motioninfo` 的 type=text 元素 **"今日から俺たちパートナーだね。よろしく、アイラ"**（23 字，fontSize 24），画在 `txt_speed_win`（650×79 蓝窗）里、标签下面 | EX321；`_cfgfix/r1_typing.png`（120ms 打到第 22 字） |
 | 打开曲线 | **线性等速**：实测 EXTRA `pm_extra_album/show` 的 `list_lay` 是 t=0..15 静止（屏外）+ t=15..30 等速滑 880→108 ⇒ 可见段线性；CONFIG 滑入与 `CONFIG/show` 的 46→31 压缩都用线性，总 31 帧 | EX315 |
