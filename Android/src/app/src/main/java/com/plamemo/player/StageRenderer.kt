@@ -2175,8 +2175,6 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
-    /** EX317：未使用刻度的压暗比例（整条底 → 蓝段之上；0.30 起调，见 parity §18） */
-    private val CFG_BAR_DIM_ALPHA = 0.30f
     // ===== EX306：CONFIG 两级模型（用户拍板："点页签要像 EXTRA 那样先把容器收起来，
     //        这肯定能做到，我们可以自创无面板作为状态"）=====
     //
@@ -2216,8 +2214,26 @@ class StageRenderer(
     /** EX311：右面板刚起来时的"蓝框首帧门闩"（剩几帧不画 cursor，防整屏蓝底闪一下） */
     private var cfgCursorGate = 0
 
-    /** EX316：面板从无到有的**第一帧**（这一帧喂静态终态，不播 over/out） */
-    private var cfgFirstPaint = false
+    /**
+     * EX318：每一行上一次是不是"焦点行"、以及"刚失去焦点"那一行要把 `out` 播到哪一刻。
+     * 起因（用户："打开面板时选中蓝框出现又收回"）：以前对**没被选中的行**一律喂 3(`out`)，
+     * 而 `out` 的第 0 帧是"全亮"（cursor 对象的 out 状态：レイヤ1 从 153 滑到 -389、cursorbase 15 帧淡出）
+     * ⇒ 面板一打开，所有行都从"全亮"开始往回缩。现在只在**真的失去焦点**时播一次 `out`。
+     */
+    private var cfgSelWas = BooleanArray(0)
+    private var cfgSelOutUntil = LongArray(0)
+    /** 光标 `out` 的帧数（数据里 cursor 对象 out 状态的 lastTime = 16） */
+    private val CFG_CURSOR_OUT_FRAMES = 16f
+    /**
+     * EX318：把面板动画/关闭钉在第 N 帧（-1 = 正常）。截图对照「收起 15 帧 / 关闭 26 帧」用，
+     * 与 `--ei dragfx`/`fxfrz` 同类的一次性取证开关。
+     */
+    @Volatile private var cfgPauseFrame = -1
+    fun setCfgPauseFrame(n: Int) { cfgPauseFrame = n }
+    /** EX318：面板动画逐帧取证（`--ei cfganim 1`，最多 80 行） */
+    @Volatile private var cfgAnimDbg = false
+    private var cfgAnimLeft = 0
+    fun setCfgAnimDbg(b: Boolean) { cfgAnimDbg = b }
     /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
     @Volatile private var cfgRevealAfterTrans = false
     //
@@ -2268,6 +2284,9 @@ class StageRenderer(
             cfgPanelFrom = 0f
             cfgPanelT0 = 0L
             cfgRevealAfterTrans = false
+            // EX318：打开时清光标状态 —— 所有行从 off 起步，绝不能出现"先亮一下再缩回"
+            cfgSelWas = BooleanArray(0)
+            cfgSelOutUntil = LongArray(0)
             // EX307/EX308：引导条重新算（reset ⇒ 下一帧喂 type=tab+1）
             guideCfg.reset()
             startOpenProbe("config-title")   // EX309：从标题进 CONFIG 的耗时（show 压缩后）
@@ -2407,9 +2426,9 @@ class StageRenderer(
      *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
      */
     private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
-        // EX316：不再用 2 帧 opa 门闩（那只盖住、之后 cursor 仍会播 over/out ⇒ 闪一下再缩）；
-        // 改成"首帧喂静态终态"（见 cfgLayerVars 的 cfgFirstPaint 分支）。
-        if (open && !cfgPanelOpen) cfgFirstPaint = true
+        // EX316 的 2 帧 opa 门闩、以及 EX316 的"首帧喂静态终态"都已删 —— 两者都只是把 flash 推后，
+        // 真正的病根是"没选中的行也在喂 out"，见 cfgLayerVars 的 EX318 说明。
+        if (cfgAnimDbg) cfgAnimLeft = 80
         cfgPanelOpen = open
         cfgPanelFrom = cfgPanelP
         cfgPanelDur = dur
@@ -2424,7 +2443,16 @@ class StageRenderer(
     private fun tickCfgPanel(now: Long) {
         if (cfgPanelT0 == 0L) return
         val target = if (cfgPanelOpen) 1f else 0f
-        val f = ((now - cfgPanelT0).toFloat() / 1000f * 60f) / cfgPanelDur.coerceAtLeast(1f)
+        val elapsedF = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat()
+                       else (now - cfgPanelT0).toFloat() / 1000f * 60f
+        // EX318（用户："面板收回的速度与 extra 不符"）：收起时**可见运动只有 15 帧**。
+        // 依据：EXTRA 的页面 hide 里 list_lay 是 t=0..15 从 108 滑到 880（15 帧就把容器推出屏，
+        // 之后 16 帧是空尾）；我们以前把 260 舞台 px 的位移铺满 31 帧、还带 smoothstep ⇒
+        // 位移速度只有 EXTRA 的 1/4，看着就是"慢慢缩"。现在收起按 CFG_PANEL_LEAVE_FRAMES 帧线性走完；
+        // 收起结束后立刻放行输入（EXTRA 的 t=15..31 是空尾，等它只是白等）。
+        val motionDur = if (cfgPanelOpen) cfgPanelDur.coerceAtLeast(1f)
+                        else minOf(cfgPanelDur, CFG_PANEL_LEAVE_FRAMES)
+        val f = elapsedF / motionDur
         if (f >= 1f) {
             cfgPanelP = target
             cfgPanelT0 = 0L
@@ -2608,6 +2636,13 @@ class StageRenderer(
          * （31 帧）对齐，这样"收起来 / 拉起来"两条动画的节奏也和 EXTRA 一致。
          */
         const val CFG_PANEL_ANIM_FRAMES = 31f
+
+        /**
+         * EX318：**收起**时可见运动的帧数 = **15**。数据依据：EXTRA 的页面 `hide` 里 `list_lay`
+         * 在 t=0..15 从 108 滑到 880（15 帧推出屏），t=15..31 是空尾；而我们的右面板以前把
+         * 260 舞台 px 铺满 31 帧 ⇒ 位移速度只有 EXTRA 的 1/4（用户："收回的速度与 extra 不符"）。
+         */
+        const val CFG_PANEL_LEAVE_FRAMES = 15f
 
         /**
          * EX309：CONFIG 「打开」的总时长目标 = **31 帧**（EXTRA 四个页面板的 `show` 也是 31 帧）。
@@ -2818,19 +2853,38 @@ class StageRenderer(
      */
     private fun cfgLayerVars(): Map<String, Float> {
         val v = HashMap<String, Float>()
-        for ((i, r) in configRowCfg().withIndex()) {
+        val rows = configRowCfg()
+        ensureCfgSelState(rows.size)
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        for ((i, r) in rows.withIndex()) {
             v[r.label + "::disable"] = 0f
             v[r.part + "::disable"] = 0f
-            // EX316（用户："打开面板时选中蓝框出现又收回"）：面板**刚起来的第一帧**直接喂终态 ——
-            // 焦点行 = 1(`on`，静态满高亮)、其它 = 0(`off`，静态隐藏)，不播 `over`/`out`；
-            // 之后恢复正常语义（2=over、3=out），这样首帧就是最终样子，不会闪一下再缩回。
-            v[r.label + "::select"] = when {
-                cfgFirstPaint -> if (!cfgOnTab && i == cfgFocus) 1f else 0f
-                !cfgOnTab && i == cfgFocus -> 2f
-                else -> 3f
+            // EX318（用户："打开面板时选中蓝框出现又收回"）：只在**真的失去焦点**时播一次 out；
+            // 从没被选中的行喂 0(off) —— 数据里 off 是静态无高亮，不会先亮一下再缩。
+            val want = !cfgOnTab && i == cfgFocus
+            var sel = 0f
+            if (want) {
+                cfgSelWas[i] = true
+                cfgSelOutUntil[i] = 0L
+                sel = 2f
+            } else if (cfgSelWas[i]) {
+                cfgSelWas[i] = false
+                cfgSelOutUntil[i] = nowMs +
+                    (CFG_CURSOR_OUT_FRAMES * 1000f / 60f).toLong()
+                sel = 3f
+            } else if (nowMs < cfgSelOutUntil[i]) {
+                sel = 3f
             }
+            v[r.label + "::select"] = sel
         }
         return v
+    }
+
+    /** EX318：行数变了就重建"上一次是否焦点 / out 播到何时"两组状态 */
+    private fun ensureCfgSelState(n: Int) {
+        if (cfgSelWas.size == n) return
+        cfgSelWas = BooleanArray(n)
+        cfgSelOutUntil = LongArray(n)
     }
 
     private fun cfgOverrides(): Pair<Map<String, String>, Map<String, Map<String, Float>>> {
@@ -2964,7 +3018,8 @@ class StageRenderer(
         if (tpClosing) {
             val dataLen = doc.stateLastTime(obj, "hide")
             val len = if (tpCloseFrames > 0f) tpCloseFrames else dataLen
-            val elapsed = frames(tpCloseT0)
+            // EX318：cfgfrz=N 把关闭也钉在第 N 帧（对照 EXTRA 的 hide 帧序截图用）
+            val elapsed = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat() else frames(tpCloseT0)
             if (len > 0f && elapsed >= len) {
                 AppLog.i("Plamemo", "title panel closed: " + pkg)
                 titlePanel = null
@@ -3054,6 +3109,15 @@ class StageRenderer(
         var cfgDraw: List<MotionDoc.Part> = parts
         if (pkg == "config") {
             tickCfgPanel(now)
+            // EX318 取证（`--ei cfganim 1`）：逐帧打"面板进度 / 状态 / 数据时间轴 / 是否在关"，
+            // 用来核对"收起 15 帧、关闭 26 帧"与 EXTRA 的对照（EXTRA 页面 hide = 31 帧、可见段 15 帧）。
+            if (cfgAnimDbg && cfgAnimLeft > 0) {
+                cfgAnimLeft--
+                if (cfgAnimLeft % 2 == 0)
+                    AppLog.i("Plamemo", "cfgAnim f=" + frameCount + " st=" + st + " t=" + f1(t) +
+                        " p=" + f2(cfgPanelP) + " open=" + cfgPanelOpen + " closing=" + tpClosing +
+                        " pause=" + cfgPauseFrame)
+            }
             if (!cfgPanelOpen || cfgPanelP < 0.999f) {
                 val pr = cfgPanelP.coerceIn(0f, 1f)
                 if (pr <= 0.001f) {
@@ -3126,9 +3190,8 @@ class StageRenderer(
                 g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
         }
         var cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
-        // EX316：首帧门闩（EX311 的 2 帧 opa 归零）已删 —— 它只能"盖住"，第 3 帧 cursor 仍会
-        // 播 over/out（用户看到的"闪一下再收回"）。现在改成 cfgLayerVars 里首帧直接喂 0/1 静态终态。
-        if (pkg == "config" && cfgFirstPaint) cfgFirstPaint = false
+        // EX318：EX311 的 2 帧门闩与 EX316 的"首帧喂终态"都已删 —— 病根在 cfgLayerVars
+        // （没选中的行也在喂 out），那里已改成"只在真失去焦点时播一次 out"。
         // EX311 诊断：逐帧画一批就记一次耗时（st + 部件数 + ms），用来区分"掉帧"与"帧数被拉长"
         if (slowDbg && slowLeft > 0 && pkg == "config") {
             slowLeft--
@@ -3144,17 +3207,17 @@ class StageRenderer(
         // （tex#000/0075，本身就是虚线圆角框），由 `btn_slider_frame` 的 on/over/press 叠加；
         // PC 版滑条静止/选中都没有它 ⇒ 统一不画（按下态我们也没做，见 _cfg_extra_parity §12.1）。
         if (pkg == "config") cfgDraw2 = cfgDraw2.filter { it.label != "gauge_sound_ring" }
-        // EX312（用户拍板，贴图已核实）：`btn_slider_frame` 的底框贴图 tex#000/0071（203×35）
-        // **本身就印着虚线**（两端虚线弧 + 底部一排虚线刻度），而 off/on/out/over/press 五个状态都用它，
-        // 所以静止/选中态也会有虚线。PC 没有 ⇒ 这层只在**按下/拖动**时画；开关行的 0077 不受影响。
-        // EX315（用户："滑动条外边框要，但不能有虚线"）：0071/0072 自带虚线 ⇒ 换成 **0077**（干净圆角胶囊，
-        // 203×35，与 0071 同尺寸；开关行的 0077 是它自己的，互不影响）。ring(0075/0076) 仍不画。
+        // EX318（用户："未使用应为灰色、下方应该有虚线"）：滑条的**底框就用数据给的 0071/0072**。
+        // 离线逐像素核实过：0071（203×35）= 蓝胶囊边框 + **一整排灰色刻度**（未使用的刻度，灰度 ≈ (200,200,200)）
+        // + **底部一排蓝色虚线**（y≈25/26）；0072（142×35）是 VOICE 两列的窄版。它们的刻度栅格与
+        // 0073/0074（蓝色刻度条）**逐列对齐**（0071 从 x=22 起、与 0073 的 x=0 起完全同相）。
+        // 所以正确画法 = 0071 垫底（灰刻度 + 虚线 + 边框都在里面）+ 0073 按 value 裁剪盖在上面（已用刻度变蓝）
+        // ⇒ 未使用 = 灰、已使用 = 蓝、底部有虚线、外框也在，全部来自数据、不需要自造。
+        // EX312/EX315 曾把它换成 0077（干净胶囊）/只在拖动时画，是因为当时把这两排"虚线/灰刻度"当成了脏东西；
+        // 用户 2026-11-14 明确要它们 ⇒ 恢复数据原样。
         if (pkg == "config") {
             cfgDraw2 = cfgDraw2.filterNot {
                 it.tex == "tex#000" && (it.icon == "0075" || it.icon == "0076")
-            }
-            for (q in cfgDraw2) {
-                if (q.tex == "tex#000" && (q.icon == "0071" || q.icon == "0072")) q.icon = "0077"
             }
         }
         // EX313（用户：选中行刻度条被蓝底盖住）：**刻度条必须最后画**（蓝底/胶囊都在它下面）。
@@ -3197,38 +3260,14 @@ class StageRenderer(
                     }
                     if (q.opa < 0.999f) q.opa = 1f
                 }
-                // EX317（用户：灰/暗色刻度要画出来 = 未使用的百分比）：
-                // 每一根刻度条先画一份**压暗的整条底**（同一张 0073/0074，clip 取消、opa 压到 30%），
-                // 再画按 value 裁剪的满不透明蓝段 ⇒ 左蓝右暗。
-                // 依据：包里没有第二张灰刻度贴图（0073/0074 中心像素都是 (81,175,241) 蓝），
-                // 所以"暗"只能用同图降透明度/压暗表达；数据里的 mask(type=7, coord -155) 是跟随 knob 的窗口，
-                // 不是值填充窗（parity §14/§18），不能拿来做填充。
-                val baked = ArrayList<MotionDoc.Part>(bars.size * 2)
-                for (q in bars) {
-                    val base = dupPart(q)
-                    base.clip = null
-                    base.opa = q.opa * CFG_BAR_DIM_ALPHA
-                    baked.add(base)
-                    baked.add(q)
-                }
+                // EX318：EX317 的"同图 30% 暗底"**已删** —— 那是拿蓝图压暗冒充灰，颜色永远发蓝；
+                // 真正的灰刻度就在 0071/0072 里（见上面那段），所以这里只需要"蓝段按 value 裁剪 + 最后画"。
                 cfgDraw2 = cfgDraw2.filterNot {
                     it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
-                } + baked
+                } + bars
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
-    }
-
-    /** EX316：复制一个部件（画灰底/蓝条两份用） */
-    private fun dupPart(p: MotionDoc.Part): MotionDoc.Part {
-        val q = MotionDoc.Part()
-        q.tex = p.tex; q.icon = p.icon; q.cx = p.cx; q.cy = p.cy; q.sx = p.sx; q.sy = p.sy
-        q.opa = p.opa; q.angle = p.angle; q.bm = p.bm; q.bmExplicit = p.bmExplicit
-        q.hasColor = p.hasColor; q.color = p.color; q.label = p.label; q.srcLayer = p.srcLayer
-        q.clip = p.clip?.copyOf(); q.flipX = p.flipX; q.flipY = p.flipY
-        q.hasOxy = p.hasOxy; q.ox = p.ox; q.oy = p.oy
-        q.mesh = p.mesh; q.meshRect = p.meshRect; q.meshOwn = p.meshOwn
-        return q
     }
 
     /** EX315：刻度条自己的矩形（未裁剪）＝ `cx,cy` ± 图元尺寸的一半 */

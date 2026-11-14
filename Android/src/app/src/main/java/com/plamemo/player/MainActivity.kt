@@ -871,7 +871,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX316 tint+grey+close31+firstframe")
+        log("build EX318 slider-skin(0071/0072)+collapse15f+close26f+cursor-out")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -908,6 +908,9 @@ class MainActivity : AppCompatActivity() {
         renderer.setGuideDbg((intent?.getIntExtra("guidedbg", 0) ?: 0) == 1)
         // --ei slowdbg 1：逐帧打 drawMotionParts 的耗时/部件数（EX311 打开慢诊断）
         renderer.setSlowDbg((intent?.getIntExtra("slowdbg", 0) ?: 0) == 1)
+        // EX318：CONFIG 面板动画取证 —— cfganim=1 逐帧打进度；cfgfrz=N 把收起/关闭钉在第 N 帧（截图对照用）
+        renderer.setCfgAnimDbg((intent?.getIntExtra("cfganim", 0) ?: 0) == 1)
+        renderer.setCfgPauseFrame(intent?.getIntExtra("cfgfrz", -1) ?: -1)
 
 
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）
@@ -1723,9 +1726,11 @@ class MainActivity : AppCompatActivity() {
             // EX311（用户："四个选项逐个向右渐变消失没出来"）：CONFIG 关面板**按数据的 26 帧**播，
             // 不再压成 8 帧 —— 压缩后四页签的错峰（数据 t=8/10/12/14 各淡出一行）只剩 1~2 帧，
             // 看起来就是"瞬间没了"。HELP 仍按 8 帧（它没有四行错峰）。
-            // EX316（用户："收回速度和 EXTRA 一致"）：EXTRA 页面 hide = 31 帧，CONFIG 数据 hide = 26 帧 ⇒
-            // 按 26→31 等比放慢（和打开时 46→31 的压缩同一套时间缩放，只是反向）。
-            val closeFrames = if (closingPanel == "config") 31f / 26f * 26f else 8f
+            // EX318（用户："面板收回的速度还是和 EXTRA 不符"）：EX316 把数据 26 帧按 26→31 等比放慢，
+            // 结果**每帧位移只有数据的 84%**，看起来比 EXTRA 慢半拍。数据自己的 hide 在 t=0..15 就把左/右
+            // 面板收掉（和 EXTRA 的 list_lay 一样是 15 帧可见段），所以这里**按数据 1:1 播**（26 帧 ≈433ms）；
+            // 传 0 = 用数据 lastTime，不做时间轴缩放。
+            val closeFrames = if (closingPanel == "config") 0f else 8f
             if (renderer.titlePanelBack(closeFrames)) {
                 // EX310（用户："CONFIG 返回要和 EXTRA 一样"）：EXTRA 每条 back 分支都有一声 `cancel`
                 // （`extraSe("cancel", …)`），CONFIG 关面板这条路以前**没有音效** —— 补齐。
