@@ -3272,11 +3272,9 @@ class StageRenderer(
         // ⇒ 未使用 = 灰、已使用 = 蓝、底部有虚线、外框也在，全部来自数据、不需要自造。
         // EX312/EX315 曾把它换成 0077（干净胶囊）/只在拖动时画，是因为当时把这两排"虚线/灰刻度"当成了脏东西；
         // 用户 2026-11-14 明确要它们 ⇒ 恢复数据原样。
-        if (pkg == "config") {
-            cfgDraw2 = cfgDraw2.filterNot {
-                it.tex == "tex#000" && (it.icon == "0075" || it.icon == "0076")
-            }
-        }
+        // EX323：这里原来是 EX311 留下的**第二道**过滤（按 icon 剔掉 0075/0076）—— 上一轮只删了按层名的那道，
+        // 所以环一直没画出来（用户"没看到"）。现在整体不再过滤：数据里 0075/0076 只在
+        // `on/over/press/out` 出现，而我们只对**正在按/拖的那一根**喂 `press` ⇒ 平时不会有环。
         // EX313（用户：选中行刻度条被蓝底盖住）：**刻度条必须最后画**（蓝底/胶囊都在它下面）。
         // 0073 = `btn_slider_bar`（BASIC/TEXT/SOUND）、0074 = `btn_slider_chr_bar`（VOICE）。
         // 数据里这两层与 cursor 的先后会随 select 态变化（`over` 的 `レイヤ1` 还会把高亮拉宽），
@@ -3318,9 +3316,18 @@ class StageRenderer(
                     if (q.icon != "0071" && q.icon != "0072" && q.icon != "0073" && q.icon != "0074") continue
                     if (q.hasColor && q.color == -1717986817) { q.hasColor = false; q.color = 0 }
                 }
-                cfgDraw2 = cfgDraw2.filterNot {
-                    it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
-                } + bars
+                // EX323（用户："没看到，会不会被挡住了"）：`gauge_sound_ring`（0075）是"按下"那一态的点线环，
+                // 但它和胶囊在**同一个状态**里，我们的层序把它画在胶囊**下面** ⇒ 被 0071 的不透明胶囊整块盖住，
+                // 只剩露在轮廓外的几个点（用户看到的"外层胶囊有灰点、像没裁好"就是它）。
+                // 环本来就比胶囊大一圈（0075 是 195×27 的描边，跟着胶囊走），原意是**压在胶囊上的高亮描边**，
+                // 所以把它像刻度条一样稳到列表末尾（最后画）。
+                val rings = cfgDraw2.filter { it.label == "gauge_sound_ring" }
+                // 注意：必须把环从原位**摘掉**再加到末尾，否则会画两遍（原位那份被胶囊盖住、只剩外圈几个点，
+                // 就是用户看到的"外层胶囊有灰点"）。
+                cfgDraw2 = (cfgDraw2.filterNot {
+                    it.label == "gauge_sound_ring" ||
+                        (it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074"))
+                } + bars + rings)
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
