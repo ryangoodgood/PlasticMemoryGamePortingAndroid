@@ -4167,10 +4167,10 @@ class StageRenderer(
         val cb = (c and 0xFF) / 255f
         val seen = HashSet<String>()
         for (b in boxes) {
-            // 只认 `txt01..06` / `txt01_sub..06_sub`（容器层 `txt` 之类不算）；同名只画一次
-            // （实测 areaBoxes 会把同一个 label 吐两次，导致文字叠成两份）。
-            val isSub = b.label.endsWith("_sub")
-            val base = b.label.removeSuffix("_sub")
+            // **关键**：AreaBox 的 `label` 是"最近的 type=3 实例名"（thumbnail_01..06），
+            // 层自己的名字在 `area` 里（txt01 / txt01_sub）——之前用 label 匹配当然一条都对不上（EX337 白画）。
+            val isSub = b.area.endsWith("_sub")
+            val base = b.area.removeSuffix("_sub")
             // 标签在数据里是 `txt01..06` / `txt01_sub`（也可能不补零）；同一块矩形只画一次。
             if (!Regex("txt0?[1-6]").containsMatchIn(base)) continue
             val rectKey = "" + b.x + "," + b.y + "," + b.w + "," + b.h + (if (isSub) "s" else "")
@@ -10499,12 +10499,31 @@ class StageRenderer(
     /** pm_saveload 顶部 L/R 翻页：返回 -1 / +1 / 0。坐标按面板数据顶部条 */
     fun saveLoadPageHit(x: Float, y: Float): Int {
         if (!saveLoadOpen()) return 0
-        if (y > 80f) return 0
+        // EX338（用户："翻页功能完成，点 L/R 翻页"）：区间按**画面上实际的 L / R 按钮**放宽：
+        // 顶部条 y≈10..90；L 在 x≈40..130、R 在 x≈215..320（实测截图换算）。
+        if (y < 8f || y > 92f) return 0
         return when {
-            x < 95f -> -1
-            x > 170f -> 1
+            x <= 132f -> -1
+            x >= 215f -> 1
             else -> 0
         }
+    }
+
+    /**
+     * EX338：LOAD/SAVE 面板的**横滑翻页**（与 EXTRA 的 ALBUM 同一套手感）：
+     * 阈值 120 舞台 px、按住 ≤120 帧（2 s），**手指往右甩 = 上一页**（FlickControl，见 [extraSwipe] 的注释）。
+     */
+    fun saveLoadSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): Int {
+        if (!saveLoadOpen()) return 0
+        val dx = x1 - x0
+        if (kotlin.math.abs(dx) < 120f) return 0
+        if (holdFrames > 120) {
+            AppLog.i("Plamemo", "load panel: swipe ignored (hold=" + holdFrames + "f > 120f)")
+            return 0
+        }
+        val dir = if (dx > 0f) -1 else 1
+        AppLog.i("Plamemo", "load panel: swipe dx=" + f1(dx) + " → page " + (if (dir > 0) "next" else "prev"))
+        return dir
     }
 
     fun extraHit(x: Float, y: Float): String? {

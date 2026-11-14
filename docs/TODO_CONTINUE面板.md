@@ -1,22 +1,19 @@
-# CONTINUE → LOAD 面板：还差什么（2026-11-14，EX337 后）
+# CONTINUE → LOAD 面板：状态（2026-11-14，EX338 后）
 
-> 用户本轮点名的 5 条 + 实际状态。
-
-| # | 用户要的 | 状态 | 证据 / 位置 |
+| # | 需求 | 状态 | 证据 |
 |---|---|---|---|
-| 1 | 存档**日期**、**章节名**要展示 | ❌ 画不出来 | 文字已灌进渲染器（`load panel texts: page=0 -> 「不苟言笑」/2026/01/31 01:01 …`），`drawSaveSlotTexts()` 空转；`areaBoxes()` 的 label 形态待查（有一版宽松过滤能画但画两份并压在缩略图上） |
-| 2 | 存档**图片**显示对不对 | ✅ 位置对，内容待与 PC 对照 | 矩形来自 `thumbnail_01..06`（178×100），日志 `thumbnail_01=78,104 178.0x100.0`；空槽显示面板自带的 PM 水印（不是我们的占位图） |
-| 3 | **翻页** | ⚠️ 有实现、待实测 | 数据 `motioninfo[19]/[20]` = `filePageDown/Up(loop=true)`；代码 `saveLoadPageHit()` + `applyLoadPage()`（0..9 手动 / 10..19 自动），顶部 `L ◀ 01/10 ▶ R` 已画 |
-| 4 | 进入/退出的**动态效果** | ✅ 已接（待肉眼确认） | `openSaveLoad()` + `saveLoadPhase()`：`show` 16 帧（`レイヤ1` x 917→0 滑入）/ `hide` 16 帧；以前固定画 `normal` |
-| 5 | 退出由**点黑色区域**实现 | ✅ 已接（待肉眼确认） | `saveLoadOutside()`（0017 窗口 915×476，舞台 x∈[45,960] y∈[14,490]）→ `saveLoadClose()` 播 `hide`；原版是 B 键 `motion:"hide"`（`motioninfo[21]`） |
+| 1 | 存档**日期**、**章节名**展示 | ✅ | `drawSaveSlotTexts()` 用 **`AreaBox.area`**（层自己的 label：txt01 / _sub），不是 `label`（那是 type=3 实例名）。实测 6 格：「不苟言笑」/2026-01-31 01:01、「陌生的烟花」/2026-02-05 00:33、「第一个搭档」/2026-02-01 01:49、空槽「空」，见 `work/_cfgfix/load8.png` |
+| 2 | **翻页**（点 L/R + 滑动，仿 EXTRA album） | ✅ | `saveLoadPageHit()`：y 8..92，x≤132 上一页 / x≥215 下一页；`saveLoadSwipe()`：120 舞台 px、按住 ≤120 帧、**右甩=上一页**。实测 01→02、左滑 `page next` |
+| 3 | **退出后黑屏** | ✅ | 点黑区 → `saveLoadClose()` 播 `hide`(16f) → 340 ms 后 `showTitleScreen()`；日志 `close (hide 16f)` → `closed → 回标题`，画面回 Press START |
+| 4 | 进入/退出的滑入滑出 | ✅ | `openSaveLoad()` + `saveLoadPhase()`：`show`/`hide` 16 帧（`レイヤ1` x 917→0） |
 
-## 下一轮的施工顺序
+## 还能再打磨
 
-1. **先修 #1**：在 `drawSaveSlotTexts()` 里把 `areaBoxes()` 返回的 `label/x/y/w/h/opa` 前 24 条打进日志（一次），确认：
-   - label 到底是 `txt01` 还是带前缀；
-   - 一个 label 是不是返回两块（当初"画两份"的来源）；
-   - `opa` 是不是 0（如果是，文字会被画成全透明）。
-2. 修好后按数据里的 `txt0N`（16px）/ `txt0N_sub`（12px）画：**居中对齐**（数据里 txt 中心在缩略图右侧），空槽画 `MESSAGE_NODATA`。
-3. 12px 目前没有对应图集，先用 16px 顶替；要精确就补一套 12px 字形表。
-4. 实测 **#3 翻页**：点 `◀ / ▶` 是否翻页、页号是否变、缩略图是否刷新。
-5. 之后才回到 **存档（SAVE）** 面板（游戏内入口仍是系统对话框，见 [存档与CONTINUE差距.md](存档与CONTINUE差距.md)）。
+- 槽位文字现在**居中**在 432×38 / 432×80 的框里；title 与日期之间间距偏大（数据里两个框本来就有间隔，可按原版截图再压）。
+- 子行是 12px，我们暂用 16px 图集（没有 12px 字形表）。
+- 空槽文案用「空」，原版是 `MESSAGE_NODATA`（中文表 = "无数据"）。
+- 翻页没有音效（原版 `seid:cursor`）。
+
+## 下一块：存档（SAVE）面板
+
+见 [存档与CONTINUE差距.md](存档与CONTINUE差距.md) P0-1：游戏内"存档/读档"入口仍是系统 `AlertDialog`，要换成 `pm_saveload` 的 `SAVE` 对象 + 覆盖确认（`YESNO_SAVE_OVER`）+ `DIALOG_SAVE_DONE`。

@@ -692,6 +692,17 @@ class MainActivity : AppCompatActivity() {
                                 return@setOnTouchListener true
                             }
                         }
+                        // ①.5 EX338：LOAD/SAVE 面板的横滑翻页（与 EXTRA 的 ALBUM 同一手感：右甩=上一页）
+                        if (renderer.saveLoadOpen()) {
+                            val a = renderer.screenToStage(downX, downY)
+                            val b = renderer.screenToStage(e.x, e.y)
+                            val hold = holdFramesSince(downAt)
+                            val d = renderer.saveLoadSwipe(a[0], a[1], b[0], b[1], hold)
+                            if (d != 0) {
+                                applyLoadPage(loadPage + d)
+                                return@setOnTouchListener true
+                            }
+                        }
                         // ② EXTRA：先判**甩动/滑动**（脚本只有键盘与手势两条翻页输入；没有 L/R 按钮）
                         // EX279：只有在"水平方向图比屏幕宽"（能平移）时才不判横甩；缩小/1:1 一律照旧换变体
                         if (renderer.extraIsOpen() && !(renderer.extraCgOpen() && renderer.extraCgCanPanX())) {
@@ -904,7 +915,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX336 cfg-hold-init")
+        log("build EX338 loadpanel-text-page-close")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2096,9 +2107,19 @@ class MainActivity : AppCompatActivity() {
                 renderer.clearScreen()
                 loadSlotPage(loadPage, slot)
             } else if (renderer.saveLoadOutside(p[0], p[1])) {
-                // EX337：点黑区 = 退出（原版是 B 键 `motion:"hide"`）
-                renderer.saveLoadClose()
-                loadPanelClosing = true
+                // EX338：点黑区 = 退出。播 hide(16 帧) 后**必须把标题菜单接回来**，
+                // 否则 clearScreen() 之后就是纯黑（用户："save 退出后黑屏"）。
+                if (renderer.saveLoadClose()) {
+                    loadPanelClosing = true
+                    view.postDelayed({
+                        if (loadPanelClosing) {
+                            loadPanelClosing = false
+                            renderer.clearScreen()
+                            showTitleScreen()          // 回到 Press START 卡片 → 点一下进菜单
+                            log("load panel: closed → 回标题")
+                        }
+                    }, 340L)
+                }
                 view.requestRender()
             } else view.requestRender()
             return
