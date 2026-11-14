@@ -871,7 +871,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX332 tap-lit-fix")
+        log("build EX333 dialog-wordwrap")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -914,6 +914,11 @@ class MainActivity : AppCompatActivity() {
         renderer.setSkipIcon(intent?.getStringExtra("skipicon"))
         // EX326：FBO 离屏合成（默认开）。--ei fbo 0 退回直画（A/B 与性能对照用）
         renderer.setFboEnabled((intent?.getIntExtra("fbo", 0) ?: 0) == 1)
+        // EX333：弹窗折行验证 —— --ei dlgtest 1 弹一条超长 NOTIFY（不给就是正常启动流程）
+        if ((intent?.getIntExtra("dlgtest", 0) ?: 0) == 1) {
+            // 直接把**启动弹窗**的文案换成长文本（启动流程会自己 setDialog，这样才看得到）
+            renderer.setDialogTestText("这是一条用于验证自动折行的超长提示文本，原版会在窗口的 textarea 宽度内逐字折行，遇到 ASCII 单词 E-mote Player 也要整词处理，不能把单词拆开。")
+        }
 
 
         // --ei memdbg 1：打印 MEMORY 滚动预填行的下标/命中数（EX301 取证）

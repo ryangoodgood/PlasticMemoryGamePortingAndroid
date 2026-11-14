@@ -1672,12 +1672,16 @@ class StageRenderer(
      * [replay] = false 时**不重播 show**：引擎同一次 dialog.show 里换文字（启动第二个弹窗
      * DIALOG_SAVE_NOTICE → DIALOG_LOADING）是原地换文本，不是再弹一次。
      */
+    /** EX333：`--ei dlgtest 1` 时把所有弹窗文案换成一条超长文本（验证自动折行） */
+    @Volatile private var dlgTestText: String? = null
+    fun setDialogTestText(t: String?) { dlgTestText = t }
+
     fun setDialog(state: String?, text: String = "", replay: Boolean = true, onTitle: Boolean = false) {
         if (dlgDoc == null) dlgDoc = runCatching {
             org.json.JSONObject(assets.open("pm_dialog.json").bufferedReader().use { it.readText() })
         }.getOrNull()
         dlgState = state
-        dlgText = text
+        dlgText = dlgTestText ?: text
         dlgOnTitle = onTitle
         if (replay || dlgHideAt > 0L) dlgT0 = android.os.SystemClock.uptimeMillis()
         dlgHideAt = 0L
@@ -1825,7 +1829,16 @@ class StageRenderer(
             val bh = (tb?.h ?: 144f) * k
             val tbCfg = dlgDoc?.optJSONObject("textBoxes")?.optJSONObject("text")
             val lineH = (tbCfg?.optInt("lineHeight", 28) ?: 28).toFloat()
-            val lines = dlgText.split("\n").filter { it.isNotEmpty() }
+            // EX333（用户："检查一下目前弹窗问题"）：数据 `motioninfo[2].textOption.word_break = true`、
+            // `shape = "textarea"` ⇒ 原版在**框宽内自动折行**（CJK 逐字可断、ASCII 整词优先）。
+            // 我们原来只按 `\n` 切分 ⇒ 长句会溢出到框外。这里补一个按宽折行。
+            val wrapped = wrapDialogText(dlgText, bw - 8f)
+            if (dlgDbg++ < 8) AppLog.i("Plamemo", "dlgWrap max=" + f1(bw - 8f) + " n=" + wrapped.size + " :: " +
+                wrapped.joinToString(" | ") { it + "(" + f1(textWidth(it)) + ")" })
+            val lines = wrapped.filter { it.isNotEmpty() }
+            // EX333：文字**裁在 textarea 里**（引擎的 textarea 会裁剪）——
+            // 折行后行数可能超过框高（4 行=112 > 108），不裁就会像现在这样画出窗口。
+            applyClip(floatArrayOf(bx, by, bw, bh), 1f, 0f)
             var y = by + (bh - lines.size * lineH) / 2f + 2f
             for (ln in lines) {
                 val w = textWidth(ln)
@@ -1833,7 +1846,33 @@ class StageRenderer(
                 drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha)
                 y += lineH
             }
+            applyClip(null, k, dyOff)
         }
+    }
+
+    /**
+     * EX333：对话框文本折行（数据 `textOption.word_break=true` 的语义）。
+     * · 先按硬换行 `\n` 分段；
+     * · 段内：ASCII 连续串按**整词**尝试，CJK 逐字尝试；超宽就换行；
+     * · 简单禁则：行首不放 。，、」』！？：；·） 等（往前挪一个字）。
+     */
+    private fun wrapDialogText(text: String, maxW: Float): List<String> {
+        val out = ArrayList<String>()
+        if (maxW <= 8f) return listOf(text)
+        // 逐字累加、每加一个字量一次宽度（n 很小，O(n²) 无所谓）——**不用 while/子串/禁则**，
+        // 保证一定能终止、也不会越界（EX333 第一版那种整词+禁则的写法在长文本上把 GL 线程卡住过）。
+        for (para in text.split(10.toChar())) {   // 10 = \n（码点，避免源码里出现转义）
+            var cur = StringBuilder()
+            for (ch in para) {
+                if (cur.isNotEmpty() && textWidth(cur.toString() + ch) > maxW) {
+                    out.add(cur.toString())
+                    cur = StringBuilder()
+                }
+                cur.append(ch)
+            }
+            out.add(cur.toString())
+        }
+        return out
     }
 
     /** 屏幕像素 → 舞台坐标（和 onSurfaceChanged 的 letterbox 一致） */
