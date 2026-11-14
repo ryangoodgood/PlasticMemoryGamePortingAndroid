@@ -621,15 +621,42 @@ class MotionDoc(src: String) {
             a.mesh != null -> a.mesh
             else -> b.mesh
         }
+        val lerpedColor = if (colorLerpEnabled) lerpColor(a, b, f) else (if (a.hasColor) a.color else 0)
+        val hasColorOut = if (colorLerpEnabled) colorLerpHad else a.hasColor
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), mz(a.zx, b.zx), mz(a.zy, b.zy),
             mo(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
-            a.ccc, a.zcc, a.bmExplicit, a.hasColor,
-            // `color` 是**离散开关**（这个位有/没有），不插值：整段沿用**段首帧**的判定，
-            // 到下一帧（段首）才切换 —— 这正是 press 闪层「4 帧亮 / 4 帧灭」的节拍（见 [Content.color]）
-            if (a.hasColor) a.color else 0, mesh,
+            a.ccc, a.zcc, a.bmExplicit, hasColorOut,
+            // `color`：默认仍是**离散**（沿用段首帧的判定，press 闪层「4 帧亮 / 4 帧灭」靠它）；
+            // EX330：`colorLerpEnabled` 时按**引擎语义**插值（eluna：`interpolate_native_packed_color`）——
+            // 中性值 0x80 = 1.0×，「有 color → 没 color」也要渐变（CONFIG 滑条 `out` 的"慢慢变暗"就是它）。
+            lerpedColor, mesh,
             if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy,
             a.fx, a.fy, a.occ)
     }
+
+    /**
+     * EX330：按引擎（MODULATE2X）语义插值两帧的 `color`：每通道 `factor = c/127.5`，
+     * **没有 color 的帧按中性 1.0** 参与插值；结果折回 int（`factor*127.5`），
+     * 三通道都 ≈1 时 `hasColor=false`（等于不着色）。返回值还要配 hasColor，见 [lerpColorHasColor]。
+     */
+    private var colorLerpHad = false
+    private fun lerpColor(a: Content, b: Content, f: Float): Int {
+        fun fac(c: Content, sh: Int): Float =
+            if (c.hasColor && c.color != 0) ((c.color shr sh) and 0xFF) / 127.5f else 1f
+        var out = 0xFF shl 24
+        var neutral = true
+        for ((i, sh) in intArrayOf(16, 8, 0).withIndex()) {
+            val v = fac(a, sh) + (fac(b, sh) - fac(a, sh)) * f
+            if (kotlin.math.abs(v - 1f) > 0.01f) neutral = false
+            val c = (v * 127.5f).toInt().coerceIn(0, 255)
+            out = out or (c shl sh)
+        }
+        colorLerpHad = !neutral
+        return if (neutral) 0 else out
+    }
+
+    /** `colorLerpEnabled` 时：把"是否着色"也交给 [lerpColor] 的结果（否则沿用段首帧） */
+    @Volatile var colorLerpEnabled = false
 
     /** 某个状态在 t 时刻的绘制顺序（返回层下标，**首个是最前面**） */
     /**

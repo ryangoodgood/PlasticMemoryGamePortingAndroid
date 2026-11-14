@@ -3271,6 +3271,9 @@ class StageRenderer(
         // CONFIG：条目实例的作者态是 `disable`，`disable` 是**参数**（1=隐藏、0=显示，见 cfgLayerVars），
         // 所以每行喂 `disable=0` + 焦点行的 `select`；toggle/slider 再补 `state`/`value` 参数。
         val parts = if (pkg == "config") {
+            // EX330：CONFIG 的 `color` 走**插值**（引擎语义）——滑条 `out` 才是"慢慢变暗"，
+            // 否则 color 是离散的，会亮着 11 帧再突然复位。
+            doc.colorLerpEnabled = true
             val (stFor, prmFor) = cfgOverrides()
             // EX307：底部引导条 —— 转场（trans）期间按 PC 的 m_guide_visible=false 隐藏，静止态常显。
             tickCfgGuide(cfgTransName == null)
@@ -3471,11 +3474,11 @@ class StageRenderer(
                 // EX325（用户："选中态内部应该还有一圈"）：把 `gauge_sound_ring` 找回来**画在胶囊里面**。
                 // 它就是 0075（195×27 的点线圆角描边），比胶囊 203×35 小一圈 ⇒ 天然是"内圈"。
                 // 之前看到的"外层灰点"是**图集渗色**（见 drawMotionParts 的 inset 修正），不是这圈，所以环可以留。
-                // EX328（用户："内圈粗细大小应该一致，目前四角位置更厚一点"）：**不再用 0075 贴图**。
-                // 0075 是一张 195×27 的**点线**描边，点的间距是按直边排的 ⇒ 两端圆角处点会挤在一起
-                // （6× 放大图 `_cfgfix/ring0075_6x.png` 里看得一清二楚），所以四角看着更厚。
-                // 改成按**弧长等距**自己画点（每 ≈5 舞台 px 一颗 2×2 的点），圆角和直边密度一致。
-                val rings = emptyList<MotionDoc.Part>()
+                // EX329（用户："还是先用素材吧"）：回到数据里的 `gauge_sound_ring`(0075) 那张点线贴图。
+                // EX328 曾按"四角更厚"改成自己按弧长画点（`drawDottedRoundRect`），用户选择仍用素材 ⇒ 撤掉自绘。
+                // 0075 的圆角处点会略密（素材本身如此，6× 放大 `_cfgfix/ring0075_6x.png`），先接受。
+                // 环仍**从原位摘掉、稳到列表末尾**（画在胶囊与刻度条之上，只画一遍）。
+                val rings = cfgDraw2.filter { it.label == "gauge_sound_ring" }
                 // 注意：必须把环从原位**摘掉**再加到末尾，否则会画两遍（原位那份被胶囊盖住、只剩外圈几个点，
                 // 就是用户看到的"外层胶囊有灰点"）。
                 cfgDraw2 = (cfgDraw2.filterNot {
@@ -3485,8 +3488,6 @@ class StageRenderer(
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
-        // EX328：点亮/按住的那根滑条的内圈（自己按弧长等距画点，圆角不再更厚）
-        if (pkg == "config") drawCfgSliderRing(cfgDraw2, cfgPanelDx, k, dyOff)
         // EX321（用户："TEXT 面板下选中设置后原版会出现明显的字"）：TEXT 页的示例文字是**逐字打出来的**。
         if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
     }
