@@ -1785,11 +1785,13 @@ class StageRenderer(
             //   show 0..5f 窗口 opa=0（文字不能先浮出来），6f 起窗口弹出；
             //   hide 0..18f 窗口还在，18..28f 缩小/淡出，28f 后文字必须消失。
             // 只看 parts 的 opa 不够：窗口在 t=0 可能还没有任何 part。
-            textAlpha = when (dstate2) {
-                "show" -> if (dt < 6f) 0f else 1f
-                "hide" -> if (dt >= 28f) 0f else 1f
-                else -> 1f
-            }
+            // EX334（用户："字和弹窗没同步"）：文字的透明度**跟着 window 层的实际 opa 走**，不要按帧号猜。
+            // 数据里 NOTIFY/show 的 window 是：t=6 出现但 **opa=0**、t=18 仍 opa=0（只是把 zy 从 1.2 缩回 1）、
+            // t=21 才 **opa=255**（mask 0 = 没写 opa）⇒ 窗口其实在 **18~21 帧这 3 帧里弹出来**。
+            // 以前我们写"dt≥6 就把文字放出来"，于是文字比窗口早 12 帧出现。
+            // hide 同理：窗口 18~28 帧缩到 zy=0.5、opa→0，文字必须一起淡，而不是到 28 帧才一下消失。
+            val winOpa = parts.lastOrNull { it.label == "window" }?.opa ?: 0f
+            textAlpha = winOpa.coerceIn(0f, 1f)
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
