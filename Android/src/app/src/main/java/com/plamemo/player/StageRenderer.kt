@@ -1002,8 +1002,13 @@ class StageRenderer(
             val gw = gl[2].toFloat(); val gh = gl[3].toFloat()
             val adv = if (gl[4] > 0) gl[4].toFloat() else gw
             val page = if (gl.size > 7) gl[7] else 0
+            // EX342（用户："empty 这五个字母甚至不一样高"）：字体表第 6 个字段是**该字形的 ink 偏移**
+            //（'e'/'m'/'t' = -1、'p'/'y' = -4；12px 表里是 0 与 -2）——就是基线对齐用的。以前我们
+            // 每个字都从 yTop 开始画（顶端对齐）⇒ 带降部的 p/y 和 e/m/t 不在一条基线上。
+            val dyG: Float = if (gl.size > 5) (-gl[5]).toFloat() else 0f
             val tex = fontTex(fontName, page)
-            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw * scale, gh * scale, r, g, b, a)
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop + dyG * scale,
+                gw * scale, gh * scale, r, g, b, a)
             pen += adv * scale
         }
     }
@@ -10552,7 +10557,8 @@ class StageRenderer(
     fun saveLoadSwipe(x0: Float, y0: Float, x1: Float, y1: Float, holdFrames: Int): Int {
         if (!saveLoadOpen()) return 0
         val dx = x1 - x0
-        if (kotlin.math.abs(dx) < 120f) return 0
+        // EX342（用户："滑动判断阈值调小一点"）：120 → **80** 舞台 px（约 1/12 屏宽），更好触发。
+        if (kotlin.math.abs(dx) < 80f) return 0
         if (holdFrames > 120) {
             AppLog.i("Plamemo", "load panel: swipe ignored (hold=" + holdFrames + "f > 120f)")
             return 0
