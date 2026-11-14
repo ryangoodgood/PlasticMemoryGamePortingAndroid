@@ -964,7 +964,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX364 quick-entries")
+        log("build EX365 title-parity")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1962,7 +1962,27 @@ class MainActivity : AppCompatActivity() {
         // 于是返回键落到 `super.onBackPressed()` 把 Activity 结束掉 —— 用户看到的是「点一下槽位，
         // 再按返回就回桌面」。标题流程里 BACK 一律不退出（PC 也没有“返回退出”这个语义）。
         if (renderer.isTitle()) {
-            log("title: back 忽略（标题流程内不退出应用）")
+            // EX365（复核 P1-2/P1-3）：PC 里主菜单按 cancel 会回 Press START 卡片
+            // （cancelFunc -> exitFunc -> result="title"，override.nut:1984-1994 / 2041-2044）；
+            // CONTINUE 展开态则是先收起子层（changeMode -> hide3 17f，override.nut:1996-2033）。
+            if (renderer.isSubOpen()) {
+                renderer.collapseSubMenu()
+                extraSe("cancel", "title back: collapse CONTINUE submenu (hide3 17f)")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: back -> collapse CONTINUE submenu")
+                return
+            }
+            if (renderer.titleStateName() == "menu") {
+                renderer.setTitle("card")
+                titleMode = true
+                extraSe("cancel", "title back: menu -> card")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: back -> press START card")
+                return
+            }
+            log("title: back 忽略（卡片没有 cancel 按钮，PC TitleScreenUIFunc.MainLoop 也是空）")
             return
         }
         // EX364（巡检 P1-1）：游戏内 BACK 以前落到 super ⇒ **直接结束 Activity 回桌面**（无确认、不 sysSave）。
@@ -2749,6 +2769,9 @@ class MainActivity : AppCompatActivity() {
         val st = renderer.titleStateName()
         val p = renderer.screenToStage(vx, vy)
         if (st == "card") {
+            // EX365（复核 P1-4）：PC 的 defaultMotionInfo 里 change -> sysse.play("ok")、enter -> "cursor"
+            // （override.nut:24-68）；标题卡/主菜单以前完全没音效。
+            extraSe("ok", "title: card to menu")
             enterMenu()
             return
         }
@@ -2824,6 +2847,7 @@ class MainActivity : AppCompatActivity() {
             if (sub != null) {
                 // CONTINUE 子层的两条真入口：LOAD = 存档列表（读 save/0001），QUICK LOAD = save/0000 的 quickdata
                 log("submenu: " + sub)
+                extraSe("ok", "title submenu: " + sub)
                 renderer.collapseSubMenu(); view.requestRender()
                 when (sub) {
                     "load" -> openLoadPanel()
@@ -2832,7 +2856,10 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        if (name.isNotEmpty()) { renderer.setHover(hit); renderer.setTitleParam(titleParamOf(hit)) }
+        if (name.isNotEmpty()) {
+            renderer.setHover(hit); renderer.setTitleParam(titleParamOf(hit))
+            extraSe("ok", "title decide: " + name)     // PC: change -> sysse "ok"
+        }
         if (name == "continue") {
             // 点 CONTINUE（不是悬停）→ 用数据自己的 TITLEMENU/show2 展开子层
             renderer.expandSubMenu(); view.requestRender()
@@ -2900,7 +2927,13 @@ class MainActivity : AppCompatActivity() {
                 view.requestRender()
                 log("title: help → help_title/show 16f（PC：直接叠菜单）")
             }
-            "isla_room" -> openSkinship()
+            "isla_room" -> {
+                // EX365（复核 P1-5）：通关（scn_end 83/85/86）后 PC 把这一项从菜单里去掉
+                // （m_focus_max 5→4、bt_ISLA/bt 整层 opa 0）；这里再兜一层，点不到就不进房。
+                if (renderer.isIslaDisabled()) {
+                    log("title: isla_room 已通关禁用（PC isIslaRouteEnd）→ 忽略")
+                } else openSkinship()
+            }
         }
     }
 
@@ -2933,13 +2966,18 @@ class MainActivity : AppCompatActivity() {
         if (!opEnabled) return
         ui.postDelayed({
             if (opEnabled && renderer.titleStateName() == "card") {
-                // 原版 `titleMovie()`（override.nut:7285-7292）：`playMovie(OPMOVIE)` 后 `setFileReaded("pm_bgm046")`。
+                // 原版 `titleMovie()`（override.nut:7285-7292）：`stopBGM(); cleanup(); playMovie(OPMOVIE)`
+                // 之后 `setFileReaded("pm_bgm046")`。
+                // EX365（复核 P1-1）：以前**没停标题曲** ⇒ OP 的音轨和我们 pm_bgm048 叠着放。
+                // PC 回来靠 titleLoop 再 `playTitleBgm()`，我们得在 onEnd 里显式补。
                 Flow.readed.add("pm_bgm046")
+                AudioPlayer.stopBgm(300)
                 // EX44：OP 不可跳过（用户第 5 条）—— 只能等它自己播完
                 playBootMovie("op", skippable = true) {
                     if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
                     view.requestRender()
+                    startTitleBgm()          // PC：回 titleLoop → playTitleBgm（幂等）
                     scheduleOp()
                 }
             }
@@ -5838,12 +5876,13 @@ class MainActivity : AppCompatActivity() {
         renderer.resetSkinshipCamera()
         ui.removeCallbacks(skinTick)
         renderer.clearScreen()
-        renderer.setTitle("menu", fromExtra = true)
+        // EX365（复核 P1-6）：PC `exitFunc` 的 m_next_focus = 5（ISLA 那一项）⇒ 粉线落在徽章上。
+        renderer.setTitle("menu", fromExtra = true, focusIndex = 5)
         AudioPlayer.stopBgm(300)
         startTitleBgm()
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        log("skinship: back → title menu")
+        log("skinship: back -> title menu (focus=5)")
     }
 
     /**
@@ -5867,7 +5906,10 @@ class MainActivity : AppCompatActivity() {
     /** 从 LOAD 面板返回标题菜单（不重建标题实例，播 show3） */
     private fun closeLoadPanel() {
         renderer.clearScreen()
-        renderer.setTitle("menu", fromExtra = true)
+        // EX365（复核 P1-6）：PC 从 LOAD/QUICKLOAD 回来时 `m_next_focus` = CONTINUE 那一项（=1），
+        // 且 `m_next_mode` 仍是 1（子层保持展开、播 show4）。这里先落焦点 1；
+        // "子层保持展开 + show4" 还没做（P1-6 剩余半条，见 docs/复核_主页面_2026-11-15.md §9c）。
+        renderer.setTitle("menu", fromExtra = true, focusIndex = 1)
         startTitleBgm()
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()

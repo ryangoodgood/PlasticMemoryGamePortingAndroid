@@ -11603,6 +11603,24 @@ class StageRenderer(
         return best
     }
 
+    /**
+     * PC `isIslaRouteEnd()`（override.nut:7294-7302）：`scn_end` 的 **83 / 85 / 86** 任一位被置位 ⇒ 通关，
+     * 标题第 6 项（ISLA / アイラの部屋）要**整项禁用**（`m_focus_max` 5→4、`bt_ISLA/bt` 在 disable=1 时 opa 0）。
+     * 我们这边 scn_end 是 4×32 位（`sys_scn_end_00..03`），另外 `setScnEnd` 的实时位存成 `scnEnd_N`，两个都认。
+     */
+    private fun isIslaRouteEnd(): Boolean {
+        fun bit(n: Int): Boolean {
+            val field = "sys_scn_end_%02d".format(n / 32)
+            val v = (Flow.sys[field] ?: 0.0).toInt()
+            if (((v shr (n % 32)) and 1) != 0) return true
+            return (Flow.sys["scnEnd_" + n] ?: 0.0) != 0.0
+        }
+        return bit(83) || bit(85) || bit(86)
+    }
+
+    /** 标题第 6 项是否禁用（MainActivity 据此拒绝进房间 + 限制 titleParam 上限） */
+    fun isIslaDisabled(): Boolean = isIslaRouteEnd()
+
     /** 部件 label → 原版按钮名（title.json 的 menuItems：new game→newgame、base→isla_room …） */
     fun menuButton(label: String?): String? {
         if (label == null) return null
@@ -12419,7 +12437,12 @@ class StageRenderer(
         doc.opaZeroAsUnset = opa0On
         // `select` 按对象给：光标停在 ISLA 项（param=5）时，徽章走 over 态（数据里 bt_ISLA/over
         // 会多画一层 isla_hi 描边）。其它按钮暂时保持 off。
-        val selectFor = mapOf("bt_ISLA" to (if (titleParam == 5) 2f else 0f))
+        // EX365（复核 P1-5）：通关后 ISLA 整项禁用 —— 走 `setDisable("isla", 1)` 的等价物
+        // （motionpanel.nut:391-395 把 setDisable 实现成 setVariable("name::disable", v)），
+        // 只作用在 `isla` 这一层子树（bt_ISLA/bt 的 disable=1 ⇒ 整层 opa 0），不影响五项。
+        val islaOff = isIslaRouteEnd()
+        val islaVars: Map<String, Float> = if (islaOff) mapOf("isla::disable" to 1f) else emptyMap()
+        val selectFor = mapOf("bt_ISLA" to ((if (titleParam == 5 && !islaOff) 2f else 0f)))
         // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
         val subParams = params + ("param" to subSel.toFloat())
         for ((o, s2, t2) in passes) {
@@ -12427,7 +12450,10 @@ class StageRenderer(
             val pr = if (o == "TITLEMENU" && (s2 == "show2" || s2 == "normal2" || s2 == "hide3")) subParams
                      else if (o == "TITLE_MENU_BASE" && s2 == "normal2") subParams
                      else params
-            parts.addAll(doc.parts(o, s2, t2, pr, selectFor))
+            parts.addAll(
+                if (islaVars.isEmpty()) doc.parts(o, s2, t2, pr, selectFor)
+                else doc.partsWithVars(o, s2, t2, pr, islaVars, selectFor, clock = t2)
+            )
         }
         if (titleDbg++ < 2) {
             AppLog.i("Plamemo", "motion " + st + " parts=" + parts.size + " t=" + elapsed.toInt())
