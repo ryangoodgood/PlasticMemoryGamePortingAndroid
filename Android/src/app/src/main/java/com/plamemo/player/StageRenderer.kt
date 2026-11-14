@@ -2897,6 +2897,12 @@ class StageRenderer(
                 sel = 3f
             }
             v[r.label + "::select"] = sel
+            // EX321（用户："滑块还有一个选中状态"）：`select` 以前只喂给 `cursor_*`（按钮名），
+            // 而滑条/开关的实例层名是 `MenuPartsList` 里的 `sliderText_*` / `toggle_*` —— 名字不同，
+            // `varsFor` 的前缀匹配就不会命中它 ⇒ 滑条永远停在 `off`（不亮、不压暗）。
+            // 这里把同一个 `select` 也喂给部件层：滑条的 `frame`/`bar` 都有 `select` 参数
+            //（0 off / 1 on / 2 over / 3 out / 4 press），跟按钮是同一套编码。
+            if (r.part.isNotEmpty() && r.part != r.label) v[r.part + "::select"] = sel
         }
         return v
     }
@@ -3128,6 +3134,7 @@ class StageRenderer(
         // `parts` 是每帧新采样的对象，这里直接改 cx/opa 不会污染下一帧；`lastTitleParts` 与它同引用，
         // 但命中逻辑已经在 level 1 时把"行"整段挡掉了（见 titlePanelTap），列右缘只用未变动的 backlog。
         var cfgDraw: List<MotionDoc.Part> = parts
+        var cfgPanelDx = 0f
         if (pkg == "config") {
             tickCfgPanel(now)
             // EX318 取证（`--ei cfganim 1`）：逐帧打"面板进度 / 状态 / 数据时间轴 / 是否在关"，
@@ -3154,7 +3161,15 @@ class StageRenderer(
                         // EX319/EX320：用 **EXTRA 页面滑动那条数据曲线**（不是 smoothstep、也不是
                         // config 包自己的 easing[0] —— 那是另一条，u=0.2 只走 0.51）。见 [panelEase]。
                         val e = panelEase(pr)
-                        q.cx += (1f - e) * CFG_PANEL_SLIDE
+                        val dx = (1f - e) * CFG_PANEL_SLIDE
+                        cfgPanelDx = dx
+                        q.cx += dx
+                        // EX321（用户："滑块在面板收回时被面板带走"）：**裁剪窗也要跟着平移**。
+                        // 滑条的"已用长度"是 type=7 mask 的窗（`p.clip`），窗在舞台坐标里；
+                        // 只挪 `cx` 不挪窗 ⇒ 条滑走了、窗留在原处，于是条被旧窗裁成"原地不动的一块"。
+                        // 每个部件各自 copy 一份再改（`p.clip` 在同一 mask 下是**共享引用**，就地改会叠乘）。
+                        val cl = q.clip
+                        if (cl != null) q.clip = cl.copyOf().also { it[0] += dx }
                     }
                 }
             }
@@ -3281,6 +3296,77 @@ class StageRenderer(
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+        // EX321（用户："TEXT 面板下选中设置后原版会出现动态的字"）：TEXT 页的示例文字是**逐字打出来的**。
+        if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
+    }
+
+    // ================= EX321：TEXT 页的"动态示例文字" =================
+    //
+    // PC 出处（override.nut:2878 updateTextCount + system.nut:928 calcTextCount）：
+    //   · **onMain 每帧**调 updateTextCount()，只有 `m_on_tab == false && m_tab == 1` 才让 showCount 非 0；
+    //   · calcTextCount(maxnum, startTick)：`chStep = (1 - textSpeed) * 50` ms/字、`autoWait = (1 - autoSpeed) * 2000`
+    //     ms，`textTime = chStep * maxnum`，`allTime = textTime + 100 + autoWait`，`totalTime = allTime + 100`；
+    //     状态机 0=逐字打出（showCount = maxnum * time / textTime）→ 1=整句停留到 allTime →
+    //     2=空白到 totalTime → 回到 0 并重开计时（无限循环）。
+    //   · 文字本体是 `motioninfo` 里 type="text" 的那个元素：`今日から俺たちパートナーだね。よろしく、アイラ`
+    //     （23 字，fontSize 24），画在 `txt_speed_win`（tex#003/0066，650×79 的蓝窗）里、标签"テキスト表示サンプル"下面。
+    private var cfgTxT0 = 0L
+    private var cfgTxState = 0
+    private var cfgTxKey = ""
+    private var cfgTxShow = 0
+    /** motioninfo 里那条示例文字（getText("text") 取的就是它） */
+    private val CFG_SAMPLE_TEXT = "今日から俺たちパートナーだね。よろしく、アイラ"
+
+    /** 按 PC 的 calcTextCount 算这一帧该显示几个字 */
+    private fun cfgTextShowCount(now: Long, maxNum: Int): Int {
+        val speed = cfgVal["textSpeed"] ?: 1f
+        val auto = cfgVal["autoSpeed"] ?: 1f
+        val key = cfgTab.toString() + "|" + cfgOnTab + "|" + cfgFocus + "|" + speed + "|" + auto
+        if (key != cfgTxKey) { cfgTxKey = key; cfgTxT0 = now; cfgTxState = 0; cfgTxShow = 0 }
+        val time = (now - cfgTxT0).toFloat()
+        val chStep = (1f - speed) * 50f
+        val autoWait = (1f - auto) * 2000f
+        val textTime = chStep * maxNum
+        val allTime = textTime + 100f + autoWait
+        val totalTime = allTime + 100f
+        when {
+            cfgTxState > 1 -> {
+                if (time > totalTime) { cfgTxState = 0; cfgTxT0 = now; cfgTxShow = 0 } else cfgTxShow = 0
+            }
+            cfgTxState > 0 -> {
+                if (time > allTime) { cfgTxState = 2; cfgTxShow = 0 } else cfgTxShow = maxNum
+            }
+            textTime <= 0.001f || time >= textTime -> { cfgTxState = 1; cfgTxShow = maxNum }
+            else -> cfgTxShow = (maxNum * time / textTime).toInt().coerceIn(0, maxNum)
+        }
+        return cfgTxShow
+    }
+
+    /** 画示例文字：位置取数据里 `txt_speed_win` 的窗（跟着面板位移 dx 走，被窗裁掉） */
+    private fun drawCfgTextSample(parts: List<MotionDoc.Part>, dx: Float, k: Float, dyOff: Float) {
+        if (cfgTab != 1 || cfgOnTab || cfgPanelP < 0.05f) return
+        val doc = motion("config") ?: return
+        val box = parts.firstOrNull { it.label == "txt_speed_win" } ?: return
+        val ic = doc.icon(box.tex, box.icon) ?: return
+        val ox = if (box.hasOxy) box.ox else 0f
+        val oy = if (box.hasOxy) box.oy else 0f
+        val w = ic.w * box.sx
+        val h = ic.h * box.sy
+        val left = box.cx + dx - (ic.ox + ox) * box.sx
+        val top = box.cy - (ic.oy + oy) * box.sy
+        val n = cfgTextShowCount(android.os.SystemClock.uptimeMillis(), CFG_SAMPLE_TEXT.length)
+        if (n <= 0) return
+        val shown = CFG_SAMPLE_TEXT.substring(0, n.coerceAtMost(CFG_SAMPLE_TEXT.length))
+        val padX = 14f
+        val lines = wrapText(fontCodes, shown, w - padX * 2f)
+        // 蓝窗里"テキスト表示サンプル"那行是印在贴图上的，正文从它下面开始（24px 字 + 2px 行距）
+        val lineH = 26f
+        applyClip(floatArrayOf(left, top, w, h), k, dyOff)
+        for ((i, ln) in lines.withIndex()) {
+            if (i >= 2) break
+            drawTextRun(fontCodes, "textfont24", ln, left + padX, top + 27f + i * lineH, 1f, 1f, 1f, 1f)
+        }
+        applyClip(null, k, dyOff)
     }
 
     /**
