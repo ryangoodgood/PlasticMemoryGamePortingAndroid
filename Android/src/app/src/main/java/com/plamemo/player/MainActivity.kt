@@ -870,6 +870,8 @@ class MainActivity : AppCompatActivity() {
         }
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
+        // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
+        log("build EX316 tint+grey+close31+firstframe")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -1721,7 +1723,9 @@ class MainActivity : AppCompatActivity() {
             // EX311（用户："四个选项逐个向右渐变消失没出来"）：CONFIG 关面板**按数据的 26 帧**播，
             // 不再压成 8 帧 —— 压缩后四页签的错峰（数据 t=8/10/12/14 各淡出一行）只剩 1~2 帧，
             // 看起来就是"瞬间没了"。HELP 仍按 8 帧（它没有四行错峰）。
-            val closeFrames = if (closingPanel == "config") 0f else 8f
+            // EX316（用户："收回速度和 EXTRA 一致"）：EXTRA 页面 hide = 31 帧，CONFIG 数据 hide = 26 帧 ⇒
+            // 按 26→31 等比放慢（和打开时 46→31 的压缩同一套时间缩放，只是反向）。
+            val closeFrames = if (closingPanel == "config") 31f / 26f * 26f else 8f
             if (renderer.titlePanelBack(closeFrames)) {
                 // EX310（用户："CONFIG 返回要和 EXTRA 一样"）：EXTRA 每条 back 分支都有一声 `cancel`
                 // （`extraSe("cancel", …)`），CONFIG 关面板这条路以前**没有音效** —— 补齐。

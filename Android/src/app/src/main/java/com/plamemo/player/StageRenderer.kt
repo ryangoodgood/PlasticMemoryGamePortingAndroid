@@ -2213,6 +2213,9 @@ class StageRenderer(
 
     /** EX311：右面板刚起来时的"蓝框首帧门闩"（剩几帧不画 cursor，防整屏蓝底闪一下） */
     private var cfgCursorGate = 0
+
+    /** EX316：面板从无到有的**第一帧**（这一帧喂静态终态，不播 over/out） */
+    private var cfgFirstPaint = false
     /** EX306：level 1 点了**另一个**页签 = 先播 trans（左列动画），播完再把右面板拉起来 */
     @Volatile private var cfgRevealAfterTrans = false
     //
@@ -2402,7 +2405,9 @@ class StageRenderer(
      *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
      */
     private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
-        if (open && !cfgPanelOpen) cfgCursorGate = 2    // EX311：只在"从无到有"那一下上闩
+        // EX316：不再用 2 帧 opa 门闩（那只盖住、之后 cursor 仍会播 over/out ⇒ 闪一下再缩）；
+        // 改成"首帧喂静态终态"（见 cfgLayerVars 的 cfgFirstPaint 分支）。
+        if (open && !cfgPanelOpen) cfgFirstPaint = true
         cfgPanelOpen = open
         cfgPanelFrom = cfgPanelP
         cfgPanelDur = dur
@@ -2814,7 +2819,14 @@ class StageRenderer(
         for ((i, r) in configRowCfg().withIndex()) {
             v[r.label + "::disable"] = 0f
             v[r.part + "::disable"] = 0f
-            v[r.label + "::select"] = if (!cfgOnTab && i == cfgFocus) 2f else 3f
+            // EX316（用户："打开面板时选中蓝框出现又收回"）：面板**刚起来的第一帧**直接喂终态 ——
+            // 焦点行 = 1(`on`，静态满高亮)、其它 = 0(`off`，静态隐藏)，不播 `over`/`out`；
+            // 之后恢复正常语义（2=over、3=out），这样首帧就是最终样子，不会闪一下再缩回。
+            v[r.label + "::select"] = when {
+                cfgFirstPaint -> if (!cfgOnTab && i == cfgFocus) 1f else 0f
+                !cfgOnTab && i == cfgFocus -> 2f
+                else -> 3f
+            }
         }
         return v
     }
@@ -3112,13 +3124,9 @@ class StageRenderer(
                 g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
         }
         var cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
-        // EX311（用户："面板出来后所有选项会闪一下蓝框"）：右面板刚拉起来的前 2 帧，
-        // 各行 cursor 的 select/opa 还没被 cfgLayerVars 稳定下来（第一帧可能全是 2=over），
-        // 于是整屏蓝底闪一下。这里给 cursor 一个**首帧门闩**：2 帧内不画蓝底，之后正常。
-        if (pkg == "config" && cfgCursorGate > 0) {
-            cfgCursorGate--
-            for (q in cfgDraw2) if (q.label.trim().startsWith("cursor")) q.opa = 0f
-        }
+        // EX316：首帧门闩（EX311 的 2 帧 opa 归零）已删 —— 它只能"盖住"，第 3 帧 cursor 仍会
+        // 播 over/out（用户看到的"闪一下再收回"）。现在改成 cfgLayerVars 里首帧直接喂 0/1 静态终态。
+        if (pkg == "config" && cfgFirstPaint) cfgFirstPaint = false
         // EX311 诊断：逐帧画一批就记一次耗时（st + 部件数 + ms），用来区分"掉帧"与"帧数被拉长"
         if (slowDbg && slowLeft > 0 && pkg == "config") {
             slowLeft--
@@ -3160,6 +3168,18 @@ class StageRenderer(
                 })
             }
             if (bars.isNotEmpty()) {
+                // EX316：灰色暗刻度 = 同一张 0073 的**无 tint** 副本（`btn_slider_bar/off` 就是没 color 的那份），
+                // 铺满整条画在蓝条下面 ⇒ 左蓝右灰。蓝段仍按 value 用 clip 裁（数据 mask 窗口是跟随 knob 的，
+                // 直接套会只剩 5px，见 parity §14）。
+                if (cfgDbgWanted && cfgDbgN < 200) {
+                    val desc = bars.joinToString(",") { b ->
+                        "icon=" + b.icon + " color=0x" + Integer.toHexString(b.color) +
+                            " hasColor=" + b.hasColor
+                    }
+                    AppLog.i("Plamemo", "bar tint: " + desc + " n=" + bars.size)
+                }
+                // EX316：灰底副本**已撤**（见 parity §17：实测 0073 贴图本身就是蓝色、部件 hasColor=false，
+                // 灰段的来源不是 tint，需要另找数据层；先不动画面）。
                 // EX315：刻度条的"填充"本来就靠 clip 表达（EX313 把 clip 整个扔掉 ⇒ 全蓝、拖动没反馈）。
                 // 现在不扔：**按该行自己的数值重算 clip**（`value` → 条内比例），不再用继承来的那个
                 // 被 cursor mask 带偏的窗口；同时条仍最后画（在蓝底之上）。
@@ -3181,6 +3201,18 @@ class StageRenderer(
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+    }
+
+    /** EX316：复制一个部件（画灰底/蓝条两份用） */
+    private fun dupPart(p: MotionDoc.Part): MotionDoc.Part {
+        val q = MotionDoc.Part()
+        q.tex = p.tex; q.icon = p.icon; q.cx = p.cx; q.cy = p.cy; q.sx = p.sx; q.sy = p.sy
+        q.opa = p.opa; q.angle = p.angle; q.bm = p.bm; q.bmExplicit = p.bmExplicit
+        q.hasColor = p.hasColor; q.color = p.color; q.label = p.label; q.srcLayer = p.srcLayer
+        q.clip = p.clip?.copyOf(); q.flipX = p.flipX; q.flipY = p.flipY
+        q.hasOxy = p.hasOxy; q.ox = p.ox; q.oy = p.oy
+        q.mesh = p.mesh; q.meshRect = p.meshRect; q.meshOwn = p.meshOwn
+        return q
     }
 
     /** EX315：刻度条自己的矩形（未裁剪）＝ `cx,cy` ± 图元尺寸的一半 */
@@ -11113,8 +11145,17 @@ class StageRenderer(
             var qx = x; var qy = y; var qw = w; var qh = h
             if (p.flipX) { qx = x + w; qw = -w }
             if (p.flipY) { qy = y + h; qh = -h }
+            // EX316（用户给的数据）：`btn_slider_bar/on` 靠 **color tint** 区分蓝/灰（-1717986817）。
+            // 以前这里写死 1,1,1 ⇒ 忽略 color ⇒ 灰蓝同一色（"全蓝"就是这么来的）。
+            var cr = 1f; var cg = 1f; var cb = 1f
+            if (p.hasColor && p.color != 0 && p.color != -1) {
+                val ci = p.color
+                cr = ((ci shr 16) and 0xFF) / 255f
+                cg = ((ci shr 8) and 0xFF) / 255f
+                cb = (ci and 0xFF) / 255f
+            }
             if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                qx, qy, qw, qh, 1f, 1f, 1f, opa)
+                qx, qy, qw, qh, cr, cg, cb, opa)
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
