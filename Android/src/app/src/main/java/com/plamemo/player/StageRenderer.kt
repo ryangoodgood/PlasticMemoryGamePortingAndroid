@@ -2425,7 +2425,11 @@ class StageRenderer(
         } else {
             // EX314（用户："前面几乎不动，后面突然冲进来"）：smoothstep 起步太慢 ⇒ 换成幂曲线 p^0.7，
             // 前 25% 就有 ~40% 位移（EXTRA 的页面滑入是全程匀速，两者前段观感这才对得上）。
-            val e = Math.pow(f.coerceIn(0f, 1f).toDouble(), 0.7).toFloat()
+            // EX315（用户："直接套 EXTRA 的曲线"）：实测 EXTRA 的 `pm_extra_album/show` → `list_lay` 是
+            // t=0..15 静止（页面在屏外，看不见）+ t=15..30 **等速**滑 880→108 ⇒ 可见段是**线性**的。
+            // 我们的白卡从第 0 帧就可见，照抄"前一半静止"会变成用户说的「前面几乎不动」⇒
+            // 取 EXTRA 的**形状（线性等速）**，但铺满 31 帧。
+            val e = f.coerceIn(0f, 1f)
             cfgPanelP = cfgPanelFrom + (target - cfgPanelFrom) * e
         }
     }
@@ -2998,8 +3002,7 @@ class StageRenderer(
                 // EX314：原来线性压时间轴 ⇒ 右面板（数据 t=31..43 才滑）落在最后 1/3，看起来"突然冲进来"。
                 // 改成幂曲线 p^0.7 压时间轴：进度前移，面板在中段就开始滑，和 EXTRA 的全程在动一致。
                 val pp = (openT / showFrames).coerceIn(0f, 1f)
-                t = if (showFrames < sl)
-                    (Math.pow(pp.toDouble(), 0.7) * sl).toFloat() else openT
+                t = if (showFrames < sl) pp * sl else openT
             }
         }
         val k = 960f / doc.w
@@ -3134,12 +3137,14 @@ class StageRenderer(
         // EX312（用户拍板，贴图已核实）：`btn_slider_frame` 的底框贴图 tex#000/0071（203×35）
         // **本身就印着虚线**（两端虚线弧 + 底部一排虚线刻度），而 off/on/out/over/press 五个状态都用它，
         // 所以静止/选中态也会有虚线。PC 没有 ⇒ 这层只在**按下/拖动**时画；开关行的 0077 不受影响。
-        if (pkg == "config" && cfgDragRow < 0) {
-            // 0071 = `btn_slider_frame`（SETTINGS 页的滑条底框）、0072 = `btn_slider_chr_frame`（VOICE 页）；
-            // 0075/0076 = 两者各自的 `gauge_*_ring`（虚线圆环）。这四张都是"滑条框"层。
+        // EX315（用户："滑动条外边框要，但不能有虚线"）：0071/0072 自带虚线 ⇒ 换成 **0077**（干净圆角胶囊，
+        // 203×35，与 0071 同尺寸；开关行的 0077 是它自己的，互不影响）。ring(0075/0076) 仍不画。
+        if (pkg == "config") {
             cfgDraw2 = cfgDraw2.filterNot {
-                it.tex == "tex#000" && (it.icon == "0071" || it.icon == "0072" ||
-                    it.icon == "0075" || it.icon == "0076")
+                it.tex == "tex#000" && (it.icon == "0075" || it.icon == "0076")
+            }
+            for (q in cfgDraw2) {
+                if (q.tex == "tex#000" && (q.icon == "0071" || q.icon == "0072")) q.icon = "0077"
             }
         }
         // EX313（用户：选中行刻度条被蓝底盖住）：**刻度条必须最后画**（蓝底/胶囊都在它下面）。
@@ -3155,15 +3160,57 @@ class StageRenderer(
                 })
             }
             if (bars.isNotEmpty()) {
-                // EX313：刻度条被 `slider` 的 mask 裁剪窗切掉了（实测选中行 clip=600..760 而 bar 在 755..914），
-                // 用户要求「三态都必须可见」⇒ 刻度条**不参与裁剪**、并且最后画（在蓝底之上）。
-                for (q in bars) { q.clip = null; if (q.opa < 0.999f) q.opa = 1f }
+                // EX315：刻度条的"填充"本来就靠 clip 表达（EX313 把 clip 整个扔掉 ⇒ 全蓝、拖动没反馈）。
+                // 现在不扔：**按该行自己的数值重算 clip**（`value` → 条内比例），不再用继承来的那个
+                // 被 cursor mask 带偏的窗口；同时条仍最后画（在蓝底之上）。
+                for (q in bars) {
+                    val r = cfgBarRect(q)
+                    if (r != null) {
+                        val v = cfgBarValueAt(q)
+                        // 至少留 0.5px：宽 0 的 clip 在 GL 侧容易被当成"没有裁剪"（实测 0 档会整条画满）
+                        val w = Math.max(0.5f, r[2] * v.coerceIn(0f, 1f))
+                        q.clip = floatArrayOf(r[0], r[1], w, r[3])
+                    } else {
+                        q.clip = null
+                    }
+                    if (q.opa < 0.999f) q.opa = 1f
+                }
                 cfgDraw2 = cfgDraw2.filterNot {
                     it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
                 } + bars
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+    }
+
+    /** EX315：刻度条自己的矩形（未裁剪）＝ `cx,cy` ± 图元尺寸的一半 */
+    private fun cfgBarRect(p: MotionDoc.Part): FloatArray? {
+        val sz = motionPartSize("config", p) ?: return null
+        return floatArrayOf(p.cx - sz.first / 2f, p.cy - sz.second / 2f, sz.first, sz.second)
+    }
+
+    /**
+     * EX315：这根刻度条属于哪一行 → 该行的显示值（0..1，`skipMode` 已取反）。
+     * 行序 = 刻度条 cy 的升序；VOICE 两列按 cx 分列（>700 为右列），格号 = 行 × 列数 + 列。
+     */
+    private fun cfgBarValueAt(p: MotionDoc.Part): Float {
+        val rows = configRowCfg()
+        if (rows.isEmpty()) return 1f
+        val cys = ArrayList<Float>()
+        for (q in lastTitleParts) {
+            if (q.tex == "tex#000" && (q.icon == "0073" || q.icon == "0074")) {
+                if (cys.none { Math.abs(it - q.cy) < 12f }) cys.add(q.cy)
+            }
+        }
+        if (cys.isEmpty()) return 1f
+        cys.sort()
+        val gi = cys.indexOfFirst { Math.abs(it - p.cy) < 12f }
+        if (gi < 0) return 1f
+        val cols = cfgCols(cfgTab)
+        val col = if (cols > 1 && p.cx > 700f) 1 else 0
+        val slot = gi * cols + col
+        val row = rows.firstOrNull { it.rawIdx == slot } ?: return 1f
+        return configDisplayValue(row)
     }
 
     /**
