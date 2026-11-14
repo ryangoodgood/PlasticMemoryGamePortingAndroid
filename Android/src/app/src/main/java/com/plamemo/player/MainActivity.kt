@@ -893,7 +893,13 @@ class MainActivity : AppCompatActivity() {
             text = "图鉴"; textSize = 11f
             setOnClickListener { startActivity(android.content.Intent(this@MainActivity, GalleryActivity::class.java)) }
         }
-        val menuBtn = Button(this).apply { text = "存档"; textSize = 11f; setOnClickListener { showSlots() } }
+        // EX363：游戏内「存档」按钮 → 原版 pm_saveload 的 SAVE 面板（10 页 × 6 格）。
+        // 旧的系统 AlertDialog 降级为调试口：`--ei slotdlg 1`。
+        val slotDlg = (intent?.getIntExtra("slotdlg", 0) ?: 0) == 1
+        val menuBtn = Button(this).apply {
+            text = "存档"; textSize = 11f
+            setOnClickListener { if (slotDlg) showSlots() else openSavePanel(0) }
+        }
         bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(autoBtn); addView(skipBtn); addView(logBtn); addView(galBtn); addView(menuBtn)
@@ -974,6 +980,14 @@ class MainActivity : AppCompatActivity() {
         // EX337：--ei loadpanel 1 → 3 秒后直接开 CONTINUE 的 LOAD 面板（验动画/文字/点黑区退出）
         if ((intent?.getIntExtra("loadpanel", 0) ?: 0) == 1) {
             ui.postDelayed({ openLoadPanel(0) }, 3000L)
+        }
+        // EX363：--ei savepanel 1 [--ei savepage N] 直接开 SAVE 面板；--ei quicksave 1 走一次快速存档
+        if ((intent?.getIntExtra("savepanel", 0) ?: 0) == 1) {
+            val pg = intent?.getIntExtra("savepage", 0) ?: 0
+            ui.postDelayed({ openSavePanel(pg) }, 3000L)
+        }
+        if ((intent?.getIntExtra("quicksave", 0) ?: 0) == 1) {
+            ui.postDelayed({ autoSavePc() }, 6000L)
         }
         // EX362：--es seedprobe 1 → 把"全新安装种子"写成 0000/seed_probe.bin（不碰真实存档）
         if ((intent?.getStringExtra("seedprobe") ?: "") == "1") {
@@ -2141,20 +2155,26 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        // 0) CONTINUE → LOAD 的 pm_saveload 面板：点 6 格读档
+        // 0) pm_saveload 面板（LOAD / SAVE / QUICKLOAD）：点 6 格 —— LOAD 读档、SAVE 存档（EX363）
         if (renderer.saveLoadOpen()) {
             val p = renderer.screenToStage(vx, vy)
+            val mode = renderer.saveLoadMode() ?: "LOAD"
             val pageHit = renderer.saveLoadPageHit(p[0], p[1])
             if (pageHit != 0) {
                 applyLoadPage(loadPage + pageHit)
                 return
             }
             val slot = renderer.saveLoadHit(p[0], p[1])
-            log("load panel tap " + p[0].toInt() + "," + p[1].toInt() + " → " +
+            log("saveLoad panel tap " + p[0].toInt() + "," + p[1].toInt() + " mode=" + mode + " → " +
                     (slot?.let { "slot" + (it + 1) } ?: "miss") + " page=" + loadPage)
             if (slot != null) {
-                renderer.clearScreen()
-                loadSlotPage(loadPage, slot)
+                if (mode == "SAVE") {
+                    onSaveSlotTap(loadPage, slot)
+                } else {
+                    // 读档：先撤面板再进游戏（LOAD/QUICKLOAD 共用）
+                    renderer.clearScreen()
+                    loadSlotPage(loadPage, slot)
+                }
             } else if (renderer.saveLoadOutside(p[0], p[1])) {
                 // EX338：点黑区 = 退出。播 hide(16 帧) 后**必须把标题菜单接回来**，
                 // 否则 clearScreen() 之后就是纯黑（用户："save 退出后黑屏"）。
@@ -3925,6 +3945,101 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("load panel: pm_saveload/QUICKLOAD page=1/10（savedata_10..19）")
+    }
+
+    /**
+     * **EX363：游戏内 SAVE 面板**（PC `pm_saveload` 的 SAVE 对象，10 页 × 6 格 = 60 手动槽）。
+     * 与 LOAD 共用：淡黑进场、槽位标题/日期、缩略图、L/R + 横滑翻页、点黑区退出（渲染器里的 `saveLoadPhase`）。
+     * 区别只在点格子的行为：非空槽先弹 `YESNO_SAVE_OVER`（默认「いいえ」，PC `confirm(..., "no")`）。
+     */
+    /**
+     * 面板缩略图用的"游戏画面"快照。**必须在开面板之前抓**：面板一开，GL 读回的是面板/黑幕，
+     * 存进去就会把存档面板自己当缩略图（EX363 实测：面板里截图得到全 0 的帧）。
+     */
+    @Volatile private var panelThumbRgb: ByteArray? = null
+
+    private fun openSavePanel(page: Int = 0) {
+        loadPage = page.coerceIn(0, 9)
+        loadPanelClosing = false
+        panelThumbRgb = null
+        // 先抓一帧当前画面（≈1 帧），180 ms 后再进黑幕/面板；抓不到就退回上一次的 lastThumbRgb
+        captureSaveThumb { rgb -> panelThumbRgb = rgb ?: lastThumbRgb }
+        ui.postDelayed({ openSavePanelNow(page) }, 180L)
+    }
+
+    private fun openSavePanelNow(page: Int) {
+        loadPage = page.coerceIn(0, 9)
+        loadPanelClosing = false
+        renderer.startFade(hold = { renderer.contentReady() }, why = "save") {
+            renderer.openSaveLoad("SAVE")
+            renderer.setScreenParam(loadPage)
+            pushSaveLoadTexts(loadPage)
+            refreshSlotThumbs(loadPage)
+        }
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10")
+    }
+
+    /** 点 SAVE 面板的某一格：[page] 0..9、[slot] 0..5（槽号 = page*6+slot+1，1..60） */
+    private fun onSaveSlotTap(page: Int, slot: Int) {
+        val abs = page * PcSave.PAGE_SIZE + slot + 1
+        val existing = runCatching { saveStore.readSlot(page, slot) }.getOrNull()
+        if (existing != null && !existing.empty) {
+            // PC `confirm("YESNO_SAVE_OVER", "no")`：默认光标在「いいえ」
+            log("save panel: 槽 " + abs + " 非空 → YESNO_SAVE_OVER")
+            renderer.setDialogYesNo("YESNO_SAVE_OVER", focusNo = true) { r ->
+                if (r == 1) doSaveAt(page, slot, abs) else log("save panel: 覆盖取消（槽 " + abs + "）")
+            }
+            view.requestRender()
+        } else {
+            doSaveAt(page, slot, abs)
+        }
+    }
+
+    /**
+     * 真正写一条存档：截图 → `putSlot` → 写 systemdata（`lastSave` = 槽号）→ 刷新面板 → `DIALOG_SAVE_DONE` → 收起面板。
+     * [oldBase] 让 [makeGamedata] 以旧记录为底（EX362：不丢 `sceneCur`/`sceneArg`/`history`）。
+     */
+    private fun doSaveAt(page: Int, slot: Int, absSlot: Int) {
+        if (sceneKey.isBlank() || lines.length() == 0) {
+            android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val oldBase = runCatching { saveStore.readSlot(page, slot)?.gd }.getOrNull()
+        // PC 写盘时就是这条提示（`savesystem.nut` 的 DIALOG_SAVING / override.nut:401）
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING")
+        view.requestRender()
+        // 缩略图用**开面板前**抓的那一帧（面板内截图会拍到面板本身/全 0）
+        val thumb = panelThumbRgb ?: lastThumbRgb
+        fun finish(rgb: ByteArray?) {
+            if (!done.compareAndSet(false, true)) return
+            runCatching {
+                saveStore.putSlot(page, slot, makeGamedata(rgb, oldBase))
+                writeSystemData(lastSave = absSlot)
+                log("save panel: 写入槽 " + absSlot + " page=" + page + " idx=" + slot +
+                        " scene=" + sceneKey + " point=" + saveStore.pointAt(sceneKey, txNow().coerceAtLeast(0)))
+                refreshSlotThumbs(page)
+                pushSaveLoadTexts(page)
+                renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_DONE")
+                view.requestRender()
+                // 提示 ~1.2 s → 收弹窗 → 收起面板（hide 16f + 32 帧淡回，退出与 LOAD 同一条路）
+                ui.postDelayed({
+                    renderer.clearDialog()
+                    // 等弹窗自己的 hide（29 帧 ≈ 483 ms）播完再收面板，否则提示会压在回游戏的画面上
+                    ui.postDelayed({
+                        if (renderer.saveLoadClose()) view.requestRender()
+                    }, 520L)
+                }, 1200L)
+            }.onFailure {
+                log("save panel: 写入失败 " + it)
+                renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_FAILED")
+                view.requestRender()
+            }
+        }
+        // 先让"保存中"提示出 1~2 帧，再真正写盘（写盘本身 <5 ms）
+        ui.postDelayed({ finish(thumb) }, 220L)
     }
 
     private fun applyLoadPage(pageAbs: Int) {

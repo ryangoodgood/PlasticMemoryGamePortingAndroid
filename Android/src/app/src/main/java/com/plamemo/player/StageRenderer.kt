@@ -637,6 +637,14 @@ class StageRenderer(
                         " 个、真画 " + screenParts + " 个）")
                 }
             }
+            // EX363：**面板之上的确认框**（SAVE 的 YESNO_SAVE_OVER）。这一支以前直接 return ⇒
+            // 弹窗状态在、画面却不画（点得到、看不到）。放在 drawScreen 之后、黑罩之前。
+            if (dlgState != null) {
+                // EX363：`pm_saveload` 面板上要能看到 NOTIFY（`DIALOG_SAVING` / `DIALOG_SAVE_DONE`），
+                // 所以这一支对存档面板放行所有弹窗；其它整屏面板仍只让 YESNO 通过。
+                if (dlgState!!.startsWith("YESNO") || dlgOnTitle || screenMotion == "pm_saveload") drawDialog()
+                else cancelDialog()
+            }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             if (lineDbgOn) linePixelProbe()          // EX28-③：本帧画完后沿选中行读一次像素
             if (flickDbgOn) screenLuminance()        // EX29：开/关容器闪烁的逐帧均值
@@ -4288,6 +4296,7 @@ class StageRenderer(
      * 空槽文字由调用方给（原版是 `MESSAGE_NODATA`）。
      */
     private var hideTxtDbg = 0
+    private val txtBoxLogged = HashSet<String>()
 
     private fun drawSaveSlotTexts(doc: MotionDoc, obj: String, state: String, t: Float, k: Float, dyOff: Float) {
         val texts = slTexts
@@ -4295,6 +4304,13 @@ class StageRenderer(
         val boxes = runCatching {
             doc.areaBoxes(obj, state, t, mapOf<String, Float>("select" to 0f, "disable" to 0f))
         }.getOrNull() ?: return
+        // 一次性把（对象,状态）的 txt 框全打出来：核对 txt0N 的编号与画面位置是否一致
+        // （SAVE 与 LOAD 的 motioninfo 不一定同序，EX363 排查用）
+        val tag = obj + "/" + state
+        if (txtBoxLogged.add(tag)) {
+            AppLog.i("Plamemo", "txtBoxes " + tag + " :: " + boxes.filter { it.area.contains("txt") }
+                .joinToString(",") { it.area + "@" + f1(it.x) + "," + f1(it.y) + " " + f1(it.w) + "x" + f1(it.h) })
+        }
         if (state == "hide" && hideTxtDbg++ < 4) {
             AppLog.i("Plamemo", "txtBox hide t=" + f1(t) + " n=" + boxes.size + " :: " +
                 boxes.take(6).joinToString(",") { it.area + "@" + f1(it.x) + "," + f1(it.y) })
@@ -7592,6 +7608,9 @@ class StageRenderer(
 
     /** 存档/读档面板（pm_saveload）是否正开着 */
     fun saveLoadOpen(): Boolean = screenMotion == "pm_saveload" && screenStateName != null
+
+    /** 面板当前是哪个对象：`SAVE` / `LOAD` / `QUICKLOAD`（EX363：同一套命中/文字/缩略图，按 mode 分派行为） */
+    fun saveLoadMode(): String? = if (saveLoadOpen()) screenStateName?.uppercase() else null
 
     // ===== EX337：CONTINUE → LOAD 面板的进出场 + 槽位文字 + 点黑区退出 =====
     /** 面板 open 时刻（>0 = 还在播 `show`，数据 16 帧滑入；播完清 0） */
