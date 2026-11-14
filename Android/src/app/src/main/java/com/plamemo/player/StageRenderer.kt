@@ -1019,11 +1019,20 @@ class StageRenderer(
             // 顶行仍然是本格第一行（不被裁），底行也不会跨到下一格。
             // EX351（用户："文字上面被裁了一点"）：UV 内缩半纹素后顶行只覆盖了半个像素 ⇒ 顶笔画看着被削。
             // 目标四边形**向上撑 1 个设备像素**（y-0.5、h+1），采样范围不变（不会拉进上一行），顶行完整。
-            // EX353（用户："顶部还是被裁，加 3 个像素"）：四边形再往上撑，y-4.5、h+5。
-            // 采样范围仍是本格（`gy+0.5 .. gy+gh-0.5`），所以不会拉进上一行；只是把顶行在竖直方向
-            // 摊薄到 5 个设备像素，视觉上就不会有"顶笔画少一截"的感觉。
-            if (tex != null) drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f,
-                pen, yTop + dyG * scale - 4.5f, gw * scale, gh * scale + 5f, r, g, b, a)
+            // EX354（用户："把之前加的去掉，源采样加一个像素"）：
+            // 目标四边形恢复原样（不再往上摊），改成**源矩形向上多取 1 个像素**：
+            //   · 采样 y 从 `gy-1` 开始（上边再加半纹素避免混色）到 `gy+gh-1` 结束（下边仍不跨格）；
+            //   · 目标从 `yTop-1` 开始、高 `gh+1`，与新采样一一对应（不是拉伸）。
+            // gy=0 时没有上一行可取，退回到 `gy+0.5 / gh-1`（不跨格）。
+            if (tex != null) {
+                if (gy >= 1f) {
+                    drawGlyph(tex, gx + 0.5f, gy - 0.5f, gw - 1f, gh, pen, yTop + dyG * scale - 1f,
+                        gw * scale, gh * scale + 1f, r, g, b, a)
+                } else {
+                    drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale,
+                        gw * scale, gh * scale, r, g, b, a)
+                }
+            }
             pen += adv * scale
         }
     }
@@ -1386,12 +1395,11 @@ class StageRenderer(
             val id = IntArray(1)
             GLES20.glGenTextures(1, id, 0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
-            // EX349（用户："下面再裁 1 像素，上面再留 1 像素"）：反复调 ±1px 都会带出新问题 ——
-            // 上移会拉进**上一排字形**的墨（顶部出现短横）、下裁会切笔画。根子是 `GL_LINEAR` 在字形边界
-            // 采样到相邻字形。字形图集改用 **GL_NEAREST**：边界不再混色，灰线/顶部被裁**同时消失**，
-            // 且源矩形可以用回完整的 `(gx, gy, gw, gh)`（不再靠缩边）。
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            // EX354（用户："把之前加的去掉，源采样加一个像素"）：NEAREST 虽然不混色，但 16px 字形里
+            // 顶部那一行只是 alpha 20~120 的**淡笔画**，最近邻放大成 2 个硬像素，看起来就像"被裁掉一截"。
+            // 回到 `GL_LINEAR`（PC 也是整屏线性放大），混色由 UV 半纹素内缩控制（见 drawTextRun）。
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
