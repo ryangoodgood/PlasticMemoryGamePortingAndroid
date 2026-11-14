@@ -3308,20 +3308,17 @@ class StageRenderer(
                 // 而采样器对带连续参数的状态会自动把时间轴定在 `t = value`（`ParamSpec.frameOf`），
                 // 于是 mask 的 coord 帧间插值就是"原版填充"，`p.clip` 由数据给出。
                 // 所以这里**只做 z 序**（刻度条最后画，压在高亮底上），clip / opa 一律用数据给的。
-                // EX322：数据 `on/over/press/out` 给滑条帧/条挂 `color 0x999999`（乘算压暗）—— 实机看着发紫，
-                // 用户明确不要。这里只对滑条的这四张图（0071/0072 帧、0073/0074 条）**忽略这层 tint**，
-                // 于是"按下"只剩数据自己的 `gauge_sound_ring` 点线环（+ 条按 value 变化），不再变色。
-                for (q in cfgDraw2) {
-                    if (q.tex != "tex#000") continue
-                    if (q.icon != "0071" && q.icon != "0072" && q.icon != "0073" && q.icon != "0074") continue
-                    if (q.hasColor && q.color == -1717986817) { q.hasColor = false; q.color = 0 }
-                }
+                // EX324：EX322 那段"忽略滑条 tint"的补丁**已删** —— 根因修好后，`0x999999` 在 MODULATE2X 下
+                // 是 **1.2 倍提亮**（不再是 0.6 倍压暗），所以按下时滑条自然变亮，不用再动 color。
                 // EX323（用户："没看到，会不会被挡住了"）：`gauge_sound_ring`（0075）是"按下"那一态的点线环，
                 // 但它和胶囊在**同一个状态**里，我们的层序把它画在胶囊**下面** ⇒ 被 0071 的不透明胶囊整块盖住，
                 // 只剩露在轮廓外的几个点（用户看到的"外层胶囊有灰点、像没裁好"就是它）。
                 // 环本来就比胶囊大一圈（0075 是 195×27 的描边，跟着胶囊走），原意是**压在胶囊上的高亮描边**，
                 // 所以把它像刻度条一样稳到列表末尾（最后画）。
-                val rings = cfgDraw2.filter { it.label == "gauge_sound_ring" }
+                // EX324（用户："外层胶囊有灰点先回退"）：`gauge_sound_ring` 那圈点线环**不再画**（回退）。
+                // 数据里它只在 on/over/press/out 出现，物性上是一圈点线描边；用户看到的是"灰点、像没裁好"，
+                // 而且按下态现在有 1.2 倍提亮（见 drawMotionParts 的 MODULATE2X 修正）作为反馈，足够。
+                val rings = emptyList<MotionDoc.Part>()
                 // 注意：必须把环从原位**摘掉**再加到末尾，否则会画两遍（原位那份被胶囊盖住、只剩外圈几个点，
                 // 就是用户看到的"外层胶囊有灰点"）。
                 cfgDraw2 = (cfgDraw2.filterNot {
@@ -11335,14 +11332,20 @@ class StageRenderer(
             var qx = x; var qy = y; var qw = w; var qh = h
             if (p.flipX) { qx = x + w; qw = -w }
             if (p.flipY) { qy = y + h; qh = -h }
-            // EX316（用户给的数据）：`btn_slider_bar/on` 靠 **color tint** 区分蓝/灰（-1717986817）。
-            // 以前这里写死 1,1,1 ⇒ 忽略 color ⇒ 灰蓝同一色（"全蓝"就是这么来的）。
+            // EX324（用户："选中态好像真有变亮吧，查查源码"）：**确实是变亮**。
+            // 依据 `third_party/eluna/crates/eluna/src/emote.rs:3495-3504`（反汇编对过原生）：
+            //   帧上的 `bm` 低 4 位选 D3D 混合方程，**高 4 位 0x10 = MODULATE2X**（默认 bm=0x10），
+            //   而 `color` 是**四角顶点色**、中性值是 **0x808080FF**（0.5）—— 0.5×2 = 1.0 才是原色。
+            //   ⇒ 有效倍数 = **2 × c/255**（饱和到 1）。所以 `0x999999` = 0.6×2 = **1.2 倍（更亮）**、
+            //   `0x666666` = 0.8 倍（略暗，缩略图的"压暗"就是这个）、`0xFFFFFF` = 2 倍（打亮到纯白）。
+            // 以前我们按 0..1 直接乘 ⇒ 0x99 变成 0.6 倍（更暗）—— 这就是"选中态发紫"的根因。
             var cr = 1f; var cg = 1f; var cb = 1f
             if (p.hasColor && p.color != 0 && p.color != -1) {
                 val ci = p.color
-                cr = ((ci shr 16) and 0xFF) / 255f
-                cg = ((ci shr 8) and 0xFF) / 255f
-                cb = (ci and 0xFF) / 255f
+                // 不能钳到 1：MODULATE2X 的"亮"就是靠 >1 的倍数再让 GPU 每通道饱和（0x99 ⇒ 1.2×）
+                cr = ((ci shr 16) and 0xFF) / 127.5f
+                cg = ((ci shr 8) and 0xFF) / 127.5f
+                cb = (ci and 0xFF) / 127.5f
             }
             if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
                 qx, qy, qw, qh, cr, cg, cb, opa)
