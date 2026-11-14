@@ -126,6 +126,10 @@
 | `--ei savepanel 1 [--ei savepage N]` | 3 s 后直接开 **SAVE** 面板（第 N 页，0 基；EX363） |
 | `--ei quicksave 1` | 6 s 后走一次快速存档（自动页 + `title0.quickdata`；EX363） |
 | `--ei slotdlg 1` | 「存档」按钮退回旧的系统 `AlertDialog`（对照用；EX363） |
+
+**标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
+`powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`
+覆盖 5 项：菜单 BACK→卡片 / CONTINUE 展开态 BACK→收起 / 标题 SE / 游戏内 BACK→YESNO_TITLE / LOAD 返回保持子层。
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；**EX301 起按下会取一张 120×72 alpha 掩膜**判"点空隙"（不再靠包围盒兜底），矩形全 miss 时取最近区；姿态变化仍会略偏（逐帧形状要 A6-B 的 eluna 采样）。
