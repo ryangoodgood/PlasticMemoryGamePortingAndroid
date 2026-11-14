@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX351 glyph-topstretch")
+        log("build EX352 glyph-top2-fadeout")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2126,8 +2126,14 @@ class MainActivity : AppCompatActivity() {
                             // EX344：只把面板撤掉，标题留在原地（进入时就没清它）⇒ 退出即"进入时的画面"，
                             // 不重放 TITLEMENU/show。
                             renderer.clearScreen()
+                            // EX352（用户："load 退出时的黑屏不是直接成菜单，也要有动态效果"）：
+                            // 面板收起后屏幕是全黑 ⇒ 用 `coverBlackNow(32f)` 从黑**淡回**标题（和进 EXTRA/NOTES 同一套
+                            // 8/255 节奏），而不是"啪一下"露出菜单。
+                            renderer.coverBlackNow(32f, "load-out")
+                            // coverBlackNow 进的是"停黑等放行"态，必须立刻放行才会**淡回**（否则一直黑，超时 4s 兜底）
+                            renderer.releaseFade("load-out")
                             view.requestRender()
-                            log("load panel: closed → 回原画面（标题未重绘）")
+                            log("load panel: closed → 32 帧淡回标题")
                         }
                     }, 340L)
                 }

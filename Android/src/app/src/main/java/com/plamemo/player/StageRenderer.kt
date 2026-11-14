@@ -1019,8 +1019,10 @@ class StageRenderer(
             // 顶行仍然是本格第一行（不被裁），底行也不会跨到下一格。
             // EX351（用户："文字上面被裁了一点"）：UV 内缩半纹素后顶行只覆盖了半个像素 ⇒ 顶笔画看着被削。
             // 目标四边形**向上撑 1 个设备像素**（y-0.5、h+1），采样范围不变（不会拉进上一行），顶行完整。
+            // EX352（用户："顶部还是削了一点，上方加一个像素"）：四边形再往上撑 1px（y-1.5、h+2），
+            // 采样范围不变 ⇒ 只是顶部多出 1 个设备像素的过渡，不会拉进上一行。
             if (tex != null) drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f,
-                pen, yTop + dyG * scale - 0.5f, gw * scale, gh * scale + 1f, r, g, b, a)
+                pen, yTop + dyG * scale - 1.5f, gw * scale, gh * scale + 2f, r, g, b, a)
             pen += adv * scale
         }
     }
