@@ -2224,6 +2224,18 @@ class StageRenderer(
     private var cfgSelOutUntil = LongArray(0)
     /** 光标 `out` 的帧数（数据里 cursor 对象 out 状态的 lastTime = 16） */
     private val CFG_CURSOR_OUT_FRAMES = 16f
+    /** EX325（取证）：跳过某个 icon 的部件（`--es skipicon 0070`），用来定位"外层胶囊灰点"是谁画的 */
+    @Volatile private var skipIcon = ""
+    fun setSkipIcon(s: String?) { skipIcon = s ?: "" }
+
+    /**
+     * EX325（用户："点击或拖动后一直亮着，直到点击/拖动其他选项、蓝框消失、面板收起"）：
+     * **点亮的滑条行**。按下某根滑条 → 点亮它并保持；点/拖别的行、蓝框收起（cfgOnTab）、收起/关闭面板、换页签
+     * 都会把它清掉。点亮用 `select=1(on)`（数据里 on 与 press 同色：`0x999999` ⇒ 1.2 倍提亮），
+     * 正在按/拖那根仍用 4(press)。
+     */
+    private var cfgLitRow = -1
+
     /** EX322：滑条 press 松开后播 `out`（数据 12 帧，点线环淡出）用的"哪一行 + 到什么时候" */
     private var cfgSliderOutRow = -1
     private var cfgSliderOutUntil = 0L
@@ -2292,6 +2304,7 @@ class StageRenderer(
             cfgSelOutUntil = LongArray(0)
             cfgSliderOutRow = -1
             cfgSliderOutUntil = 0L
+            cfgLitRow = -1
             // EX307/EX308：引导条重新算（reset ⇒ 下一帧喂 type=tab+1）
             guideCfg.reset()
             startOpenProbe("config-title")   // EX309：从标题进 CONFIG 的耗时（show 压缩后）
@@ -2333,6 +2346,7 @@ class StageRenderer(
         cfgTab = n
         cfgFocus = 0
         cfgOnTab = true
+        cfgLitRow = -1
         return true
     }
 
@@ -2397,6 +2411,7 @@ class StageRenderer(
             if (!cfgOnTab) {
                 cfgOnTab = true
                 cfgFocus = 0
+                cfgLitRow = -1          // EX325：蓝框消失 ⇒ 滑条熄灯
                 AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 2，行上有蓝框）→ 先收回焦点、面板不动")
                 return "blur"
             }
@@ -2433,6 +2448,7 @@ class StageRenderer(
         if (!cfgOnTab) {
             cfgOnTab = true
             cfgFocus = 0
+            cfgLitRow = -1              // EX325：蓝框消失 ⇒ 滑条熄灯
             AppLog.i("Plamemo", "config: 收起请求（" + why + "）→ 行上有蓝框，先收回焦点、面板不动")
             return true
         }
@@ -2447,6 +2463,8 @@ class StageRenderer(
      *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
      */
     private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
+        // EX325：面板收起/展开都熄灯（"直到面板收起"）
+        if (!open) cfgLitRow = -1
         // EX316 的 2 帧 opa 门闩、以及 EX316 的"首帧喂静态终态"都已删 —— 两者都只是把 flash 推后，
         // 真正的病根是"没选中的行也在喂 out"，见 cfgLayerVars 的 EX318 说明。
         if (cfgAnimDbg) cfgAnimLeft = 80
@@ -2842,6 +2860,9 @@ class StageRenderer(
         val h = cfgRowAtPoint(sx, sy) ?: return false
         if (h.kind != 0 || h.px0 > h.px1 || sx !in h.px0..h.px1) return false
         cfgDragRow = h.row; cfgDragL = h.px0; cfgDragR = h.px1
+        // EX325：按下就点亮这一行（松手后继续亮，直到别的行被点/蓝框消失/面板收起）
+        cfgLitRow = h.row
+        AppLog.i("Plamemo", "config slider lit row=" + h.row)
         configFocusStep(h.row - cfgFocus)
         val k = configSetByX(h.row, sx)
         AppLog.i("Plamemo", "config drag start row=" + h.row + " bar=" + f1(h.px0) + ".." + f1(h.px1) +
@@ -2915,8 +2936,9 @@ class StageRenderer(
             // 按下/拖动这一根滑条时喂 `select = 4`（press → 出 `gauge_sound_ring` 点线环），松手后喂 3(out) 12 帧淡出，其余一律 0(off)。
             if (r.part.isNotEmpty() && r.part != r.label) {
                 v[r.part + "::select"] = when {
-                    i == cfgDragRow -> 4f
-                    i == cfgSliderOutRow && nowMs < cfgSliderOutUntil -> 3f
+                    i == cfgDragRow -> 4f                                  // 正在按/拖：press
+                    i == cfgLitRow -> 1f                                   // 点亮（保持）
+                    i == cfgSliderOutRow && nowMs < cfgSliderOutUntil -> 3f // 刚松手：out 12 帧
                     else -> 0f
                 }
             }
@@ -3040,6 +3062,11 @@ class StageRenderer(
             return true
         }
         if (cfgFocus == old) return false
+        // EX325：焦点换到别的行 ⇒ 之前点亮的滑条熄灭（"直到点击/拖动其他选项"）
+        if (cfgLitRow >= 0 && cfgLitRow != cfgFocus) {
+            AppLog.i("Plamemo", "config slider unlit row=" + cfgLitRow + "（焦点换到 " + cfgFocus + "）")
+            cfgLitRow = -1
+        }
         AppLog.i("Plamemo", "config focus " + old + " → " + cfgFocus)
         return true
     }
@@ -3244,6 +3271,12 @@ class StageRenderer(
                 g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
         }
         var cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
+        // EX325（取证）：`--es skipicon 0070` 逐个排除"外层胶囊灰点"是谁画的
+        if (pkg == "config" && skipIcon.isNotEmpty()) {
+            val before = cfgDraw2.size
+            cfgDraw2 = cfgDraw2.filterNot { it.icon == skipIcon }
+            if (cfgDbgWanted) AppLog.i("Plamemo", "skipicon " + skipIcon + " → 去掉 " + (before - cfgDraw2.size) + " 个部件")
+        }
         // EX318：EX311 的 2 帧门闩与 EX316 的"首帧喂终态"都已删 —— 病根在 cfgLayerVars
         // （没选中的行也在喂 out），那里已改成"只在真失去焦点时播一次 out"。
         // EX311 诊断：逐帧画一批就记一次耗时（st + 部件数 + ms），用来区分"掉帧"与"帧数被拉长"
@@ -3315,10 +3348,10 @@ class StageRenderer(
                 // 只剩露在轮廓外的几个点（用户看到的"外层胶囊有灰点、像没裁好"就是它）。
                 // 环本来就比胶囊大一圈（0075 是 195×27 的描边，跟着胶囊走），原意是**压在胶囊上的高亮描边**，
                 // 所以把它像刻度条一样稳到列表末尾（最后画）。
-                // EX324（用户："外层胶囊有灰点先回退"）：`gauge_sound_ring` 那圈点线环**不再画**（回退）。
-                // 数据里它只在 on/over/press/out 出现，物性上是一圈点线描边；用户看到的是"灰点、像没裁好"，
-                // 而且按下态现在有 1.2 倍提亮（见 drawMotionParts 的 MODULATE2X 修正）作为反馈，足够。
-                val rings = emptyList<MotionDoc.Part>()
+                // EX325（用户："选中态内部应该还有一圈"）：把 `gauge_sound_ring` 找回来**画在胶囊里面**。
+                // 它就是 0075（195×27 的点线圆角描边），比胶囊 203×35 小一圈 ⇒ 天然是"内圈"。
+                // 之前看到的"外层灰点"是**图集渗色**（见 drawMotionParts 的 inset 修正），不是这圈，所以环可以留。
+                val rings = cfgDraw2.filter { it.label == "gauge_sound_ring" }
                 // 注意：必须把环从原位**摘掉**再加到末尾，否则会画两遍（原位那份被胶囊盖住、只剩外圈几个点，
                 // 就是用户看到的"外层胶囊有灰点"）。
                 cfgDraw2 = (cfgDraw2.filterNot {
@@ -11216,6 +11249,39 @@ class StageRenderer(
         return d
     }
 
+    /** EX325：把 `config`/`tex#000` 里胶囊（0071/0072）矩形内 alpha < 64 的"毛边"像素清成完全透明 */
+    private fun cleanCapsuleFringe(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        // BitmapFactory 解出来的是**不可变**的（setPixels 会抛 IllegalStateException）⇒ 先拷一份可变位图
+        val bmp = src.copy(android.graphics.Bitmap.Config.ARGB_8888, true) ?: return src
+        runCatching {
+            val rects = intArrayOf(603, 37, 203, 35,   // 0071
+                                   344, 183, 142, 35)  // 0072
+            val x0 = rects[0].coerceAtLeast(0)
+            val y0 = rects[1].coerceAtLeast(0)
+            val w = rects[2].coerceAtMost(bmp.width - x0)
+            val h = rects[3].coerceAtMost(bmp.height - y0)
+            var cleared = 0
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, x0, y0, w, h)
+            for (i in px.indices) {
+                if ((px[i] ushr 24) in 1..63) { px[i] = 0; cleared++ }
+            }
+            bmp.setPixels(px, 0, w, x0, y0, w, h)
+            val x1 = rects[4].coerceAtLeast(0)
+            val y1 = rects[5].coerceAtLeast(0)
+            val w1 = rects[6].coerceAtMost(bmp.width - x1)
+            val h1 = rects[7].coerceAtMost(bmp.height - y1)
+            val px1 = IntArray(w1 * h1)
+            bmp.getPixels(px1, 0, w1, x1, y1, w1, h1)
+            for (i in px1.indices) {
+                if ((px1[i] ushr 24) in 1..63) { px1[i] = 0; cleared++ }
+            }
+            bmp.setPixels(px1, 0, w1, x1, y1, w1, h1)
+            AppLog.i("Plamemo", "config capsule fringe cleaned: " + cleared + " px")
+        }.onFailure { AppLog.i("Plamemo", "capsule fringe clean fail: " + it) }
+        return bmp
+    }
+
     /** 无损 PNG（assets/motion/<包>/tex#00N-texture.png）——UI 不能走有损 WebP */    private fun motionPage(pkg: String, name: String): Int {
         val key = pkg + "/" + name
         motionPageTex[key]?.let { return it }
@@ -11232,7 +11298,13 @@ class StageRenderer(
                     .use { BitmapFactory.decodeStream(it, null, opt) }
             }.getOrNull() ?: assets.open("webp/motion/" + pkg + ".psb.m/" + name + "-texture.webp")
                 .use { BitmapFactory.decodeStream(it, null, opt) } ?: return 0
-            motionPageSize[key] = bmp.width to bmp.height
+            // EX325（用户："外层胶囊有灰色的点…要不然直接像素级去掉"）：**像素级**清掉胶囊外缘的
+            // 半透明"毛边"。实测（`_cfgfix/dots_probe.txt`）：胶囊左边外沿有一列 alpha≈0.3 的抗锯齿像素，
+            // 2.08 倍线性放大后按采样网格**时有时无** ⇒ 在蓝色选中条上显成一串深色小点（白底时看不出来）。
+            // 这里只对 `config` 的 `tex#000` 页、且只在 0071/0072（胶囊帧）的矩形内，把 alpha < 64 的像素清零，
+            // 边缘因此变成"硬边"（放大会是整齐的台阶，不再是断续的点），其它图标/页面一律不动。
+            val texBmp = if (pkg == "config" && name == "tex#000") cleanCapsuleFringe(bmp) else bmp
+            motionPageSize[key] = texBmp.width to texBmp.height
             val id = IntArray(1)
             GLES20.glGenTextures(1, id, 0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
@@ -11240,7 +11312,8 @@ class StageRenderer(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, texBmp, 0)
+            if (texBmp !== bmp) texBmp.recycle()
             bmp.recycle()
             motionPageTex[key] = id[0]
             id[0]
@@ -11347,7 +11420,12 @@ class StageRenderer(
                 cg = ((ci shr 8) and 0xFF) / 127.5f
                 cb = (ci and 0xFF) / 127.5f
             }
-            if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+            // EX325（用户："外层胶囊有灰点，像没裁好"）：**图集渗色**。GL_LINEAR 采样会在图标边缘
+            // 把图集里**相邻图标**的像素混进来（`tex#000` 里 0071 左边紧挨着另一张 203×35 的图、只隔 1~2px；
+            // 字体那条管线早就为此 inset 过）。胶囊圆角边缘是半透明的，渗进来的邻居像素就沿左端弧线显成一串"灰点"，
+            // 而圆角外正好是蓝色高亮 ⇒ 特别显眼。修法：源矩形**向内 inset 半个纹素**（0.5px）。
+            if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(),
+                ic.left + 0.5f, ic.top + 0.5f, ic.w - 1f, ic.h - 1f,
                 qx, qy, qw, qh, cr, cg, cb, opa)
         }
         applyClip(null, k, dyOff + dy)
