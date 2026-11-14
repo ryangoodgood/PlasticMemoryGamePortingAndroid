@@ -2273,6 +2273,21 @@ class StageRenderer(
     private var exFadeT0 = 0L
     private var exFadeFrames = 0f
 
+    /**
+     * EX358（用户："参考 EXTRA/CONFIG，完全可以做单独的黑幕层来控制和作为 load 背景"）：
+     * **同一次调用里**完成"撤面板 + 黑幕压住 + 开始淡出"，顺序是 ①先起淡出（alpha=1）②再撤面板。
+     * 这样即使 GL 线程在两次赋值之间渲染了一帧，那也是"面板 + 全黑"，不可能漏出标题；
+     * 而黑幕层本身就是 LOAD 面板打开期间的背景，进出用的是同一张"黑"。
+     */
+    private var exitDbg = 0
+
+    fun closeLoadToTitle(frames: Float = 32f) {
+        exitDbg = 40               // EX358 取证：接下来 40 帧逐帧打日志
+        startExitFade(frames)      // ① 先把黑幕 alpha 置 1（GL 侧下一帧必然全黑）
+        screenStateName = null     // ② 再撤面板：标题在这层黑幕底下换上来
+        AppLog.i("Plamemo", "load panel: closeLoadToTitle（黑幕保持 → " + frames.toInt() + " 帧淡回）")
+    }
+
     /** 从全黑开始淡出（等价 PC 的 fade_in：一张全黑图，每帧把不透明度降 8/255） */
     fun startExitFade(frames: Float = 32f) {
         exFadeT0 = android.os.SystemClock.uptimeMillis()
@@ -2296,6 +2311,11 @@ class StageRenderer(
         // EX237：进房黑幕也走这一层 —— GL 帧里"画房间的同一帧"就把黑罩盖上去，
         // 不会出现"房间先亮、黑幕下一帧才来"的错位。
         val lv = maxOf(fadeLv, glVeilAlpha(), exitFadeAlpha())
+        if (exitDbg > 0) {
+            AppLog.i("Plamemo", "exitFrame f=" + frameCount + " scr=" + (screenStateName ?: "-") +
+                    " title=" + (titleState != null) + " lv=" + f2(lv) + " cover=" + f2(frameCover))
+            exitDbg--
+        }
         if (lv <= 0f) return
         drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
     }
@@ -7586,7 +7606,15 @@ class StageRenderer(
         val now = android.os.SystemClock.uptimeMillis()
         if (slCloseT0 > 0L) {
             val t = (now - slCloseT0) / 1000f * 60f
-            if (t >= 16f) { slCloseT0 = 0L; clearScreen(); return "hide" to 16f }
+            // EX359（用户答"类型1：满亮菜单一闪"）：**这里原来直接 `clearScreen()`** —— 收起播完那一帧
+            // 面板就撤了，而 MainActivity 那边的延时兜底（340 ms）还没到 ⇒ 中间约 4 帧是**满亮菜单**
+            // （黑幕为 0）。改成在同一帧里"起淡出(alpha=1) + 撤面板"，黑幕层一直压着，32 帧淡回。
+            if (t >= 16f) {
+                slCloseT0 = 0L
+                startExitFade(32f)
+                screenStateName = null
+                return "hide" to 16f
+            }
             return "hide" to t
         }
         if (slOpenT0 > 0L) {

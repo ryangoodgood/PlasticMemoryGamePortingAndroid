@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX357 exitfade-renderer")
+        log("build EX359 loadexit-atomic")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2130,16 +2130,11 @@ class MainActivity : AppCompatActivity() {
                             // 再把它的不透明度 255→0 每帧减 256/30≈8**（32 帧）。所以顺序必须是
                             // ① 先上黑幕（此时屏上还是面板的黑底）② 再撤面板 ③ 隔两帧才放行淡回 ——
                             // 反过来做（先 clearScreen）会漏出**一帧完整菜单**，看起来就是"先出现菜单再变黑再淡出"。
-                            // EX357（用户："还是会闪"）：不再用 UI 线程的 coverBlackNow/releaseFade 两步，
-                            // 改成渲染器持有的 `startExitFade(32f)` —— 时间戳在 GL 线程侧求值，t=0 时 alpha 就是 1.0，
-                            // **黑幕不可能缺席一帧**。先起淡出、再隔一帧清屏，标题在黑幕底下换上来。
-                            renderer.startExitFade(32f)
+                            // EX359：**收起播完那一帧由渲染器自己接管**（见 saveLoadPhase 里的 startExitFade）——
+                            // 这里不再做任何延时/清屏，避免"面板已撤、黑幕还没盖"的空档。
+                            loadPanelClosing = false
                             view.requestRender()
-                            view.postDelayed({
-                                renderer.clearScreen()
-                                view.requestRender()
-                            }, 70L)
-                            log("load panel: closed → exitFade(32f) 从全黑淡回，70ms 后清屏")
+                            log("load panel: closed → 渲染器接管：黑幕 → 32 帧淡回")
                         }
                     }, 340L)
                 }
