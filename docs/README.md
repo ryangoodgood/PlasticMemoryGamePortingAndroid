@@ -16,7 +16,7 @@
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
 | [键位清单.md](键位清单.md) | PC 原作 108 条键位（file:line）+ 我们端缺口 | 现行（参考） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **572**（EX316） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **572**（EX317） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
@@ -26,7 +26,7 @@
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX316 = 6 个**（EX310–EX316；出 EX316 后按约删掉 EX309）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
+| 历史包 | 根目录按用户要求留 **5 个历史 + 现行 EX317 = 6 个**（EX311 / 312 / 314 / 315 / 316 / 317；缺 313 是因为它与 314 同一提交、没有独立包）（约 8.6 GB，E: 115 GB 可用）。2026-11-13 一次清掉 53 个旧包（回收 74.5 GB）。装包前先看 `/data` 余量（现 88%），`adb install` 空间不足会**静默失败**，装完核对设备 `base.apk` 的 MD5 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -64,21 +64,16 @@
 | 菜单/EXTRA 字体位置 | 四行文字层：未选中在舞台 x=56、选中红字 x=58（+斜体字模差异）；`--ei lbldbg 1` 逐帧打 `cx/ox/lx/opa` | EX280–EX290 的排查过程在 `工作记录` 533–542 |
 | EXTRA 进入默认选中 | 进菜单（`extraEnterMenu(keepSel=false)`）= **ALBUM 红字选中、不打开容器**（`extraSel=0` + `changeCursor` 的 `select=2,0,0,0`），说明条显示 ALBUM 那句；收起容器（`keepSel=true`）仍保持原选中、不清实例时钟 | EX308；日志 `changeCursor focus=0` / `extra guide: comment=0`，截图 `_shots/ex308/enter_default.png` |
 | 两条蓝条共用 | EXTRA 的 `comment`(0..3) 与 CONFIG 的 `guide`(0/1)+`type`(0..27) 走同一个私有状态机 `GuideBar(tag, clearFirst)`：统一「索引→参数值 / 序号变化先清零再下一帧喂 / 转场期隐藏」；绘制仍各自数据驱动（BG 面板 prm vs `layerVars[guide::*]`），因为两套对象树和参数名完全不同 | EX308；`tickExtraGuide()` / `tickCfgGuide(visible)` |
-| CONFIG 打开耗时 | EX309 起与 EXTRA **同帧**：标题→CONFIG 31~32f（`CONFIG/show` 46 帧按时间轴等比压到 31）、点当前页签 31f、点另一个页签 32f（数据 `trans_XtoY` 30 帧压到 24 + 滑入 7）；EXTRA 基准 31~32f。探针日志 `openProbe config → Nf` / `openProbe extra → Nf` | EX309；`_shots/ex309/open_*.png` |
-| CONFIG 滑条「虚线」 | 数据贴图内容，不是我们多画：`btn_slider_frame` 的 on/over/press 会叠 `gauge_sound_ring`(0075，虚线圆角框) —— **已过滤**；剩下的虚线弧/刻度**印在 pill 贴图 `tex#000/0071` 里**（导出 `_shots/ex310/tex_0071.png`）。要彻底去掉只能裁贴图/遮罩（偏离数据，未做） | EX311 |
-| CONFIG 关闭动画 | 关面板按数据 `CONFIG/hide` **26 帧**播（不再压成 8 帧），四页签按数据 t=8/10/12/14 **逐个向右淡出**；HELP 仍 8 帧 | EX311；`_shots/ex311/hide_1.png` |
 | CONFIG 打开耗时（结论） | 墙钟 **30~32f / 521~528ms**、帧均 16.4~17.6ms（EXTRA 32f/518ms）；逐帧 `drawMotionParts` **0~1ms**、无掉帧/无上传尖峰 ⇒ 慢在**动画本身 520ms**，不在渲染（本轮只诊断未改） | EX311；`--ei slowdbg 1` |
-| CONFIG 滑条交互 | **点哪调哪 + 按住拖动**：按下落在滑条框内 → `frac=(x-L)/(R-L)` 量化到 6/7/11 档并立即写值，MOVE 实时跟手、UP 结束；几何复用 `cfgRowAtPoint`。**EX311**：映射范围左右各内缩 `CFG_SLIDER_INSET=10` 舞台 px ⇒ 右端内侧 10 设备 px 也能出满档（实测 11/11），左端同理 1/11 | EX310/EX311；日志 `config drag <var> x=… → 0.5 (6/11)` |
-| CONFIG 行内层级 | 同一行里 `cursor*`（整行蓝底）**永远画在滑条/开关下面**：数据里同行 cursor/slider 的先后不逐行一致，`cfgOrderByRow()` 按行稳定把 `cursor*` 排到本行最前 | EX310；截图 `_shots/ex310/zorder_zoom.png` |
+| CONFIG 滑条交互 | **点哪调哪 + 按住拖动**：按下落在滑条框内 → `frac=(x-L)/(R-L)` 量化到 6/7/11 档并立即写值，MOVE 实时跟手、UP 结束；几何复用 `cfgRowAtPoint`。识别范围左右**不对称内缩**：`CFG_SLIDER_INSET_L=10` / `CFG_SLIDER_INSET_R=24`（舞台 px，右端约 12% 宽）⇒ 距右边缘 ~61 设备 px 即满档（实测 11/11），左端内侧 1/11、中间 6/11 | EX310/EX314；日志 `config drag <var> x=… → 0.5 (6/11)` |
 | CONFIG 关闭帧数 | 数据 `CONFIG/hide` 26 帧 **等比放慢到 31 帧**（与打开 46→31 同一套时间缩放，反向），实测 530ms ≈31.8 帧（EXTRA 页面 hide 31 帧 ≈517ms） | EX316 |
 | 首帧蓝框 | EX311 的 2 帧 opa 门闩已删（只盖住、之后仍播 over/out）；改 `cfgFirstPaint`：面板从无到有**第一帧**直接喂静态终态（焦点行 `select=1`、其它 `select=0`），之后恢复 2/3 | EX316 |
-| 滑条填充 | 刻度条的蓝色进度**由 clip 表达**：`clip=(barLeft, top, barWidth×value, height)`（宽度下限 0.5px，宽 0 会被 GL 当无裁剪）。EX313 曾把 clip 扔掉 ⇒ 全蓝、拖动无反馈；EX315 恢复并用**本行数值**重算，不再用继承来的 cursor mask 窗口（那是偏的：`clip=600..760` vs 条 755..914） | EX315；`_shots/ex315/values_3.png`（1/6、4/6、6/6） |
+| 滑条填充（蓝段 + 未使用暗段） | 每根刻度条先画一份 `clip=null`、`opa=0.30`（`CFG_BAR_DIM_ALPHA`）的**整条暗底**（=未使用百分比），再画按 `value` 裁剪的满不透明蓝段：`clip=(barLeft, top, barWidth×value, height)`，宽度下限 0.5px（宽 0 会被 GL 当无裁剪）。数据里**没有灰刻度贴图**（0073/0074 中心像素都是 (81,175,241)），所以暗段只能同图降透明度 | EX315/EX317；`_shots/ex317_cmp.png` |
 | 滑条外框 | 原外框 `0071/0072` 自带虚线 ⇒ 用同尺寸干净胶囊 **`0077`** 顶替（frame 部件 icon 改写），三态都画、在刻度条下面；开关行自己的 0077 不受影响 | EX315；4 倍放大 `_shots/ex315/frame_zoom.png` |
 | 打开曲线 | **线性等速**：实测 EXTRA `pm_extra_album/show` 的 `list_lay` 是 t=0..15 静止（屏外）+ t=15..30 等速滑 880→108 ⇒ 可见段线性；CONFIG 滑入与 `CONFIG/show` 的 46→31 压缩都用线性，总 31 帧 | EX315 |
 | 选中行蓝框 & 刻度条 | 行内 z 序固定 **`cursorbase`(0070) → `cursor_highlight`(0069) → 刻度条(0073/0074) → 文字**：实心蓝盖掉 0070 的虚线边框；刻度条 `clip=null` 且最后画 ⇒ 静止/选中/拖动三态都完整可见（原来被 `slider` 的 mask 裁到只剩 5px） | EX313/EX314；`_shots/ex314/sel_zoom4x.png` |
-| 打开动画曲线 | 进度曲线 `p^0.7`（原 smoothstep）：前 25% 走 38% 位移、前 50% 走 62%（EXTRA 的页面滑入是全程在动）；`CONFIG/show` 的 46→31 帧压缩也用同曲线；总帧数仍 31 | EX314 |
 | 滑条右端识别 | `CFG_SLIDER_INSET_L=10` / `CFG_SLIDER_INSET_R=24`（舞台 px）：距右边缘 ~61 设备 px 即满档（实测 11/11），左端内侧 1/11、中间 6/11 | EX314 |
-| 滑条「虚线」 | **已去掉**：虚线是两个来源 —— ① `gauge_sound_ring`(0075/0076) 虚线圆环；② **滑条底框贴图本身** `btn_slider_frame`=0071 / `btn_slider_chr_frame`=0072（203×35，圆角胶囊 + 两端虚线弧 + 底部虚线刻度）。现在**非拖动状态**一律不画这四张（0071/0072/0075/0076），只有按下/拖动时才画；开关行的干净胶囊 0077/0078 不受影响 | EX311/EX312；`_shots/ex312/three_states.png` |
+| 滑条外框与虚线 | 虚线两个来源：① `gauge_sound_ring`(0075/0076) 虚线圆环 —— **非拖动不画**；② 底框贴图 `btn_slider_frame`=0071 / `btn_slider_chr_frame`=0072（203×35，自带虚线弧/刻度）—— **从不画**，frame 部件 icon 改指干净胶囊 `0077`，三态都画、垫在刻度条下面。开关行的 0077/0078 不受影响 | EX311/EX312/EX315；`_shots/ex312/three_states.png` |
 | CONFIG 底部引导条 | 蓝条（`nav_ガイド帯`）**level 1/2 都画、不随面板收起**；文字由 `guide`/`type` 两个参数驱动（`gui_text/normal` 的 `type` 0..27 = 27 条引导 + 1 空）。序号照 PC `changeNaviMsg`：页签栏 = tab+1，行焦点 = 光标+5/7/10/16（用 `MenuButtonList` 原始下标）；序号变化先清 0 再下一帧喂（走数据 `on` 的滑入）；`trans_XtoY` 的 30 帧期间隐藏。**EX310**：换字**不再用渲染侧 alpha**（EX309 那版把数据滑入盖掉了），改回 PC 两帧顺序并保持 guide=1，让 `gui_text/on` 自己播 20 帧：文字 x 16→6 从右往左滑、`index_triangle` 闪；换字时 `resetInstancesUnder("guidetext")` 重置实例时钟（否则它在末帧、滑入被跳过） | EX307/EX310；`--ei guidedbg 1` 逐帧打 `guide trace … g0@59.0 o0 → 49.0 o255`，截图 `_shots/ex310/guide_*` |
 | CONFIG 两级模型 | **级别 1 = 自创「无面板」**：只画左列四页签（背景/竖线/未选圈/已选红字+短长线），右面板与底部导航带不画；**级别 2 = 右面板开着**。进 CONFIG 落级别 1；级别 1 点页签 = 选中（数据 `over`/`out` 照播）+ 拉起右面板 `ok`；级别 2 点左列任意一行（含当前行）= 收起回级别 1、选中不变 `cancel`；BACK 同语义（级别 2 收起 / 级别 1 才关面板）。收起展开 **31 帧**右滑 260 + 淡出（EX309 从 16 帧改成 31，与 EXTRA 页面 `show`/`hide` 同值）。命中仍用 EX305 口径（列右缘=字模右缘，行带=相邻中点） | EX306；对照表 `work/_cfg_extra_parity.md` §7，截图 `_shots/ex306/` |
 
@@ -124,6 +119,9 @@
 - ~~左侧选项卡红字左偏 / 过渡重影 / 点击跳变~~ **已修**（EX289–EX293：帧级 `ox` + 按层名实例化 + 类型插值规则），见 §2b。
 - ~~HELP 进入黑屏速度不对 / 退出黑屏~~ **已修**（EX297–EX299），见 §2b。
 - ~~CG 放大复位没有入口~~ **已改为手势**（EX295/296）：无屏幕控件，见 §2b。
+- **CONFIG 属"自造实现"的三处**（有意偏离数据，均有记录）：① 滑条填充按 `value` 自算 `clip`，不用数据 `slider/slider` 的 type=7 mask（那是跟随 knob 的窗口，`coord -155`）；② 滑条未使用刻度用同图 `opa=0.30` 的暗底表达，因为包里没有灰刻度贴图；③ 滑条外框用 `0077` 干净胶囊顶替自带虚线的 `0071/0072`。
+- **CONFIG 引导条序号依赖数据表**：`{+5,+7,+10,+16}` 偏移与 `MenuButtonList` 原始下标（VOICE 第 10 项是 `null` 占位）绑定，换语言/改表要同步，否则会喂错一条引导文字。
+- **CONFIG 静止/选中态没有滑条外框那一层**的"虚线刻度"细节：现在外框是 0077（无虚线），如果以后要还原原美术的虚线刻度，需要裁贴图/加遮罩（属美术取舍，需拍板）。
 
 ## 4. 专题文档
 
