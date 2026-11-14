@@ -142,6 +142,9 @@ class MainActivity : AppCompatActivity() {
     private var downFrame = 0
     /** 按下时刻（墙钟）。EX32-④：甩动的"按住帧数"要按**逻辑帧**（60/秒）算，见 [holdFramesSince] */
     private var downAt = 0L
+    /** EX336：CONFIG 引导条长按（方案 1）的计时器与"已触发"标记 */
+    private var cfgHold: Runnable? = null
+    private var cfgHoldFired = false
 
     /**
      * 按住多少**逻辑帧** —— 脚本 `FlickControl.m_touch_count`（override.nut:6310）与
@@ -278,6 +281,23 @@ class MainActivity : AppCompatActivity() {
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             view.requestRender()
                             return@setOnTouchListener true
+                        }
+                        // EX336（用户选方案 1）：CONFIG 里**长按底部引导条中间** = PC 的 Y 键「設定を初期化しますか？」
+                        // —— 手机没有 Y 键，原版这个功能在触屏上没有任何入口（见 docs 进度总览 191/192）。
+                        if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            if (pd[1] > 500f && pd[0] in 240f..720f) {
+                                val rr = Runnable {
+                                    cfgHoldFired = true
+                                    renderer.configAskRestore()
+                                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                    view.requestRender()
+                                    log("config 长按引导条 → YESNO_INIT 确认框")
+                                }
+                                cfgHold = rr
+                                ui.postDelayed(rr, 700L)
+                                log("config 引导条按下 → 已武装长按（700ms）")
+                            }
                         }
                         // EXTRA 的手势起点：甩动判定要「按下点 → 松手点」的位移 + 按住帧数
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
@@ -564,6 +584,9 @@ class MainActivity : AppCompatActivity() {
                         renderer.stopSkinshipDragFx()
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        // EX336：长按引导条 —— 松手时如果已经触发过，就吃掉这次点击
+                        cfgHold?.let { ui.removeCallbacks(it); cfgHold = null }
+                        if (cfgHoldFired) { cfgHoldFired = false; return@setOnTouchListener true }
                         // EX310：滑条拖动结束 —— 这一下不再当点击派发
                         if (cfgDrag) {
                             cfgDrag = false
@@ -881,7 +904,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX335 yesno-confirm")
+        log("build EX336 cfg-hold-init")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
