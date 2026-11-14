@@ -4213,10 +4213,11 @@ class StageRenderer(
             val scale = 1f
             val size = if (isSub) 12f else 16f
             val tw = if (isSub) textWidthOf(fontCodes12, str) else textWidth16(str)
-            // EX341（用户："字的位置不对，empty 甚至不一样高"）：不要"在各自的框里垂直居中" ——
-            // txt0N 是 38 高、txt0N_sub 是 80 高，各自居中就会一行偏上一行偏下。
-            // 统一改成**按框顶对齐**：title 顶到 txt 框顶、sub 顶到 sub 框顶（两者本来在同一条竖线上）。
-            val x = b.x * k + (b.w * k - tw) / 2f
+            // EX343（用户："看看源码"）：源码里文本默认就是 `align = 0, valign = 0`（左对齐 + 顶端对齐，
+            // 见 `envplayer.nut:2544-2547 SELECT_TEXT_DEFAULT`；pm_saveload 的 text1..6 也没写别的）。
+            // 我们之前是**水平居中** —— 所以"位置不对"。现在按数据框左上角左对齐 + 顶端对齐。
+            // 注：txt 容器的 +100 偏移已经算进 `b.x` 里（266 舞台 px，正好在缩略图右侧）。
+            val x = b.x * k + 2f
             val y = (b.y * k + dyOff) + if (isSub) 2f else 1f
             if (isSub) drawTextRun(fontCodes12, "textfont12", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
             else drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)

@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX342 loadpanel-baseline-swipe80")
+        log("build EX343 loadpanel-fadeorder-leftalign")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -3839,13 +3839,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openLoadPanel(page: Int = 0) {
         loadPage = page.coerceIn(0, 9)
-        renderer.setTitle(null)
-        renderer.clearScreen()
-        // EX341（用户："进入 save 应该有黑屏的动态效果，与 extra 的进入黑屏曲线一样"）：
-        // 直接复用 EXTRA/CONFIG 那条 `startFade(hold=contentReady)` —— 32 帧淡到黑 → 黑里开面板 →
-        // 面板 show(16 帧) 播完、真的画出内容再撤黑。
+        // EX343（用户："进入是直接黑屏，没有渐变"）：`setTitle(null)` / `clearScreen()` 必须在**到黑那一帧**
+        // 才做（放进 then 里）；放在 startFade 前面就等于"先瞬间清屏变黑、再淡黑" ⇒ 看不到渐变。
         loadPanelClosing = false
         renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
+            renderer.setTitle(null)
+            renderer.clearScreen()
             renderer.openSaveLoad("LOAD")
             renderer.setScreenParam(loadPage)
             pushSaveLoadTexts(loadPage)
@@ -3859,10 +3858,10 @@ class MainActivity : AppCompatActivity() {
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
     private fun openQuickLoadPanel() {
         loadPage = 10
-        renderer.setTitle(null)
-        renderer.clearScreen()
         loadPanelClosing = false
         renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
+            renderer.setTitle(null)
+            renderer.clearScreen()
             renderer.openSaveLoad("QUICKLOAD")
             renderer.setScreenParam(0)
             pushSaveLoadTexts(10)
