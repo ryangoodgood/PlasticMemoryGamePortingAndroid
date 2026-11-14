@@ -1007,7 +1007,10 @@ class StageRenderer(
             // 每个字都从 yTop 开始画（顶端对齐）⇒ 带降部的 p/y 和 e/m/t 不在一条基线上。
             val dyG: Float = if (gl.size > 5) (-gl[5]).toFloat() else 0f
             val tex = fontTex(fontName, page)
-            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop + dyG * scale,
+            // EX344（用户："所有字下面都有灰线，像没裁干净"）：字形矩形是**紧贴**的 —— 实测 textfont16 里
+            // `e` = (743,0,10,16)，而 y=16 这一行就是**下一排字形**的墨（alpha 114）。GL_LINEAR 在矩形
+            // 下边缘会采到半像素 ⇒ 每个字脚下一道灰线。和 motion 图标一样，源矩形**内缩半个纹素**。
+            if (tex != null) drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale,
                 gw * scale, gh * scale, r, g, b, a)
             pen += adv * scale
         }

@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX343 loadpanel-fadeorder-leftalign")
+        log("build EX344 glyph-inset-titlekeep")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2123,11 +2123,11 @@ class MainActivity : AppCompatActivity() {
                     view.postDelayed({
                         if (loadPanelClosing) {
                             loadPanelClosing = false
+                            // EX344：只把面板撤掉，标题留在原地（进入时就没清它）⇒ 退出即"进入时的画面"，
+                            // 不重放 TITLEMENU/show。
                             renderer.clearScreen()
-                            // EX339（用户："save 退出应回到主菜单"）：不是 Press START 卡片，而是**主菜单**
-                            titleMode = true
-                            enterMenu()
-                            log("load panel: closed → 回主菜单")
+                            view.requestRender()
+                            log("load panel: closed → 回原画面（标题未重绘）")
                         }
                     }, 340L)
                 }
@@ -3842,9 +3842,10 @@ class MainActivity : AppCompatActivity() {
         // EX343（用户："进入是直接黑屏，没有渐变"）：`setTitle(null)` / `clearScreen()` 必须在**到黑那一帧**
         // 才做（放进 then 里）；放在 startFade 前面就等于"先瞬间清屏变黑、再淡黑" ⇒ 看不到渐变。
         loadPanelClosing = false
+        // EX344（用户："退出到主菜单不用重新画，保证退出时是进入时的画面"）：
+        // **不清标题** —— LOAD 面板本来就画在标题之上（drawScreen 会先垫一层 title），
+        // 这样淡入时标题在变暗、退出时同一帧标题原样回来，不用重放菜单动画。
         renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
-            renderer.setTitle(null)
-            renderer.clearScreen()
             renderer.openSaveLoad("LOAD")
             renderer.setScreenParam(loadPage)
             pushSaveLoadTexts(loadPage)
@@ -3860,8 +3861,6 @@ class MainActivity : AppCompatActivity() {
         loadPage = 10
         loadPanelClosing = false
         renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
-            renderer.setTitle(null)
-            renderer.clearScreen()
             renderer.openSaveLoad("QUICKLOAD")
             renderer.setScreenParam(0)
             pushSaveLoadTexts(10)
