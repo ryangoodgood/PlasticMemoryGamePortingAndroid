@@ -1384,9 +1384,13 @@ class MotionDoc(src: String) {
             // `segAt` 返回 `[i, t0, t1]`，当前帧 type==3 时按 `(t-t0)/(t1-t0)` 插值到下一帧。
             val t0 = if (sg != null) sg[1] else 0f
             val t1 = if (sg != null) sg[2] else 0f
+            // EX347（用户："图片和文字不是完全随着面板运动，插值有问题"）：**位置通道要走帧上的 `ccc` easing**，
+            // 和 `sample()`（886-900 行）完全同一口径。之前 areaLayers 用线性 ⇒ 面板本体按曲线滑、
+            // 缩略图/文字按直线走，两边一前一后（看起来"没完全跟着"）。
             val fr = if (t1 > t0 + 0.0001f) ((t - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
+            val ef = if (fr > 0f && cur.ccc >= 0) easeAt(cur.ccc, fr) else fr
             val nxt = if (fr > 0f) contentOf(L.frames, i + 1) else null
-            fun mix(a: Float, b: Float) = if (nxt != null) a + (b - a) * fr else a
+            fun mix(a: Float, b: Float) = if (nxt != null) a + (b - a) * ef else a
             val cx2 = mix(cur.cx, nxt?.cx ?: cur.cx)
             val cy2 = mix(cur.cy, nxt?.cy ?: cur.cy)
             val zx2 = mix(cur.zx, nxt?.zx ?: cur.zx)

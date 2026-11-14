@@ -1010,10 +1010,15 @@ class StageRenderer(
             // EX344（用户："所有字下面都有灰线，像没裁干净"）：字形矩形是**紧贴**的 —— 实测 textfont16 里
             // `e` = (743,0,10,16)，而 y=16 这一行就是**下一排字形**的墨（alpha 114）。GL_LINEAR 在矩形
             // 下边缘会采到半像素 ⇒ 每个字脚下一道灰线。和 motion 图标一样，源矩形**内缩半个纹素**。
-            // EX345（用户："文字上面被裁掉一点，只裁下面"）：**只削下边缘**半个纹素（灰线来自下一排字形），
-            // 上边缘保持原样 —— 之前上下都缩 0.5 会把字的顶部笔画削掉。
-            if (tex != null) drawGlyph(tex, gx, gy, gw, gh - 0.5f, pen, yTop + dyG * scale,
-                gw * scale, gh * scale, r, g, b, a)
+            // EX345：只削下边缘半个纹素（灰线来自下一排字形）。
+            // EX348（用户："文字上面还是有点被裁的痕迹，加一个像素看看"）：源矩形**向上多取 1 px**、
+            // 目标四边形也**加高 1 px**（所以字不是被拉伸，而是把顶部那一行也算进来）。gy=0 时夹到 0。
+            if (tex != null) {
+                val gy2 = maxOf(0f, gy - 1f)
+                val extra = gy - gy2
+                drawGlyph(tex, gx, gy2, gw, gh - 0.5f + extra, pen, yTop + dyG * scale - extra * scale,
+                    gw * scale, (gh + extra) * scale, r, g, b, a)
+            }
             pen += adv * scale
         }
     }
