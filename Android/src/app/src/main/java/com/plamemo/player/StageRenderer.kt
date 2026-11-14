@@ -2386,6 +2386,15 @@ class StageRenderer(
             return "busy"
         }
         if (cfgPanelOpen) {
+            // EX320（用户："有选中蓝框时，点左侧先取消蓝框，再点一下收起面板"）：
+            // 行上有蓝框（cfgOnTab=false）⇒ 第一次点左列只把光标收回页签栏（蓝框播 out 消失），
+            // 面板**不动**；第二次点才收起。返回 "blur" 让调用方播 `cursor`（焦点变更）而不是 cancel。
+            if (!cfgOnTab) {
+                cfgOnTab = true
+                cfgFocus = 0
+                AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 2，行上有蓝框）→ 先收回焦点、面板不动")
+                return "blur"
+            }
             startCfgPanel(false)
             AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 2）→ 收起右面板回 level 1，选中保持 " + cfgTab)
             return "close"
@@ -2415,6 +2424,13 @@ class StageRenderer(
     /** EX306：BACK / B —— level 2 收起回 level 1（不关面板）；level 1 返回 false 交给调用方关面板。 */
     fun configCollapsePanel(why: String): Boolean {
         if (titlePanel != "config" || !cfgPanelOpen || cfgPanelT0 != 0L) return false
+        // EX320：行上有蓝框时，B 也只是收回焦点（与点左列同一口径），面板等第二次才收。
+        if (!cfgOnTab) {
+            cfgOnTab = true
+            cfgFocus = 0
+            AppLog.i("Plamemo", "config: 收起请求（" + why + "）→ 行上有蓝框，先收回焦点、面板不动")
+            return true
+        }
         startCfgPanel(false)
         AppLog.i("Plamemo", "config: 收起右面板（" + why + "）→ level 1，选中保持 " + cfgTab)
         return true
@@ -2635,7 +2651,7 @@ class StageRenderer(
          * EX306 的右面板收起/展开帧数；EX309 从 16 改成 **31** —— 与 EXTRA 的页面 `show`/`hide`
          * （31 帧）对齐，这样"收起来 / 拉起来"两条动画的节奏也和 EXTRA 一致。
          */
-        const val CFG_PANEL_ANIM_FRAMES = 31f
+        const val CFG_PANEL_ANIM_FRAMES = 15f
 
         /**
          * EX318：**收起**时可见运动的帧数 = **15**。数据依据：EXTRA 的页面 `hide` 里 `list_lay`
@@ -2656,8 +2672,12 @@ class StageRenderer(
         /** EX309：level 1 点另一个页签时，数据 `trans_XtoY` 实际播的帧数（原 30 帧等比压到 24） */
         const val CFG_EXPAND_TRANS = 24f
 
-        /** EX309：trans 播完后右面板滑入的帧数（24 + 7 = 31） */
-        const val CFG_EXPAND_REVEAL = 7f
+        /**
+         * EX320（用户："有时候运动曲线还是不对，有时候对"）：**所有入口都同一套时长 + 同一条曲线**。
+         * 以前：同页签展开 31 帧、换页签后滑入只有 7 帧、收起 15 帧 ⇒ 同一块面板三次走三样速度。
+         * 现在统一 = 15 帧（= EXTRA 页面 `hide` 的可见段），配合 [panelEase] 那条数据曲线。
+         */
+        const val CFG_EXPAND_REVEAL = 15f
 
         /**
          * 收起/展开时右面板的横向位移（舞台 px）= **白卡整块滑出屏幕**：白卡 `basic_win` cx=588、宽 745
@@ -3131,11 +3151,9 @@ class StageRenderer(
                         // 左列 + 底栏都不参与右面板的滑出：底栏是整宽部件，跟着滑会露空白，
                         // 引导文字在"收起/展开"期间也应当一直挂在原地。
                         if (cfgLeftColumnPart(q) || cfgChromePart(q)) continue
-                        // EX319（用户："改成同一个曲线"）：右面板的进退直接用**数据里 EXTRA 那条曲线**
-                        // （`easing[0]` 的自然三次样条：20% 时间走 63% 位移，强 ease-out），
-                        // 不再用自造的 smoothstep；也不再乘 opa —— EXTRA 的页面是**纯滑不淡**，
-                        // 位移量改成"白卡左缘滑出屏幕"（744 舞台 px），所以收起时是真的滑走。
-                        val e = doc.easeAt(0, pr)
+                        // EX319/EX320：用 **EXTRA 页面滑动那条数据曲线**（不是 smoothstep、也不是
+                        // config 包自己的 easing[0] —— 那是另一条，u=0.2 只走 0.51）。见 [panelEase]。
+                        val e = panelEase(pr)
                         q.cx += (1f - e) * CFG_PANEL_SLIDE
                     }
                 }
@@ -3263,6 +3281,37 @@ class StageRenderer(
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+    }
+
+    /**
+     * EX320：CONFIG 右面板的进退曲线 = **EXTRA 页面滑动那条数据曲线**，逐点照抄，不是自造：
+     * `pm_extra_album/album/show` 的 `list_lay` 关键帧是 t=15(f, ccc=0) → t=30，即**段首帧**带
+     * `ccc=0` ⇒ 顶层 `easing[0]` 的自然三次样条（`p` = 节点二阶导）。下面三行是那份表原样。
+     * 为什么不用 `@[doc.easeAt]`：`config` 包自己的 `easing[0]` 是**另一条**曲线（u=0.2 只走 0.51，
+     * 而 EXTRA 这条走 0.63），所以在 CONFIG 里取 `easeAt(0, …)` 得到的手感仍然"和 EXTRA 不一样"。
+     * 曲线采样：u=0.1→0.444、0.2→0.625、0.3→0.738、0.5→0.875、0.8→0.974（强 ease-out）。
+     */
+    private val PANEL_EASE_X = floatArrayOf(
+        0f, 0.0180489831f, 0.0473533124f, 0.204641968f, 0.369157761f,
+        0.469865739f, 0.5831196f, 0.709103644f, 0.8480024f, 1f)
+    private val PANEL_EASE_Y = floatArrayOf(
+        0f, 0.151997641f, 0.290896326f, 0.630842268f, 0.795358062f,
+        0.859534562f, 0.911902666f, 0.9526467f, 0.981951f, 1f)
+    private val PANEL_EASE_M = floatArrayOf(
+        0f, -226.564072f, -21.5682468f, -4.979511f, -2.25159979f,
+        -1.6176914f, -1.1491437f, -0.8008155f, -0.7599864f, 0f)
+
+    /** 自然三次样条求值（与 `MotionDoc.easeAt` 同一算式，节点换成 EXTRA 那条） */
+    private fun panelEase(u: Float): Float {
+        val uu = u.coerceIn(0f, 1f)
+        var i = 0
+        while (i < PANEL_EASE_X.size - 2 && PANEL_EASE_X[i + 1] < uu) i++
+        val h = PANEL_EASE_X[i + 1] - PANEL_EASE_X[i]
+        if (h <= 1e-6f) return PANEL_EASE_Y[i]
+        val a = (PANEL_EASE_X[i + 1] - uu) / h
+        val b = (uu - PANEL_EASE_X[i]) / h
+        return a * PANEL_EASE_Y[i] + b * PANEL_EASE_Y[i + 1] +
+            ((a * a * a - a) * PANEL_EASE_M[i] + (b * b * b - b) * PANEL_EASE_M[i + 1]) * h * h / 6f
     }
 
     /**

@@ -871,7 +871,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX319 panel-curve(easing0)+slide744+slider-mask(as data)")
+        log("build EX320 panel-curve(extra)+15f-all+blur-before-collapse")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -1711,6 +1711,15 @@ class MainActivity : AppCompatActivity() {
             // 已经在 level 1 才走下面那条 `hide` 回标题菜单。（取代 EX18 的"B 先回页签栏"）
             if (renderer.titlePanelName() == "config" && renderer.configPanelBusy()) {
                 log("config B：右面板动画中 → 忽略")
+                view.requestRender(); return
+            }
+            // EX320（用户："有选中蓝框时，点左侧先取消蓝框，再点一下收起面板"）：
+            // 行上有蓝框时，B 也只把焦点收回页签栏（蓝框播 out），面板留着等下一次 B 才收。
+            if (renderer.configPanelOpen() && !renderer.configOnTab()) {
+                renderer.configCollapsePanel("back")     // 内部只收回焦点，不动面板
+                log("config B：行上有蓝框 → 先收回焦点（面板不动）")
+                extraSe("cursor", "CONFIG 收回焦点（B）")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 view.requestRender(); return
             }
             if (renderer.configCollapsePanel("back")) {
@@ -2569,6 +2578,8 @@ class MainActivity : AppCompatActivity() {
                     // （脚本 defaultMotionInfo.touchEnable.change → sysse.play("ok")，override.nut:63；
                     //   收起 = EXTRA 的 leftclose 语义，用 cancel）
                     "close" -> extraSe("cancel", "收起 CONFIG 右面板（点左列 " + tabName + "，选中保持）")
+                    // EX320：行上有蓝框 → 这一次只收回焦点（EXTRA/PC 的焦点变更用 cursor）
+                    "blur" -> extraSe("cursor", "CONFIG 收回焦点（点左列 " + tabName + "）")
                     "open", "open-anim" -> extraSe("ok", "CONFIG 左列 " + tabName +
                         if (act == "open-anim") "（先播 trans 再拉起右面板）" else "（拉起右面板）")
                     "busy" -> log("config tap → 右面板过渡中，吞掉")
