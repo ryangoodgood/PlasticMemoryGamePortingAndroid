@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX356 exclaim-stagger")
+        log("build EX357 exitfade-renderer")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2130,21 +2130,16 @@ class MainActivity : AppCompatActivity() {
                             // 再把它的不透明度 255→0 每帧减 256/30≈8**（32 帧）。所以顺序必须是
                             // ① 先上黑幕（此时屏上还是面板的黑底）② 再撤面板 ③ 隔两帧才放行淡回 ——
                             // 反过来做（先 clearScreen）会漏出**一帧完整菜单**，看起来就是"先出现菜单再变黑再淡出"。
-                            // EX356（用户："退出黑屏动态还是有问题，还是会先闪一下"）：
-                            // 一帧闪过 = UI 线程"上黑幕 → 清屏"和 GL 线程渲染**抢跑**。改成三步错开、每步隔开一帧以上：
-                            //   ① 上黑幕（此时屏上还是面板黑底） ② 两帧后清屏（标题在黑幕底下换上来）
-                            //   ③ 再两帧后才放行 32 帧淡回。任何一帧都不可能"标题在、黑幕还没盖上"。
-                            renderer.coverBlackNow(32f, "load-out")
+                            // EX357（用户："还是会闪"）：不再用 UI 线程的 coverBlackNow/releaseFade 两步，
+                            // 改成渲染器持有的 `startExitFade(32f)` —— 时间戳在 GL 线程侧求值，t=0 时 alpha 就是 1.0，
+                            // **黑幕不可能缺席一帧**。先起淡出、再隔一帧清屏，标题在黑幕底下换上来。
+                            renderer.startExitFade(32f)
                             view.requestRender()
                             view.postDelayed({
                                 renderer.clearScreen()
                                 view.requestRender()
-                                view.postDelayed({
-                                    renderer.releaseFade("load-out")
-                                    view.requestRender()
-                                }, 70L)
                             }, 70L)
-                            log("load panel: closed → 黑幕就位 → 清屏 → 32 帧淡回（每步 70ms）")
+                            log("load panel: closed → exitFade(32f) 从全黑淡回，70ms 后清屏")
                         }
                     }, 340L)
                 }

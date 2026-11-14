@@ -2267,11 +2267,35 @@ class StageRenderer(
         return 0f
     }
 
+    // EX357（用户："还是会闪"）：**渲染器自己持有的一段"从全黑淡出"**，不依赖 UI 线程的 fadePhase。
+    // 起因：coverBlackNow/releaseFade 是 UI 线程改状态，GL 线程可能已经按旧状态画完一帧 ⇒ 漏一帧标题。
+    // 这里只存一个时间戳，GL 线程每帧自己算 alpha（t=0 时就是 1.0），所以**第一帧必然是全黑**。
+    private var exFadeT0 = 0L
+    private var exFadeFrames = 0f
+
+    /** 从全黑开始淡出（等价 PC 的 fade_in：一张全黑图，每帧把不透明度降 8/255） */
+    fun startExitFade(frames: Float = 32f) {
+        exFadeT0 = android.os.SystemClock.uptimeMillis()
+        exFadeFrames = frames
+        AppLog.i("Plamemo", "exit fade 开始：" + frames.toInt() + " 帧从全黑淡回")
+    }
+
+    private fun exitFadeAlpha(): Float {
+        if (exFadeFrames <= 0f) return 0f
+        val t = framesSince(exFadeT0)
+        if (t >= exFadeFrames) {
+            exFadeFrames = 0f
+            AppLog.i("Plamemo", "exit fade 结束")
+            return 0f
+        }
+        return (1f - t / exFadeFrames).coerceIn(0f, 1f)
+    }
+
     /** 画一层全屏黑罩（在所有内容之上） */
     private fun drawFadeOverlay() {
         // EX237：进房黑幕也走这一层 —— GL 帧里"画房间的同一帧"就把黑罩盖上去，
         // 不会出现"房间先亮、黑幕下一帧才来"的错位。
-        val lv = maxOf(fadeLv, glVeilAlpha())
+        val lv = maxOf(fadeLv, glVeilAlpha(), exitFadeAlpha())
         if (lv <= 0f) return
         drawSolid(-400f, -400f, 1760f, 1344f, 0f, 0f, 0f, lv)
     }
