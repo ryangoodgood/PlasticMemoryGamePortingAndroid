@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-14**，对应 **EX340** / 全量包 `pm-player-full-EX340.apk`（1,509,192,131 B / `CF1CEDFF20F6FF7E7D93505396A8EFC4`；设备空间不足，机上为同代码 lite 包）。
+> 最后整理：**2026-11-14**，对应 **EX341** / 全量包 `pm-player-full-EX341.apk`（1,509,375,662 B / `5DCE1356B21DACFD85C0904480AF7E69`；设备空间不足，机上为同代码 lite 包）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…198**；106/110/118/187 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…199**；106/110/118/187 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -19,13 +19,13 @@
 | [弹窗文案表.md](弹窗文案表.md) | `YESNO_*`/`DIALOG_*` 全 65 条：文案、脚本调用点、我们是否已用（2026-11-14 自动生成） | **现行** |
 | [存档与CONTINUE差距.md](存档与CONTINUE差距.md) | 存档 + CONTINUE 现状与差距清单（P0 存档面板/槽位文字、P1 确认框、P2 快速读写、P3 字段） | **现行** |
 | [TODO_CONTINUE面板.md](TODO_CONTINUE面板.md) | CONTINUE→LOAD 面板 5 条需求的逐条状态 + 下一轮顺序（EX337 后） | **现行** |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **596**（EX340） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **597**（EX341） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX340.apk`，1,509,192,131 B，MD5 `CF1CEDFF20F6FF7E7D93505396A8EFC4`（= LOAD 面板：槽位标题 16px / 日期 12px 月日年 + empty 占位、L/R 与横滑翻页且页数会变、退出回主菜单；见进度总览 198） |
+| 全量包 | `pm-player-full-EX341.apk`，1,509,375,662 B，MD5 `5DCE1356B21DACFD85C0904480AF7E69`（= LOAD 面板：进入黑屏曲线同 EXTRA、翻页 10 页环绕、title/日期按框顶对齐、收起时缩略图与文字跟手；见进度总览 199） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |

@@ -924,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX340 loadpanel-text12-pager-menu")
+        log("build EX341 loadpanel-fade-wrap-align")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -3841,10 +3841,16 @@ class MainActivity : AppCompatActivity() {
         loadPage = page.coerceIn(0, 9)
         renderer.setTitle(null)
         renderer.clearScreen()
-        renderer.openSaveLoad("LOAD")
-        renderer.setScreenParam(loadPage)
-        pushSaveLoadTexts(loadPage)
-        refreshSlotThumbs(loadPage)
+        // EX341（用户："进入 save 应该有黑屏的动态效果，与 extra 的进入黑屏曲线一样"）：
+        // 直接复用 EXTRA/CONFIG 那条 `startFade(hold=contentReady)` —— 32 帧淡到黑 → 黑里开面板 →
+        // 面板 show(16 帧) 播完、真的画出内容再撤黑。
+        loadPanelClosing = false
+        renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
+            renderer.openSaveLoad("LOAD")
+            renderer.setScreenParam(loadPage)
+            pushSaveLoadTexts(loadPage)
+            refreshSlotThumbs(loadPage)
+        }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("load panel: pm_saveload/LOAD page=" + (loadPage + 1) + "/10")
@@ -3855,10 +3861,13 @@ class MainActivity : AppCompatActivity() {
         loadPage = 10
         renderer.setTitle(null)
         renderer.clearScreen()
-        renderer.openSaveLoad("QUICKLOAD")
-        renderer.setScreenParam(0)
-        pushSaveLoadTexts(10)
-        refreshSlotThumbs(10)
+        loadPanelClosing = false
+        renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
+            renderer.openSaveLoad("QUICKLOAD")
+            renderer.setScreenParam(0)
+            pushSaveLoadTexts(10)
+            refreshSlotThumbs(10)
+        }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("load panel: pm_saveload/QUICKLOAD page=1/10（savedata_10..19）")
@@ -3866,7 +3875,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyLoadPage(pageAbs: Int) {
         val quick = loadPage >= 10
-        loadPage = if (quick) pageAbs.coerceIn(10, 19) else pageAbs.coerceIn(0, 9)
+        // EX341（用户："在第 1 页按 L / 左滑需要可以到第 10 页"）：**要环绕**，这就是原版
+        // `filePageDown/Up(loop=true)` 的行为（pm_saveload 的 motioninfo[19]/[20]）。10 页一环。
+        val n = 10
+        val base = if (quick) 10 else 0
+        loadPage = base + (((pageAbs - base) % n) + n) % n
         renderer.setScreenParam(if (quick) loadPage - 10 else loadPage)
         refreshSlotThumbs(loadPage)
         pushSaveLoadTexts(loadPage)

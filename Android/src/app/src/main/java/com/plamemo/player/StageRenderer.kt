@@ -4208,19 +4208,22 @@ class StageRenderer(
             val scale = 1f
             val size = if (isSub) 12f else 16f
             val tw = if (isSub) textWidthOf(fontCodes12, str) else textWidth16(str)
-            // 文字框是"中心 + 宽高"：数据里 txt01 的中心在缩略图**右侧**（-98 vs -196），
-            // 所以必须**水平居中**，否则会压在缩略图上（实测第一版就是那样）。
+            // EX341（用户："字的位置不对，empty 甚至不一样高"）：不要"在各自的框里垂直居中" ——
+            // txt0N 是 38 高、txt0N_sub 是 80 高，各自居中就会一行偏上一行偏下。
+            // 统一改成**按框顶对齐**：title 顶到 txt 框顶、sub 顶到 sub 框顶（两者本来在同一条竖线上）。
             val x = b.x * k + (b.w * k - tw) / 2f
-            val y = (b.y * k + dyOff) + (b.h * k - size) / 2f
+            val y = (b.y * k + dyOff) + if (isSub) 2f else 1f
             if (isSub) drawTextRun(fontCodes12, "textfont12", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
             else drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
         }
     }
 
-    private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, selFor: Map<String, Float>,
-                              k: Float, dyOff: Float) {
+    private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, t: Float,
+                              selFor: Map<String, Float>, k: Float, dyOff: Float) {
         flushSlotPending()
-        val boxes = doc.areaBoxes(obj, state, 0f, mapOf<String, Float>("select" to 0f, "disable" to 0f), selFor)
+        // EX341（用户："面板收起时存档图片/文字没跟着收起"）：这里原来写死 `t=0`，
+        // 于是 hide 播放时缩略图仍画在"静止位置"。必须用当前状态的时间。
+        val boxes = doc.areaBoxes(obj, state, t, mapOf<String, Float>("select" to 0f, "disable" to 0f), selFor)
         var drawn = 0
         val sb = StringBuilder()
         for (b in boxes) {
@@ -4610,7 +4613,7 @@ class StageRenderer(
                     if (so != null) {
                         val stt2 = pickState[so] ?: "normal"
                         val t2 = if (stt2 == "show" || stt2 == "hide") (slPhase?.second ?: 0f) else 0f
-                        drawSaveSlots(mdoc, so, stt2, selFor, k, dyOff)
+                        drawSaveSlots(mdoc, so, stt2, t2, selFor, k, dyOff)
                         // EX337：6 格的标题(16px) / 日期时间(12px)，位置取数据里的 txt01..06 / txt01_sub..06_sub
                         drawSaveSlotTexts(mdoc, so, stt2, t2, k, dyOff)
                     }
