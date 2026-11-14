@@ -1029,13 +1029,22 @@ class StageRenderer(
             //     所以不会跨到下一格，字下面不会再有横线；
             //   · 上下各留半个纹素余量（`+0.5 / -1`）避免 LINEAR 采到隔壁；
             //   · 目标高度仍是 `gh*scale`（与新采样行数一致地铺满，不用额外拉伸）。
+            // EX361：数字（'0'..'9'、'e'/'m' 等拉丁）在字体图集里**全在最上一排（gy=0）**，
+            // 上面没有行可采，于是走下面 gy<1 那一支（目标四边形向上补半个纹素，见该分支注释）。
             if (tex != null) {
                 if (gy >= 1f) {
+                    // EX355 口径（本轮不动）：采样行 [gy-1 .. gy+gh-2] —— 上边多 1 行、下边丢格子最后一行。
                     drawGlyph(tex, gx + 0.5f, gy - 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale - 1f,
                         gw * scale, gh * scale, r, g, b, a)
                 } else {
-                    drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale,
-                        gw * scale, gh * scale, r, g, b, a)
+                    // EX361（用户："数字能很明显看出被裁"）：**图集最上一排**（textfont12/16 的 '0'..'9'、'e'/'m' 等
+                    // 都从 gy=0 开始）上面没有行可采；而原窗口从行了中心（v=0.5）起 ⇒ 顶行只被覆盖一半，
+                    // 看起来就是齐刷刷被削掉一条。这里把目标四边形**向上补半个纹素**、底边不动：
+                    // 顶行补满，左/右/下三面与 EX355 完全一致（上下各留半纹素是为了不采到隔壁）。
+                    // 试过"源窗再向上 1 行 + CLAMP_TO_EDGE"：越界会把顶行铺两行，字上方多一道灰带（_shots/ex361/date1_after.png），弃用。
+                    val pad = 0.5f * scale
+                    drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale - pad,
+                        gw * scale, gh * scale + pad, r, g, b, a)
                 }
             }
             pen += adv * scale
