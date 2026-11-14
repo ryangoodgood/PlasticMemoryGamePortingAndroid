@@ -2175,6 +2175,8 @@ class StageRenderer(
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
+    /** EX317：未使用刻度的压暗比例（整条底 → 蓝段之上；0.30 起调，见 parity §18） */
+    private val CFG_BAR_DIM_ALPHA = 0.30f
     // ===== EX306：CONFIG 两级模型（用户拍板："点页签要像 EXTRA 那样先把容器收起来，
     //        这肯定能做到，我们可以自创无面板作为状态"）=====
     //
@@ -3195,9 +3197,23 @@ class StageRenderer(
                     }
                     if (q.opa < 0.999f) q.opa = 1f
                 }
+                // EX317（用户：灰/暗色刻度要画出来 = 未使用的百分比）：
+                // 每一根刻度条先画一份**压暗的整条底**（同一张 0073/0074，clip 取消、opa 压到 30%），
+                // 再画按 value 裁剪的满不透明蓝段 ⇒ 左蓝右暗。
+                // 依据：包里没有第二张灰刻度贴图（0073/0074 中心像素都是 (81,175,241) 蓝），
+                // 所以"暗"只能用同图降透明度/压暗表达；数据里的 mask(type=7, coord -155) 是跟随 knob 的窗口，
+                // 不是值填充窗（parity §14/§18），不能拿来做填充。
+                val baked = ArrayList<MotionDoc.Part>(bars.size * 2)
+                for (q in bars) {
+                    val base = dupPart(q)
+                    base.clip = null
+                    base.opa = q.opa * CFG_BAR_DIM_ALPHA
+                    baked.add(base)
+                    baked.add(q)
+                }
                 cfgDraw2 = cfgDraw2.filterNot {
                     it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
-                } + bars
+                } + baked
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
