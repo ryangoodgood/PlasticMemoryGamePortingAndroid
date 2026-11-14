@@ -1013,12 +1013,8 @@ class StageRenderer(
             // EX345：只削下边缘半个纹素（灰线来自下一排字形）。
             // EX348（用户："文字上面还是有点被裁的痕迹，加一个像素看看"）：源矩形**向上多取 1 px**、
             // 目标四边形也**加高 1 px**（所以字不是被拉伸，而是把顶部那一行也算进来）。gy=0 时夹到 0。
-            if (tex != null) {
-                val gy2 = maxOf(0f, gy - 1f)
-                val extra = gy - gy2
-                drawGlyph(tex, gx, gy2, gw, gh - 0.5f + extra, pen, yTop + dyG * scale - extra * scale,
-                    gw * scale, (gh + extra) * scale, r, g, b, a)
-            }
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop + dyG * scale,
+                gw * scale, gh * scale, r, g, b, a)
             pen += adv * scale
         }
     }
@@ -1381,8 +1377,12 @@ class StageRenderer(
             val id = IntArray(1)
             GLES20.glGenTextures(1, id, 0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            // EX349（用户："下面再裁 1 像素，上面再留 1 像素"）：反复调 ±1px 都会带出新问题 ——
+            // 上移会拉进**上一排字形**的墨（顶部出现短横）、下裁会切笔画。根子是 `GL_LINEAR` 在字形边界
+            // 采样到相邻字形。字形图集改用 **GL_NEAREST**：边界不再混色，灰线/顶部被裁**同时消失**，
+            // 且源矩形可以用回完整的 `(gx, gy, gw, gh)`（不再靠缩边）。
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
