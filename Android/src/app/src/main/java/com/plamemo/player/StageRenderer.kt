@@ -1787,46 +1787,67 @@ class StageRenderer(
         AppLog.i("Plamemo", "setDialogYesNo " + textKey + " focus=" + (if (focusNo) "no" else "yes"))
     }
 
-    /** 点在哪颗按钮上：1 = はい、0 = いいえ、-1 = 不是按钮 */
+    /** `--ei dlgprobe 1`：打印按钮命中框（EX360 取证用） */
+    @Volatile private var dlgProbe = false
+    fun setDialogProbe(v: Boolean) { dlgProbe = v }
+
+    /**
+     * 手指容差（舞台 px）：PC 是**鼠标**，`layer.contains` 判的就是按钮贴图本身（舞台 146×38）；
+     * 手指按不进去，所以四周各留 4 舞台 px（≈8 设备 px）。这是移动端唯一的有意偏离。
+     */
+    private val DLG_TAP_SLOP = 4f
+
+    /**
+     * 弹窗按钮的命中框（960×544 舞台坐标）→ (result, rect)。
+     *
+     * PC 的链路（`work/script_src/motionpanel.nut`）：
+     * `checkMouseMove` → `button.checkMouseMove(x,y)` → `checkContains` → `owner.getLayer(layname).contains(x,y)`
+     * （3689–3727 行）；按钮的**层名与返回值**写在 `pm_dialog` 的 motioninfo 里：
+     * `{type:"button", name:"yes", layer:"bt_maru", result:1}`、`{name:"no", layer:"bt_batu", result:0}`
+     * （`ConfirmDialog.confirm` → `MotionPanelLayer.open`，见 `confirmdialog.nut:51-73`）。
+     *
+     * 这两层在 `YESNO/normal` 的落点是 coord **(-105,86)** / **(106,86)**（1280×720 画布、原点在中心），
+     * 子对象 `bt_yes|bt_no/off` 画的是 194×50 的按钮底（0001）；按 `960/1280` 缩进舞台后
+     * **正好等于**扁平数据 `pm_dialog.json` 的 `states[YESNO_normal]` 里 `confirm_btn_off` 那两条
+     * dst 矩形（329..475 / 487..633，y 316..354）—— 2026-11-14 用真机截图逐像素核对过。
+     * 所以这里**直接读扁平数据的 dst 矩形**（不手写坐标）；off/on 两条同位置，按 x 去重。
+     * 单按钮（OK）⇒ 一律 yes(1)。
+     */
+    private fun dialogButtonRects(): List<Pair<Int, FloatArray>> {
+        val doc = dlgDoc ?: return emptyList()
+        val states = doc.optJSONObject("states") ?: return emptyList()
+        val arr = states.optJSONArray(dlgState ?: "")
+            ?: states.optJSONArray("YESNO_normal") ?: return emptyList()
+        val uniq = ArrayList<FloatArray>(2)
+        for (i in 0 until arr.length()) {
+            val q = arr.optJSONArray(i) ?: continue
+            if (!q.optString(10, "").startsWith("confirm_btn")) continue
+            val bx = q.optDouble(5, 0.0).toFloat(); val by = q.optDouble(6, 0.0).toFloat()
+            val bw = q.optDouble(7, 0.0).toFloat(); val bh = q.optDouble(8, 0.0).toFloat()
+            if (bw <= 0f || bh <= 0f) continue
+            if (uniq.none { kotlin.math.abs(it[0] - bx) < 1f }) uniq.add(floatArrayOf(bx, by, bx + bw, by + bh))
+        }
+        uniq.sortBy { it[0] }
+        if (uniq.size >= 2) return listOf(Pair(1, uniq[0]), Pair(0, uniq[1]))
+        return uniq.map { Pair(1, it) }
+    }
+
+    /** 点在哪颗按钮上：1 = はい、0 = いいえ、-1 = 不是按钮（PC 只认按钮层，见 [dialogButtonRects]） */
     fun dialogHitResult(x: Float, y: Float): Int {
         if (!dialogYesNoOpen()) return -1
-        // 首选：用**这一帧真正画出来的按钮部件**（0001=off / 0002=on，194×50）→ 左「是」右「否」。
-        // 数据里的 canvas coord(-105/106, 86) 与嵌套后的实际落点有偏移（实测差 ~60 舞台 px），
-        // 按部件矩形比按数据反推可靠。
-        run {
-            val rects = ArrayList<FloatArray>(2)
-            for (p in lastDialogParts) {
-                if (p.icon != "0001" && p.icon != "0002") continue
-                val sz = motion("pm_dialog")?.iconSize(p.tex, p.icon) ?: continue
-                val w = sz.first; val h = sz.second
-                rects.add(floatArrayOf(p.cx - w / 2f, p.cy - h / 2f, p.cx + w / 2f, p.cy + h / 2f))
-            }
-            if (rects.size >= 2) {
-                rects.sortBy { it[0] }
-                for ((i, r) in rects.withIndex()) {
-                    if (x >= r[0] - 6f && x <= r[2] + 6f && y >= r[1] - 6f && y <= r[3] + 6f) return if (i == 0) 1 else 0
-                }
-            }
+        val rects = dialogButtonRects()
+        if (rects.isEmpty()) {
+            AppLog.i("Plamemo", "dialog hit: 弹窗数据里没有按钮矩形（state=" + dlgState + "）")
+            return -1
         }
-        val k = 960f / 1280f
-        val dy = (544f - 720f * k) / 2f
-        fun inside(cx: Float, cy: Float): Boolean {
-            val sx = cx * k
-            val sy = cy * k + dy
-            val hw = 194f * k * 0.55f
-            val hh = 50f * k * 0.62f
-            return x >= sx - hw && x <= sx + hw && y >= sy - hh && y <= sy + hh
-        }
-        if (inside(640f - 105f, 360f + 86f)) return 1
-        if (inside(640f + 106f, 360f + 86f)) return 0
-        // 兜底（EX335）：按钮的嵌套实例拿不到实际尺寸时，按**数据里的窗口矩形**判：
-        // 窗口 776×256 @ (252,232) ⇒ 舞台 (189,174)+dy ~ 582×192；落在窗口下半部就按左右分「はい/いいえ」。
-        val winL = 252f * k
-        val winT = 232f * k - (720f * k - 544f) / 2f * 0f + (544f - 720f * k) / 2f
-        val winW = 776f * k
-        val winH = 256f * k
-        if (x in winL..(winL + winW) && y in (winT + winH * 0.62f)..(winT + winH)) {
-            return if (x < winL + winW / 2f) 1 else 0
+        if (dlgProbe) AppLog.i("Plamemo", "dialog rects: " + rects.joinToString("  ") {
+            (if (it.first == 1) "yes" else "no") + "=" +
+                it.second[0].toInt() + "," + it.second[1].toInt() + " " +
+                (it.second[2] - it.second[0]).toInt() + "x" + (it.second[3] - it.second[1]).toInt()
+        })
+        for ((res, r) in rects) {
+            if (x >= r[0] - DLG_TAP_SLOP && x <= r[2] + DLG_TAP_SLOP &&
+                y >= r[1] - DLG_TAP_SLOP && y <= r[3] + DLG_TAP_SLOP) return res
         }
         return -1
     }

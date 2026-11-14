@@ -286,7 +286,10 @@ class MainActivity : AppCompatActivity() {
                             val pd = renderer.screenToStage(e.x, e.y)
                             val r = renderer.dialogHitResult(pd[0], pd[1])
                             AppLog.i("Plamemo", "dialog tap@(" + pd[0].toInt() + "," + pd[1].toInt() + ") -> " + r)
-                            if (r >= 0) renderer.dialogPick(r) else renderer.clearDialog()
+                            // EX360：点在按钮之外**吞掉**（PC 的 MotionPanelLayer 只认按钮层，点别处什么都不做），
+                            // 不再"点外面 = 关弹窗"——那会让确认框在没选过的情况下消失、回调还挂着。
+                            if (r >= 0) renderer.dialogPick(r)
+                            else AppLog.i("Plamemo", "dialog tap → 不是按钮，吞掉（不关闭弹窗）")
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             view.requestRender()
                             return@setOnTouchListener true
@@ -971,6 +974,13 @@ class MainActivity : AppCompatActivity() {
         // EX337：--ei loadpanel 1 → 3 秒后直接开 CONTINUE 的 LOAD 面板（验动画/文字/点黑区退出）
         if ((intent?.getIntExtra("loadpanel", 0) ?: 0) == 1) {
             ui.postDelayed({ openLoadPanel(0) }, 3000L)
+        }
+        // EX360：--ei dlgprobe 1 打印按钮命中框；--ei yesnotest 1 直接弹一个 YESNO（验收触摸用）
+        renderer.setDialogProbe((intent?.getIntExtra("dlgprobe", 0) ?: 0) == 1)
+        if ((intent?.getIntExtra("yesnotest", 0) ?: 0) == 1) {
+            ui.postDelayed({
+                renderer.setDialogYesNo("YESNO_INIT", focusNo = true) { rr -> log("yesnotest → " + rr) }
+            }, 12000L)     // 12 s：等启动弹窗/OP 卡片走完、落到主菜单再弹
         }
         if ((intent?.getIntExtra("dlgtest", 0) ?: 0) == 1) {
             // 直接把**启动弹窗**的文案换成长文本（启动流程会自己 setDialog，这样才看得到）
