@@ -196,8 +196,17 @@ class MainActivity : AppCompatActivity() {
             if (k.isNotEmpty()) fontCodes16[k] = arr
         }
 
+        // EX340：12px 图集（存档面板日期行用；原版 fontSize 12）
+        val codes12Obj = fontJson.getJSONObject("textfont12").getJSONObject("codes")
+        val fontCodes12 = HashMap<String, IntArray>(codes12Obj.length())
+        for (k in codes12Obj.keys()) {
+            val a = codes12Obj.getJSONArray(k)
+            val arr = IntArray(a.length())
+            for (i in 0 until a.length()) arr[i] = a.getInt(i)
+            if (k.isNotEmpty()) fontCodes12[k] = arr
+        }
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
-        renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, uiData)
+        renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, fontCodes12, uiData)
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
         if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
@@ -915,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX338 loadpanel-text-page-close")
+        log("build EX340 loadpanel-text12-pager-menu")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -2115,8 +2124,10 @@ class MainActivity : AppCompatActivity() {
                         if (loadPanelClosing) {
                             loadPanelClosing = false
                             renderer.clearScreen()
-                            showTitleScreen()          // 回到 Press START 卡片 → 点一下进菜单
-                            log("load panel: closed → 回标题")
+                            // EX339（用户："save 退出应回到主菜单"）：不是 Press START 卡片，而是**主菜单**
+                            titleMode = true
+                            enterMenu()
+                            log("load panel: closed → 回主菜单")
                         }
                     }, 340L)
                 }
@@ -3800,16 +3811,19 @@ class MainActivity : AppCompatActivity() {
     /** EX337：把当前页 6 个槽的"标题 + 日期时间"灌给渲染器（面板上要画出来） */
     private fun pushSaveLoadTexts(page: Int) {
         val slots = runCatching { saveStore.readPage(page) }.getOrNull()
-        val nodata = "空"      // 原版 MESSAGE_NODATA；中文表里是"无数据"，这里先用短词
+        // EX339（用户："空存档显示 empty"）：原版空槽文案就是英文 `empty`（systemtext 里没有这个键，
+        // 是引擎/面板自带的占位串），照抄。
+        val nodata = "empty"
         val out = ArrayList<Pair<String, String>>(6)
         for (i in 0 until 6) {
             val s = slots?.getOrNull(i)
             if (s == null || s.empty) {
                 out.add(nodata to "")
             } else {
-                val date = if (s.millis() > 0)
-                    java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.US).format(java.util.Date(s.millis()))
-                else ""
+                // EX339（用户更正："月/日/年"）：源码 `savesystem.nut fileInfoFormat` 就是
+                // `format("%02d/%02d/%04d", info.mon, info.mday, info.year)` ⇒ **月/日/年**，后面再跟时间。
+                val date = if (s.millis() > 0) String.format(java.util.Locale.US, "%02d/%02d/%04d %02d:%02d",
+                    s.mon, s.mday, s.year, s.hour, s.min) else ""
                 val title = if (s.title.isNotEmpty()) s.title else s.sceneKey
                 out.add(title to date)
             }

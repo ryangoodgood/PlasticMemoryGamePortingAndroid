@@ -54,6 +54,8 @@ class StageRenderer(
     /** 位图字库：key = 单个字形（可能是 1 个 BMP 字符，也可能是代理对），value = [x,y,w,h,width,a,b,page] */
     private val fontCodes: Map<String, IntArray>,
     private val fontCodes16: Map<String, IntArray>,
+    /** 12px 图集（存档面板的日期行用它，原版 `fontSize 12` 就是这张表） */
+    private val fontCodes12: Map<String, IntArray>,
     private val ui: JSONObject
 ) : GLSurfaceView.Renderer {
 
@@ -981,7 +983,7 @@ class StageRenderer(
      */
     private fun drawTextRun(
         codes: Map<String, IntArray>, fontName: String, s: String, x0: Float, yTop: Float,
-        r: Float, g: Float, b: Float, a: Float = 1f
+        r: Float, g: Float, b: Float, a: Float = 1f, scale: Float = 1f
     ) {
         var pen = x0
         var i = 0
@@ -1001,9 +1003,28 @@ class StageRenderer(
             val adv = if (gl[4] > 0) gl[4].toFloat() else gw
             val page = if (gl.size > 7) gl[7] else 0
             val tex = fontTex(fontName, page)
-            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw, gh, r, g, b, a)
-            pen += adv
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh, pen, yTop, gw * scale, gh * scale, r, g, b, a)
+            pen += adv * scale
         }
+    }
+
+    /** 任意字码表的行进宽度（口径同 [textWidth]） */
+    private fun textWidthOf(codes: Map<String, IntArray>, s: String): Float {
+        var pen = 0f
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            val gl = codes[key]
+            if (gl == null) {
+                pen += if (isBlank(key)) 6f else 12f
+                continue
+            }
+            pen += if (gl[4] > 0) gl[4].toFloat() else gl[2].toFloat()
+        }
+        return pen
     }
 
     /** textfont16 的行进宽度（14/16 号文本居中用；口径同 [textWidth]） */
@@ -4182,13 +4203,17 @@ class StageRenderer(
             if (str.isEmpty()) continue
             // 字体：数据里 title=16px、sub=12px，都走 **textfont16 图集**（用 24 的字码表会画成乱码）。
             // 子行 12px 没有对应的图集，先用 16 画（略大），后面要精确就做 12px 图集。
-            val size = 16f
-            val tw = textWidth16(str)
+            // EX340（用户："日期大小不该比 pc 的大"）：12px 有**自己的图集** `textfont12`，
+            // 不要拿 16px 图集缩 0.75（字形设计不同，看着偏大偏糊）。title 走 textfont16 原尺寸。
+            val scale = 1f
+            val size = if (isSub) 12f else 16f
+            val tw = if (isSub) textWidthOf(fontCodes12, str) else textWidth16(str)
             // 文字框是"中心 + 宽高"：数据里 txt01 的中心在缩略图**右侧**（-98 vs -196），
             // 所以必须**水平居中**，否则会压在缩略图上（实测第一版就是那样）。
             val x = b.x * k + (b.w * k - tw) / 2f
             val y = (b.y * k + dyOff) + (b.h * k - size) / 2f
-            drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f))
+            if (isSub) drawTextRun(fontCodes12, "textfont12", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
+            else drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
         }
     }
 
@@ -4549,9 +4574,17 @@ class StageRenderer(
                     screenMotion == "pm_extra_panel" && o == "BG" -> bt
                     else -> 0f
                 }
-                parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, t0, prm, selFor)
+                // EX339（用户："翻页后 L/R 中间页数没变"）：分页数字是 pager 对象里的**嵌套实例**
+                // （`page=3 `层 src=pager），它的 `page` 参数必须走 `layerParam` 才能进去（全局 prm 到不了嵌套）。
+                // 分页数字在 **pager/bt → pager/child** 两层嵌套里，参数 `page` 挂在 **child** 那一层，
+                // 所以 layerParam 的键要是 "child"（保险起见 "page"/"pager" 也一起喂）。
+                val pv = screenParam.toFloat()
+                val pmap = mapOf("page" to pv, "value" to pv)
+                val lparam = if (screenMotion == "pm_saveload")
+                    mapOf("child" to pmap, "page" to pmap, "pager" to pmap) else emptyMap()
+                parts.addAll(if (itemVars.isEmpty() && lparam.isEmpty()) mdoc.parts(o, stt, t0, prm, selFor)
                              else mdoc.partsWithVars(o, stt, t0, prm, itemVars, selFor,
-                                 clock = clk, instRoot = "pm_extra_panel/BG"))
+                                 clock = clk, instRoot = "pm_extra_panel/BG", layerParam = lparam))
             }
             // EX290：菜单态（选中了某行、还没进页面）也走同一个 ox 修正，否则那一帧的红字要比页面里偏 2px
             if (screenMotion == "pm_extra_panel") fixTabLabelOx(parts)
