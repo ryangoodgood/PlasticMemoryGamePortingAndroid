@@ -1670,7 +1670,7 @@ class StageRenderer(
      *     不重建菜单对象 ⇒ 这就是"保持原实例"。
      * 所以返回时只播 show3，并且**保留 hoverLabel / titleParam / titleDy**（同一个实例的状态）。
      */
-    fun setTitle(state: String?, fromExtra: Boolean = false) {
+    fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
         // EX232：换屏时清粒子与发射器状态 —— trigger=1 的发射器才会在新屏重新触发一次
@@ -1713,8 +1713,15 @@ class StageRenderer(
             // 从 EXTRA 退出 ⇒ m_next_focus = 2（"extra" 那一行，TitleMenuFunction.exitFunc 的 case 2）
             // ⇒ 回来时粉色光标/`param` 必须落在第 3 项。以前"啥都不动"，只有在"进 EXTRA 前刚好停在
             // EXTRA 行"时才对；从别的入口（读档/调试）进来就会错位。
-            titleParam = 2
-            hoverLabel = "extra"
+            // EX364（巡检 P2-2：关 CONFIG/HELP 后粉线仍停在 EXTRA）：焦点由**调用方**告知刚关闭的面板，
+            // 默认 2=EXTRA（历史行为）。PC 的 exitFunc 把 m_next_focus 设成"退出那一刻的项"
+            // （override.nut:2097 / 1835-1839），所以 config=3、help=4、isla 徽章=5。
+            titleParam = focusIndex
+            hoverLabel = when (focusIndex) {
+                0 -> "new game"; 1 -> "continue"; 2 -> "extra"
+                3 -> "config"; 4 -> "help"; 5 -> "isla"
+                else -> "extra"
+            }
             // EX46-②：**白色卡片层（TITLE_BG）从 EXTRA 回来时不存在**。
             // 脚本：卡片是 TitleScreenUI.InitBG() 建的 `m_objBg`（TITLE_BG/normal，见 2206-2220），
             //   · 点 START 离开卡片时 `titleMenu` 只在 ret != "main_menu" 时销毁它（6557-6561），
@@ -2570,7 +2577,8 @@ class StageRenderer(
     private var tpCloseT0 = 0L
     @Volatile private var tpClosing = false
     /** 面板 hide 播完、titlePanel=null 后回调（MainActivity 在这里重新 show 标题菜单） */
-    @Volatile var onTitlePanelClosed: (() -> Unit)? = null
+    /** 面板 hide 播完的回调，参数 = 刚关闭的面板名（`config` / `pm_help`；EX364 起带名字，用来恢复菜单光标） */
+    @Volatile var onTitlePanelClosed: ((String) -> Unit)? = null
 
     /** PC MotionPanelLayer.onProcess 的 playMotion("hide", 8)：关闭是**8 帧**，不是数据里的 13/26 帧 */
     private var tpCloseFrames = 0f
@@ -3514,7 +3522,7 @@ class StageRenderer(
                 titlePanel = null
                 tpClosing = false
                 tpCloseFrames = 0f
-                onTitlePanelClosed?.invoke()
+                onTitlePanelClosed?.invoke(pkg)
                 return
             }
             // 把数据里的 13/26 帧 hide 压缩到 PC 的 8 帧

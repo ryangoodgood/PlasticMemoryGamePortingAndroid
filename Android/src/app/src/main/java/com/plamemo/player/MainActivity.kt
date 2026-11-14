@@ -220,7 +220,7 @@ class MainActivity : AppCompatActivity() {
             renderer.extraMusicSelect(0)
         }
         // 面板是开在**黑屏**上的；hide 8f 播完再重新 title_main_menu。
-        renderer.onTitlePanelClosed = {
+        renderer.onTitlePanelClosed = { closedPanel ->
             ui.post {
                 // EX299（用户："help 退出时会一直黑屏"）：原来这里要求 `titleMode == true`。
                 // 从卡片/直接入口进来时它可能是 false，于是面板 hide 播完、图淡到 0，
@@ -230,11 +230,18 @@ class MainActivity : AppCompatActivity() {
                 if (renderer.titlePanelName() == null &&
                     !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
                     if (!titleMode && inGame) log("title: panel closed → 非标题上下文，跳过接回菜单")
-                    renderer.setTitle("menu", fromExtra = true)
+                    // EX364（巡检 P2-2）：回到菜单时粉线落在**刚关闭的那一项**（config=3 / help=4），
+                    // 不再一律 hover=extra（PC exitFunc 的 m_next_focus 语义）。
+                    val focus = when (closedPanel) {
+                        "config" -> 3
+                        "pm_help" -> 4
+                        else -> 2
+                    }
+                    renderer.setTitle("menu", fromExtra = true, focusIndex = focus)
                     startTitleBgm()
                     view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                     view.requestRender()
-                    log("title: panel closed → title menu show")
+                    log("title: panel closed (" + closedPanel + ") → title menu show, focus=" + focus)
                 }
             }
         }
@@ -861,10 +868,17 @@ class MainActivity : AppCompatActivity() {
                         val dy = Math.abs(e.y - pvDownY)
                         if (dx <= PV_DRAG_DIFF && dy <= PV_DRAG_DIFF) {
                             // EX44：启动/OP 不可跳过 —— 关口在 skipMovie() 里，这里只记一行日志
-                            if (bootOnEnd != null) log(
-                                if (bootSkippable) "extra: movie tap → 停播（等价 thread_movie 回面板）"
-                                else "boot/op movie: tap → 忽略（不可跳过）")
-                            skipMovie()
+                            // EX364（巡检 P2-3）：**面板开着时这一层不能吃点击** ——
+                            // 实测 `--ei savepanel 1` 冷启动时 OP 还在播，点覆盖确认的「否」被当成 movie tap，
+                            // 结果 cancelDialog + 切标题卡。面板优先，movie 的点击忽略。
+                            if (renderer.saveLoadOpen() || renderer.titlePanelOpen() || renderer.skinshipOpen()) {
+                                log("extra: movie tap → 面板开着，忽略")
+                            } else {
+                                if (bootOnEnd != null) log(
+                                    if (bootSkippable) "extra: movie tap → 停播（等价 thread_movie 回面板）"
+                                    else "boot/op movie: tap → 忽略（不可跳过）")
+                                skipMovie()
+                            }
                         } else {
                             log("extra: movie drag → 忽略（dx=" + dx.toInt() + " dy=" + dy.toInt() + " > 5）")
                         }
@@ -900,9 +914,23 @@ class MainActivity : AppCompatActivity() {
             text = "存档"; textSize = 11f
             setOnClickListener { if (slotDlg) showSlots() else openSavePanel(0) }
         }
+        // EX364：QUICK SAVE / QUICK LOAD 的游戏内入口（PC 是按键 cmdQuickSave / 快速读档，
+        // 写到自动页 save/0001/savedata_10..19，并在 QUICK SAVE 时同步 title0.quickdata）
+        val qsBtn = Button(this).apply {
+            text = "快存"; textSize = 11f
+            setOnClickListener {
+                autoSavePc()
+                android.widget.Toast.makeText(this@MainActivity, "已快速保存", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        val qlBtn = Button(this).apply {
+            text = "快读"; textSize = 11f
+            setOnClickListener { openQuickLoadPanel() }
+        }
         bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(autoBtn); addView(skipBtn); addView(logBtn); addView(galBtn); addView(menuBtn)
+            addView(autoBtn); addView(skipBtn); addView(logBtn); addView(galBtn)
+            addView(menuBtn); addView(qsBtn); addView(qlBtn)
         }
         root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         root.addView(status)
@@ -932,8 +960,18 @@ class MainActivity : AppCompatActivity() {
         }
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
-        // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX359 loadexit-atomic")
+        // EX316：构建身份 banner —— 每轮只改这里。**教训（EX364）**：EX360–EX363 只改了文档里的 banner，
+        // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
+        // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
+        // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
+        log("build EX364 quick-entries")
+        runCatching {
+            val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
+            if (src != null) {
+                val f = java.io.File(src)
+                log("build apk: " + f.length() + "B mtime=" + f.lastModified() + " " + src)
+            }
+        }
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
@@ -1403,7 +1441,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         // --ei fastboot 1：跳过两个弹窗与 PM_bootMV，直接到卡片（对位截图用）
-        if (intent?.getIntExtra("fastboot", 0) == 1) { showTitleScreen(); return }
+        // EX364（巡检 P2-3）：`--ei loadpanel/savepanel` 这类"3 秒后开面板"的调试入口，冷启动时
+        // boot movie（OP）会盖在面板上、还会把点击吃掉（实测：点「否」被当成 movie tap → cancelDialog）。
+        // 所以这三个入口**隐式跳过启动流程**，与 fastboot 同义。
+        val panelDebug = (intent?.getIntExtra("loadpanel", 0) ?: 0) == 1 ||
+            (intent?.getIntExtra("savepanel", 0) ?: 0) == 1
+        if (intent?.getIntExtra("fastboot", 0) == 1 || panelDebug) { showTitleScreen(); return }
         // --ei entrytest 1：验证"标题淡出 → 黑等 → 淡入房间"整条过渡（截录用）
         if (intent?.getIntExtra("entrytest", 0) == 1) {
             showTitleScreen()
@@ -1920,6 +1963,24 @@ class MainActivity : AppCompatActivity() {
         // 再按返回就回桌面」。标题流程里 BACK 一律不退出（PC 也没有“返回退出”这个语义）。
         if (renderer.isTitle()) {
             log("title: back 忽略（标题流程内不退出应用）")
+            return
+        }
+        // EX364（巡检 P1-1）：游戏内 BACK 以前落到 super ⇒ **直接结束 Activity 回桌面**（无确认、不 sysSave）。
+        // PC 的做法是 `cmdToTitle`（envplayer.nut:7188-7199）：`confirm(YESNO_TITLE, "no")` → 才 exitGame("totitle")。
+        // 这里照抄：YESNO（默认「いいえ」）→「是」才写 systemdata 并回标题菜单；不再退出应用。
+        if (renderer.dialogYesNoOpen()) {
+            log("game: back → 弹窗开着，按「取消」处理")
+            renderer.dialogPick(0)
+            return
+        }
+        if (!titleMode) {
+            log("game: back → YESNO_TITLE 确认框（PC cmdToTitle）")
+            renderer.setDialogYesNo("YESNO_TITLE", focusNo = true) { r ->
+                if (r == 1) ui.post { backToTitleFromGame() }
+                else log("game: back → 取消（留在游戏）")
+            }
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
             return
         }
         super.onBackPressed()
@@ -4054,6 +4115,11 @@ class MainActivity : AppCompatActivity() {
         pushSaveLoadTexts(loadPage)
         view.requestRender()
         log("load panel: page=" + (if (quick) loadPage - 9 else loadPage + 1) + "/10")
+        // EX364（巡检 P2-4）：SAVE 面板翻页以前只有画面、日志里查不到（回归只能靠截图）。
+        if (!quick) {
+            val mode = renderer.saveLoadMode()
+            if (mode == "SAVE") log("save panel: page=" + (loadPage + 1) + "/10")
+        }
     }
 
     /**
@@ -5778,6 +5844,24 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("skinship: back → title menu")
+    }
+
+    /**
+     * 游戏内「回标题」确认后的落地：先写 save/0000（与 EXTRA 退出的 sysSave 同一条），再回标题菜单。
+     * PC 对应 `exitGame("totitle")` → titleLoop → title_main_menu。
+     */
+    private fun backToTitleFromGame() {
+        runCatching { writeSystemData() }
+        AudioPlayer.stopVoice()
+        AudioPlayer.stopBgm(300)
+        renderer.clearScreen()
+        curBgm = ""
+        titleMode = true
+        renderer.setTitle("menu")
+        startTitleBgm()
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        log("game: back → 已确认 → sysSave + 回标题菜单")
     }
 
     /** 从 LOAD 面板返回标题菜单（不重建标题实例，播 show3） */
