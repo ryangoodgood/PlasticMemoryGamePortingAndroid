@@ -964,7 +964,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX366 loadreturn-submenu")
+        log("build EX367 verify-hooks")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2971,12 +2971,15 @@ class MainActivity : AppCompatActivity() {
                 // EX365（复核 P1-1）：以前**没停标题曲** ⇒ OP 的音轨和我们 pm_bgm048 叠着放。
                 // PC 回来靠 titleLoop 再 `playTitleBgm()`，我们得在 onEnd 里显式补。
                 Flow.readed.add("pm_bgm046")
+                // EX367：留一条日志，验收脚本/巡检才能确认"OP 前确实停了标题曲"
+                log("title: op -> stopBgm (PC titleMovie override.nut:7285-7292)")
                 AudioPlayer.stopBgm(300)
                 // EX44：OP 不可跳过（用户第 5 条）—— 只能等它自己播完
                 playBootMovie("op", skippable = true) {
                     if (!opEnabled) return@playBootMovie
                     renderer.setTitle("card")
                     view.requestRender()
+                    log("title: op end -> resume title bgm")
                     startTitleBgm()          // PC：回 titleLoop → playTitleBgm（幂等）
                     scheduleOp()
                 }
