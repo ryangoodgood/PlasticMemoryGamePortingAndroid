@@ -1670,7 +1670,8 @@ class StageRenderer(
      *     不重建菜单对象 ⇒ 这就是"保持原实例"。
      * 所以返回时只播 show3，并且**保留 hoverLabel / titleParam / titleDy**（同一个实例的状态）。
      */
-    fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2) {
+    fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2,
+                 subOpen: Boolean = false, subSelIndex: Int = 0) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
         // EX232：换屏时清粒子与发射器状态 —— trigger=1 的发射器才会在新屏重新触发一次
@@ -1704,7 +1705,12 @@ class StageRenderer(
             // 后 elapsed 只有 31 < 61，steady() 又接着从 t=31 播 `show`。把起点前移过 `show`
             // 的总长（62 帧 ≈ 1033 ms，这里取 1100 ms 留余量）—— 之后 steady() 只走 normal。
             titleT0 = now - MENU_INSTANCE_AGE_MS
-            subMode = 0; subF0 = -1f; subSel = 0
+            // EX366（复核 P1-6 剩余半条）：PC 从 LOAD/QUICKLOAD 回菜单是 **mode=1（子层仍展开）+ show4**
+            // （\`title_main_menu\`：\`_motion = m_next_mode == 0 ? "show3" : "show4"\`，override.nut:6575）。
+            // 这里先做到"回来时子层是展开态、光标停在对应子项"；show4 的 31 帧入场动画还没接（见文档）。
+            subMode = if (subOpen) 1 else 0
+            subF0 = if (subOpen) -1000f else -1f
+            subSel = if (subOpen) subSelIndex else 0
             menuReturnT0 = now
             // 高亮落在哪一项：**不是"保留原值"，而是脚本算出来的值** ——
             //   override.nut:2097      exitFunc() → m_owner.m_next_focus = this.m_focus（退出那一刻的项）
