@@ -3487,6 +3487,16 @@ class StageRenderer(
                 } + bars + rings)
             }
         }
+        // EX331（用户："没看到渐变"）：数据 `btn_slider_frame/out` 里**内圈没有 opa 关键帧**
+        // （t=0 和 t=11 都是满不透明，t=12 那帧直接空）⇒ 环是"啪"一下消失的，只有胶囊的 color 在渐变。
+        // 这里给 `out` 期间的环**自己补一条淡出**：alpha 随 `out` 的进度 1→0（12 帧）。
+        if (pkg == "config" && cfgSliderOutRow >= 0) {
+            val total = 12f * 1000f / 60f
+            val pr = 1f - ((cfgSliderOutUntil - now) / total).coerceIn(0f, 1f)
+            if (pr > 0f) {
+                for (q in cfgDraw2) if (q.label == "gauge_sound_ring") q.opa *= (1f - pr)
+            }
+        }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
         // EX321（用户："TEXT 面板下选中设置后原版会出现明显的字"）：TEXT 页的示例文字是**逐字打出来的**。
         if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
