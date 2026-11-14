@@ -1010,7 +1010,9 @@ class StageRenderer(
             // EX344（用户："所有字下面都有灰线，像没裁干净"）：字形矩形是**紧贴**的 —— 实测 textfont16 里
             // `e` = (743,0,10,16)，而 y=16 这一行就是**下一排字形**的墨（alpha 114）。GL_LINEAR 在矩形
             // 下边缘会采到半像素 ⇒ 每个字脚下一道灰线。和 motion 图标一样，源矩形**内缩半个纹素**。
-            if (tex != null) drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale,
+            // EX345（用户："文字上面被裁掉一点，只裁下面"）：**只削下边缘**半个纹素（灰线来自下一排字形），
+            // 上边缘保持原样 —— 之前上下都缩 0.5 会把字的顶部笔画削掉。
+            if (tex != null) drawGlyph(tex, gx, gy, gw, gh - 0.5f, pen, yTop + dyG * scale,
                 gw * scale, gh * scale, r, g, b, a)
             pen += adv * scale
         }
@@ -4184,12 +4186,18 @@ class StageRenderer(
      * `motioninfo` 里 text 的 `fontSize 16 `、sub `12`、颜色 `4286743170 = 0xFF8B8B82`。
      * 空槽文字由调用方给（原版是 `MESSAGE_NODATA`）。
      */
+    private var hideTxtDbg = 0
+
     private fun drawSaveSlotTexts(doc: MotionDoc, obj: String, state: String, t: Float, k: Float, dyOff: Float) {
         val texts = slTexts
         if (texts.isEmpty()) return
         val boxes = runCatching {
             doc.areaBoxes(obj, state, t, mapOf<String, Float>("select" to 0f, "disable" to 0f))
         }.getOrNull() ?: return
+        if (state == "hide" && hideTxtDbg++ < 4) {
+            AppLog.i("Plamemo", "txtBox hide t=" + f1(t) + " n=" + boxes.size + " :: " +
+                boxes.take(6).joinToString(",") { it.area + "@" + f1(it.x) + "," + f1(it.y) })
+        }
         val c = 0xFF8B8B82.toInt()
         val cr = ((c shr 16) and 0xFF) / 255f
         val cg = ((c shr 8) and 0xFF) / 255f
@@ -4227,6 +4235,8 @@ class StageRenderer(
         }
     }
 
+    private var hideSlotDbg = 0
+
     private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, t: Float,
                               selFor: Map<String, Float>, k: Float, dyOff: Float) {
         flushSlotPending()
@@ -4251,7 +4261,7 @@ class StageRenderer(
         setBlend(0)
         // 低频摘要（每 60 个 GL 帧一行）：用 `frameCount` 而不是 `slotDbg` ——
         // `slotDbg` 只在 EXTRA 分支里自增，别处用它取模会变成"每帧都打"。
-        if (frameCount % 60 == 0) {
+        if (frameCount % 60 == 0 || (state == "hide" && hideSlotDbg++ < 3)) {
             AppLog.i("Plamemo", "saveSlots " + obj + "/" + state + " areas=" + boxes.size +
                     " drawn=" + drawn + " rects=" + sb)
         }

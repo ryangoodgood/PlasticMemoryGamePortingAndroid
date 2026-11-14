@@ -1378,13 +1378,27 @@ class MotionDoc(src: String) {
                     areaLayers(listOf(ch), t, elapsed, vars, ox, oy, opaMul, inst, out, depth + 1, selectFor)
                 continue
             }
-            val nx = ox + cur.cx
-            val ny = oy + cur.cy
-            val nopa = opaMul * (cur.opa / 255f)
+            // EX345（用户："面板收回时图片和文字没随动"）：**面积框也要补间**。
+            // 以前这里只取 `contentOf(frames, i)`（当前帧的静态内容）⇒ 面板播 `show`/`hide` 时，
+            // `thumbnail_0N` / `txt0N` 的框一直停在静止位置（部件会动、框不动，于是缩略图和文字"钉"在原地）。
+            // `segAt` 返回 `[i, t0, t1]`，当前帧 type==3 时按 `(t-t0)/(t1-t0)` 插值到下一帧。
+            val t0 = if (sg != null) sg[1] else 0f
+            val t1 = if (sg != null) sg[2] else 0f
+            val fr = if (t1 > t0 + 0.0001f) ((t - t0) / (t1 - t0)).coerceIn(0f, 1f) else 0f
+            val nxt = if (fr > 0f) contentOf(L.frames, i + 1) else null
+            fun mix(a: Float, b: Float) = if (nxt != null) a + (b - a) * fr else a
+            val cx2 = mix(cur.cx, nxt?.cx ?: cur.cx)
+            val cy2 = mix(cur.cy, nxt?.cy ?: cur.cy)
+            val zx2 = mix(cur.zx, nxt?.zx ?: cur.zx)
+            val zy2 = mix(cur.zy, nxt?.zy ?: cur.zy)
+            val opa2 = mix(cur.opa, nxt?.opa ?: cur.opa)
+            val nx = ox + cx2
+            val ny = oy + cy2
+            val nopa = opaMul * (opa2 / 255f)
             // type=1：coord 是框中心，zx/zy 是框尺寸（单位见 unit）
             if (L.type == 1) {
-                out.add(AreaBox(inst, L.label, nx - cur.zx * unit / 2f, ny - cur.zy * unit / 2f,
-                    cur.zx * unit, cur.zy * unit, nopa))
+                out.add(AreaBox(inst, L.label, nx - zx2 * unit / 2f, ny - zy2 * unit / 2f,
+                    zx2 * unit, zy2 * unit, nopa))
             }
             if (L.children.isNotEmpty())
                 for (ch in sortedChildren(curState, L.children))
