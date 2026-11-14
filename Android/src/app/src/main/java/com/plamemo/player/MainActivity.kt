@@ -948,6 +948,10 @@ class MainActivity : AppCompatActivity() {
         // EX326：FBO 离屏合成（默认开）。--ei fbo 0 退回直画（A/B 与性能对照用）
         renderer.setFboEnabled((intent?.getIntExtra("fbo", 0) ?: 0) == 1)
         // EX333：弹窗折行验证 —— --ei dlgtest 1 弹一条超长 NOTIFY（不给就是正常启动流程）
+        // EX337：--ei loadpanel 1 → 3 秒后直接开 CONTINUE 的 LOAD 面板（验动画/文字/点黑区退出）
+        if ((intent?.getIntExtra("loadpanel", 0) ?: 0) == 1) {
+            ui.postDelayed({ openLoadPanel(0) }, 3000L)
+        }
         if ((intent?.getIntExtra("dlgtest", 0) ?: 0) == 1) {
             // 直接把**启动弹窗**的文案换成长文本（启动流程会自己 setDialog，这样才看得到）
             renderer.setDialogTestText("这是一条用于验证自动折行的超长提示文本，原版会在窗口的 textarea 宽度内逐字折行，遇到 ASCII 单词 E-mote Player 也要整词处理，不能把单词拆开。")
@@ -2091,6 +2095,11 @@ class MainActivity : AppCompatActivity() {
             if (slot != null) {
                 renderer.clearScreen()
                 loadSlotPage(loadPage, slot)
+            } else if (renderer.saveLoadOutside(p[0], p[1])) {
+                // EX337：点黑区 = 退出（原版是 B 键 `motion:"hide"`）
+                renderer.saveLoadClose()
+                loadPanelClosing = true
+                view.requestRender()
             } else view.requestRender()
             return
         }
@@ -3315,6 +3324,8 @@ class MainActivity : AppCompatActivity() {
     )
 
     private var sysSaveGen = 0
+    /** EX337：LOAD 面板正在播 hide（点黑区退出），播完要把标题菜单接回来 */
+    private var loadPanelClosing = false
     /** pm_saveload 当前绝对页：0..9 = 手动 LOAD，10..19 = QUICKLOAD */
     private var loadPage = 0
 
@@ -3765,6 +3776,27 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
+    /** EX337：把当前页 6 个槽的"标题 + 日期时间"灌给渲染器（面板上要画出来） */
+    private fun pushSaveLoadTexts(page: Int) {
+        val slots = runCatching { saveStore.readPage(page) }.getOrNull()
+        val nodata = "空"      // 原版 MESSAGE_NODATA；中文表里是"无数据"，这里先用短词
+        val out = ArrayList<Pair<String, String>>(6)
+        for (i in 0 until 6) {
+            val s = slots?.getOrNull(i)
+            if (s == null || s.empty) {
+                out.add(nodata to "")
+            } else {
+                val date = if (s.millis() > 0)
+                    java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.US).format(java.util.Date(s.millis()))
+                else ""
+                val title = if (s.title.isNotEmpty()) s.title else s.sceneKey
+                out.add(title to date)
+            }
+        }
+        renderer.setSaveLoadTexts(out)
+        log("load panel texts: page=" + page + " -> " + out.joinToString(" | ") { it.first + "/" + it.second })
+    }
+
     /**
      * CONTINUE → LOAD：直接开 PC 的 `motion/pm_saveload.psb` 的 **LOAD** 面板。
      * 6 格 = `save/0001/savedata_00.bin` 的 slot 0..5；缩略图由 [refreshSlotThumbs] 贴进数据矩形。
@@ -3774,8 +3806,9 @@ class MainActivity : AppCompatActivity() {
         loadPage = page.coerceIn(0, 9)
         renderer.setTitle(null)
         renderer.clearScreen()
-        renderer.setScreen("pm_saveload", "LOAD")
+        renderer.openSaveLoad("LOAD")
         renderer.setScreenParam(loadPage)
+        pushSaveLoadTexts(loadPage)
         refreshSlotThumbs(loadPage)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -3787,8 +3820,9 @@ class MainActivity : AppCompatActivity() {
         loadPage = 10
         renderer.setTitle(null)
         renderer.clearScreen()
-        renderer.setScreen("pm_saveload", "QUICKLOAD")
+        renderer.openSaveLoad("QUICKLOAD")
         renderer.setScreenParam(0)
+        pushSaveLoadTexts(10)
         refreshSlotThumbs(10)
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -3800,6 +3834,7 @@ class MainActivity : AppCompatActivity() {
         loadPage = if (quick) pageAbs.coerceIn(10, 19) else pageAbs.coerceIn(0, 9)
         renderer.setScreenParam(if (quick) loadPage - 10 else loadPage)
         refreshSlotThumbs(loadPage)
+        pushSaveLoadTexts(loadPage)
         view.requestRender()
         log("load panel: page=" + (if (quick) loadPage - 9 else loadPage + 1) + "/10")
     }

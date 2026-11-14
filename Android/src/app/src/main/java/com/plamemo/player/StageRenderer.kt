@@ -1006,6 +1006,25 @@ class StageRenderer(
         }
     }
 
+    /** textfont16 的行进宽度（14/16 号文本居中用；口径同 [textWidth]） */
+    private fun textWidth16(s: String): Float {
+        var pen = 0f
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            val gl = fontCodes16[key]
+            if (gl == null) {
+                pen += if (isBlank(key)) 8f else 16f
+                continue
+            }
+            pen += if (gl[4] > 0) gl[4].toFloat() else gl[2].toFloat()
+        }
+        return pen
+    }
+
     /** textfont24 的实际行进宽度（dialog 文本居中用；缺字回退与 drawTextRun 同口径） */
     private fun textWidth(s: String): Float {
         var pen = 0f
@@ -4130,6 +4149,49 @@ class StageRenderer(
      * （`Save_thumbnail/bt` 的 `thumbnail` 面积层，178×100），这里不写任何格子坐标。
      * 槽号直接取实例层名 `thumbnail_01..06` 的尾号（槽位是数据里的 6 个 type=3 层）。
      */
+    /**
+     * EX337：把 6 个槽的**标题 / 日期时间**画在数据给的 `txt01..06` 与 `txt01_sub..` 面积层里。
+     * 数据（`pm_saveload` 的 LOAD/normal）：txt0N = zx13.5 zy1.2（432×38）、txt0N_sub = zx13.5 zy2.5（432×80），
+     * `motioninfo` 里 text 的 `fontSize 16 `、sub `12`、颜色 `4286743170 = 0xFF8B8B82`。
+     * 空槽文字由调用方给（原版是 `MESSAGE_NODATA`）。
+     */
+    private fun drawSaveSlotTexts(doc: MotionDoc, obj: String, state: String, t: Float, k: Float, dyOff: Float) {
+        val texts = slTexts
+        if (texts.isEmpty()) return
+        val boxes = runCatching {
+            doc.areaBoxes(obj, state, t, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+        }.getOrNull() ?: return
+        val c = 0xFF8B8B82.toInt()
+        val cr = ((c shr 16) and 0xFF) / 255f
+        val cg = ((c shr 8) and 0xFF) / 255f
+        val cb = (c and 0xFF) / 255f
+        val seen = HashSet<String>()
+        for (b in boxes) {
+            // 只认 `txt01..06` / `txt01_sub..06_sub`（容器层 `txt` 之类不算）；同名只画一次
+            // （实测 areaBoxes 会把同一个 label 吐两次，导致文字叠成两份）。
+            val isSub = b.label.endsWith("_sub")
+            val base = b.label.removeSuffix("_sub")
+            // 标签在数据里是 `txt01..06` / `txt01_sub`（也可能不补零）；同一块矩形只画一次。
+            if (!Regex("txt0?[1-6]").containsMatchIn(base)) continue
+            val rectKey = "" + b.x + "," + b.y + "," + b.w + "," + b.h + (if (isSub) "s" else "")
+            if (!seen.add(rectKey)) continue
+            val n = base.filter { it.isDigit() }.takeLast(1).toIntOrNull() ?: continue
+            if (n < 1 || n > texts.size) continue
+            val pair = texts[n - 1]
+            val str = if (isSub) pair.second else pair.first
+            if (str.isEmpty()) continue
+            // 字体：数据里 title=16px、sub=12px，都走 **textfont16 图集**（用 24 的字码表会画成乱码）。
+            // 子行 12px 没有对应的图集，先用 16 画（略大），后面要精确就做 12px 图集。
+            val size = 16f
+            val tw = textWidth16(str)
+            // 文字框是"中心 + 宽高"：数据里 txt01 的中心在缩略图**右侧**（-98 vs -196），
+            // 所以必须**水平居中**，否则会压在缩略图上（实测第一版就是那样）。
+            val x = b.x * k + (b.w * k - tw) / 2f
+            val y = (b.y * k + dyOff) + (b.h * k - size) / 2f
+            drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f))
+        }
+    }
+
     private fun drawSaveSlots(doc: MotionDoc, obj: String, state: String, selFor: Map<String, Float>,
                               k: Float, dyOff: Float) {
         flushSlotPending()
@@ -4471,14 +4533,22 @@ class StageRenderer(
             // 左侧标签板（BG）的进出场：进 EXTRA 播 `BG/show`、退出播 `BG/hide`（见 [bgTick]）
             val (bst, bt) = if (screenMotion == "pm_extra_panel") bgTick() else ("normal" to 0f)
             lastStt = if (screenMotion == "pm_extra_panel") bst else "normal"; lastT = bt   // EX29
+            // EX337：pm_saveload 的 LOAD/SAVE/QUICKLOAD 各有 `show`(16 帧滑入) / `normal` / `hide`(16 帧滑出)，
+            // 以前固定画 `normal` ⇒ 面板"啪"一下出现、也没有退场。这里按 open/close 的时刻喂状态与 t。
+            val slPhase = if (screenMotion == "pm_saveload") saveLoadPhase() else null
             for (o in picks) {
-                val stt = if (screenMotion == "pm_extra_panel" && o == "BG") bst
+                val stt = if (slPhase != null && mdoc.stateNames(o).contains(slPhase.first)) slPhase.first
+                          else if (screenMotion == "pm_extra_panel" && o == "BG") bst
                           else if (mdoc.stateNames(o).contains("normal")) "normal"
                           else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
                 // 同上：`clock` 给真实帧号，否则 EXTRA 菜单里的 `over`/`out` 实例动画会冻在第 0 帧
                 val clk = if (screenMotion == "pm_extra_panel") frameCount.toFloat() else 0f
-                val t0 = if (screenMotion == "pm_extra_panel" && o == "BG") bt else 0f
+                val t0 = when {
+                    slPhase != null && stt == slPhase.first -> slPhase.second
+                    screenMotion == "pm_extra_panel" && o == "BG" -> bt
+                    else -> 0f
+                }
                 parts.addAll(if (itemVars.isEmpty()) mdoc.parts(o, stt, t0, prm, selFor)
                              else mdoc.partsWithVars(o, stt, t0, prm, itemVars, selFor,
                                  clock = clk, instRoot = "pm_extra_panel/BG"))
@@ -4504,7 +4574,13 @@ class StageRenderer(
                 // 6 个槽的缩略图叠在底板之后；矩形由数据算出（见 drawSaveSlots）
                 if (screenMotion == "pm_saveload") {
                     val so = picks.lastOrNull { it == "SAVE" || it == "LOAD" || it == "QUICKLOAD" }
-                    if (so != null) drawSaveSlots(mdoc, so, pickState[so] ?: "normal", selFor, k, dyOff)
+                    if (so != null) {
+                        val stt2 = pickState[so] ?: "normal"
+                        val t2 = if (stt2 == "show" || stt2 == "hide") (slPhase?.second ?: 0f) else 0f
+                        drawSaveSlots(mdoc, so, stt2, selFor, k, dyOff)
+                        // EX337：6 格的标题(16px) / 日期时间(12px)，位置取数据里的 txt01..06 / txt01_sub..06_sub
+                        drawSaveSlotTexts(mdoc, so, stt2, t2, k, dyOff)
+                    }
                 }
                 // 进 EXTRA 的 `BG/show`：等**真正画出部件**（纹理到位）的那一帧才开始计时，
                 // 否则首次进入时前面几帧 parts 为空（纹理还在传），动画就白白播完了。
@@ -7351,6 +7427,60 @@ class StageRenderer(
 
     /** 存档/读档面板（pm_saveload）是否正开着 */
     fun saveLoadOpen(): Boolean = screenMotion == "pm_saveload" && screenStateName != null
+
+    // ===== EX337：CONTINUE → LOAD 面板的进出场 + 槽位文字 + 点黑区退出 =====
+    /** 面板 open 时刻（>0 = 还在播 `show`，数据 16 帧滑入；播完清 0） */
+    @Volatile private var slOpenT0 = 0L
+    /** 面板 close 时刻（>0 = 正在播 `hide` 16 帧，播完清屏） */
+    @Volatile private var slCloseT0 = 0L
+    /** 6 个槽的 [标题, 日期时间]（MainActivity 每次换页/刷新时灌进来） */
+    @Volatile private var slTexts: List<Pair<String, String>> = emptyList()
+
+    /** 开面板（带 show 动画）。MainActivity 打开面板时改调这个，而不是直接 setScreen。 */
+    fun openSaveLoad(obj: String = "LOAD") {
+        setScreen("pm_saveload", obj)
+        slOpenT0 = android.os.SystemClock.uptimeMillis()
+        slCloseT0 = 0L
+    }
+
+    /** 灌 6 个槽的文字（标题 / 日期时间）；空槽传 MESSAGE_NODATA 由调用方决定 */
+    fun setSaveLoadTexts(t: List<Pair<String, String>>) { slTexts = t }
+
+    /** 点黑区退出：开始播 `hide`（16 帧），播完自动清屏。返回 true = 本帧有动作 */
+    fun saveLoadClose(): Boolean {
+        if (!saveLoadOpen() || slCloseT0 > 0L) return false
+        slCloseT0 = android.os.SystemClock.uptimeMillis()
+        AppLog.i("Plamemo", "load panel: close (hide 16f)")
+        return true
+    }
+
+    /**
+     * 点是否落在**面板窗口外面**（= 黑区）。窗口 = `save_win`(0017, 915×476) 在 `normal` 态的矩形；
+     * 舞台坐标：中心 (480+23, 272-20)，origin (458,238) ⇒ x∈[45,960]、y∈[14,490]。
+     */
+    fun saveLoadOutside(x: Float, y: Float): Boolean {
+        val cx = 480f + 23f
+        val cy = 272f - 20f
+        val l = cx - 458f; val r = cx + 457f
+        val t = cy - 238f; val b = cy + 238f
+        return !(x >= l - 8f && x <= r + 8f && y >= t - 8f && y <= b + 8f)
+    }
+
+    /** 当前该播哪个状态 + t（show / normal / hide） */
+    private fun saveLoadPhase(): Pair<String, Float> {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (slCloseT0 > 0L) {
+            val t = (now - slCloseT0) / 1000f * 60f
+            if (t >= 16f) { slCloseT0 = 0L; clearScreen(); return "hide" to 16f }
+            return "hide" to t
+        }
+        if (slOpenT0 > 0L) {
+            val t = (now - slOpenT0) / 1000f * 60f
+            if (t >= 16f) { slOpenT0 = 0L; return "normal" to 0f }
+            return "show" to t
+        }
+        return "normal" to 0f
+    }
 
     /** 读档页 6 格命中：矩形来自数据里的 `thumbnail_01..06` 面积层，返回 0..5 */
     fun saveLoadHit(x: Float, y: Float): Int? {
