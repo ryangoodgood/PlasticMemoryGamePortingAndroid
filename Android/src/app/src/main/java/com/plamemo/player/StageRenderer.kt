@@ -1024,10 +1024,15 @@ class StageRenderer(
             //   · 采样 y 从 `gy-1` 开始（上边再加半纹素避免混色）到 `gy+gh-1` 结束（下边仍不跨格）；
             //   · 目标从 `yTop-1` 开始、高 `gh+1`，与新采样一一对应（不是拉伸）。
             // gy=0 时没有上一行可取，退回到 `gy+0.5 / gh-1`（不跨格）。
+            // EX355（用户："采样完再裁掉方格最下面一行像素"）：
+            //   · 采样行 = `[gy-1 .. gy+gh-2]` —— 上边多 1 行（补顶部淡笔画），**下边正好丢掉方格最后一行**，
+            //     所以不会跨到下一格，字下面不会再有横线；
+            //   · 上下各留半个纹素余量（`+0.5 / -1`）避免 LINEAR 采到隔壁；
+            //   · 目标高度仍是 `gh*scale`（与新采样行数一致地铺满，不用额外拉伸）。
             if (tex != null) {
                 if (gy >= 1f) {
-                    drawGlyph(tex, gx + 0.5f, gy - 0.5f, gw - 1f, gh, pen, yTop + dyG * scale - 1f,
-                        gw * scale, gh * scale + 1f, r, g, b, a)
+                    drawGlyph(tex, gx + 0.5f, gy - 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale - 1f,
+                        gw * scale, gh * scale, r, g, b, a)
                 } else {
                     drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale,
                         gw * scale, gh * scale, r, g, b, a)
