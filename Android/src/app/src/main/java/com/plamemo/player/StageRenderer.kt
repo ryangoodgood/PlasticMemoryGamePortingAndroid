@@ -1713,6 +1713,24 @@ class StageRenderer(
     /** 点在哪颗按钮上：1 = はい、0 = いいえ、-1 = 不是按钮 */
     fun dialogHitResult(x: Float, y: Float): Int {
         if (!dialogYesNoOpen()) return -1
+        // 首选：用**这一帧真正画出来的按钮部件**（0001=off / 0002=on，194×50）→ 左「是」右「否」。
+        // 数据里的 canvas coord(-105/106, 86) 与嵌套后的实际落点有偏移（实测差 ~60 舞台 px），
+        // 按部件矩形比按数据反推可靠。
+        run {
+            val rects = ArrayList<FloatArray>(2)
+            for (p in lastDialogParts) {
+                if (p.icon != "0001" && p.icon != "0002") continue
+                val sz = motion("pm_dialog")?.iconSize(p.tex, p.icon) ?: continue
+                val w = sz.first; val h = sz.second
+                rects.add(floatArrayOf(p.cx - w / 2f, p.cy - h / 2f, p.cx + w / 2f, p.cy + h / 2f))
+            }
+            if (rects.size >= 2) {
+                rects.sortBy { it[0] }
+                for ((i, r) in rects.withIndex()) {
+                    if (x >= r[0] - 6f && x <= r[2] + 6f && y >= r[1] - 6f && y <= r[3] + 6f) return if (i == 0) 1 else 0
+                }
+            }
+        }
         val k = 960f / 1280f
         val dy = (544f - 720f * k) / 2f
         fun inside(cx: Float, cy: Float): Boolean {
