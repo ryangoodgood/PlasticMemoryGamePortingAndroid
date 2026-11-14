@@ -1689,9 +1689,67 @@ class StageRenderer(
                 " replay=" + replay)
     }
 
+    // ===== EX335：YESNO 弹窗（带按钮 + 返回值）=====
+    // 原版出处：`override.nut:2737 setDefaultValue()`（CONFIG 的 Y 键）→ `::Application.askInitConfig()`
+    // → `savesystem.nut:735 askInitConfig()` → `this.confirm("YESNO_INIT", "no")` ⇒ YESNO 弹窗、**初始光标在「いいえ」**。
+    // 数据：YESNO/normal 里 `bt_maru` 在 coord(-105,86)、`bt_batu` 在 coord(106,86)，按钮图标 194×50（0001 off / 0002 on），
+    // 都靠嵌套 `select` 参数切换（0=off、1=on）。命中框按 194×50 的 1.05/1.15 倍放大一点，手指好点。
+    @Volatile private var dlgYesNo = false
+    @Volatile private var dlgFocus = 0            // 0 = はい(maru)、1 = いいえ(batu)
+    @Volatile var onDialogResult: ((Int) -> Unit)? = null   // 1 = はい、0 = いいえ
+
+    fun dialogYesNoOpen(): Boolean = dlgYesNo && dlgState != null && dlgHideAt == 0L
+
+    /** 打开一个 YESNO：`focusNo=true` 时光标默认在「いいえ」（原版 `confirm(text, "no")` 的行为） */
+    fun setDialogYesNo(textKey: String, focusNo: Boolean, onResult: (Int) -> Unit) {
+        if (dlgState != null) { AppLog.i("Plamemo", "setDialogYesNo: 已有弹窗，忽略 " + textKey); return }
+        onDialogResult = onResult
+        dlgFocus = if (focusNo) 1 else 0
+        dlgYesNo = true
+        setDialogKey("YESNO_normal", textKey, onTitle = true)
+        AppLog.i("Plamemo", "setDialogYesNo " + textKey + " focus=" + (if (focusNo) "no" else "yes"))
+    }
+
+    /** 点在哪颗按钮上：1 = はい、0 = いいえ、-1 = 不是按钮 */
+    fun dialogHitResult(x: Float, y: Float): Int {
+        if (!dialogYesNoOpen()) return -1
+        val k = 960f / 1280f
+        val dy = (544f - 720f * k) / 2f
+        fun inside(cx: Float, cy: Float): Boolean {
+            val sx = cx * k
+            val sy = cy * k + dy
+            val hw = 194f * k * 0.55f
+            val hh = 50f * k * 0.62f
+            return x >= sx - hw && x <= sx + hw && y >= sy - hh && y <= sy + hh
+        }
+        if (inside(640f - 105f, 360f + 86f)) return 1
+        if (inside(640f + 106f, 360f + 86f)) return 0
+        // 兜底（EX335）：按钮的嵌套实例拿不到实际尺寸时，按**数据里的窗口矩形**判：
+        // 窗口 776×256 @ (252,232) ⇒ 舞台 (189,174)+dy ~ 582×192；落在窗口下半部就按左右分「はい/いいえ」。
+        val winL = 252f * k
+        val winT = 232f * k - (720f * k - 544f) / 2f * 0f + (544f - 720f * k) / 2f
+        val winW = 776f * k
+        val winH = 256f * k
+        if (x in winL..(winL + winW) && y in (winT + winH * 0.62f)..(winT + winH)) {
+            return if (x < winL + winW / 2f) 1 else 0
+        }
+        return -1
+    }
+
+    /** 按钮被点：回调结果 + 播 hide */
+    fun dialogPick(r: Int) {
+        val cb = onDialogResult
+        onDialogResult = null
+        dlgYesNo = false
+        AppLog.i("Plamemo", "dialog pick " + r)
+        clearDialog()
+        cb?.invoke(r)
+    }
+
     /** 立刻取消弹窗（**不播 hide**）——切标题/EXTRA/读档时用，避免上一屏的弹窗残留一帧 */
     fun cancelDialog() {
-        cfgConfirmRestore = false   // 弹窗消失时一并作废 YESNO_INIT 确认态（交叉检查·确定 3）
+        cfgConfirmRestore = false
+        cancelYesNo()               // 弹窗消失时一并作废 YESNO 确认态
         if (dlgState != null) AppLog.i("Plamemo", "cancelDialog " + dlgState)
         dlgState = null
         dlgHideAt = 0L
@@ -1779,8 +1837,26 @@ class StageRenderer(
         val dyOff = (544f - (mdoc?.h ?: 720f) * k) / 2f
         if (mdoc != null && mdoc.hasObject(dobj)) {
             if (dlgDbg++ < 3) AppLog.i("Plamemo", "drawDialog(motion) " + dobj + "/" + dstate2 + " t=" + dt.toInt() + " text=" + dlgText)
-            val parts = mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+            // EX335：YESNO 的两颗按钮靠嵌套 `select` 切 on/off（数据 bt_no/bt_yes 的 select 状态机）
+            // 键名两种写法都喂：外层层名 `bt_maru/bt_batu` 与嵌套对象名 `bt_yes/bt_no`
+            // （数据里 content 是 `src=bt_yes/bt_no, icon=select`，嵌套实例的参数前缀到底是哪个没在 CONFIG 那边验证过）
+            val fy = if (dlgFocus == 0) 1f else 0f
+            val fn = if (dlgFocus == 1) 1f else 0f
+            // 关键：嵌套实例的参数要走 `layerParam`（CONFIG 滑条的 `value` 就是这么喂的、已验证有效），
+            // 只喂 `layerVars` 对它不起作用。
+            val btnParam = if (dlgYesNo)
+                mapOf("bt_maru" to mapOf("select" to fy), "bt_batu" to mapOf("select" to fn))
+            else emptyMap()
+            val parts = if (btnParam.isEmpty())
+                mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
+            else mdoc.partsWithVars(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f),
+                mapOf("select" to 0f, "disable" to 0f), emptyMap(), clock = dt, instRoot = "pm_dialog",
+                layerParam = btnParam)
             lastDialogParts = parts
+            if (dlgYesNo && dlgDbg < 12) {
+                AppLog.i("Plamemo", "dlgYesNo focus=" + dlgFocus + " parts=" +
+                    parts.joinToString(",") { it.label + ":" + it.icon })
+            }
             // 文字必须跟 **window 的 show/hide 时间轴**绑定（不是 back 的 64/255）：
             //   show 0..5f 窗口 opa=0（文字不能先浮出来），6f 起窗口弹出；
             //   hide 0..18f 窗口还在，18..28f 缩小/淡出，28f 后文字必须消失。
@@ -2449,6 +2525,7 @@ class StageRenderer(
         // 必须一并清掉，否则“按 Y 弹确认 → BACK 关面板”之后 flag 残留，下一次任意弹窗里按 Y
         // 会被当成「确认复原」把设置清掉。
         cfgConfirmRestore = false
+        cancelYesNo()
         if (pkg == "config") {
             // EX305：PC 的 `openConfig()` 每次 `::MyConfigModeFunction()` 都是新实例（m_tab = 0），
             // 所以每次打开都落在第 1 页 BASIC。
@@ -2483,6 +2560,7 @@ class StageRenderer(
         tpCloseT0 = 0L
         titlePanelSettled = false
         cfgConfirmRestore = false   // 同上：关面板即作废确认态
+        cancelYesNo()
     }
 
     fun titlePanelBack(frames: Float = 0f): Boolean {
@@ -3052,7 +3130,11 @@ class StageRenderer(
         cfgDragRow = -1
     }
 
-    /** Y 键恢复默认（`setDefaultValue()` override.nut:2737-2760） */
+    /**
+     * Y 键恢复默认（`setDefaultValue()` override.nut:2737-2760）。
+     * EX335：原版这里**不是直接恢复**，而是 `::Application.askInitConfig()` → `confirm("YESNO_INIT", "no")`
+     * （savesystem.nut:735）—— YESNO 弹窗、光标默认「いいえ」，点是才恢复。现在照原版走。
+     */
     fun configRestoreDefaults() {
         cfgVal.putAll(cfgBackup)
         for ((k, v) in cfgBackup) Companion.cfgSink?.invoke(k, v)
@@ -3146,31 +3228,26 @@ class StageRenderer(
      * 我们复用渲染器既有的 dialog（`setDialogKey` 从 `systemtext.json` 取文案，
      * `YESNO_INIT` = `%C設定を初期化しますか？`）。确认后才调 [configRestoreDefaults]。
      */
+    /** 兼容旧字段（EX19 遗留）：只在"关弹窗/关面板"处被写成 false，等价于取消 YESNO 确认 */
     @Volatile private var cfgConfirmRestore = false
+    private fun cancelYesNo() { if (dlgYesNo) { dlgYesNo = false; onDialogResult = null } }
+
     fun configAskRestore() {
-        cfgConfirmRestore = true
-        setDialogKey("YESNO_normal", "YESNO_INIT")
-        AppLog.i("Plamemo", "config Y → YESNO_INIT 确认框")
+        // EX335：走真正的 YESNO 弹窗（数据里的 bt_maru / bt_batu + 光标默认「いいえ」），
+        // 这样**点按钮**和键盘 Y/N 都走同一条结果回调。
+        setDialogYesNo("YESNO_INIT", focusNo = true) { r ->
+            if (r == 1) { configRestoreDefaults(); AppLog.i("Plamemo", "config YESNO_INIT → 确认，已复原") }
+            else AppLog.i("Plamemo", "config YESNO_INIT → 取消，未改动")
+        }
     }
 
-    fun configConfirming(): Boolean = cfgConfirmRestore && dlgState != null
+    fun configConfirming(): Boolean = dialogYesNoOpen() && dlgFocus >= 0
 
-    /** 确认框里的"是"：执行复原并关框 */
-    fun configConfirmYes() {
-        if (!cfgConfirmRestore) return
-        cfgConfirmRestore = false
-        configRestoreDefaults()
-        clearDialog()
-        AppLog.i("Plamemo", "config YESNO_INIT → 确认，已复原")
-    }
+    /** 键盘 Y/A = はい */
+    fun configConfirmYes() { if (dialogYesNoOpen()) dialogPick(1) }
 
-    /** 确认框里的"否"：什么都不改 */
-    fun configConfirmNo() {
-        if (!cfgConfirmRestore) return
-        cfgConfirmRestore = false
-        clearDialog()
-        AppLog.i("Plamemo", "config YESNO_INIT → 取消，未改动")
-    }
+    /** 键盘 N/B = いいえ */
+    fun configConfirmNo() { if (dialogYesNoOpen()) dialogPick(0) }
 
     // 【EX306 取代】原 `configBackToTab()`（EX18：光标在条目上时 B 只回页签栏、不关闭）已删除 ——
     // 用户新口径是两级模型：**面板开着按 B = 收起右面板回 level 1**（见 [configCollapsePanel]），
@@ -3844,6 +3921,13 @@ class StageRenderer(
     private val dlgSizeCache = HashMap<String, Pair<Float, Float>>()
 
     private fun dialogTap(sx: Float, sy: Float): String {
+        // EX335：YESNO 弹窗优先用**真数据按钮**（bt_maru/bt_batu 的 194×50 命中框），点了就出结果
+        if (dlgYesNo) {
+            val r = dialogHitResult(sx, sy)
+            AppLog.i("Plamemo", "dialog tap(YESNO) " + sx.toInt() + "," + sy.toInt() + " → " + r)
+            if (r >= 0) { dialogPick(r); return if (r == 1) "dialog:yes" else "dialog:no" }
+            return "dialog"
+        }
         // 按钮矩形取自**数据**：`pm_dialog.json` 的 `states[<dlgState>]` 里那组
         // `["tex", u,v,w,h, x, y, w2, h2, 1, "confirm_btn_off", "0001"]` + `"on"` ——
         // 两组的 (x,y,w2,h2) 就是「是」「否」两个按钮的舞台矩形（第 1 组=是、第 2 组=否，与绘制顺序一致）。

@@ -269,6 +269,16 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX335：YESNO 弹窗优先吃掉点击 —— 点在「はい/いいえ」上就回结果，点别处就关掉（= 取消）
+                        if (renderer.dialogYesNoOpen()) {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            val r = renderer.dialogHitResult(pd[0], pd[1])
+                            AppLog.i("Plamemo", "dialog tap@(" + pd[0].toInt() + "," + pd[1].toInt() + ") -> " + r)
+                            if (r >= 0) renderer.dialogPick(r) else renderer.clearDialog()
+                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            view.requestRender()
+                            return@setOnTouchListener true
+                        }
                         // EXTRA 的手势起点：甩动判定要「按下点 → 松手点」的位移 + 按住帧数
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
                         downX = e.x; downY = e.y; downFrame = renderer.frameNo()
@@ -871,7 +881,7 @@ class MainActivity : AppCompatActivity() {
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
         // EX316：构建身份 banner —— 每轮只改这一行版本串，logcat 搜得到才说明跑的是新 dex
-        log("build EX334 dialog-text-sync")
+        log("build EX335 yesno-confirm")
         // 调试：--ei synctex 1 回到「GL 线程同步解码」，用来 A/B 对比卡顿
         renderer.setSyncTex(intent?.getIntExtra("synctex", 0) == 1)
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
