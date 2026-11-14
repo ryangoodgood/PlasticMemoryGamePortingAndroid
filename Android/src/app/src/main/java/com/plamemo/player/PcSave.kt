@@ -410,6 +410,103 @@ object PcSave {
 
         fun emptyGamedata(): LinkedHashMap<String, Any?> = LinkedHashMap()
 
+        // ---------------- EX362：默认值 / 种子 / 自检 ----------------
+
+        /** 按结构定义的零值造一条记录（bool=false、int=0、float=0.0、字符串空、位/字节数组全 0）。 */
+        private fun defaultStruct(name: String): LinkedHashMap<String, Any?> {
+            val out = LinkedHashMap<String, Any?>()
+            for (f in fields(name)) out[f.name] = when (f.type) {
+                TYPES.BOOL -> false
+                TYPES.I8, TYPES.I16, TYPES.I32 -> 0
+                TYPES.F32 -> 0.0
+                TYPES.UTF8, TYPES.UTF16 -> ""
+                TYPES.BITS -> BooleanArray(f.n)
+                TYPES.BYTES -> ByteArray(f.n)
+                TYPES.STRUCT -> defaultStruct(f.sub)
+                TYPES.ARRAY -> List(f.n) { defaultStruct(f.sub) }
+                else -> null
+            }
+            return out
+        }
+
+        /**
+         * **全新安装的种子**：一条完整 systemdata。
+         * config 的默认值 = PC `config/config.psb.m.json` 的 `root.init`（36 项，和
+         * assets/config/save_index.json 的 configDefaults 逐项相同，2026-11-15 核对 0 差异）；
+         * 其余字段全 0，`title0.quickdata` = 一条空 gamedata0（见 docs/存档字段表.md §5）。
+         */
+        fun seedSystem(): LinkedHashMap<String, Any?> {
+            val sys = defaultStruct("systemdata")
+            @Suppress("UNCHECKED_CAST")
+            val cfg = sys["config"] as LinkedHashMap<String, Any?>
+            val types = fields("config").associateBy { it.name }
+            for ((k, v) in configDefaults) {
+                val f = types[k] ?: continue
+                cfg[k] = when (f.type) {
+                    TYPES.F32 -> (v as? Number)?.toDouble() ?: 0.0
+                    TYPES.BOOL -> (v as? Boolean) == true || (v as? Number)?.toInt() == 1
+                    else -> (v as? Number)?.toInt() ?: 0
+                }
+            }
+            return sys
+        }
+
+        /** 把一条记录按 schema 序列化成字节（自检/种子用，与 writePage 同一口径）。 */
+        fun bytesOf(struct: String, record: Map<String, Any?>, size: Int): ByteArray {
+            val out = ByteArray(size)
+            schema.write(struct, record, ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN), 0)
+            return out
+        }
+
+        /**
+         * 种子自检：把 [seedSystem] 序列化成真正的 67,725 B 写到 `0000/seed_probe.bin`，返回大小+MD5。
+         * 不碰真实存档（`--es seedprobe 1`，验收后删掉该文件即可）。
+         */
+        fun writeSeedProbe(): String {
+            val bytes = bytesOf("systemdata", seedSystem(), SYSTEM_RECORD)
+            val f = File(root, "0000/seed_probe.bin")
+            writeAtomic(f, bytes)
+            val md = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+            return "seed_probe size=" + bytes.size + " md5=" + md.joinToString("") { "%02x".format(it) } +
+                    " -> " + f.absolutePath
+        }
+
+        private fun firstDiff(a: ByteArray, b: ByteArray): Int {
+            val n = minOf(a.size, b.size)
+            for (i in 0 until n) if (a[i] != b[i]) return i
+            return if (a.size == b.size) -1 else n
+        }
+
+        /**
+         * **读→写 round-trip 自检**（`--es saveselftest 1`）：读每条记录、按 schema 写回、逐字节比。
+         * 期望全部 `OK`；有 `DIFF@偏移` 就说明该字段的读/写口径不一致（类型宽度、UTF-16 终止、位数组…）。
+         */
+        fun selfTest(): String {
+            val sb = StringBuilder()
+            val sf = systemFile()
+            if (sf.isFile) {
+                val raw = runCatching { sf.readBytes() }.getOrNull()
+                val sys = readSystem()
+                if (raw != null && sys != null) {
+                    val again = bytesOf("systemdata", sys, SYSTEM_RECORD)
+                    val d = firstDiff(raw, again)
+                    sb.append("system=").append(if (d < 0) "OK" else "DIFF@" + d)
+                } else sb.append("system=READ_FAIL")
+            } else sb.append("system=MISSING")
+            for (page in 0 until (MANUAL_PAGES + AUTO_PAGES)) {
+                val f = gameFile(page)
+                if (!f.isFile) continue
+                val raw = runCatching { f.readBytes() }.getOrNull() ?: continue
+                val slots = readPage(page) ?: continue
+                val out = ByteArray(GAME_RECORD * slots.size)
+                val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+                for (i in slots.indices) schema.write("gamedata0", slots[i].gd, buf, i * GAME_RECORD)
+                val d = firstDiff(raw, out)
+                sb.append(" p").append(page).append("=").append(if (d < 0) "OK" else "DIFF@" + d)
+            }
+            return sb.toString()
+        }
+
         fun pointAt(sceneKey: String, tx: Int): Int {
             val a = points[sceneKey] ?: return 0
             return a.getOrElse(tx) { if (a.isEmpty()) 0 else a.last() }

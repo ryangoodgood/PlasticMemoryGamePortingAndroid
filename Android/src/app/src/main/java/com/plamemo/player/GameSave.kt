@@ -34,9 +34,13 @@ object GameSave {
         title: String,
         thumb: ByteArray?,
         playTimeSec: Int,
-        sceneReaded: Map<String, IntArray>
+        sceneReaded: Map<String, IntArray>,
+        base: Map<String, Any?>? = null
     ): LinkedHashMap<String, Any?> {
-        val gd = LinkedHashMap<String, Any?>()
+        // EX362（用户："每一个数据都要能被理解、读取和写回"）：**以旧记录为底**再覆盖"我们管得着的字段"。
+        // 以前每次都从空表拼 ⇒ 我们不认识的字段（PC 的 `sceneCur`/`sceneArg`/`history`/`historyCount`）
+        // 每次存档都被清成空/0，等于"读进来但写不回去"。空槽/首次存档时 base=null，与旧行为一致。
+        val gd = if (base != null) LinkedHashMap(base) else LinkedHashMap()
         val bar = sceneKey.indexOf('|')
         val storage = if (bar >= 0) sceneKey.substring(0, bar) else sceneKey
         val target = if (bar >= 0) sceneKey.substring(bar + 1) else "*start"
@@ -46,8 +50,10 @@ object GameSave {
         gd["target"] = target
         gd["point"] = store.pointAt(sceneKey, tx)
         gd["start"] = storage + target          // [G] sceneStart = curSceneName（savesystem.nut:2924）
-        gd["cur"] = ""                          // [G] sceneCur（本移植的 jump 不走这里）
-        gd["arg"] = ""                          // [G] sceneArg
+        // [G] sceneCur / sceneArg：本移植的 jump 不走这两个字段 ⇒ **不覆盖**（旧记录里有就原样保留，
+        // 否则由 PC 存档带来的跳转语义会在一次存档后丢失）。
+        if (!gd.containsKey("cur")) gd["cur"] = ""
+        if (!gd.containsKey("arg")) gd["arg"] = ""
         gd["text"] = text.take(80)              // [G] UTF-16[80]
         gd["title"] = title.take(64)            // [G] curSceneInfo.title
         val c = Calendar.getInstance()
@@ -58,10 +64,11 @@ object GameSave {
         gd["min"] = c.get(Calendar.MINUTE)
         gd["sec"] = c.get(Calendar.SECOND)
         gd["playTime"] = playTimeSec
-        gd["timeOrigin"] = -1                   // [G] 实测恒 -1
-        gd["fileNo"] = 0                        // [G] 实测恒 0
-        gd["historyCount"] = 0                  // [A] Android 没有每行的 flags 快照
-        gd["history"] = emptyList<Map<String, Any?>>()
+        // 下面四条是"我们没有写者"的字段：有旧值就保留（PC 存档带来的 history 不再被清空）。
+        if (!gd.containsKey("timeOrigin")) gd["timeOrigin"] = -1   // [G] 实测恒 -1
+        if (!gd.containsKey("fileNo")) gd["fileNo"] = 0            // [G] 实测恒 0
+        if (!gd.containsKey("historyCount")) gd["historyCount"] = 0  // [A] Android 还没有每场景快照
+        if (!gd.containsKey("history")) gd["history"] = emptyList<Map<String, Any?>>()
         gd["thumbnail"] = thumb ?: ByteArray(PcSave.THUMB_BYTES)
         gd["flags"] = flagsOf(store)
         return gd
@@ -122,7 +129,8 @@ object GameSave {
         sceneReaded: Map<String, IntArray>,
         cfg: Cfg,
         autopoint: Int? = null,
-        lastSave: Int? = null
+        lastSave: Int? = null,
+        quick: Map<String, Any?>? = null
     ): LinkedHashMap<String, Any?> {
         val sys = base ?: LinkedHashMap()
         val config = nested(sys, "config")
@@ -144,6 +152,9 @@ object GameSave {
         if (lastSave != null) title0["lastSave"] = lastSave
         if (!title0.containsKey("autopoint")) title0["autopoint"] = 0
         if (!title0.containsKey("lastSave")) title0["lastSave"] = 0
+        // EX362：QUICK SAVE 的完整快照（PC `envplayer.nut:7227 cmdQuickSave` 写这里）。
+        // 只有快速存档才给 quick；普通手动存档传 null ⇒ 保留旧快照，不覆盖。
+        if (quick != null) title0["quickdata"] = quick
 
         val bits = BooleanArray(400)
         for (n in Flow.readed) {

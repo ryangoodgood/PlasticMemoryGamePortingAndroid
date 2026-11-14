@@ -975,6 +975,20 @@ class MainActivity : AppCompatActivity() {
         if ((intent?.getIntExtra("loadpanel", 0) ?: 0) == 1) {
             ui.postDelayed({ openLoadPanel(0) }, 3000L)
         }
+        // EX362：--es seedprobe 1 → 把"全新安装种子"写成 0000/seed_probe.bin（不碰真实存档）
+        if ((intent?.getStringExtra("seedprobe") ?: "") == "1") {
+            Thread {
+                runCatching { log("seed probe: " + saveStore.writeSeedProbe()) }
+                    .onFailure { log("seed probe fail: " + it) }
+            }.start()
+        }
+        // EX362：--es saveselftest 1 → 存档读→写 round-trip 自检（逐字节比，结果写 app.log）
+        if ((intent?.getStringExtra("saveselftest") ?: "") == "1") {
+            Thread {
+                runCatching { log("save selftest: " + saveStore.selfTest()) }
+                    .onFailure { log("save selftest fail: " + it) }
+            }.start()
+        }
         // EX360：--ei dlgprobe 1 打印按钮命中框；--ei yesnotest 1 直接弹一个 YESNO（验收触摸用）
         renderer.setDialogProbe((intent?.getIntExtra("dlgprobe", 0) ?: 0) == 1)
         if ((intent?.getIntExtra("yesnotest", 0) ?: 0) == 1) {
@@ -1061,6 +1075,22 @@ class MainActivity : AppCompatActivity() {
         }
         loadFlags()
         loadUnlocks()
+        // EX362：**一次性迁移种子**。没有 save/0000 时：
+        //   ① SP/unlocks.json 里有旧数据 → 迁移成 PC 格式（之后 0000 就是唯一真相源）；
+        //   ② 什么都没有（全新安装）→ 按 PC 源码默认值生成（config 用 root.init 36 项，其余全 0，
+        //      quickdata = 一条空 gamedata0），见 docs/存档字段表.md §5。
+        runCatching {
+            if (!saveStore.systemFile().isFile) {
+                val legacy = Flow.readed.isNotEmpty() || Flow.sys.isNotEmpty() || sceneReaded.isNotEmpty()
+                if (legacy) {
+                    saveStore.writeSystem(GameSave.system(saveStore, null, playSeconds(), sceneReaded, saveCfg()))
+                    log("migrate: SP + unlocks.json → save/0000（一次性迁移种子）")
+                } else {
+                    saveStore.writeSystem(saveStore.seedSystem())
+                    log("seed: save/0000 不存在 → 按 PC 默认值生成（config root.init 36 项，其余全 0）")
+                }
+            }
+        }.onFailure { log("seed/migrate fail: " + it) }
         // PC 存档目录与已有累计时长（save/0000/savedata_00.bin 的 sysflag.playTime）
         runCatching {
             val sys = saveStore.readSystem()
@@ -3417,14 +3447,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
-    private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null) {
+    private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null, quick: Map<String, Any?>? = null) {
         val base = runCatching { saveStore.readSystem() }.getOrNull()
-        saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave))
+        saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
     }
 
-    private fun makeGamedata(thumb: ByteArray?): LinkedHashMap<String, Any?> = GameSave.gamedata(
+    /**
+     * 组装一条 gamedata0。[base] = 该槽位原来的记录（EX362：以旧记录为底再覆盖我们管得着的字段，
+     * 这样 PC 带来的 `sceneCur`/`sceneArg`/`history` 不会被一次存档抹掉）。
+     */
+    private fun makeGamedata(thumb: ByteArray?, base: Map<String, Any?>? = null): LinkedHashMap<String, Any?> = GameSave.gamedata(
         saveStore, sceneKey, if (txNow() >= 0) txNow() else 0, GameSave.saveText(curWho, curText),
-        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded
+        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base
     )
 
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
@@ -3476,10 +3510,12 @@ class MainActivity : AppCompatActivity() {
             android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show(); return
         }
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        // EX362：先取该槽原来的记录，存档时以它为底（保留我们不写的字段）
+        val oldBase = runCatching { saveStore.readSlot(0, i - 1)?.gd }.getOrNull()
         fun finish(rgb: ByteArray?) {
             if (!done.compareAndSet(false, true)) return
             runCatching {
-                saveStore.putSlot(0, i - 1, makeGamedata(rgb))
+                saveStore.putSlot(0, i - 1, makeGamedata(rgb, oldBase))
                 writeSystemData(lastSave = i)
                 log("PcSave slot " + i + " -> " + saveStore.gameFile(0).absolutePath +
                         " idx=" + (i - 1) + " scene=" + sceneKey + " tx=" + txNow() + " point=" + saveStore.pointAt(sceneKey, txNow()))
@@ -3754,8 +3790,11 @@ class MainActivity : AppCompatActivity() {
             var ap = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
             if (ap !in 0 until 60) ap = 0
             val no = PcSave.AUTO_START + ap
-            saveStore.putSlot(no / 6, no % 6, makeGamedata(lastThumbRgb))
-            writeSystemData(autopoint = (ap + 1) % 60)
+            val page = no / 6; val idx = no % 6
+            val gd = makeGamedata(lastThumbRgb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
+            saveStore.putSlot(page, idx, gd)
+            // EX362：QUICK SAVE 的完整快照（PC `cmdQuickSave` → title0.quickdata），随同一条记录写 systemdata
+            writeSystemData(autopoint = (ap + 1) % 60, quick = gd)
             log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) + " scene=" + sceneKey)
         }.onFailure { log("PcSave auto fail: " + it) }
     }
