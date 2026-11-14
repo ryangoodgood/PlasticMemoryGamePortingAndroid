@@ -2344,6 +2344,20 @@ class StageRenderer(
      */
     private var cfgLitRow = -1
 
+    /**
+     * EX328（用户："选中态消失时的动态效果没搞"）：把点亮的那一根**降下来**时不要瞬间断，
+     * 让它播数据里的 `out`（12 帧：压暗/提亮复原 + 内圈淡出），与"松手"用的是同一条动画。
+     */
+    private fun unlatchCfgSlider(alsoClearDrag: Boolean = false) {
+        if (cfgLitRow >= 0) {
+            cfgSliderOutRow = cfgLitRow
+            cfgSliderOutUntil = android.os.SystemClock.uptimeMillis() + (12 * 1000f / 60f).toLong()
+            AppLog.i("Plamemo", "config slider unlit row=" + cfgLitRow + "（播 out 12 帧）")
+            cfgLitRow = -1
+        }
+        if (alsoClearDrag) cfgDragRow = -1
+    }
+
     /** EX322：滑条 press 松开后播 `out`（数据 12 帧，点线环淡出）用的"哪一行 + 到什么时候" */
     private var cfgSliderOutRow = -1
     private var cfgSliderOutUntil = 0L
@@ -2454,7 +2468,7 @@ class StageRenderer(
         cfgTab = n
         cfgFocus = 0
         cfgOnTab = true
-        cfgLitRow = -1
+        unlatchCfgSlider()
         return true
     }
 
@@ -2519,7 +2533,7 @@ class StageRenderer(
             if (!cfgOnTab) {
                 cfgOnTab = true
                 cfgFocus = 0
-                cfgLitRow = -1          // EX325：蓝框消失 ⇒ 滑条熄灯
+                unlatchCfgSlider()          // EX328：熄灯也走 12 帧 out（不是瞬间断）
                 AppLog.i("Plamemo", "config: 左列点击 i=" + i + "（level 2，行上有蓝框）→ 先收回焦点、面板不动")
                 return "blur"
             }
@@ -2556,7 +2570,7 @@ class StageRenderer(
         if (!cfgOnTab) {
             cfgOnTab = true
             cfgFocus = 0
-            cfgLitRow = -1              // EX325：蓝框消失 ⇒ 滑条熄灯
+            unlatchCfgSlider()          // EX328：熄灯也走 12 帧 out
             AppLog.i("Plamemo", "config: 收起请求（" + why + "）→ 行上有蓝框，先收回焦点、面板不动")
             return true
         }
@@ -2571,8 +2585,8 @@ class StageRenderer(
      *   · 点另一个页签 = [CFG_EXPAND_REVEAL]（7）—— 前面已经让数据 trans 播了 24 帧。
      */
     private fun startCfgPanel(open: Boolean, dur: Float = CFG_PANEL_ANIM_FRAMES) {
-        // EX325：面板收起/展开都熄灯（"直到面板收起"）
-        if (!open) cfgLitRow = -1
+        // EX325/EX328：面板收起也熄灯（走 12 帧 out）
+        if (!open) unlatchCfgSlider(true)
         // EX316 的 2 帧 opa 门闩、以及 EX316 的"首帧喂静态终态"都已删 —— 两者都只是把 flash 推后，
         // 真正的病根是"没选中的行也在喂 out"，见 cfgLayerVars 的 EX318 说明。
         if (cfgAnimDbg) cfgAnimLeft = 80
@@ -3163,6 +3177,8 @@ class StageRenderer(
         val old = cfgFocus
         cfgFocus = (cfgFocus + d).coerceIn(0, n - 1)
         cfgOnTab = false                           // 焦点落到条目上 ⇒ 之后 B 先回页签
+        // EX328：焦点换行 ⇒ 旧的点亮项播 out
+        if (cfgLitRow >= 0 && cfgLitRow != cfgFocus) unlatchCfgSlider()
         if (cfgFocus == old && d == 0) {
             // 点第 0 行时 old 也是 0：以前这里直接 return false，导致第一次点行 0
             // 不把焦点从页签移到行上（cfgOnTab 仍为 true，光标/选中框不出现）。
@@ -3171,10 +3187,6 @@ class StageRenderer(
         }
         if (cfgFocus == old) return false
         // EX325：焦点换到别的行 ⇒ 之前点亮的滑条熄灭（"直到点击/拖动其他选项"）
-        if (cfgLitRow >= 0 && cfgLitRow != cfgFocus) {
-            AppLog.i("Plamemo", "config slider unlit row=" + cfgLitRow + "（焦点换到 " + cfgFocus + "）")
-            cfgLitRow = -1
-        }
         AppLog.i("Plamemo", "config focus " + old + " → " + cfgFocus)
         return true
     }
@@ -3459,7 +3471,11 @@ class StageRenderer(
                 // EX325（用户："选中态内部应该还有一圈"）：把 `gauge_sound_ring` 找回来**画在胶囊里面**。
                 // 它就是 0075（195×27 的点线圆角描边），比胶囊 203×35 小一圈 ⇒ 天然是"内圈"。
                 // 之前看到的"外层灰点"是**图集渗色**（见 drawMotionParts 的 inset 修正），不是这圈，所以环可以留。
-                val rings = cfgDraw2.filter { it.label == "gauge_sound_ring" }
+                // EX328（用户："内圈粗细大小应该一致，目前四角位置更厚一点"）：**不再用 0075 贴图**。
+                // 0075 是一张 195×27 的**点线**描边，点的间距是按直边排的 ⇒ 两端圆角处点会挤在一起
+                // （6× 放大图 `_cfgfix/ring0075_6x.png` 里看得一清二楚），所以四角看着更厚。
+                // 改成按**弧长等距**自己画点（每 ≈5 舞台 px 一颗 2×2 的点），圆角和直边密度一致。
+                val rings = emptyList<MotionDoc.Part>()
                 // 注意：必须把环从原位**摘掉**再加到末尾，否则会画两遍（原位那份被胶囊盖住、只剩外圈几个点，
                 // 就是用户看到的"外层胶囊有灰点"）。
                 cfgDraw2 = (cfgDraw2.filterNot {
@@ -3469,7 +3485,9 @@ class StageRenderer(
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
-        // EX321（用户："TEXT 面板下选中设置后原版会出现动态的字"）：TEXT 页的示例文字是**逐字打出来的**。
+        // EX328：点亮/按住的那根滑条的内圈（自己按弧长等距画点，圆角不再更厚）
+        if (pkg == "config") drawCfgSliderRing(cfgDraw2, cfgPanelDx, k, dyOff)
+        // EX321（用户："TEXT 面板下选中设置后原版会出现明显的字"）：TEXT 页的示例文字是**逐字打出来的**。
         if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
     }
 
@@ -11357,6 +11375,108 @@ class StageRenderer(
         }
         motionDocs[pkg] = d
         return d
+    }
+
+    /**
+     * EX328：滑条"选中态"的内圈 —— **按弧长等距自己画点**的圆角矩形虚线框。
+     *
+     * 为什么不用数据里的 `gauge_sound_ring`(0075)：那张贴图是 195×27 的**点线**，点的间距沿直边排，
+     * 到两端圆角时点会挤在一起（`_cfgfix/ring0075_6x.png`），看上去"四角更厚"。
+     * 这里沿圆角矩形的弧长每 `step` 舞台 px 放一颗 `dot`×`dot` 的点（白色 1×1 贴图染色），
+     * 直边与圆角密度完全一致；`alpha` 用来做"熄灯"时的 12 帧淡出。
+     */
+    private fun drawDottedRoundRect(l: Float, t: Float, w: Float, h: Float,
+                                    rad: Float, step: Float, dot: Float,
+                                    r: Float, g: Float, b: Float, alpha: Float) {
+        if (w <= 0f || h <= 0f || alpha <= 0.004f) return
+        val rr = rad.coerceAtMost(minOf(w, h) / 2f)
+        val straightW = (w - 2 * rr).coerceAtLeast(0f)
+        val straightH = (h - 2 * rr).coerceAtLeast(0f)
+        val arc = (Math.PI.toFloat() / 2f) * rr
+        val total = 2f * straightW + 2f * straightH + 4f * arc
+        if (total <= 0.5f) return
+        val white = whiteTex
+        if (white == 0) return
+        var s = 0f
+        // 周长分段（顺时针，从顶边左端开始）：
+        //   b0 顶边 → b1 右上圆角 → b2 右边 → b3 右下圆角 → b4 底边 → b5 左下圆角 → b6 左边 → b7 左上圆角
+        val b0 = straightW
+        val b1 = b0 + arc
+        val b2 = b1 + straightH
+        val b3 = b2 + arc
+        val b4 = b3 + straightW
+        val b5 = b4 + arc
+        val b6 = b5 + straightH
+        while (s < total) {
+            var px = 0f
+            var py = 0f
+            when {
+                s < b1 -> {                       // 顶边 + 右上圆角
+                    if (s < b0) { px = l + rr + s; py = t }
+                    else {
+                        val a = (s - b0) / rr
+                        px = l + w - rr + rr * Math.sin(a.toDouble()).toFloat()
+                        py = t + rr - rr * Math.cos(a.toDouble()).toFloat()
+                    }
+                }
+                s < b3 -> {                       // 右边 + 右下圆角
+                    if (s < b2) { px = l + w; py = t + rr + (s - b1) }
+                    else {
+                        val a = (s - b2) / rr
+                        px = l + w - rr + rr * Math.cos(a.toDouble()).toFloat()
+                        py = t + h - rr + rr * Math.sin(a.toDouble()).toFloat()
+                    }
+                }
+                s < b5 -> {                       // 底边 + 左下圆角
+                    if (s < b4) { px = l + w - rr - (s - b3); py = t + h }
+                    else {
+                        val a = (s - b4) / rr
+                        px = l + rr - rr * Math.sin(a.toDouble()).toFloat()
+                        py = t + h - rr + rr * Math.cos(a.toDouble()).toFloat()
+                    }
+                }
+                else -> {                         // 左边 + 左上圆角
+                    if (s < b6) { px = l; py = t + h - rr - (s - b5) }
+                    else {
+                        val a = ((s - b6) / rr).coerceIn(0f, 1f)
+                        px = l + rr - rr * Math.cos(a.toDouble()).toFloat()
+                        py = t + rr - rr * Math.sin(a.toDouble()).toFloat()
+                    }
+                }
+            }
+            drawQuad(white, 1f, 1f, 0f, 0f, 1f, 1f,
+                px - dot / 2f, py - dot / 2f, dot, dot, r, g, b, alpha)
+            s += step
+        }
+    }
+
+    /**
+     * EX328：给"点亮/按住"的那根滑条画内圈。位置取**该行胶囊**的矩形（0071/0072），内缩 4 舞台 px，
+     * 颜色取数据里 0075 的 (64,160,224)；亮度：点亮 = 1、`out` 的 12 帧里线性淡出。
+     */
+    private fun drawCfgSliderRing(parts: List<MotionDoc.Part>, dx: Float, k: Float, dyOff: Float) {
+        val row = if (cfgDragRow >= 0) cfgDragRow else cfgLitRow
+        if (row < 0) return
+        // 该行的 cy：用同一行的 cursor 底（label=cursorbase）定位
+        val base = parts.firstOrNull { it.label == "cursorbase" }
+        val cyRow = base?.cy ?: return
+        val caps = parts.firstOrNull {
+            (it.icon == "0071" || it.icon == "0072") && Math.abs(it.cy - cyRow) < 10f
+        } ?: return
+        val sz = motionPartSize("config", caps) ?: return
+        val l = caps.cx + dx - sz.first / 2f
+        val t = caps.cy - sz.second / 2f
+        // 熄灯淡出（12 帧）
+        var a = 1f
+        if (cfgDragRow < 0 && row == cfgSliderOutRow) {
+            val left = (cfgSliderOutUntil - android.os.SystemClock.uptimeMillis()) / (12 * 1000f / 60f)
+            a = left.coerceIn(0f, 1f)
+        }
+        if (a <= 0.004f) return
+        val inset = 4f
+        drawDottedRoundRect(l + inset, t + inset, sz.first - inset * 2, sz.second - inset * 2,
+            (sz.second - inset * 2) / 2f, 5f, 2f,
+            64f / 255f, 160f / 255f, 224f / 255f, a)
     }
 
     /** EX325：把 `config`/`tex#000` 里胶囊（0071/0072）矩形内 alpha < 64 的"毛边"像素清成完全透明 */
