@@ -2660,10 +2660,11 @@ class StageRenderer(
         const val CFG_EXPAND_REVEAL = 7f
 
         /**
-         * EX306：收起时右面板向右滑出的距离（舞台 px）。白卡 `basic_win` 宽 745，滑 260 ≈ 542 设备 px，
-         * 配合同时淡到 0 足够读成"收起来了"；不滑到屏外是因为 16 帧内滑 745 会像瞬移。
+         * 收起/展开时右面板的横向位移（舞台 px）= **白卡整块滑出屏幕**：白卡 `basic_win` cx=588、宽 745
+         * ⇒ 左缘 215.5，要离开 960 的右边界需要 744.5。EX306–EX318 用的是 260（滑一点 + 淡出），
+         * EX319 起与 EXTRA 的页面滑动对齐：**位移走到出屏、不淡出**。
          */
-        const val CFG_PANEL_SLIDE = 260f
+        const val CFG_PANEL_SLIDE = 744f
 
         /**
          * EX305：页签列右缘在"实际画出的字模右缘"上再加的一指宽（舞台 px）。
@@ -3130,9 +3131,12 @@ class StageRenderer(
                         // 左列 + 底栏都不参与右面板的滑出：底栏是整宽部件，跟着滑会露空白，
                         // 引导文字在"收起/展开"期间也应当一直挂在原地。
                         if (cfgLeftColumnPart(q) || cfgChromePart(q)) continue
-                        val e = pr * pr * (3f - 2f * pr)
+                        // EX319（用户："改成同一个曲线"）：右面板的进退直接用**数据里 EXTRA 那条曲线**
+                        // （`easing[0]` 的自然三次样条：20% 时间走 63% 位移，强 ease-out），
+                        // 不再用自造的 smoothstep；也不再乘 opa —— EXTRA 的页面是**纯滑不淡**，
+                        // 位移量改成"白卡左缘滑出屏幕"（744 舞台 px），所以收起时是真的滑走。
+                        val e = doc.easeAt(0, pr)
                         q.cx += (1f - e) * CFG_PANEL_SLIDE
-                        q.opa *= e
                     }
                 }
             }
@@ -3243,61 +3247,22 @@ class StageRenderer(
                     }
                     AppLog.i("Plamemo", "bar tint: " + desc + " n=" + bars.size)
                 }
-                // EX316：灰底副本**已撤**（见 parity §17：实测 0073 贴图本身就是蓝色、部件 hasColor=false，
-                // 灰段的来源不是 tint，需要另找数据层；先不动画面）。
-                // EX315：刻度条的"填充"本来就靠 clip 表达（EX313 把 clip 整个扔掉 ⇒ 全蓝、拖动没反馈）。
-                // 现在不扔：**按该行自己的数值重算 clip**（`value` → 条内比例），不再用继承来的那个
-                // 被 cursor mask 带偏的窗口；同时条仍最后画（在蓝底之上）。
-                for (q in bars) {
-                    val r = cfgBarRect(q)
-                    if (r != null) {
-                        val v = cfgBarValueAt(q)
-                        // 至少留 0.5px：宽 0 的 clip 在 GL 侧容易被当成"没有裁剪"（实测 0 档会整条画满）
-                        val w = Math.max(0.5f, r[2] * v.coerceIn(0f, 1f))
-                        q.clip = floatArrayOf(r[0], r[1], w, r[3])
-                    } else {
-                        q.clip = null
-                    }
-                    if (q.opa < 0.999f) q.opa = 1f
-                }
-                // EX318：EX317 的"同图 30% 暗底"**已删** —— 那是拿蓝图压暗冒充灰，颜色永远发蓝；
-                // 真正的灰刻度就在 0071/0072 里（见上面那段），所以这里只需要"蓝段按 value 裁剪 + 最后画"。
+                // EX319（用户："滑块不要用 value 值自己算，直接用游戏原版的方法"）：
+                // **原版根本没有"按 value 算 clip"这一步** —— 蓝条是静态的，靠它外面那层
+                // `slider/slider/mask`（type=7 裁剪窗）随参数 `value` 平移来"露出"多长：
+                //   · 窗宽 = zx×32 = 5×32 = 160 ≈ 条宽 159（VOICE 是 3.1×32 = 99.2 ≈ 97）
+                //   · 窗心 `coord.x` 从 **−155**（value=0，露出左端 ~4px）线性滑到 **0**（value=1，整条露出）
+                //   · 脚本只做一件事：`slider.setVariable("value", pos)`（override.nut:974）
+                // 我们已经把 `value` 喂进 `slider` 实例（`cfgOverrides` 的 `layerParam`），
+                // 而采样器对带连续参数的状态会自动把时间轴定在 `t = value`（`ParamSpec.frameOf`），
+                // 于是 mask 的 coord 帧间插值就是"原版填充"，`p.clip` 由数据给出。
+                // 所以这里**只做 z 序**（刻度条最后画，压在高亮底上），clip / opa 一律用数据给的。
                 cfgDraw2 = cfgDraw2.filterNot {
                     it.tex == "tex#000" && (it.icon == "0073" || it.icon == "0074")
                 } + bars
             }
         }
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
-    }
-
-    /** EX315：刻度条自己的矩形（未裁剪）＝ `cx,cy` ± 图元尺寸的一半 */
-    private fun cfgBarRect(p: MotionDoc.Part): FloatArray? {
-        val sz = motionPartSize("config", p) ?: return null
-        return floatArrayOf(p.cx - sz.first / 2f, p.cy - sz.second / 2f, sz.first, sz.second)
-    }
-
-    /**
-     * EX315：这根刻度条属于哪一行 → 该行的显示值（0..1，`skipMode` 已取反）。
-     * 行序 = 刻度条 cy 的升序；VOICE 两列按 cx 分列（>700 为右列），格号 = 行 × 列数 + 列。
-     */
-    private fun cfgBarValueAt(p: MotionDoc.Part): Float {
-        val rows = configRowCfg()
-        if (rows.isEmpty()) return 1f
-        val cys = ArrayList<Float>()
-        for (q in lastTitleParts) {
-            if (q.tex == "tex#000" && (q.icon == "0073" || q.icon == "0074")) {
-                if (cys.none { Math.abs(it - q.cy) < 12f }) cys.add(q.cy)
-            }
-        }
-        if (cys.isEmpty()) return 1f
-        cys.sort()
-        val gi = cys.indexOfFirst { Math.abs(it - p.cy) < 12f }
-        if (gi < 0) return 1f
-        val cols = cfgCols(cfgTab)
-        val col = if (cols > 1 && p.cx > 700f) 1 else 0
-        val slot = gi * cols + col
-        val row = rows.firstOrNull { it.rawIdx == slot } ?: return 1f
-        return configDisplayValue(row)
     }
 
     /**
