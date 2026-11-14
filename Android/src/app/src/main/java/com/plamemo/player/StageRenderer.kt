@@ -380,6 +380,93 @@ class StageRenderer(
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
     }
 
+    // ================= EX326：离屏 FBO（按 960×544 原生尺寸渲染，最后一次放大） =================
+    //
+    // 起因（用户："如果像电脑直接裁剪会不会好点"）：PC 是 1:1 画在 960×544 上，1px 抗锯齿边就还是 1px；
+    // 我们是**每个四边形各放大 2.08 倍**画到 2000×1200，贴图边缘的 1px 过渡被采样网格切成断续的"点"
+    // （CONFIG 胶囊外沿那串灰点就是这么来的；图集相邻图标的渗色是次要因素）。
+    // 做法与 PC 同构：先把整个舞台画进 960×544 的 FBO（1:1，无缩放），再**一次**线性放大贴到屏幕信箱矩形里。
+    // 开关：`--ei fbo 0` 退回"直接画屏幕"（A/B 用）。
+    /**
+     * EX326 试过、EX327 **默认关**：用户实测"FBO 效果更差"——整屏在 960×544 渲染再放大，24px 文字和 1px 描边
+     * 都变糊（这游戏的 UI 本来就是按 960×544 的精细线条画的），比"每个四边形各自放大"更软。
+     * 代码保留，`--ei fbo 1` 可开回来做对照（性能上两者都是 16~17 ms/帧，不是性能问题）。
+     */
+    @Volatile private var fboOn = false
+    fun setFboEnabled(b: Boolean) { fboOn = b }
+    private var fboId = 0
+    private var fboTex = 0
+    private val fboW = 960
+    private val fboH = 544
+    /** 当前这一帧画到哪个 framebuffer（0 = 屏幕；!=0 = 离屏） */
+    private var sceneFbId = 0
+    /** scissor / readPixels 用的"舞台 → 当前目标"换算：FBO 模式就是 1:1、无信箱偏移 */
+    private var tgtS = 1f
+    private var tgtX = 0
+    private var tgtY = 0
+    private var blitVx = 0
+    private var blitVy = 0
+    private var blitVw = 0
+    private var blitVh = 0
+
+    private fun ensureFbo() {
+        if (fboId != 0) return
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, fboW, fboH, 0,
+            GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val fb = IntArray(1)
+        GLES20.glGenFramebuffers(1, fb, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, t[0], 0)
+        val st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        fboId = fb[0]; fboTex = t[0]
+        AppLog.i("Plamemo", "FBO " + fboW + "x" + fboH + " id=" + fboId +
+            " status=0x" + Integer.toHexString(st) + "（0x8CD5=COMPLETE）")
+    }
+
+    /** 把 FBO 一次性线性放大到屏幕信箱矩形（V 翻转：FBO 的原点在左下） */
+    private fun blitFbo() {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        // 舞台之外仍是纯黑：整屏清一次
+        GLES20.glViewport(0, 0, surfW.coerceAtLeast(1), surfH.coerceAtLeast(1))
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glViewport(blitVx, blitVy, blitVw, blitVh)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        clipOn = false
+        GLES20.glDisable(GLES20.GL_BLEND)
+        setBlend(0)
+        GLES20.glUseProgram(program)
+        resetRot()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1f(uUseMask, 0f)
+        GLES20.glUniform1f(uCut, 0f)
+        GLES20.glUniform1f(uWedgeOn, 0f)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, 1f, 1f, 1f, 1f)
+        GLES20.glUniform4f(uUV, 0f, 1f, 1f, -1f)      // 整张，V 翻转
+        GLES20.glUniform2f(uPos, 0f, 0f)
+        GLES20.glUniform2f(uSize, 960f, 544f)
+        GLES20.glUniform2f(uStage, 960f, 544f)
+        quad.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aPos)
+        quad.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
         surfW = w; surfH = h
         val s = minOf(w / 960f, h / 544f)
@@ -388,6 +475,7 @@ class StageRenderer(
         GLES20.glViewport(vx, vy, vw, vh)
         // scissor（type=7 裁剪窗）需要把舞台坐标换算到 Surface 像素：先除 s、加 vx/vy，再翻 y。
         viewS = s; viewX = vx; viewY = vy
+        blitVx = vx; blitVy = vy; blitVw = vw; blitVh = vh
         // EX44：把「舞台在 Surface 里的像素矩形」存下来 + 通知宿主 —— 影片层（PlayerView）要用
         // **同一个整数矩形**，否则 media3 按窗口那次 FIT 会和这里的整数信箱差 1-2 px，
         // 左边露出一条面板像素（用户第 1 条）。GL 的 y 原点是左下，换回左上：surfH - vy - vh。
@@ -475,6 +563,26 @@ class StageRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        // EX326：默认先画到 960×544 的 FBO（与 PC 同构的 1:1），最后一次性放大；`--ei fbo 0` 退回直画。
+        // **小屋（skinship）不动**（用户 2026-11-14："小屋先不动，动其他的就行了"）：
+        // 那一屏是 GL 背景 + 透明 WebView 角色 + overlay Canvas 三层合成，先保持原来的直画路径。
+        val useFbo = fboOn && !skinshipOpen()
+        if (!useFbo) {
+            tgtS = viewS; tgtX = viewX; tgtY = viewY
+            sceneFbId = 0
+            drawFrameInner(gl)
+            return
+        }
+        ensureFbo()
+        tgtS = 1f; tgtX = 0; tgtY = 0
+        sceneFbId = fboId
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+        GLES20.glViewport(0, 0, fboW, fboH)
+        drawFrameInner(gl)
+        blitFbo()
+    }
+
+    private fun drawFrameInner(gl: GL10?) {
         if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
         // EX34-④：**先把逻辑帧时钟推进到"现在"**，再画这一帧 —— 这样本帧所有
@@ -4318,12 +4426,13 @@ class StageRenderer(
     private fun screenLuminance() {
         if (!lumOn || lumBudget <= 0) return
         lumBudget--
-        val s = viewS
+        // EX326：读"当前目标"（FBO 模式 1:1 / 直画模式走信箱），两种模式都读本帧画完的内容
+        val s = tgtS
         val w = (960 * s).toInt().coerceIn(1, 4096)
         val h = (544 * s).toInt().coerceIn(1, 4096)
         val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
         try {
-            GLES20.glReadPixels(viewX, viewY, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            GLES20.glReadPixels(tgtX, tgtY, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
         } catch (e: Throwable) {
             AppLog.i("Plamemo", "screenLum fail: " + e); lumOn = false; return
         }
@@ -8752,7 +8861,8 @@ class StageRenderer(
                     maskDumped = true
                     dumpMaskFbo(slot)
                 }
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                // EX326：回到**本帧的场景 framebuffer**（FBO 模式是离屏那个，不能硬绑 0）
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sceneFbId)
                 GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
             }
         }
@@ -11424,8 +11534,12 @@ class StageRenderer(
             // 把图集里**相邻图标**的像素混进来（`tex#000` 里 0071 左边紧挨着另一张 203×35 的图、只隔 1~2px；
             // 字体那条管线早就为此 inset 过）。胶囊圆角边缘是半透明的，渗进来的邻居像素就沿左端弧线显成一串"灰点"，
             // 而圆角外正好是蓝色高亮 ⇒ 特别显眼。修法：源矩形**向内 inset 半个纹素**（0.5px）。
+            // EX326：FBO 里是 **1:1** —— 目的像素中心正好落在纹素**边界**上，0.5 纹素的内缩不够
+            // （采样变成"本图标 50% + 邻居 50%"，沿胶囊外沿连成一条深灰线）。大图（≥32px，面板/胶囊/卡片这类）
+            // 内缩 **1 整纹素**，小图标（页签圈 15×15 之类）保持 0.5，免得把图形明显缩掉。
+            val ins = if (ic.w >= 32f) 1f else 0.5f
             if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(),
-                ic.left + 0.5f, ic.top + 0.5f, ic.w - 1f, ic.h - 1f,
+                ic.left + ins * 0.5f, ic.top + ins * 0.5f, ic.w - ins, ic.h - ins,
                 qx, qy, qw, qh, cr, cg, cb, opa)
         }
         applyClip(null, k, dyOff + dy)
@@ -11444,11 +11558,12 @@ class StageRenderer(
             if (clipOn) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); clipOn = false }
             return
         }
-        val s = viewS
-        val x = (clip[0] * k * s + viewX).toInt()
-        // 舞台 y 向下；Surface 像素 y 向上 ⇒ 用 (544 - (y + h)) 翻
+        // EX326：换算到**当前目标**（FBO 模式 1:1；直画模式走信箱映射）
+        val s = tgtS
+        val x = (clip[0] * k * s + tgtX).toInt()
+        // 舞台 y 向下；像素 y 向上 ⇒ 用 (544 - (y + h)) 翻
         val yTop = (clip[1] * k + dyOff)
-        val y = ((544f - (yTop + clip[3] * k)) * s + viewY).toInt()
+        val y = ((544f - (yTop + clip[3] * k)) * s + tgtY).toInt()
         val w = (clip[2] * k * s).toInt()
         val h = (clip[3] * k * s).toInt()
         if (w <= 0 || h <= 0) return
