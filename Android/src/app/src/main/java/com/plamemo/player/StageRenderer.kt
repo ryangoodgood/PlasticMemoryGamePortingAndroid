@@ -4324,6 +4324,15 @@ class StageRenderer(
                 return
             }
         }
+        // EX346（用户："主菜单渐变到黑后应该一直黑，面板下面是黑屏，不是菜单当背景"）：
+        // LOAD/SAVE 面板铺**纯黑底**。标题（菜单）本身**不清**，这样退出时它还是进入时那一帧、
+        // 不用重放 TITLEMENU/show；只是被这层黑盖住而已。
+        if (screenMotion == "pm_saveload") {
+            val kk = 960f / (mdoc?.w ?: 960f)
+            val dy0 = (544f - (mdoc?.h ?: 544f) * kk) / 2f
+            resetRot(); setBlend(0)
+            drawSolid(0f, dy0 - 40f, 960f, 544f + 80f, 0f, 0f, 0f, 1f)
+        }
         val extraObj = EXTRA_PANEL_OBJ[screenMotion]
         if (mdoc != null && extraObj != null) {
             // screenSize 全部是 960×544（四个包都写了），所以 k=1、dyOff=0；
