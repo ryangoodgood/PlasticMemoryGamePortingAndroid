@@ -1045,14 +1045,15 @@ class StageRenderer(
                     drawGlyph(tex, gx + 0.5f, gy - 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale - 1f,
                         gw * scale, gh * scale, r, g, b, a)
                 } else {
-                    // EX361（用户："数字能很明显看出被裁"）：**图集最上一排**（textfont12/16 的 '0'..'9'、'e'/'m' 等
-                    // 都从 gy=0 开始）上面没有行可采；而原窗口从行了中心（v=0.5）起 ⇒ 顶行只被覆盖一半，
-                    // 看起来就是齐刷刷被削掉一条。这里把目标四边形**向上补半个纹素**、底边不动：
-                    // 顶行补满，左/右/下三面与 EX355 完全一致（上下各留半纹素是为了不采到隔壁）。
-                    // 试过"源窗再向上 1 行 + CLAMP_TO_EDGE"：越界会把顶行铺两行，字上方多一道灰带（_shots/ex361/date1_after.png），弃用。
-                    val pad = 0.5f * scale
-                    drawGlyph(tex, gx + 0.5f, gy + 0.5f, gw - 1f, gh - 1f, pen, yTop + dyG * scale - pad,
-                        gw * scale, gh * scale + pad, r, g, b, a)
+                    // EX375（用户复验："2.还是有明显的裁的痕迹"）：gy=0（图集最上一排，数字/拉丁都在这排）
+                    // 上面没有行可采，而采样窗从**行了中心** v=0.5 起 ⇒ 顶行只画了一半，看起来就是硬切一刀。
+                    // EX361 那次只是把目标四边形向上撑了半个纹素（内容没多，等于轻微拉伸），所以仍被削。
+                    // 正解：v 从 **0**（第 0 行的上边缘）起，下边仍停在 gh-1.5（不跨到下一格）；
+                    // 目标高度保持 gh*scale（与 EX355 同口径，约 4% 纵向摊薄，肉眼不可见）。
+                    // 左/右仍半纹素内缩 ⇒ 三面不变。
+                    val sh = gy + gh - 1.5f
+                    drawGlyph(tex, gx + 0.5f, 0f, gw - 1f, sh, pen, yTop + dyG * scale,
+                        gw * scale, gh * scale, r, g, b, a)
                 }
             }
             pen += adv * scale
