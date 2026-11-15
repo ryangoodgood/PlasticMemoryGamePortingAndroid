@@ -11735,6 +11735,9 @@ class StageRenderer(
     // （会改动卡片胶囊与图章，没有参考可验证）。
     @Volatile private var titleParam = 0          // menu 的 param（0..5 = 菜单项/ISLA）
     fun setTitleParam(i: Int) { titleParam = i }
+
+    /** 当前菜单焦点下标（0..5）；EX371 的"两段式"要靠它判断"第一下只移焦点"。 */
+    fun titleParamIndex(): Int = titleParam
     /** 调试用：跳过 label 以该前缀开头的部件（隔离某一层做 A/B） */
     @Volatile private var motionSkip: String? = null
     fun setMotionSkip(s: String?) { motionSkip = s }

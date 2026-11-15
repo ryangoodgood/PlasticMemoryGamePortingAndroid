@@ -409,7 +409,9 @@ class MainActivity : AppCompatActivity() {
                                 val h = renderer.titleHit(p[0], p[1])?.trim()
                                 if (h != null && (h in setOf("new game", "continue", "extra", "config", "help") || h.startsWith("base"))) {
                                     renderer.setHover(h)
-                                    renderer.setTitleParam(titleParamOf(h))
+                                    // EX371：两段式模式下**按下不能先挪粉条** —— 否则 tapTitle 里判
+                                    // "idx != 当前焦点"永远不成立（实测 cur 被这里提前改成了目标项）。
+                                    if (!twoTapMode) renderer.setTitleParam(titleParamOf(h))
                                 }
                             }
                         }
@@ -964,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX370 title-hide-wipe")
+        log("build EX371 twotap-flag")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1034,6 +1036,9 @@ class MainActivity : AppCompatActivity() {
                     .onFailure { log("seed probe fail: " + it) }
             }.start()
         }
+        // EX371：--ei twotap 1 → 标题菜单两段式（PC 口径：第一下只移焦点，第二下才决定）
+        twoTapMode = (intent?.getIntExtra("twotap", 0) ?: 0) == 1
+        if (twoTapMode) log("title: two-tap mode ON（PC decideButton 口径）")
         // EX362：--es saveselftest 1 → 存档读→写 round-trip 自检（逐字节比，结果写 app.log）
         if ((intent?.getStringExtra("saveselftest") ?: "") == "1") {
             Thread {
@@ -2757,6 +2762,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** EX371：两段式（PC 口径：第一下只移焦点）—— `--ei twotap 1` 开；默认一段式。 */
+    private var twoTapMode = false
+
     /** 菜单项 → pm_title 的 `param`（TITLE_MENU_BASE/normal 的离散参数，0..5 = 五项 + ISLA） */
     private fun titleParamOf(label: String?): Int = when (label?.trim()) {
         "new game" -> 0; "continue" -> 1; "extra" -> 2; "config" -> 3; "help" -> 4
@@ -2859,7 +2867,20 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (name.isNotEmpty()) {
-            renderer.setHover(hit); renderer.setTitleParam(titleParamOf(hit))
+            val idx = titleParamOf(hit)
+            // EX371（复核 P2-10）：PC 的 `decideButton(n)` 是**两段式** —— `m_focus != n` 时只移焦点
+            // （`setVariable("param", n)`），相等才 `decideFunc()`（`override.nut:2108-2142 / 1949-1982`）。
+            // 默认仍是一段式（触摸更好按）；`--ei twotap 1` 可切到 PC 口径做 A/B。
+            if (twoTapMode) log("title: two-tap probe idx=" + idx + " cur=" + renderer.titleParamIndex())
+            if (twoTapMode && idx != renderer.titleParamIndex()) {
+                renderer.setHover(hit); renderer.setTitleParam(idx)
+                extraSe("cursor", "title focus: " + name + " (two-tap 第一下)")
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: two-tap focus -> " + name + " (idx=" + idx + ")")
+                return
+            }
+            renderer.setHover(hit); renderer.setTitleParam(idx)
             extraSe("ok", "title decide: " + name)     // PC: change -> sysse "ok"
         }
         if (name == "continue") {
