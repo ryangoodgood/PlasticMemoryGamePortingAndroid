@@ -972,7 +972,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX382 wrap-greedy-selslot")
+        log("build EX383 load-confirm")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1025,7 +1025,10 @@ class MainActivity : AppCompatActivity() {
         // EX333：弹窗折行验证 —— --ei dlgtest 1 弹一条超长 NOTIFY（不给就是正常启动流程）
         // EX337：--ei loadpanel 1 → 3 秒后直接开 CONTINUE 的 LOAD 面板（验动画/文字/点黑区退出）
         if ((intent?.getIntExtra("loadpanel", 0) ?: 0) == 1) {
-            ui.postDelayed({ openLoadPanel(0) }, 3000L)
+            // EX383：--ei loadpanel 2 → 开 QUICKLOAD 面板（验快速读档的折行/确认框）；1 = LOAD
+            val kind = intent?.getIntExtra("loadpanel", 1) ?: 1
+            val pg = intent?.getIntExtra("loadpage", 0) ?: 0
+            ui.postDelayed({ if (kind == 2) openQuickLoadPanelAt(pg) else openLoadPanel(pg) }, 3000L)
         }
         // EX363：--ei savepanel 1 [--ei savepage N] 直接开 SAVE 面板；--ei quicksave 1 走一次快速存档
         if ((intent?.getIntExtra("savepanel", 0) ?: 0) == 1) {
@@ -2312,10 +2315,7 @@ class MainActivity : AppCompatActivity() {
                 if (mode == "SAVE") {
                     onSaveSlotTap(loadPage, slot)
                 } else {
-                    // 读档：先撤面板再进游戏（LOAD/QUICKLOAD 共用）
-                    renderer.clearSaveSlotSelect()
-                    renderer.clearScreen()
-                    loadSlotPage(loadPage, slot)
+                    onLoadSlotTap(loadPage, slot)
                 }
             } else if (renderer.saveLoadOutside(p[0], p[1])) {
                 // EX338：点黑区 = 退出。播 hide(16 帧) 后**必须把标题菜单接回来**，
@@ -4161,6 +4161,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
+    /** EX383：调试入口用 —— 直接开 QUICKLOAD 的某一页（page 0..9） */
+    private fun openQuickLoadPanelAt(page: Int) {
+        openQuickLoadPanel()
+        ui.postDelayed({ applyLoadPage(10 + page) }, 400L)
+    }
+
     private fun openQuickLoadPanel() {
         loadPage = 10
         loadPanelClosing = false
@@ -4207,6 +4213,36 @@ class MainActivity : AppCompatActivity() {
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
         log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10")
+    }
+
+    /**
+     * EX383：点 LOAD/QUICKLOAD 面板的某一格 —— PC 是**先选中该格、再弹确认框**
+     * （`savesystem.nut:1446-1449` 的 `askLoad()` → `confirm(getGameDataText("YESNO_LOAD"), "no")`，
+     * 默认光标在「いいえ」）。空槽不弹窗、也不进游戏。
+     */
+    private fun onLoadSlotTap(page: Int, slot: Int) {
+        val abs = page * PcSave.PAGE_SIZE + slot + 1
+        // 选中态：该格 select=1(on)，其它清 0（用户："点击存档后变成选中"）
+        for (i in 0 until 6) renderer.setSaveSlotSelect(i, if (i == slot) 1f else 0f)
+        view.requestRender()
+        val rec = runCatching { saveStore.readSlot(page, slot) }.getOrNull()
+        if (rec == null || rec.empty) {
+            log("load panel: 槽 " + abs + " 空 → 只选中，不弹窗")
+            return
+        }
+        log("load panel: 槽 " + abs + " → 选中 + YESNO_LOAD")
+        renderer.setDialogYesNo("YESNO_LOAD", focusNo = true) { r ->
+            if (r == 1) {
+                log("load panel: 槽 " + abs + " 确认读取")
+                renderer.clearSaveSlotSelect()
+                renderer.clearScreen()
+                loadSlotPage(page, slot)
+            } else {
+                log("load panel: 槽 " + abs + " 取消读取（留在面板）")
+                view.requestRender()
+            }
+        }
+        view.requestRender()
     }
 
     /** 点 SAVE 面板的某一格：[page] 0..9、[slot] 0..5（槽号 = page*6+slot+1，1..60） */

@@ -4370,8 +4370,24 @@ class StageRenderer(
      */
     private fun wrapTwoLines(s: String, maxW: Float, width: (String) -> Float): List<String> {
         if (width(s) <= maxW) return listOf(s)
-        // EX381（用户："c 的换行位置和 pc 的不一样"）：PC 文本是**贪心**折行 —— 第一行尽量塞满，
-        // 塞不下的整段挪到第二行；不是"两行均衡"。之前按均衡切，断点位置自然和 PC 对不上。
+        // EX383（用户给了实例：QUICKLOAD 第 7 页第 2 格，第二行从「12日目」开始）：
+        // 标题是「スケジュール選択 12日目」——PC 在**空格**处断行（不是按字宽硬切）。
+        // 规则：优先取"最后一个能放下的空格"断行（前缀放得下、余下也放得下）；没有空格再按字贪心。
+        var spCut = -1
+        for (i in s.indices) {
+            if (s[i] != ' ' && s[i] != '　') continue
+            if (width(s.substring(0, i)) <= maxW) spCut = i
+        }
+        if (spCut > 0) {
+            val head = s.substring(0, spCut)
+            val tail = s.substring(spCut + 1)
+            if (tail.isNotEmpty() && width(tail) <= maxW) return listOf(head, tail)
+            if (tail.isNotEmpty()) {
+                var k2 = 0
+                for (i in 1..tail.length) { if (width(tail.substring(0, i) + "\u2026") <= maxW) k2 = i else break }
+                return listOf(head, if (k2 >= tail.length) tail else tail.substring(0, k2) + "\u2026")
+            }
+        }
         var first = 0
         for (i in 1 until s.length) {
             if (width(s.substring(0, i)) <= maxW) first = i else break
