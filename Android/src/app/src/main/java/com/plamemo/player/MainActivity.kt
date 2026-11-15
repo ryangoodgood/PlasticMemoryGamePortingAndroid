@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX371 twotap-flag")
+        log("build EX373 isla-unlock")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2953,9 +2953,19 @@ class MainActivity : AppCompatActivity() {
             "isla_room" -> {
                 // EX365（复核 P1-5）：通关（scn_end 83/85/86）后 PC 把这一项从菜单里去掉
                 // （m_focus_max 5→4、bt_ISLA/bt 整层 opa 0）；这里再兜一层，点不到就不进房。
+                // EX372（复核 P2-15）：PC 按下徽章是 `select=4`（press 26 帧）再**空转 25 帧**才离场
+                // （override.nut:1965-1976）。这里照做：先播 press，420 ms 后再开房间。
                 if (renderer.isIslaDisabled()) {
                     log("title: isla_room 已通关禁用（PC isIslaRouteEnd）→ 忽略")
-                } else openSkinship()
+                } else if (renderer.startIslaPress()) {
+                    extraSe("ok", "title: ISLA press(select=4) → 等 25f 进房间")
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                    log("title: isla press -> 25f wait -> openSkinship")
+                    ui.postDelayed({ if (!inSkinship) openSkinship() }, 420L)
+                } else {
+                    openSkinship()
+                }
             }
         }
     }

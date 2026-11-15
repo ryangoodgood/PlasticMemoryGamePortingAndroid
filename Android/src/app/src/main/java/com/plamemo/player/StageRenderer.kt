@@ -1678,6 +1678,21 @@ class StageRenderer(
     @Volatile private var titleHideCb: (() -> Unit)? = null
     fun titleHiding(): Boolean = titleHideT0 > 0L
 
+    // ===== EX372：ISLA 徽章的 press 态（复核 P2-15）=====
+    // PC `decideFunc()` 的 case 5（`override.nut:1965-1976`）：`panel.setVariable("select", 4)`（= press，26 帧爆闪）
+    // 然后**空转 25 帧**才 `m_decide = true` 离场进房间。
+    @Volatile private var islaPressT0 = 0L
+
+    /** 按下 ISLA：只有「菜单 + 焦点在徽章上」才接受；返回 false = 没接手（按老路直接进房）。 */
+    fun startIslaPress(): Boolean {
+        if (titleState != "menu" || titleParam != 5) return false
+        islaPressT0 = android.os.SystemClock.uptimeMillis()
+        return true
+    }
+
+    /** 正在播 ISLA 的 press 态（26 帧 ≈ 433 ms）—— 这段时间菜单要继续出图。 */
+    fun islaPressing(): Boolean = islaPressT0 > 0L
+
     /** 播 `TITLEMENU/hide`（31 帧）；播完回调 [onDone]。只有菜单态能播，返回 false = 没接手。 */
     fun startTitleHide(onDone: () -> Unit): Boolean {
         if (titleState != "menu") return false
@@ -1690,6 +1705,7 @@ class StageRenderer(
 
     fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2,
                  subOpen: Boolean = false, subSelIndex: Int = 0) {
+        islaPressT0 = 0L        // EX372：换屏/重开菜单时清掉 ISLA 的 press 态
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
         // EX232：换屏时清粒子与发射器状态 —— trigger=1 的发射器才会在新屏重新触发一次
@@ -11642,8 +11658,14 @@ class StageRenderer(
         return bit(83) || bit(85) || bit(86)
     }
 
-    /** 标题第 6 项是否禁用（MainActivity 据此拒绝进房间 + 限制 titleParam 上限） */
-    fun isIslaDisabled(): Boolean = isIslaRouteEnd()
+    /**
+     * 标题第 6 项（アイラの部屋）**是否禁用**。
+     * ⚠️ EX373 更正：EX365 把它写反了 —— PC `TitleMenuFunction(this, !isIslaRouteEnd())`（`override.nut:6592`）
+     * 的第二个参数进的是 `m_disable_isla`（1824-1833）：**通关（route end）时才 focus_max=5、徽章可用**；
+     * 没通关时 `m_disable_isla=true`，键盘导航直接跳过这一项（2016 / 2146）。
+     * 也就是说「アイラの部屋」是**通关后解锁**的，不是通关后消失。
+     */
+    fun isIslaDisabled(): Boolean = !isIslaRouteEnd()
 
     /** 部件 label → 原版按钮名（title.json 的 menuItems：new game→newgame、base→isla_room …） */
     fun menuButton(label: String?): String? {
@@ -12488,9 +12510,16 @@ class StageRenderer(
         // EX365（复核 P1-5）：通关后 ISLA 整项禁用 —— 走 `setDisable("isla", 1)` 的等价物
         // （motionpanel.nut:391-395 把 setDisable 实现成 setVariable("name::disable", v)），
         // 只作用在 `isla` 这一层子树（bt_ISLA/bt 的 disable=1 ⇒ 整层 opa 0），不影响五项。
-        val islaOff = isIslaRouteEnd()
+        val islaOff = !isIslaRouteEnd()   // EX373：disable = 没通关（见 isIslaDisabled 的注释）
         val islaVars: Map<String, Float> = if (islaOff) mapOf("isla::disable" to 1f) else emptyMap()
-        val selectFor = mapOf("bt_ISLA" to ((if (titleParam == 5 && !islaOff) 2f else 0f)))
+        // EX372：ISLA 的三态 —— 悬停 2(over) / 按下 4(press) / 其余 0(off)。
+        // 数据里 `bt_ISLA/press` 是 26 帧爆闪（`override.nut:1967` 的 select=4）。
+        val islaSel = when {
+            islaPressT0 > 0L -> 4f
+            titleParam == 5 && !islaOff -> 2f
+            else -> 0f
+        }
+        val selectFor = mapOf("bt_ISLA" to islaSel)
         // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
         val subParams = params + ("param" to subSel.toFloat())
         for ((o, s2, t2) in passes) {
