@@ -989,6 +989,10 @@ class StageRenderer(
      * ⚠ 不叠加 a：编辑器里那条「pen + a」路径已被实机 A/B 否掉（ADV_USE_A = false），
      *   而原来的 Android 版恰恰用的是 pen + bearing(=a) ⇒ 每个字整体左偏 2px。
      */
+    /** 字形顶部的额外高度（舞台 px，EX376）。默认 1（≈2 设备 px）；`--ei gtpad N` 可现场调。 */
+    @Volatile private var glyphTopPad = 1f
+    fun setGlyphTopPad(v: Float) { glyphTopPad = v.coerceIn(0f, 6f) }
+
     private fun drawTextRun(
         codes: Map<String, IntArray>, fontName: String, s: String, x0: Float, yTop: Float,
         r: Float, g: Float, b: Float, a: Float = 1f, scale: Float = 1f
@@ -1051,9 +1055,13 @@ class StageRenderer(
                     // 正解：v 从 **0**（第 0 行的上边缘）起，下边仍停在 gh-1.5（不跨到下一格）；
                     // 目标高度保持 gh*scale（与 EX355 同口径，约 4% 纵向摊薄，肉眼不可见）。
                     // 左/右仍半纹素内缩 ⇒ 三面不变。
+                    // EX376（用户："日期行，恐怕还要再往上一点"）：在 EX375（v 从 0 起）的基础上，
+                    // 再把目标四边形**向上多给 `glyphTopPad` 个舞台 px**（底边不动）—— 顶行能多占到一点高度，
+                    // 观感上不再像被横切一刀。默认 1 舞台 px（≈2 设备 px），可用 `--ei gtpad N` 现场调。
                     val sh = gy + gh - 1.5f
-                    drawGlyph(tex, gx + 0.5f, 0f, gw - 1f, sh, pen, yTop + dyG * scale,
-                        gw * scale, gh * scale, r, g, b, a)
+                    val padTop = glyphTopPad
+                    drawGlyph(tex, gx + 0.5f, 0f, gw - 1f, sh, pen, yTop + dyG * scale - padTop,
+                        gw * scale, gh * scale + padTop, r, g, b, a)
                 }
             }
             pen += adv * scale

@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX375 glyph-top2")
+        log("build EX376 glyph-top3-pad")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1035,6 +1035,12 @@ class MainActivity : AppCompatActivity() {
                 runCatching { log("seed probe: " + saveStore.writeSeedProbe()) }
                     .onFailure { log("seed probe fail: " + it) }
             }.start()
+        }
+        // EX376：--ei gtpad N → 字形顶部的额外高度（舞台 px，默认 1），用来现场微调"顶部被裁"
+        if (intent?.hasExtra("gtpad") == true) {     // 只在显式传参时覆盖
+            val v = (intent.getIntExtra("gtpad", 1)).toFloat()
+            renderer.setGlyphTopPad(v)
+            log("glyph top pad = " + v)
         }
         // EX371：--ei twotap 1 → 标题菜单两段式（PC 口径：第一下只移焦点，第二下才决定）
         twoTapMode = (intent?.getIntExtra("twotap", 0) ?: 0) == 1
