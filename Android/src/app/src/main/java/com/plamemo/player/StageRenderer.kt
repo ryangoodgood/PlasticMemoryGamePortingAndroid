@@ -4370,11 +4370,8 @@ class StageRenderer(
      */
     private fun wrapTwoLines(s: String, maxW: Float, width: (String) -> Float): List<String> {
         if (width(s) <= maxW) return listOf(s)
-        var best = -1
-        for (i in 1 until s.length) {
-            if (width(s.substring(0, i)) <= maxW && width(s.substring(i)) <= maxW) best = i
-        }
-        if (best > 0) return listOf(s.substring(0, best), s.substring(best))
+        // EX381（用户："c 的换行位置和 pc 的不一样"）：PC 文本是**贪心**折行 —— 第一行尽量塞满，
+        // 塞不下的整段挪到第二行；不是"两行均衡"。之前按均衡切，断点位置自然和 PC 对不上。
         var first = 0
         for (i in 1 until s.length) {
             if (width(s.substring(0, i)) <= maxW) first = i else break
@@ -4785,6 +4782,13 @@ class StageRenderer(
             // （m_extraBg = pm_extra_panel 的 BG 层），值按 `changeCursor` 的 2/3 渐进，
             // 见 [menuSelVals]；不是"按对象传 select"。
             val itemVars = HashMap<String, Float>()
+            if (screenMotion == "pm_saveload") {
+                // 6 格的 hover/press 态：键是嵌套实例名 + ::select（同 EXTRA 的 item_0N::select 写法）
+                for (i in 1..6) {
+                    val v = slSel[i - 1]
+                    if (v != null) itemVars["thumbnail_%02d::select".format(i)] = v
+                }
+            }
             if (screenMotion == "pm_extra_panel") {
                 for (i in 1..4)
                     itemVars["item_%02d::select".format(i)] =
@@ -4835,7 +4839,7 @@ class StageRenderer(
                     mapOf("child" to pmap, "page" to pmap, "pager" to pmap) else emptyMap()
                 parts.addAll(if (itemVars.isEmpty() && lparam.isEmpty()) mdoc.parts(o, stt, t0, prm, selFor)
                              else mdoc.partsWithVars(o, stt, t0, prm, itemVars, selFor,
-                                 clock = clk, instRoot = "pm_extra_panel/BG", layerParam = lparam))
+                                 clock = clk, instRoot = if (screenMotion == "pm_saveload") "pm_saveload/" + o else "pm_extra_panel/BG", layerParam = lparam))
             }
             // EX290：菜单态（选中了某行、还没进页面）也走同一个 ox 修正，否则那一帧的红字要比页面里偏 2px
             if (screenMotion == "pm_extra_panel") fixTabLabelOx(parts)
@@ -7732,6 +7736,17 @@ class StageRenderer(
 
     /** 灌 6 个槽的文字（标题 / 日期时间）；空槽传 MESSAGE_NODATA 由调用方决定 */
     fun setSaveLoadTexts(t: List<Pair<String, String>>) { slTexts = t }
+
+    // ===== EX381（存档面板 B1）：每格的 select 态（0 off / 1 on / 2 over / 4 press）=====
+    // 数据里 6 格是 `thumbnail_01..06` → `Load_thumbnail/bt`（五态按钮，`select` 选帧），
+    // 下层 `off/on/over/out/press` 各自的 `lastTime` 不同（on/over 61、press 69、out 6 带白闪）。
+    private val slSel = HashMap<Int, Float>()
+    fun setSaveSlotSelect(cell: Int, sel: Float) {
+        if (cell !in 0 until 6) return
+        if (slSel[cell] == sel) return
+        slSel[cell] = sel
+    }
+    fun clearSaveSlotSelect() { slSel.clear() }
 
     /** 点黑区退出：开始播 `hide`（16 帧），播完自动清屏。返回 true = 本帧有动作 */
     fun saveLoadClose(): Boolean {

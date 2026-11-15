@@ -717,6 +717,12 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.saveLoadOpen()) {
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
+                            // EX381（B1）：手指在面板上移动时同步 6 格的 hover 态（数据里是 2=over）；
+                            // 离开格子就回 0。只在面板开着时做，别的界面不受影响。
+                            val overSlot = renderer.saveLoadHit(b[0], b[1])
+                            for (i in 0 until 6) renderer.setSaveSlotSelect(i, if (overSlot == i) 2f else 0f)
+                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            view.requestRender()
                             val hold = holdFramesSince(downAt)
                             val d = renderer.saveLoadSwipe(a[0], a[1], b[0], b[1], hold)
                             if (d != 0) {
@@ -966,7 +972,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX380 menu2card-fade")
+        log("build EX382 wrap-greedy-selslot")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1037,6 +1043,13 @@ class MainActivity : AppCompatActivity() {
             }.start()
         }
         slFakeTitle = intent?.getStringExtra("slfake")
+        // EX381：--ei selslot N --ei selval M → 强制第 N 格（0..5）的 select（验 over/press 是否有可见差异）
+        if (intent?.hasExtra("selslot") == true) {
+            val c = intent.getIntExtra("selslot", 0)
+            val v = (intent.getIntExtra("selval", 2)).toFloat()
+            renderer.setSaveSlotSelect(c, v)
+            log("save slot select: cell=" + c + " sel=" + v)
+        }
 
         // EX376：--ei gtpad N → 字形顶部的额外高度（舞台 px，默认 1），用来现场微调"顶部被裁"
         if (intent?.hasExtra("gtpad") == true) {     // 只在显式传参时覆盖
@@ -2290,16 +2303,24 @@ class MainActivity : AppCompatActivity() {
             log("saveLoad panel tap " + p[0].toInt() + "," + p[1].toInt() + " mode=" + mode + " → " +
                     (slot?.let { "slot" + (it + 1) } ?: "miss") + " page=" + loadPage)
             if (slot != null) {
+                // EX381（B1）：按下那一格播 press（select=4），160 ms 后回到 over（还指着它）
+                renderer.setSaveSlotSelect(slot, 4f)
+                ui.postDelayed({
+                    if (renderer.saveLoadOpen()) renderer.setSaveSlotSelect(slot, 2f)
+                    view.requestRender()
+                }, 160L)
                 if (mode == "SAVE") {
                     onSaveSlotTap(loadPage, slot)
                 } else {
                     // 读档：先撤面板再进游戏（LOAD/QUICKLOAD 共用）
+                    renderer.clearSaveSlotSelect()
                     renderer.clearScreen()
                     loadSlotPage(loadPage, slot)
                 }
             } else if (renderer.saveLoadOutside(p[0], p[1])) {
                 // EX338：点黑区 = 退出。播 hide(16 帧) 后**必须把标题菜单接回来**，
                 // 否则 clearScreen() 之后就是纯黑（用户："save 退出后黑屏"）。
+                renderer.clearSaveSlotSelect()   // EX381：关面板时清掉 6 格的 hover/press
                 if (renderer.saveLoadClose()) {
                     loadPanelClosing = true
                     view.postDelayed({
