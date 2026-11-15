@@ -7823,12 +7823,18 @@ class StageRenderer(
         val boxes = runCatching {
             doc.areaBoxes(obj, "normal", 0f, mapOf<String, Float>("select" to 0f, "disable" to 0f))
         }.getOrNull() ?: return null
+        // EX384（用户："点击判断位置小了，只有存档图片能点到，要整格都能点"）：
+        // 数据里每格除了 `thumbnail`(178×100 的缩略图) 还有个 **`area` 面积层(432×128)**，
+        // 那才是 PC 的"一个档位"范围。命中优先用 area，没有就退回 thumbnail。
+        val rects = HashMap<Int, FloatArray>()
         for (b in boxes) {
-            if (b.area != "thumbnail") continue
-            if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
-                val n = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
-                return n - 1
-            }
+            val n = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
+            if (n < 1) continue
+            if (b.area == "thumbnail") rects.putIfAbsent(n, floatArrayOf(b.x, b.y, b.w, b.h))
+            else if (b.area == "area") rects[n] = floatArrayOf(b.x, b.y, b.w, b.h)
+        }
+        for ((n, r) in rects) {
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return n - 1
         }
         return null
     }

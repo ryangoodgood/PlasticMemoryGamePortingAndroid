@@ -720,7 +720,15 @@ class MainActivity : AppCompatActivity() {
                             // EX381（B1）：手指在面板上移动时同步 6 格的 hover 态（数据里是 2=over）；
                             // 离开格子就回 0。只在面板开着时做，别的界面不受影响。
                             val overSlot = renderer.saveLoadHit(b[0], b[1])
-                            for (i in 0 until 6) renderer.setSaveSlotSelect(i, if (overSlot == i) 2f else 0f)
+                            // EX384：选中格（selSlot）保持 1，其它按 hover 2 / 0
+                            for (i in 0 until 6) {
+                                val v = when {
+                                    i == selSlot -> 1f
+                                    i == overSlot -> 2f
+                                    else -> 0f
+                                }
+                                renderer.setSaveSlotSelect(i, v)
+                            }
                             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                             view.requestRender()
                             val hold = holdFramesSince(downAt)
@@ -972,7 +980,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX383 load-confirm")
+        log("build EX384 slot-hit-flash")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2320,6 +2328,7 @@ class MainActivity : AppCompatActivity() {
             } else if (renderer.saveLoadOutside(p[0], p[1])) {
                 // EX338：点黑区 = 退出。播 hide(16 帧) 后**必须把标题菜单接回来**，
                 // 否则 clearScreen() 之后就是纯黑（用户："save 退出后黑屏"）。
+            selSlot = -1
                 renderer.clearSaveSlotSelect()   // EX381：关面板时清掉 6 格的 hover/press
                 if (renderer.saveLoadClose()) {
                     loadPanelClosing = true
@@ -2824,6 +2833,27 @@ class MainActivity : AppCompatActivity() {
 
     /** `--es slfake "文本"`：把 6 格标题替换成该文本（只用于验折行，不写盘）。 */
     private var slFakeTitle: String? = null
+
+    /** EX384：当前"选中"的格（0..5，-1 = 无）。选中格保持 select=1（粉框），hover 才用 2。 */
+    private var selSlot = -1
+
+    /**
+     * EX384：点击一格的**动态反馈** —— 先播 press(select=4) 一帧闪，120 ms 后落到终态：
+     * [hasData] 有存档 → 1（粉框常亮）；空槽 → 0（闪一下就灭）。
+     * 用户："选中态的被选中的动态效果没做，有两种：有存档 / 无存档"。
+     */
+    private fun flashSlot(slot: Int, hasData: Boolean) {
+        selSlot = if (hasData) slot else -1
+        for (i in 0 until 6) renderer.setSaveSlotSelect(i, 0f)
+        renderer.setSaveSlotSelect(slot, 4f)
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        view.requestRender()
+        ui.postDelayed({
+            if (!renderer.saveLoadOpen()) return@postDelayed
+            renderer.setSaveSlotSelect(slot, if (hasData) 1f else 0f)
+            view.requestRender()
+        }, 120L)
+    }
 
     /** 焦点下标 → title.json 的 label（DPAD 移动后同步 hover，粉条才会跟着走） */
     private fun menuLabelOf(i: Int): String = when (i) {
@@ -4222,12 +4252,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onLoadSlotTap(page: Int, slot: Int) {
         val abs = page * PcSave.PAGE_SIZE + slot + 1
-        // 选中态：该格 select=1(on)，其它清 0（用户："点击存档后变成选中"）
-        for (i in 0 until 6) renderer.setSaveSlotSelect(i, if (i == slot) 1f else 0f)
-        view.requestRender()
         val rec = runCatching { saveStore.readSlot(page, slot) }.getOrNull()
-        if (rec == null || rec.empty) {
-            log("load panel: 槽 " + abs + " 空 → 只选中，不弹窗")
+        val hasData = rec != null && !rec.empty
+        // EX384：点击反馈 —— press 闪一下，再落到"选中(1)"（有存档）/ 灭（空槽）
+        flashSlot(slot, hasData)
+        if (!hasData) {
+            log("load panel: 槽 " + abs + " 空 → 只闪一下，不弹窗")
             return
         }
         log("load panel: 槽 " + abs + " → 选中 + YESNO_LOAD")
@@ -4249,6 +4279,7 @@ class MainActivity : AppCompatActivity() {
     private fun onSaveSlotTap(page: Int, slot: Int) {
         val abs = page * PcSave.PAGE_SIZE + slot + 1
         val existing = runCatching { saveStore.readSlot(page, slot) }.getOrNull()
+        flashSlot(slot, existing != null && !existing.empty)
         if (existing != null && !existing.empty) {
             // PC `confirm("YESNO_SAVE_OVER", "no")`：默认光标在「いいえ」
             log("save panel: 槽 " + abs + " 非空 → YESNO_SAVE_OVER")
