@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX378 title2lines")
+        log("build EX379 card2menu-nofade")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2821,14 +2821,11 @@ class MainActivity : AppCompatActivity() {
             // EX365（复核 P1-4）：PC 的 defaultMotionInfo 里 change -> sysse.play("ok")、enter -> "cursor"
             // （override.nut:24-68）；标题卡/主菜单以前完全没音效。
             extraSe("ok", "title: card to menu")
-            // EX377（E3）：PC 的卡片→菜单也是 wipe —— `TITLE/hide` layer[1] 就是
-            // `tex#000 icon 0011 zx30 zy17 opa 0→255`，31 帧（与 TITLEMENU/hide 同一个黑罩层）。
-            // 我们原来直接切；这里用同一条 31 帧黑罩（外挂 overlay 与数据里的黑罩几何完全一致 ⇒ 等价）。
-            // hold={ true }：到纯黑就放行（菜单自己播 TITLEMENU/show 62f），否则会白等 150 帧兜底。
-            // 上游 FADE_UP：31 帧把黑罩淡回 0 —— 这样真的能看到"黑幕 → 菜单浮出"，不是一闪就亮。
-            renderer.startFade(hold = { true }, downFrames = 31f, upFrames = 31f, why = "card2menu") { enterMenu() }
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-            view.requestRender()
+            // EX379（用户："pc 版中卡片到菜单是没有黑屏"）：**不加黑罩**，直接切菜单。
+            // 数据也支持这点：`TITLE/hide` 的 `wipe` 层只在 t=0 给了 `opa:0`（mask 1120），
+            // t=30 那帧 mask=96 **不带 opa 通道** ⇒ opa 恒为 0，这层在 PC 上根本不显形
+            // （`TITLEMENU/hide` 的 wipe 层是同一份键，同理；面板的黑来自引擎层 fade，不是这层）。
+            enterMenu()
             return
         }
         // EXTRA 面板的行命中已由 tapAt 的 renderer.extraIsOpen() 分支接管（数据矩形，
