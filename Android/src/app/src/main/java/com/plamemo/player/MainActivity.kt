@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX377 clamp-wipe-sfx")
+        log("build EX378 title2lines")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1036,6 +1036,8 @@ class MainActivity : AppCompatActivity() {
                     .onFailure { log("seed probe fail: " + it) }
             }.start()
         }
+        slFakeTitle = intent?.getStringExtra("slfake")
+
         // EX376：--ei gtpad N → 字形顶部的额外高度（舞台 px，默认 1），用来现场微调"顶部被裁"
         if (intent?.hasExtra("gtpad") == true) {     // 只在显式传参时覆盖
             val v = (intent.getIntExtra("gtpad", 1)).toFloat()
@@ -2794,6 +2796,9 @@ class MainActivity : AppCompatActivity() {
     /** EX371：两段式（PC 口径：第一下只移焦点）—— `--ei twotap 1` 开；默认一段式。 */
     private var twoTapMode = false
 
+    /** `--es slfake "文本"`：把 6 格标题替换成该文本（只用于验折行，不写盘）。 */
+    private var slFakeTitle: String? = null
+
     /** 焦点下标 → title.json 的 label（DPAD 移动后同步 hover，粉条才会跟着走） */
     private fun menuLabelOf(i: Int): String = when (i) {
         0 -> "new game"; 1 -> "continue"; 2 -> "extra"; 3 -> "config"; 4 -> "help"; else -> "base"
@@ -2820,7 +2825,8 @@ class MainActivity : AppCompatActivity() {
             // `tex#000 icon 0011 zx30 zy17 opa 0→255`，31 帧（与 TITLEMENU/hide 同一个黑罩层）。
             // 我们原来直接切；这里用同一条 31 帧黑罩（外挂 overlay 与数据里的黑罩几何完全一致 ⇒ 等价）。
             // hold={ true }：到纯黑就放行（菜单自己播 TITLEMENU/show 62f），否则会白等 150 帧兜底。
-            renderer.startFade(hold = { true }, downFrames = 31f, why = "card2menu") { enterMenu() }
+            // 上游 FADE_UP：31 帧把黑罩淡回 0 —— 这样真的能看到"黑幕 → 菜单浮出"，不是一闪就亮。
+            renderer.startFade(hold = { true }, downFrames = 31f, upFrames = 31f, why = "card2menu") { enterMenu() }
             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
             view.requestRender()
             return
@@ -4098,6 +4104,10 @@ class MainActivity : AppCompatActivity() {
                 val title = if (s.title.isNotEmpty()) s.title else s.sceneKey
                 out.add(title to date)
             }
+        }
+        if (slFakeTitle != null) {
+            for (i in out.indices) out[i] = slFakeTitle!! to out[i].second
+            log("save panel: slfake title = " + slFakeTitle)
         }
         renderer.setSaveLoadTexts(out)
         log("load panel texts: page=" + page + " -> " + out.joinToString(" | ") { it.first + "/" + it.second })

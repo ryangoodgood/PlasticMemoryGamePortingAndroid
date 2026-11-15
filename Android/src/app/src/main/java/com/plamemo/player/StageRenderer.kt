@@ -4360,6 +4360,35 @@ class StageRenderer(
     private var hideTxtDbg = 0
     private val txtBoxLogged = HashSet<String>()
 
+    /** 标题行距（舞台 px）：16 = 16px 字号的 1.0em，PC 文本节点默认行高（EX378）。 */
+    private val TITLE_LINE_PITCH = 16f
+
+    /**
+     * 把 [s] 按 [maxW] 折成**最多两行**：
+     *  1. 优先找"两行都能放下"的最小切点 ⇒ 两行都完整、且尽量均衡；
+     *  2. 两行放不下（超过两行）时：第一行塞满，第二行截断并加 `…`（宁可少字也不越界到缩略图上）。
+     */
+    private fun wrapTwoLines(s: String, maxW: Float, width: (String) -> Float): List<String> {
+        if (width(s) <= maxW) return listOf(s)
+        var best = -1
+        for (i in 1 until s.length) {
+            if (width(s.substring(0, i)) <= maxW && width(s.substring(i)) <= maxW) best = i
+        }
+        if (best > 0) return listOf(s.substring(0, best), s.substring(best))
+        var first = 0
+        for (i in 1 until s.length) {
+            if (width(s.substring(0, i)) <= maxW) first = i else break
+        }
+        if (first <= 0) return listOf(s)
+        val rest = s.substring(first)
+        var second = 0
+        for (i in 1..rest.length) {
+            if (width(rest.substring(0, i) + "\u2026") <= maxW) second = i else break
+        }
+        val tail = if (second >= rest.length) rest else rest.substring(0, second) + "\u2026"
+        return listOf(s.substring(0, first), tail)
+    }
+
     private fun drawSaveSlotTexts(doc: MotionDoc, obj: String, state: String, t: Float, k: Float, dyOff: Float) {
         val texts = slTexts
         if (texts.isEmpty()) return
@@ -4409,8 +4438,20 @@ class StageRenderer(
             // 注：txt 容器的 +100 偏移已经算进 `b.x` 里（266 舞台 px，正好在缩略图右侧）。
             val x = b.x * k + 2f
             val y = (b.y * k + dyOff) + if (isSub) 2f else 1f
-            if (isSub) drawTextRun(fontCodes12, "textfont12", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
-            else drawTextRun(fontCodes16, "textfont16", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
+            if (isSub) {
+                drawTextRun(fontCodes12, "textfont12", str, x, y, cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
+            } else {
+                // EX378（用户："肯定能容纳第二行的，先做…能不能搞两个文字框，行距对齐 pc"）：
+                // 标题按数据框宽（`txt0N` = 432×38 模型单位）**折成最多两行**：
+                // 行距取 **16**（= 字号 1.0em，PC 文本节点默认行高），38 高正好放两行（16+16=32）。
+                // 两行都还是画在同一个 `txt0N` 框里（等于把框当两个文字行用），日期行位置不动。
+                val maxW = b.w * k
+                val lines = wrapTwoLines(str, maxW) { s2 -> textWidth16(s2) }
+                for ((li, ln) in lines.withIndex()) {
+                    drawTextRun(fontCodes16, "textfont16", ln, x, y + li * TITLE_LINE_PITCH,
+                        cr, cg, cb, b.opa.coerceIn(0f, 1f), scale)
+                }
+            }
         }
     }
 
