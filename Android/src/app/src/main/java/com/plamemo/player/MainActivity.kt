@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX373 isla-unlock")
+        log("build EX374 dpad-menu")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2087,6 +2087,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // EX374（复核 P2-12）：标题菜单的键盘/手柄上下移动 —— PC `MainLoop()` 里 pad key 64/128 调
+        // `m_focus--/++` 并 `changeCursor()`（override.nut:1879-1920），`m_focus_max` 4（未通关）/ 5（通关）。
+        // 手机没有实体键，这里只服务外接键盘/手柄；左右不参与（PC 菜单是单列）。
+        if (renderer.isTitle() && renderer.titleStateName() == "menu" && !renderer.isSubOpen() && !renderer.titleHiding()) {
+            val d = when (keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1
+                android.view.KeyEvent.KEYCODE_DPAD_UP -> -1
+                else -> 0
+            }
+            if (d != 0) {
+                val maxFocus = if (renderer.isIslaDisabled()) 4 else 5
+                var f = renderer.titleParamIndex() + d
+                if (f < 0) f = maxFocus
+                if (f > maxFocus) f = 0
+                renderer.setTitleParam(f)
+                renderer.setHover(menuLabelOf(f))
+                extraSe("cursor", "title DPAD " + (if (d > 0) "DOWN" else "UP") + " -> " + menuLabelOf(f))
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+                log("title: dpad focus=" + f + " (" + menuLabelOf(f) + ")")
+                return true
+            }
+        }
         if (renderer.extraIsOpen()) {
             val act = when (keyCode) {
                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "prev"
@@ -2764,6 +2787,11 @@ class MainActivity : AppCompatActivity() {
 
     /** EX371：两段式（PC 口径：第一下只移焦点）—— `--ei twotap 1` 开；默认一段式。 */
     private var twoTapMode = false
+
+    /** 焦点下标 → title.json 的 label（DPAD 移动后同步 hover，粉条才会跟着走） */
+    private fun menuLabelOf(i: Int): String = when (i) {
+        0 -> "new game"; 1 -> "continue"; 2 -> "extra"; 3 -> "config"; 4 -> "help"; else -> "base"
+    }
 
     /** 菜单项 → pm_title 的 `param`（TITLE_MENU_BASE/normal 的离散参数，0..5 = 五项 + ISLA） */
     private fun titleParamOf(label: String?): Int = when (label?.trim()) {
