@@ -964,7 +964,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX367 verify-hooks")
+        log("build EX370 title-hide-wipe")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2766,6 +2766,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 标题页的点击：卡片 → 上移进菜单；菜单 → 按部件命中派发 */
     private fun tapTitle(vx: Float, vy: Float) {
+        // EX370：入场动画（TITLEMENU/hide 31f）期间一律吞掉点击，避免重复进游戏
+        if (renderer.titleHiding()) { log("title: 入场动画中，点击忽略"); return }
         val st = renderer.titleStateName()
         val p = renderer.screenToStage(vx, vy)
         if (st == "card") {
@@ -2992,20 +2994,40 @@ class MainActivity : AppCompatActivity() {
         // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
         Flow.resetSlot()
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
-        exitTitleForGame()
-        renderer.setTitle(null)
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        pendingScene = "pm00_01.txt|*start"; pendingLi = -1
-        beginGame()
+        // EX370（复核 P2-7/P2-14）：菜单到游戏先播数据里的 TITLEMENU/hide（31 帧黑 wipe），播完才真的切场景
+        // （PC MotionPanelLayer.onProcess -> playMotion(hide)）。
+        enterGameFromMenu {
+            exitTitleForGame()
+            renderer.setTitle(null)
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            pendingScene = "pm00_01.txt|*start"; pendingLi = -1
+            beginGame()
+        }
     }
 
     private fun startGameContinue() {
-        exitTitleForGame()
-        renderer.setTitle(null)
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        pendingScene = null
-        pendingLi = -1
-        beginGame()
+        enterGameFromMenu {
+            exitTitleForGame()
+            renderer.setTitle(null)
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            pendingScene = null
+            pendingLi = -1
+            beginGame()
+        }
+    }
+
+    /** 菜单到游戏的统一入口：能播 TITLEMENU/hide 就播完再切，播不了（非菜单态）直接切。 */
+    private fun enterGameFromMenu(block: () -> Unit) {
+        if (renderer.titleHiding()) { log("title: 入场动画中，忽略重复点击"); return }
+        val ok = runCatching { renderer.startTitleHide { ui.post { block() } } }.getOrDefault(false)
+        if (ok) {
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
+            log("title: menu -> game（先播 TITLEMENU/hide 31f）")
+        } else {
+            log("title: 非菜单态，直接进场（没有 hide 可播）")
+            block()
+        }
     }
 
     private fun tap() {

@@ -1670,6 +1670,24 @@ class StageRenderer(
      *     不重建菜单对象 ⇒ 这就是"保持原实例"。
      * 所以返回时只播 show3，并且**保留 hoverLabel / titleParam / titleDy**（同一个实例的状态）。
      */
+    // ===== EX370：TITLEMENU/hide（31 帧黑 wipe）=====
+    // PC 的菜单→游戏不是硬切：`MotionPanelLayer.onProcess(result)` 先 `playMotion("hide")`
+    // （`motionpanel.nut:5553-5564`），`TITLEMENU/hide` 自带 wipe 层（tex#000/0011，纯黑、zx30 zy17=全屏、
+    // opa 0→255，31 帧）盖满屏之后才真正进游戏（`override.nut:6575` 那一带）。
+    @Volatile private var titleHideT0 = 0L
+    @Volatile private var titleHideCb: (() -> Unit)? = null
+    fun titleHiding(): Boolean = titleHideT0 > 0L
+
+    /** 播 `TITLEMENU/hide`（31 帧）；播完回调 [onDone]。只有菜单态能播，返回 false = 没接手。 */
+    fun startTitleHide(onDone: () -> Unit): Boolean {
+        if (titleState != "menu") return false
+        if (titleHideT0 > 0L) return true
+        titleHideT0 = android.os.SystemClock.uptimeMillis()
+        titleHideCb = onDone
+        AppLog.i("Plamemo", "title: start TITLEMENU/hide (31f, PC onProcess)")
+        return true
+    }
+
     fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2,
                  subOpen: Boolean = false, subSelIndex: Int = 0) {
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
@@ -12367,6 +12385,27 @@ class StageRenderer(
     private fun drawTitleMotion(): Boolean {
         val st = titleState ?: return false
         val doc = motion() ?: return false
+        // EX370：入场（菜单 → 游戏/卡片）先播数据里的 `TITLEMENU/hide`（31 帧黑 wipe），播完再切。
+        if (titleHideT0 > 0L) {
+            val hf = (android.os.SystemClock.uptimeMillis() - titleHideT0) / 1000f * 60f
+            val hl = doc.stateLastTime("TITLEMENU", "hide").let { if (it > 0f) it else 31f }
+            if (hf >= hl) {
+                titleHideT0 = 0L
+                val cb = titleHideCb; titleHideCb = null
+                titleState = null
+                AppLog.i("Plamemo", "title: TITLEMENU/hide 播完（" + hl.toInt() + "f）→ 切换")
+                cb?.invoke()
+                return false
+            }
+            if (doc.hasObject("TITLEMENU")) {
+                drawSolid(-400f, -400f, 1760f, 1344f, 0.04f, 0.06f, 0.15f, 1f)
+                val hp = mapOf("param" to titleParam.toFloat(), "select" to 0f, "disable" to 0f)
+                val hparts = doc.parts("TITLEMENU", "hide", hf, hp,
+                    mapOf("bt_ISLA" to (if (titleParam == 5) 2f else 0f)))
+                drawMotionParts("pm_title", hparts, 1f, 0f, 1f, titleDy)
+                return true
+            }
+        }
         val obj: String
         val state: String
         when (st) {
