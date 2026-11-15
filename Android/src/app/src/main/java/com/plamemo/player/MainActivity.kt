@@ -966,7 +966,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX376 glyph-top3-pad")
+        log("build EX377 clamp-wipe-sfx")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1216,7 +1216,7 @@ class MainActivity : AppCompatActivity() {
                         titleMode = true          // 与"从菜单点 HELP"同状态，关闭后才会回菜单
                         renderer.setTitle("menu")
                         ui.postDelayed({
-                            renderer.startFade(hold = { renderer.titlePanelReady() }, why = "help") {
+                            renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "help") {
                                 renderer.setTitle(null)
                                 renderer.openTitlePanel("pm_help")
                             }
@@ -1231,7 +1231,7 @@ class MainActivity : AppCompatActivity() {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         renderer.setTitle("menu")
                         ui.postDelayed({
-                            renderer.startFade(hold = { renderer.titlePanelReady() }, why = "config") {
+                            renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                                 renderer.setTitle(null)
                                 renderer.openTitlePanel("config")
                                 // --ei cfgtab 0..3：直接以 level 2 打开某一页（EX307 逐页截图/位置核对用）
@@ -2816,7 +2816,13 @@ class MainActivity : AppCompatActivity() {
             // EX365（复核 P1-4）：PC 的 defaultMotionInfo 里 change -> sysse.play("ok")、enter -> "cursor"
             // （override.nut:24-68）；标题卡/主菜单以前完全没音效。
             extraSe("ok", "title: card to menu")
-            enterMenu()
+            // EX377（E3）：PC 的卡片→菜单也是 wipe —— `TITLE/hide` layer[1] 就是
+            // `tex#000 icon 0011 zx30 zy17 opa 0→255`，31 帧（与 TITLEMENU/hide 同一个黑罩层）。
+            // 我们原来直接切；这里用同一条 31 帧黑罩（外挂 overlay 与数据里的黑罩几何完全一致 ⇒ 等价）。
+            // hold={ true }：到纯黑就放行（菜单自己播 TITLEMENU/show 62f），否则会白等 150 帧兜底。
+            renderer.startFade(hold = { true }, downFrames = 31f, why = "card2menu") { enterMenu() }
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
             return
         }
         // EXTRA 面板的行命中已由 tapAt 的 renderer.extraIsOpen() 分支接管（数据矩形，
@@ -2966,7 +2972,7 @@ class MainActivity : AppCompatActivity() {
                 // 原来这里是 setTitle(null) + openTitlePanel 两步**同帧**做 —— 菜单瞬间消失、黑屏
                 // "啪"一下出现，和 EXTRA 那种 32 帧（8/255 每帧）淡到黑再接面板的观感不一致。
                 // 改成与 EXTRA 同一条曲线：startFade(32f 淡到黑) → 黑里切面板 → 面板 show 播完 → 一帧撤黑。
-                renderer.startFade(hold = { renderer.titlePanelReady() }, why = "config") {
+                renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                     renderer.setTitle(null)
                     renderer.openTitlePanel("config")
                 }
@@ -2976,7 +2982,7 @@ class MainActivity : AppCompatActivity() {
             }
             "help" -> {
                 // EX297：同 CONFIG —— 套 EXTRA 的"32 帧淡到黑 + 黑里切换 + 面板就绪即撤"曲线。
-                renderer.startFade(hold = { renderer.titlePanelReady() }, why = "help") {
+                renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "help") {
                     renderer.setTitle(null)
                     renderer.openTitlePanel("pm_help")
                 }
@@ -4237,7 +4243,11 @@ class MainActivity : AppCompatActivity() {
         // `filePageDown/Up(loop=true)` 的行为（pm_saveload 的 motioninfo[19]/[20]）。10 页一环。
         val n = 10
         val base = if (quick) 10 else 0
+        val before = loadPage
         loadPage = base + (((pageAbs - base) % n) + n) % n
+        // EX377（B2 / 用户："B2 做"）：翻页音效 —— 数据里 `pm_saveload` 的 motioninfo[19]/[20]
+        // 带 `seid:"cursor"`（左/右翻页），走同一条 sysse。页号没变（10 页环绕回原页）就不响。
+        if (loadPage != before) extraSe("cursor", "save/load 翻页 → page=" + (if (quick) loadPage - 9 else loadPage + 1))
         renderer.setScreenParam(if (quick) loadPage - 10 else loadPage)
         refreshSlotThumbs(loadPage)
         pushSaveLoadTexts(loadPage)

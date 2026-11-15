@@ -990,7 +990,7 @@ class StageRenderer(
      *   而原来的 Android 版恰恰用的是 pen + bearing(=a) ⇒ 每个字整体左偏 2px。
      */
     /** 字形顶部的额外高度（舞台 px，EX376）。默认 1（≈2 设备 px）；`--ei gtpad N` 可现场调。 */
-    @Volatile private var glyphTopPad = 1f
+    @Volatile private var glyphTopPad = 0f
     fun setGlyphTopPad(v: Float) { glyphTopPad = v.coerceIn(0f, 6f) }
 
     private fun drawTextRun(
@@ -1058,10 +1058,15 @@ class StageRenderer(
                     // EX376（用户："日期行，恐怕还要再往上一点"）：在 EX375（v 从 0 起）的基础上，
                     // 再把目标四边形**向上多给 `glyphTopPad` 个舞台 px**（底边不动）—— 顶行能多占到一点高度，
                     // 观感上不再像被横切一刀。默认 1 舞台 px（≈2 设备 px），可用 `--ei gtpad N` 现场调。
-                    val sh = gy + gh - 1.5f
-                    val padTop = glyphTopPad
-                    drawGlyph(tex, gx + 0.5f, 0f, gw - 1f, sh, pen, yTop + dyG * scale - padTop,
-                        gw * scale, gh * scale + padTop, r, g, b, a)
+                    // EX377（用户定案："多采上面一行"）：gy=0 上方没有像素，用 CLAMP_TO_EDGE 把**第 0 行复制半行**上来：
+                    // 源窗 v 从 -0.5 起、下边仍 gh-1.5 ⇒ 11 纹素；目标高度仍 gh*scale（1 纹素 = 12/11*scale，与 EX355 同口径）。
+                    // 四边形整体上移半纹素，让"第 0 行上边缘"仍落在原来的 yTop 上 ⇒ 基线不变，只是上方多出半行。
+                    // 下面几行一行没动；左/右仍半纹素内缩。`glyphTopPad` 保留为 0（不再拉伸）。
+                    val sy2 = -0.5f
+                    val sh2 = gy + gh - 1.0f
+                    drawGlyph(tex, gx + 0.5f, sy2, gw - 1f, sh2, pen,
+                        yTop + dyG * scale - 0.5f * scale - glyphTopPad,
+                        gw * scale, gh * scale + glyphTopPad, r, g, b, a)
                 }
             }
             pen += adv * scale
@@ -12292,7 +12297,8 @@ class StageRenderer(
     private val pxList = ArrayList<Px>()
     private var pxTick = 0
     private var pxDbg = 0
-    @Volatile private var particlesOn = false
+    // EX377（用户 E2："要"）：光标星芒**默认开**。`--ei particles 0` 可关掉做 A/B。
+    @Volatile private var particlesOn = true
     fun setParticles(b: Boolean) { particlesOn = b }
     /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
     fun resetParticles() {
