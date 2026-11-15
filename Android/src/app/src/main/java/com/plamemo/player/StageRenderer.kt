@@ -2100,7 +2100,11 @@ class StageRenderer(
             val bw = (tb?.w ?: 752f) * k
             val bh = (tb?.h ?: 144f) * k
             val tbCfg = dlgDoc?.optJSONObject("textBoxes")?.optJSONObject("text")
-            val lineH = (tbCfg?.optInt("lineHeight", 28) ?: 28).toFloat()
+            // EX385（用户："所有弹窗的字大小都一样吗？调小一点"）：数据里 pm_dialog 的画布是 **1280×720**，
+            // 文本 24px / 行高 28 是**画布单位**；舞台是 960×544 ⇒ 要乘 k（=0.75）才是 PC 的实际观感
+            // （24→18、28→21）。以前直接按 24/28 画在舞台上 ⇒ 比其他面板的字明显大一号。
+            val tsc = k
+            val lineH = (tbCfg?.optInt("lineHeight", 28) ?: 28).toFloat() * tsc
             // EX333（用户："检查一下目前弹窗问题"）：数据 `motioninfo[2].textOption.word_break = true`、
             // `shape = "textarea"` ⇒ 原版在**框宽内自动折行**（CJK 逐字可断、ASCII 整词优先）。
             // 我们原来只按 `\n` 切分 ⇒ 长句会溢出到框外。这里补一个按宽折行。
@@ -2113,9 +2117,9 @@ class StageRenderer(
             applyClip(floatArrayOf(bx, by, bw, bh), 1f, 0f)
             var y = by + (bh - lines.size * lineH) / 2f + 2f
             for (ln in lines) {
-                val w = textWidth(ln)
+                val w = textWidth(ln) * tsc
                 val x = bx + (bw - w) / 2f
-                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha)
+                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha, tsc)
                 y += lineH
             }
             applyClip(null, k, dyOff)
@@ -4478,6 +4482,13 @@ class StageRenderer(
         val boxes = doc.areaBoxes(obj, state, t, mapOf<String, Float>("select" to 0f, "disable" to 0f), selFor)
         var drawn = 0
         val sb = StringBuilder()
+        // EX385：先收每格的**整格矩形**（area 432×128），给"选中格粉框呼吸"用
+        val cellRects = HashMap<Int, MotionDoc.AreaBox>()
+        for (b in boxes) {
+            if (b.area != "area") continue
+            val n2 = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
+            if (n2 >= 1) cellRects[n2 - 1] = b
+        }
         for (b in boxes) {
             if (b.area != "thumbnail") continue          // 同一节还有 area(432×128) 等面积层
             val n = b.label.takeLastWhile { it.isDigit() }.toIntOrNull() ?: continue
@@ -4490,6 +4501,22 @@ class StageRenderer(
             drawQuad(t, tw.toFloat(), th.toFloat(), 0f, 0f, tw.toFloat(), th.toFloat(),
                 b.x * k, b.y * k + dyOff, b.w * k, b.h * k, 1f, 1f, 1f, b.opa)
             drawn++
+        }
+        // EX385（用户："存档应该有粉框呼吸"）：选中格画一圈**呼吸的粉色边框** ——
+        // 数据里 select=1 的粉框是静态贴图，PC 的"呼吸"感靠这条补间补上（不动物件本身）。
+        run {
+            val sel = slSel.entries.firstOrNull { it.value >= 0.5f && it.value < 1.5f }?.key ?: return@run
+            val r2 = cellRects[sel] ?: return@run
+            val t = (android.os.SystemClock.uptimeMillis() % 1400L) / 1400f
+            val a = 0.18f + 0.30f * (0.5f + 0.5f * kotlin.math.cos(t * 6.2831855f))
+            val x = r2.x * k; val y = r2.y * k + dyOff
+            val w = r2.w * k; val h = r2.h * k
+            val bw2 = 2.0f
+            setBlend(0)
+            drawSolid(x, y, w, bw2, 1f, 0.45f, 0.72f, a)
+            drawSolid(x, y + h - bw2, w, bw2, 1f, 0.45f, 0.72f, a)
+            drawSolid(x, y, bw2, h, 1f, 0.45f, 0.72f, a)
+            drawSolid(x + w - bw2, y, bw2, h, 1f, 0.45f, 0.72f, a)
         }
         setBlend(0)
         // 低频摘要（每 60 个 GL 帧一行）：用 `frameCount` 而不是 `slotDbg` ——
