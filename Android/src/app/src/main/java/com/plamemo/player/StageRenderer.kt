@@ -1701,6 +1701,10 @@ class StageRenderer(
     // opa 0→255，31 帧）盖满屏之后才真正进游戏（`override.nut:6575` 那一带）。
     // EX406（用户："boot 播完进卡片会黑屏"）：影片层撤掉的那一刻，GL 必须**已经画出卡片**。
     // 这里记一帧"标题画面真的画出部件了"，MainActivity 用它当撤影片的条件。
+    // EX408（用户："boot 时只把静态卡片画到视频后面，摩天轮和 start 的闪烁都不动，
+    // 而且要在视频已经在播放时才画"）：`titleStatic=true` 时卡片按第 0 帧出图（不跑时间轴）。
+    @Volatile private var titleStatic = false
+    fun setTitleStatic(b: Boolean) { titleStatic = b }
     @Volatile private var titlePartsN = 0
     fun titleHasContent(): Boolean = titlePartsN > 0
 
@@ -1980,7 +1984,8 @@ class StageRenderer(
         // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
         // EX407（用户："能不能一变蓝的时候弹窗就收起"）：原来 300 ms 是为了看清补间；
         // 现在只留 90 ms（≈5 帧，蓝色刚起来）就开始 hide，蓝底会跟着窗口一起淡出。
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 90L)
+        // EX408（用户："弹窗的消失改为紧接着白变蓝完成后面"）：`over` 是 10 帧 ≈167 ms，取 **175 ms**
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 175L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -12901,7 +12906,9 @@ class StageRenderer(
         if (st == "card") drawSolid(-400f, -400f, 1760f, 1344f, 1f, 1f, 1f, 1f)
         else drawSolid(-400f, -400f, 1760f, 1344f, 0.04f, 0.06f, 0.15f, 1f)
 
-        val elapsed = if (titleFreeze >= 0f) titleFreeze
+        // EX408：静态卡片（boot 期间当视频背景）⇒ 固定在第 0 帧，摩天轮/START 闪烁都不动
+        val elapsed = if (titleStatic) 0f
+                      else if (titleFreeze >= 0f) titleFreeze
                       else (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f * 60f
         // 三个离散参数必须给默认值：
         //  · param   = 菜单项（TITLE_MENU_BASE/normal 的 parameter，0..5，拖动光标）
@@ -13039,6 +13046,9 @@ class StageRenderer(
             val emitters = parts.filter { it.emitter }.filter {
                 seen.add(it.label + "@" + Math.round(it.cx) + "," + Math.round(it.cy))
             }
+            // EX408（用户："粒子还是会在菜单加载时画在菜单中间"）：发射器如果没拿到实例偏移，
+            // `cx/cy` 就是画布中心 (480,272) —— 那正是"中间那几颗"的来源。这种发射器一律不生成。
+            val noOffset = emitters.any { Math.abs(it.cx - 480f) < 1f && Math.abs(it.cy - 272f) < 1f }
             // EX405（用户："能不能菜单完全加载后再生成粒子，不然加载途中会在中间冒几颗"）：
             // 出场动画（`TITLEMENU/show` 62 帧）期间光标部件还没就位、发射器坐标也还在动，
             // 那时生成的粒子就停在"中间"。所以只要 ①还没到稳态（elapsed < 62）或 ②没拿到
@@ -13047,7 +13057,7 @@ class StageRenderer(
             // 于是 elapsed 一进菜单就是 ~66 > 62 —— 只看 elapsed 会在 `show3`（31 帧）还在播时就开粒子，
             // 那些粒子仍然停在"中间"。所以再加一条：`menuReturnT0 == 0L`（show3 播完）才算稳态。
             val menuReady = (st != "menu") || (elapsed >= 62f && menuReturnT0 == 0L)
-            if (emitters.isNotEmpty() && menuReady && boxPart != null) {
+            if (emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset) {
                 updateParticles(doc, emitters)
             } else {
                 pxList.clear(); pxEm.clear()

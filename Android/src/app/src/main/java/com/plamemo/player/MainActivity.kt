@@ -999,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX407 card-bg-boot-isla-ribbon")
+        log("build EX408 static-card-behind-boot")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1550,13 +1550,16 @@ class MainActivity : AppCompatActivity() {
                 ui.postDelayed({
                     renderer.clearDialog()
                     ui.postDelayed({
-                        // EX407（用户："boot 进卡片黑屏还是会闪，播放时就把卡片和 START 当背景"）：
-                        // 影片开始前先把卡片画在 GL 上，影片盖在它上面；结束时只撤影片层 —— 卡片早已就绪，
-                        // 中间不会有黑帧。也不再 `setTitle(card)`（那会重播卡片出场动画、看起来再闪一下）。
-                        renderer.setTitle("card")
+                        // EX408（用户："只把**静态**卡片画到视频后面，摩天轮/START 都不动；
+                        // 而且要在视频**已经在播放**时才画，不然会先露几帧"）：
+                        // 这里不再提前 setTitle(card)；卡片改在影片的 `onRenderedFirstFrame` 里画，
+                        // 并且 `setTitleStatic(true)`（固定第 0 帧）。结束时解冻 → 正常动。
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         view.requestRender()
                         playBootMovie("PM_bootMV", skippable = false) {
+                            renderer.setTitleStatic(false)
+                            // 兜底：瘦包/影片失败时首帧回调没跑过，卡片可能还没设过 —— 这时按老路补一次
+                            if (renderer.titleStateName() == null) { showTitleScreen(); return@playBootMovie }
                             titleMode = true
                             opEnabled = true
                             startTitleBgm()
@@ -3623,6 +3626,14 @@ class MainActivity : AppCompatActivity() {
             // 里播放线程接管画面，播完回面板 —— 即"变黑后直接播放"，中间没有别的画面。
             override fun onRenderedFirstFrame() {
                 renderer.releaseFade("movie first frame " + name)
+                // EX408：视频已经在走了 —— 这时把**静态卡片**画到它后面（作为"下一屏"的底）
+                if (name == "PM_bootMV") {
+                    renderer.setTitleStatic(true)
+                    renderer.setTitle("card")
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                    log("boot: 静态卡片已画到影片后面（titleStatic=1）")
+                }
             }
             // 瘦包没有 assets/movie/ ⇒ 这里会立刻报错。不能让黑罩等 4 秒超时：
             // 直接当作"播放结束"，回面板（`thread_movie` 的收尾）。
