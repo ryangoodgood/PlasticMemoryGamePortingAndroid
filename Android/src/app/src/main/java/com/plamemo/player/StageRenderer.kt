@@ -1978,7 +1978,9 @@ class StageRenderer(
         // 260 ms 让"白→蓝"的 `over` 补间（10 帧）走完，再整窗淡出。
         // ⚠️ 试过在 260 ms 处切 `out`(3) 做"蓝→白"：实测整颗按钮会消失 —— 见 docs/弹窗系统.md，
         // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 300L)
+        // EX407（用户："能不能一变蓝的时候弹窗就收起"）：原来 300 ms 是为了看清补间；
+        // 现在只留 90 ms（≈5 帧，蓝色刚起来）就开始 hide，蓝底会跟着窗口一起淡出。
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 90L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -11955,6 +11957,14 @@ class StageRenderer(
      * 否则永远命中背景。
      */
     fun titleHit(x: Float, y: Float): String? {
+        // EX407（用户："isla 按钮下面一部分点了摸不到"）：烘焙表的 `base` 条目只覆盖圆盘，
+        // 底下那条 "アイラの部屋" 飘带不在任何更小的矩形里（会被别的条目抢走或直接 miss）。
+        // 只要徽章是解锁状态，就把数据里 `bt_ISLA/off/base` 的整块矩形（204×216 @14,316）
+        // 当作命中区，先判它。
+        if (isIslaEnabledCached()) {
+            val ix = 14f; val iy = 316f + titleDy; val iw = 204f; val ih = 216f
+            if (x >= ix && x <= ix + iw && y >= iy && y <= iy + ih) return "base"
+        }
         val doc = titleDoc ?: return null
         val arr = doc.optJSONObject("states")?.optJSONArray(titleState ?: return null) ?: return null
         var best: String? = null
@@ -13022,7 +13032,13 @@ class StageRenderer(
             } else {
                 pxHalfW = -1f; pxHalfH = -1f
             }
-            val emitters = parts.filter { it.emitter }
+            // EX407（用户："卡片→菜单时 config 右侧会同时冒出好几个粒子"）：菜单那一帧有 3 个 passes，
+            // 同一个发射器层被采到多次 ⇒ `parts.filter { it.emitter }` 拿到 2~3 个"同一个发射器"，
+            // 每次 tick 就各生一颗、叠在同一点。按 (label, 位置) 去重。
+            val seen = HashSet<String>()
+            val emitters = parts.filter { it.emitter }.filter {
+                seen.add(it.label + "@" + Math.round(it.cx) + "," + Math.round(it.cy))
+            }
             // EX405（用户："能不能菜单完全加载后再生成粒子，不然加载途中会在中间冒几颗"）：
             // 出场动画（`TITLEMENU/show` 62 帧）期间光标部件还没就位、发射器坐标也还在动，
             // 那时生成的粒子就停在"中间"。所以只要 ①还没到稳态（elapsed < 62）或 ②没拿到
