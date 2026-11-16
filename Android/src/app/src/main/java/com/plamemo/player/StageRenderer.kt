@@ -1240,12 +1240,18 @@ class StageRenderer(
 
     private fun drawQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float,
-                         cut: Float = 0f, wcX: Float = 0f, wcY: Float = 0f, wedgeP: Float = -1f) {
+                         cut: Float = 0f, wcX: Float = 0f, wcY: Float = 0f, wedgeP: Float = -1f,
+                         nearest: Boolean = false) {
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uRot, rotSin, rotCos)
         GLES20.glUniform2f(uPivot, rotPx, rotPy)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        if (nearest) {
+            // EX401：细线位图用 NEAREST，避免 1px 线被插值成 2/3px 交替（用完在下面恢复）
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        }
         GLES20.glUniform1i(uTex, 0)
         GLES20.glUniform4f(uUV, sx / texW, sy / texH, sw / texW, sh / texH)
         GLES20.glUniform2f(uPos, x, y)
@@ -1267,6 +1273,11 @@ class StageRenderer(
         GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
         GLES20.glEnableVertexAttribArray(aUV)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (nearest) {
+            // 整页共享同一个贴图对象 ⇒ 立刻恢复 LINEAR，别影响同页其它部件
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        }
     }
 
     // ===== mesh 变形（content.mesh.bp：4×4 = 16 个顶点，值域是图层自身的归一化矩形）=====
@@ -2066,7 +2077,8 @@ class StageRenderer(
             // EX400（用户："这个字大小明显变小，调到一样就行"）：贴图标签是 21 画布 px 高
             // （≈15.75 舞台 px）；字体重画原来乘 k=0.75 ⇒ 16×0.75=12 px，明显小一号。
             // 这里改成 **scale=1.0**（16 px，青 0.25 px），并按字形高度重新居中。
-            drawTextRun(fontCodes16, "textfont16", txt, cx - w / 2f, cy - 8f, c, c, c, alpha, 1f)
+            val fs = 1.18f   // EX401（用户："字的大小还要再加"）：贴图 15.75 px，这里 16×1.18 ≈ 18.9 px
+            drawTextRun(fontCodes16, "textfont16", txt, cx - (w * fs) / 2f, cy - 8f * fs, c, c, c, alpha, fs)
         }
     }
 
@@ -2199,7 +2211,10 @@ class StageRenderer(
             // LINEAR 采样和邻居格子混掉 ⇒ 顶部横画看起来被削掉。`--ei btnfont 1` 用字体重画做 A/B。
             if (dlgBtnFont && dlgYesNo && !dlgHideAt.let { false }) {
                 // 只处理 YESNO：摘掉位图标签，按按钮矩形居中画「是 / 否」
-                val labelIcons = setOf("0004", "0006")
+                // EX401（用户："否字有重合"）：选中态(`on`)的字是**另一张图** —— `bt_no/on` 的标签是
+                // icon **0005**、`bt_yes/on` 是 0007，未选中的 off 才是 0004/0006。上次只滤了 0004/0006，
+                // 于是蓝色那颗的白色贴图字留了下来，和我们画的字体叠在一起 = "重合"。四个都滤。
+                val labelIcons = setOf("0004", "0005", "0006", "0007")
                 val kept = parts.filter { it.icon !in labelIcons }
                 parts = kept
             }
@@ -12492,6 +12507,10 @@ class StageRenderer(
                 rotPy = p.cy * k + dyOff + dy
             } else resetRot()
             setBlend(blendFor(p))
+            // EX401（用户："continue 子层的细线粗细不一致"）：那根线是 `line` 层（icon 0019）的**位图**，
+            // 里面是 1px 括号线；整张 2.08× 放大时 GL_LINEAR 把 1px 插成 2/3px 交替 ⇒ 一段粗一段细。
+            // 这一类用 NEAREST 画（见 drawQuad 的 nearest 参数）。
+            val nearestTex = (pkg == "pm_title" && p.label == "line")
             applyClip(p.clip, k, dyOff + dy)
             // EX38：带 mesh 的部件不走整块四边形 —— 按 4×4 网格细分三角形（纸张卷页）
             var meshDrawn = false
@@ -12505,6 +12524,21 @@ class StageRenderer(
                     mp, p.meshOwn, opa)
             }
             var qx = x; var qy = y; var qw = w; var qh = h
+            // EX401（用户："continue 子层的细线粗细不一致"）：1 舞台 px ≈ 2.08 设备 px 的细线，
+            // 如果四边形的边不在设备像素栅格上，GPU 光栅化会一行 2px 一行 3px 交替（还有半透明边），
+            // 看起来就是"一段粗一段细"。只对**细长条**（设备宽或高 < 2.5 px）且无旋转/无网格/无翻转的
+            // 部件做像素对齐：位置与厚度都取整到设备像素。粗部件/旋转部件一概不动。
+            if (p.angle == 0f && mp == null && !p.flipX && !p.flipY) {
+                val sd = if (stageRect.size == 4 && stageRect[2] > 0) stageRect[2] / 960f else 2.0834f
+                if (qh * sd < 2.5f) {
+                    qh = Math.round(qh * sd).toFloat().coerceAtLeast(1f) / sd
+                    qy = Math.round(qy * sd) / sd
+                }
+                if (qw * sd < 2.5f) {
+                    qw = Math.round(qw * sd).toFloat().coerceAtLeast(1f) / sd
+                    qx = Math.round(qx * sd) / sd
+                }
+            }
             if (p.flipX) { qx = x + w; qw = -w }
             if (p.flipY) { qy = y + h; qh = -h }
             // EX324（用户："选中态好像真有变亮吧，查查源码"）：**确实是变亮**。
@@ -12532,7 +12566,7 @@ class StageRenderer(
             val ins = if (ic.w >= 32f) 1f else 0.5f
             if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(),
                 ic.left + ins * 0.5f, ic.top + ins * 0.5f, ic.w - ins, ic.h - ins,
-                qx, qy, qw, qh, cr, cg, cb, opa)
+                qx, qy, qw, qh, cr, cg, cb, opa, nearest = nearestTex)
         }
         applyClip(null, k, dyOff + dy)
         resetRot(); setBlend(0)
@@ -12633,6 +12667,15 @@ class StageRenderer(
         val spreadDir = e.pSpreadMode == 1 || e.pSpreadMode == 2
         var dirX = 0f
         var dirY = 0f
+        // EX401（用户第三次："粒子的**出生位置**也是随机的"）：直接把引擎 exe 里的常量读出来对账 ——
+        // `emotedriver_d.dll` 的 `.rdata`：0x10297610 = **16**、0x10297614 = **32**、0x102860d4 = **2π**、
+        // 0x102860d0 = π。于是源码那三段是：
+        //   · mode 1：a = rand·2π，r = sqrt(rand)·**16**，偏移 = (sin a·r, cos a·r) ⇒ **半径 16 的圆盘**；
+        //   · mode 2：偏移 = (rand·**32**−16, rand·32−16) ⇒ **±16 px 的方框**；
+        //   · mode 0 / ≥3：零向量（点发射）。
+        // 我们这颗发射器是 `particle:2` ⇒ 出生点在发射器周围 **±16 px** 随机（上下就是这个范围，
+        // 之前按 32×zy 算成 ±64 px 才会"上下太大"）。速度方向再用这个向量归一化。
+        val SPREAD = 16f
         if (spreadDir) {
             if (e.pSpreadMode == 2) {
                 dirX = rnd.nextFloat() * 2f - 1f
@@ -12645,10 +12688,16 @@ class StageRenderer(
             val len = kotlin.math.sqrt(dirX * dirX + dirY * dirY)
             if (len > 1e-4f) { dirX /= len; dirY /= len } else { dirX = 1f; dirY = 0f }
         }
-        val radius = if (pxRadiusPx >= 0f) pxRadiusPx else 0f
-        if (radius > 0f) {
-            p.x = e.cx + dirX * radius * rnd.nextFloat()
-            p.y = e.cy + dirY * radius * rnd.nextFloat()
+        val radius = if (pxRadiusPx >= 0f) pxRadiusPx else SPREAD
+        if (e.pSpreadMode == 2) {
+            // mode 2：每个轴各自 rand·2−1（±16 px 的方框）
+            p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * radius
+            p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * radius
+        } else if (spreadDir) {
+            // mode 1：圆盘，r = sqrt(rand)·16
+            val rr = kotlin.math.sqrt(rnd.nextFloat().toDouble()).toFloat()
+            p.x = e.cx + dirX * radius * rr
+            p.y = e.cy + dirY * radius * rr
         } else {
             p.x = e.cx
             p.y = e.cy
