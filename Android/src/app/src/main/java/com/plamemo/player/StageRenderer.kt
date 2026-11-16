@@ -2046,6 +2046,25 @@ class StageRenderer(
     /** `--ei dlgfrz N`：把弹窗退场钉在第 N 帧（EX397：验"按钮跟窗口一起消失"用；-1 = 正常） */
     @Volatile private var dlgFrz = -1f
     fun setDialogFreeze(f: Float) { dlgFrz = f }
+    /** `--ei btnfont 1`：是/否标签改用字体重画（EX399 验"贴图标签被裁"） */
+    @Volatile private var dlgBtnFont = false
+    fun setDialogBtnFont(b: Boolean) { dlgBtnFont = b }
+
+    /** EX399: 用字体重画 YESNO 的两个标签（--ei btnfont 1 的 A/B 路径）。 */
+    private fun drawDialogButtonLabels(k: Float, dyOff: Float, alpha: Float) {
+        if (alpha <= 0.004f) return
+        val rects = dialogButtonRects()
+        if (rects.isEmpty()) return
+        for ((res, r) in rects) {
+            val txt = if (res == 1) "是" else "否"
+            val sel = (res == 1) == (dlgFocus == 0)
+            val c = if (sel) 1f else 0.17f
+            val w = textWidth16(txt) * k
+            val cx = (r[0] + r[2]) / 2f
+            val cy = (r[1] + r[3]) / 2f
+            drawTextRun(fontCodes16, "textfont16", txt, cx - w / 2f, cy - 8f * k, c, c, c, alpha, k)
+        }
+    }
 
     private fun drawDialog() {
         val st = dlgState ?: return
@@ -2170,8 +2189,19 @@ class StageRenderer(
                     " winOpa=" + winOpa + " winSy=" + (winPart?.sy) + " :: " +
                     parts.joinToString(",") { it.label + "/" + it.icon })
             }
+            // EX399（用户："弹窗的是否有被裁的痕迹，找找为什么"）：是/否两个字是**图集里的位图**
+            // （`tex#000` 的 icon 0006=はい/0004=いいえ，格子只有 21 px 高）。整条链路是
+            // 1280 画布 → ×0.75 进 960 舞台 → 再 ×2.083 上屏（净 1.5625×），上下两条边缘行被
+            // LINEAR 采样和邻居格子混掉 ⇒ 顶部横画看起来被削掉。`--ei btnfont 1` 用字体重画做 A/B。
+            if (dlgBtnFont && dlgYesNo && !dlgHideAt.let { false }) {
+                // 只处理 YESNO：摘掉位图标签，按按钮矩形居中画「是 / 否」
+                val labelIcons = setOf("0004", "0006")
+                val kept = parts.filter { it.icon !in labelIcons }
+                parts = kept
+            }
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
+            if (dlgBtnFont && dlgYesNo) drawDialogButtonLabels(k, dyOff, winOpa)
         } else {
             // 兜底：老的烘焙表路径
             val doc = dlgDoc ?: return
@@ -4437,11 +4467,22 @@ class StageRenderer(
     /** extraDraw 摘要的上一行 key（状态/页码变化时必打一行） */
     private var lastExtraLog = ""
 
-    fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) { slotPending[i] = bmp }
+    // EX399（真机 crash）：2026-11-16 21:07:51 GLThread 抛 `ConcurrentModificationException`
+    // at `flushSlotPending(4444) ← drawSaveSlots ← drawScreen` —— UI 线程的 `setSlotThumb()` 正在往
+    // 同一个 HashMap 里塞缩略图，GL 线程在迭代它。加锁 + 取快照后清空（GL 只认快照）。
+    private val slotLock = Any()
+    fun setSlotThumb(i: Int, bmp: android.graphics.Bitmap?) {
+        synchronized(slotLock) { slotPending[i] = bmp }
+    }
 
     private fun flushSlotPending() {
-        if (slotPending.isEmpty()) return
-        for ((i, bmp) in slotPending) {
+        val batch: List<Pair<Int, android.graphics.Bitmap?>>
+        synchronized(slotLock) {
+            if (slotPending.isEmpty()) return
+            batch = slotPending.entries.map { it.key to it.value }
+            slotPending.clear()
+        }
+        for ((i, bmp) in batch) {
             slotTex[i]?.let { GLES20.glDeleteTextures(1, intArrayOf(it), 0) }
             slotTex.remove(i)
             if (bmp == null) continue
@@ -4456,7 +4497,6 @@ class StageRenderer(
             slotTex[i] = id[0]
             slotDim[i] = bmp.width to bmp.height
         }
-        slotPending.clear()
     }
 
     /**
@@ -11894,7 +11934,32 @@ class StageRenderer(
      * 没通关时 `m_disable_isla=true`，键盘导航直接跳过这一项（2016 / 2146）。
      * 也就是说「アイラの部屋」是**通关后解锁**的，不是通关后消失。
      */
-    fun isIslaDisabled(): Boolean = !isIslaRouteEnd()
+    fun isIslaDisabled(): Boolean = !isIslaEnabledCached()
+
+    /**
+     * EX399（用户：「有时候 isla 按钮会消失，一般是点选项的时候，然后再显示」+ 建议"用一个全局变量记着"）：
+     * `isIslaRouteEnd()` 每帧都去读 `Flow.sys` 这个**可变**全局表（场景线程会在读档/切场景时重建它）。
+     * 只要某一帧读到的表正好是空的/半更新的，`isla::disable` 就会被喂 1 ⇒ 徽章整层 opa 0 ⇒
+     * "闪一下没了再回来"。所以这里**缓存**一次判定，只在这些时机刷新：
+     * 启动读完 `save/0000`、写档（`writeSystemData`）、进标题/菜单、通关标志变化（`setScnEnd`）。
+     * 刷新时若值变了会打日志（`isla enabled 1→0`），以后再闪就能直接取证。
+     */
+    @Volatile private var islaEnabledCache = -1    // -1 = 未知；0 = 禁用（未通关）；1 = 可用
+    fun isIslaEnabledCached(): Boolean {
+        val c = islaEnabledCache
+        if (c >= 0) return c == 1
+        val v = isIslaRouteEnd()
+        islaEnabledCache = if (v) 1 else 0
+        AppLog.i("Plamemo", "isla enabled=" + islaEnabledCache + "（首次求值 cache）")
+        return v
+    }
+    /** 刷新缓存（读档/写档/进标题时调）。值变化才打日志。 */
+    fun refreshIslaEnabled() {
+        val v = if (isIslaRouteEnd()) 1 else 0
+        val old = islaEnabledCache
+        islaEnabledCache = v
+        if (old != v) AppLog.i("Plamemo", "isla enabled " + old + "→" + v + "（refreshIslaEnabled）")
+    }
 
     /** 部件 label → 原版按钮名（title.json 的 menuItems：new game→newgame、base→isla_room …） */
     fun menuButton(label: String?): String? {
@@ -12515,6 +12580,9 @@ class StageRenderer(
     // EX377（用户 E2："要"）：光标星芒**默认开**。`--ei particles 0` 可关掉做 A/B。
     @Volatile private var particlesOn = true
     fun setParticles(b: Boolean) { particlesOn = b }
+    /** `--ei prad N`：粒子出生半径（舞台 px）；-1 = 按数据（默认点发射）。EX399 A/B 用 */
+    @Volatile private var pxRadiusPx = -1f
+    fun setParticleRadius(r: Float) { pxRadiusPx = r }
     /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
     fun resetParticles() {
         pxList.clear()
@@ -12538,18 +12606,29 @@ class StageRenderer(
     /** 造一颗粒子：位置/方向/速度/缩放全按引擎口径（见 updateParticles 的注释） */
     private fun spawnPx(doc: MotionDoc, e: MotionDoc.Part, rnd: java.util.Random) {
         val p = Px()
-        // EX398（用户："粒子位置应该随机，现在只在一个点上生成"）：数据里 pm_title 的发射器
-        // （`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）是 `zx:1 zy:4`，而 `prt.mask=22` **没有 range 位**
-        // ⇒ `fxSpread()` 返回 0，以前就退化成"永远在同一个点出生"，看着是一颗星原地闪。
-        // 引擎口径（与 skinship 星屑 `spawnStarBurst` 的 area 同一条）：**在发射器 32*zx × 32*zy 的框里随机**。
-        // 所以半径 0 时改用 eW/eH 的矩形内均匀分布（居中，与 type=1 面积层同换算）。
-        val spread = fxSpread(e)
-        if (spread > 0f) {
-            p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * spread
-            p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * spread
+        // EX399（用户："粒子范围还是不太对，上下范围大了，看一下源码"）——**按反汇编口径来**：
+        // `work/_fxre/f_particle.asm:2806-2880`（content+0x04 = particle，三路分派）：
+        //   · particle = 0（或 ≥3）⇒ 散布向量恒 0 = **点发射**；
+        //   · particle = 1 ⇒ (cos θ, sin θ) × 1.0（单位圆，θ = rand×360°），即随机**方向**；
+        //   · particle = 2 ⇒ (rand×2−1, rand×2−1) × 1.0（单位方）；
+        //   再乘 `prt.range`（`+0x4C`，缺省 0）才是真正的位移。
+        // 我们的数据 `TITLE_MENU_BASE/cursor/レイヤ1` 没有 `particle` 键（⇒ 0），`prt.mask=22` 也没有 range 位
+        // ⇒ **PC 就是点发射**。EX398 那版按发射器 32×zy 矩形随机（上下 128 px）读错了，已撤回；
+        // 现在默认点发射，`--ei prad N` 只是给现场 A/B 用的圆形半径（舞台 px）。
+        val radius = if (pxRadiusPx >= 0f) pxRadiusPx else fxSpread(e)
+        if (radius > 0f) {
+            if (e.pSpreadMode == 2) {
+                p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * radius
+                p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * radius
+            } else {
+                val th = rnd.nextFloat() * 6.2831855f
+                val r = radius * Math.sqrt(rnd.nextFloat().toDouble()).toFloat()
+                p.x = e.cx + Math.cos(th.toDouble()).toFloat() * r
+                p.y = e.cy + Math.sin(th.toDouble()).toFloat() * r
+            }
         } else {
-            p.x = e.cx + (rnd.nextFloat() - 0.5f) * e.eW.coerceAtLeast(0f)
-            p.y = e.cy + (rnd.nextFloat() - 0.5f) * e.eH.coerceAtLeast(0f)
+            p.x = e.cx
+            p.y = e.cy
         }
         p.sc = if (e.pZmax >= e.pZmin) e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
                else e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)   // 倒挂区间（如 2..1）也合法
@@ -12649,6 +12728,9 @@ class StageRenderer(
     }
     /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
     private var titleRowDbg = 0
+    /** `--ei isladbg 1`：逐帧打标题菜单里 ISLA 徽章的部件（EX399 查"点选项时闪一下没了"） */
+    @Volatile private var islaDbgOn = false
+    fun setIslaDbg(b: Boolean) { islaDbgOn = b }
 
     private fun drawTitleMotion(): Boolean {
         val st = titleState ?: return false
@@ -12753,7 +12835,7 @@ class StageRenderer(
         // EX365（复核 P1-5）：通关后 ISLA 整项禁用 —— 走 `setDisable("isla", 1)` 的等价物
         // （motionpanel.nut:391-395 把 setDisable 实现成 setVariable("name::disable", v)），
         // 只作用在 `isla` 这一层子树（bt_ISLA/bt 的 disable=1 ⇒ 整层 opa 0），不影响五项。
-        val islaOff = !isIslaRouteEnd()   // EX373：disable = 没通关（见 isIslaDisabled 的注释）
+        val islaOff = !isIslaEnabledCached()   // EX373/EX399：disable = 没通关（缓存值，见 isIslaEnabledCached）
         val islaVars: Map<String, Float> = if (islaOff) mapOf("isla::disable" to 1f) else emptyMap()
         // EX372：ISLA 的三态 —— 悬停 2(over) / 按下 4(press) / 其余 0(off)。
         // 数据里 `bt_ISLA/press` 是 26 帧爆闪（`override.nut:1967` 的 select=4）。
@@ -12786,6 +12868,16 @@ class StageRenderer(
         // 出场/动画期每 20 帧打一行，确认 elapsed 在走、切换点（t=61）有没有崩
         if (st == "menu" && menuDbg++ % 20 == 0) {
             AppLog.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
+        }
+        if (islaDbgOn && st == "menu") {
+            val isla = parts.filter { p ->
+                p.icon == "0017" || p.label.equals("isla", true) ||
+                    p.label.equals("bt_ISLA", true) || p.srcLayer.contains("ISLA", true)
+            }
+            AppLog.i("Plamemo", "isla dbg n=" + isla.size + " param=" + titleParam +
+                " sel=" + islaSel + " off=" + islaOff + " passes=" + passes.size + " :: " +
+                isla.joinToString(",") { it.label + "/" + it.icon + " opa=" + f1(it.opa) +
+                    "@" + f1(it.cx) + "," + f1(it.cy) })
         }
         drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
         if (particlesOn) {

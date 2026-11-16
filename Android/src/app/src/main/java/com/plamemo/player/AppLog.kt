@@ -103,6 +103,40 @@ object AppLog {
         }
     }
 
+    /**
+     * EX399：**崩溃日志**。与 [e] 的区别是栈帧不限 12 层（最多 40）、并把 cause 链一起写下来 ——
+     * 未捕获异常由 `MainActivity` 装的那个 handler 调这里，落到同一个 `cache/app.log`。
+     */
+    fun crash(tag: String, msg: String, tr: Throwable?) {
+        Log.e(tag, msg, tr)
+        synchronized(lock) {
+            val w = out ?: return
+            try {
+                val t = Thread.currentThread()
+                val sb = StringBuilder(1024)
+                sb.append(fmt.format(Date())).append(" E/").append(tag)
+                    .append(" [").append(t.name).append("] ").append(msg).append('\n')
+                if (tr != null) {
+                    sb.append("    ").append(tr.javaClass.name).append(": ").append(tr.message).append('\n')
+                    for (e in tr.stackTrace.take(40)) sb.append("      at ").append(e).append('\n')
+                    var c = tr.cause
+                    var n = 0
+                    while (c != null && n++ < 5) {
+                        sb.append("    caused by ").append(c.javaClass.name).append(": ")
+                            .append(c.message).append('\n')
+                        c = c.cause
+                    }
+                }
+                w.write(sb.toString())
+                w.flush()
+                size += sb.length
+                rollIfNeeded()
+            } catch (t: Throwable) {
+                out = null
+            }
+        }
+    }
+
     fun i(tag: String, msg: String) { Log.i(tag, msg); write('I', tag, msg, null) }
     fun i(tag: String, msg: String, tr: Throwable) { Log.i(tag, msg, tr); write('I', tag, msg, tr) }
     fun w(tag: String, msg: String) { Log.w(tag, msg); write('W', tag, msg, null) }

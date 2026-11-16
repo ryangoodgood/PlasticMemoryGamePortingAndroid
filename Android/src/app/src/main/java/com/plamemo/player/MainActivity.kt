@@ -959,6 +959,22 @@ class MainActivity : AppCompatActivity() {
         hasSave = !pendingScene.isNullOrBlank()
         pokeUi()
 
+        // EX399（用户："加上游戏日志，放在之前那个日志的位置"）：**未捕获异常也落 cache/app.log**。
+        // 以前只有 Log.i/w/e 会进那个文件；GL 线程崩了（21:07 的 ConcurrentModificationException）
+        // 只留在 logcat 的 crash buffer 里，一滚就没了。这里挂全局 handler，写完再交给系统默认处理。
+        runCatching {
+            val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { th, ex ->
+                runCatching {
+                    AppLog.crash("Plamemo", "FATAL UNCAUGHT thread=" + th.name +
+                        " title=" + renderer.titleStateName() + " panel=" + renderer.titlePanelName() +
+                        " sl=" + renderer.saveLoadMode(), ex)
+                }
+                prevHandler?.uncaughtException(th, ex)
+            }
+            log("crash logger installed → " + (AppLog.path ?: "?"))
+        }
+
         val sp = getSharedPreferences("save", 0)
         pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
         pendingLi = sp.getInt("li", -1)
@@ -983,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX398 dlg-bind-particle-random")
+        log("build EX399 crashlog-isla-cache-prad")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1093,6 +1109,15 @@ class MainActivity : AppCompatActivity() {
             renderer.setDialogFreeze(v)
             log("dialog freeze = " + v + "（退场钉帧，仅取证用）")
         }
+        // EX399：粒子出生半径（舞台 px，-1 = 按源码/数据）与 ISLA 徽章逐帧探针
+        if (intent?.hasExtra("prad") == true) {
+            val v = (intent.getIntExtra("prad", -1)).toFloat()
+            renderer.setParticleRadius(v)
+            log("particle radius = " + v + "（-1 = 点发射/按数据）")
+        }
+        renderer.setIslaDbg((intent?.getIntExtra("isladbg", 0) ?: 0) == 1)
+        renderer.setDialogBtnFont((intent?.getIntExtra("btnfont", 0) ?: 0) == 1)
+
         val ynTest = (intent?.getIntExtra("yesnotest", 0) ?: 0)
         if (ynTest >= 1) {
             ui.postDelayed({
@@ -1205,7 +1230,9 @@ class MainActivity : AppCompatActivity() {
             // 以前只在"读槽"时 applySystem，所以导入 PC 的 0000 后标题/EXTRA 仍是 SP+unlocks.json 的旧状态。
             if (!freshSave && GameSave.hasGlobalState(sys)) {
                 applySystemMerged(sys)
-                log("system state: rdfile=" + Flow.readed.size + " scenes=" + sceneReaded.size +
+                // EX399：这里刚把 save/0000 读进 Flow.sys ⇒ 是刷新"ISLA 是否解锁"最合适的时机之一
+        runCatching { renderer.refreshIslaEnabled() }
+        log("system state: rdfile=" + Flow.readed.size + " scenes=" + sceneReaded.size +
                         " sys=" + Flow.sys.size + " routeEnd=" + Flow.routeEnd +
                         " diary=" + diaryUnlockedCount())
                 // EX277：把 EXTRA 的"已见位"和好感度打出来，方便和 PC 的 sysflag0 逐项对拍
@@ -3107,6 +3134,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun enterMenu() {
         opEnabled = false          // 进菜单就别再自动放 OP 了
+        runCatching { renderer.refreshIslaEnabled() }   // EX399：进菜单时按当前存档刷新 ISLA 解锁
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -3769,6 +3797,8 @@ class MainActivity : AppCompatActivity() {
     private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null, quick: Map<String, Any?>? = null) {
         val base = runCatching { saveStore.readSystem() }.getOrNull()
         saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
+        // EX399：写档会改 sysflag（含 scn_end）⇒ 顺手刷新 ISLA 解锁缓存，避免菜单里读到的还是旧值
+        runCatching { renderer.refreshIslaEnabled() }
     }
 
     /**
