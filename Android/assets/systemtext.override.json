@@ -1,0 +1,9 @@
+{
+  "YESNO_LOAD": "%C存档数据需要读取吗？",
+  "YESNO_SAVE_OVER": "%C存档数据是否需要覆盖保存？",
+  "YESNO_INIT": "%C是否将设置恢复为初始状态？",
+  "DIALOG_LOADING": "%C系统数据正在读取……",
+  "DIALOG_SAVE_FAILED": "%C存档数据保存失败",
+  "DIALOG_LOAD_FAILED_STARTUP": "%C系统数据读取失败\n保存时自动创建",
+  "DIALOG_SAVING": "%C系统数据保存中\n请勿关闭程序"
+}

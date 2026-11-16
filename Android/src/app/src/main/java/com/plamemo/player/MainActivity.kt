@@ -980,7 +980,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX388 dialog-S-name")
+        log("build EX395 zh-text-sys")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1062,6 +1062,11 @@ class MainActivity : AppCompatActivity() {
             log("save slot select: cell=" + c + " sel=" + v)
         }
 
+        // EX393：--ei jptext 1 → 关掉汉化 override，回到 PC 原文 + 日文数据名（对照用）
+        if ((intent?.getIntExtra("jptext", 0) ?: 0) == 1) {
+            renderer.setSysTextOverride(false)
+            log("telemetry: jptext=1 → 用 PC 原文（systemtext.json）")
+        }
         // EX376：--ei gtpad N → 字形顶部的额外高度（舞台 px，默认 1），用来现场微调"顶部被裁"
         if (intent?.hasExtra("gtpad") == true) {     // 只在显式传参时覆盖
             val v = (intent.getIntExtra("gtpad", 1)).toFloat()
@@ -3690,13 +3695,14 @@ class MainActivity : AppCompatActivity() {
     private fun sysSaveOnExtraExit(after: () -> Unit = {}) {
         val gen = ++sysSaveGen
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", "システムデータ", onTitle = true)
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false), onTitle = true)
         view.requestRender()
         val ok = runCatching { writeSystemData() }.isSuccess
         log("sysSave(EXTRA exit): write save/0000 ok=" + ok +
                 " readed=" + Flow.readed.size + " scenes=" + sceneReaded.size + " sys=" + Flow.sys.size)
         if (!ok) {
-            renderer.setDialogKey("OK_normal", "DIALOG_SAVE_FAILED", "システムデータ", onTitle = true)
+            // EX395：这条是**系统数据**写失败 —— 与游戏内存档失败区分措辞
+            renderer.setDialogText("OK_normal", "系统数据保存失败", onTitle = true)
             android.widget.Toast.makeText(this, "系统数据保存失败", android.widget.Toast.LENGTH_SHORT).show()
         }
         // 留出可见时间：PC 的 ConfirmDialog 在同步存盘期间显示，这里存得太快，至少让“正在保存”能被看到
@@ -4329,7 +4335,8 @@ class MainActivity : AppCompatActivity() {
                 }, 1200L)
             }.onFailure {
                 log("save panel: 写入失败 " + it)
-                renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_FAILED")
+                // EX395：这里是**游戏内存档**写失败，措辞跟系统数据那条区分开
+                renderer.setDialogText("NOTIFY_normal", "存档数据保存失败")
                 view.requestRender()
             }
         }

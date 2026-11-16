@@ -150,3 +150,5 @@ docs/img/
 
 # 2026-11-11：根目录散图已归到 _shots/（不入库）
 _shots/
+_tools/
+!Android/assets/systemtext.override.json

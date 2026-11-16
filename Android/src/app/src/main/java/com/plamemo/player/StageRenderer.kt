@@ -1967,7 +1967,7 @@ class StageRenderer(
     // 以前这里写死中文「游戏数据」⇒ 弹窗变成「游戏数据を要读取吗？」。
     // （`val` 在类里不能用 const，直接当只读属性）
 
-    fun setDialogKey(state: String, key: String, sub: String = "セーブデータ", onTitle: Boolean = false) {
+    fun setDialogKey(state: String, key: String, sub: String = dataName(true), onTitle: Boolean = false) {
         var t = sysText(key)
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
@@ -1978,11 +1978,42 @@ class StageRenderer(
         setDialog(state, t, replay = !same, onTitle = onTitle)
     }
 
+    /** EX395：直接给**成品文案**（不走文本表/占位符）。用于同一键在不同数据上要不同措辞的场合，
+     *  例如 `DIALOG_SAVE_FAILED` 系统数据说「系统数据保存失败」、游戏内存档说「存档数据保存失败」。 */
+    fun setDialogText(state: String, text: String, onTitle: Boolean = false) {
+        val oldObj = dlgState?.substringBeforeLast('_')
+        val newObj = state.substringBeforeLast('_')
+        val same = dlgState != null && dlgHideAt == 0L && oldObj == newObj
+        setDialog(state, text, replay = !same, onTitle = onTitle)
+    }
+
     private var sysTextTable: org.json.JSONObject? = null
+    private var sysTextOverride: org.json.JSONObject? = null
+
+    // EX393（用户定案：完全汉化 + "$S 分两句"）：`systemtext.override.json` 只放需要替换的条目，
+    // 运行时优先取它、取不到再回落到 PC 原表（`systemtext.json`，由 bake_text.js 烘出）。
+    // `--ei jptext 1` 关掉 override ⇒ 回到 PC 原文 + 日文数据名，方便对照。
+    @Volatile private var sysTextUseOverride = true
+    fun setSysTextOverride(b: Boolean) { sysTextUseOverride = b }
+
+    /** `$S` 的替换词：汉化模式用中文，`--ei jptext 1` 用 PC 的 セーブデータ / システムデータ。 */
+    fun dataName(game: Boolean): String = if (sysTextUseOverride) {
+        if (game) "存档数据" else "系统数据"
+    } else {
+        if (game) "セーブデータ" else "システムデータ"
+    }
+
     private fun sysText(key: String): String {
         if (sysTextTable == null) sysTextTable = runCatching {
             org.json.JSONObject(assets.open("systemtext.json").bufferedReader().use { it.readText() })
         }.getOrNull()
+        if (sysTextUseOverride) {
+            if (sysTextOverride == null) sysTextOverride = runCatching {
+                org.json.JSONObject(assets.open("systemtext.override.json").bufferedReader().use { it.readText() })
+            }.getOrNull()
+            val ov = sysTextOverride?.optString(key, "")
+            if (!ov.isNullOrEmpty()) return ov
+        }
         return sysTextTable?.optString(key, key) ?: key
     }
 
