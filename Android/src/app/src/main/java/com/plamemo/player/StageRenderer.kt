@@ -1864,6 +1864,12 @@ class StageRenderer(
     // EX402（用户："弹窗最开始打开的时候按钮应该都没有状态，点哪个出现状态后再消失"）：
     // -1 = 都不选中（初始）；0 = はい(maru)；1 = いいえ(batu)。
     @Volatile private var dlgFocus = -1
+    // EX405（用户："是/否从白变蓝有动态效果，目前没看到；从蓝变白也没看到"）：
+    // 补间**在数据里**：`bt_yes/select` 是 0..4 的离散查表（off/on/over/out/press），
+    // 而 `bt_yes/over` = `confirm_btn_on` 的 opa 0→255（10 帧 ≈167 ms）、`bt_yes/out` = opa 255→0（21 帧 ≈350 ms）。
+    // 所以"选中"要喂 2（over）、"离开"要喂 3（out），让状态自己的时间轴做补间。
+    @Volatile private var dlgSelYes = 0f
+    @Volatile private var dlgSelNo = 0f
     @Volatile var onDialogResult: ((Int) -> Unit)? = null   // 1 = はい、0 = いいえ
 
     fun dialogYesNoOpen(): Boolean = dlgYesNo && dlgState != null && dlgHideAt == 0L
@@ -1873,6 +1879,7 @@ class StageRenderer(
         if (dlgState != null) { AppLog.i("Plamemo", "setDialogYesNo: 已有弹窗，忽略 " + textKey); return }
         onDialogResult = onResult
         dlgFocus = -1                              // EX402：初始不选中任何一颗（PC 的 focus 是鼠标位置，触屏没有）
+        dlgSelYes = 0f; dlgSelNo = 0f              // EX405：两颗都 off（无蓝底）
         dlgYesNo = true
         setDialogKey("YESNO_normal", textKey, onTitle = true)
         AppLog.i("Plamemo", "setDialogYesNo " + textKey + " focus=" + (if (focusNo) "no" else "yes"))
@@ -1953,7 +1960,20 @@ class StageRenderer(
         // EX402（用户："点哪个出现状态后再弹窗消失"）：先把选中态摆到被点的那一颗，
         // 停 180 ms（≈11 帧）让人看见蓝色 `on` 态，再开始播 hide。
         dlgFocus = if (r == 1) 0 else 1
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 180L)
+        // 被点那颗走 over（白→蓝，10 帧）；另一颗若原来亮着就走 out（蓝→白，21 帧）
+        val yesWas = dlgSelYes >= 1f
+        val noWas = dlgSelNo >= 1f
+        if (r == 1) {
+            dlgSelYes = 2f
+            dlgSelNo = if (noWas) 3f else 0f
+        } else {
+            dlgSelNo = 2f
+            dlgSelYes = if (yesWas) 3f else 0f
+        }
+        // 260 ms 让"白→蓝"的 `over` 补间（10 帧）走完，再整窗淡出。
+        // ⚠️ 试过在 260 ms 处切 `out`(3) 做"蓝→白"：实测整颗按钮会消失 —— 见 docs/弹窗系统.md，
+        // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 300L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -2076,12 +2096,9 @@ class StageRenderer(
         if (rects.isEmpty()) return
         for ((res, r) in rects) {
             val txt = if (res == 1) "是" else "否"
-            // EX402：dlgFocus = -1（尚未选中）时两颗都用深色字，别把「否」画成白字白底。
-            val sel = when {
-                dlgFocus < 0 -> false
-                res == 1 -> dlgFocus == 0
-                else -> dlgFocus == 1
-            }
+            // 白字只跟"这颗当前是不是蓝底"走：over(2)/on(1)/press(4) 是蓝底；off(0)/out(3) 用深色
+            val code = if (res == 1) dlgSelYes else dlgSelNo
+            val sel = code >= 0.5f && code <= 2.5f || code >= 3.5f
             val c = if (sel) 1f else 0.17f
             val w = textWidth16(txt)
             val cx = (r[0] + r[2]) / 2f
@@ -2131,8 +2148,8 @@ class StageRenderer(
             // EX335：YESNO 的两颗按钮靠嵌套 `select` 切 on/off（数据 bt_no/bt_yes 的 select 状态机）
             // 键名两种写法都喂：外层层名 `bt_maru/bt_batu` 与嵌套对象名 `bt_yes/bt_no`
             // （数据里 content 是 `src=bt_yes/bt_no, icon=select`，嵌套实例的参数前缀到底是哪个没在 CONFIG 那边验证过）
-            val fy = if (dlgFocus == 0) 1f else 0f
-            val fn = if (dlgFocus == 1) 1f else 0f
+            val fy = dlgSelYes
+            val fn = dlgSelNo
             // 关键：嵌套实例的参数要走 `layerParam`（CONFIG 滑条的 `value` 就是这么喂的、已验证有效），
             // 只喂 `layerVars` 对它不起作用。
             val btnParam = if (dlgYesNo)
@@ -13000,7 +13017,16 @@ class StageRenderer(
                 pxHalfW = -1f; pxHalfH = -1f
             }
             val emitters = parts.filter { it.emitter }
-            if (emitters.isNotEmpty()) updateParticles(doc, emitters)
+            // EX405（用户："能不能菜单完全加载后再生成粒子，不然加载途中会在中间冒几颗"）：
+            // 出场动画（`TITLEMENU/show` 62 帧）期间光标部件还没就位、发射器坐标也还在动，
+            // 那时生成的粒子就停在"中间"。所以只要 ①还没到稳态（elapsed < 62）或 ②没拿到
+            // 出生矩形（boxPart == null），就**不生粒子**并清空已存在的，等稳态后重新开始。
+            val menuReady = (st != "menu") || elapsed >= 62f
+            if (emitters.isNotEmpty() && menuReady && boxPart != null) {
+                updateParticles(doc, emitters)
+            } else {
+                pxList.clear(); pxEm.clear()
+            }
         }
         return true
     }
