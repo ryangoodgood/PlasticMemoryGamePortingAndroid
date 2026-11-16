@@ -2047,7 +2047,8 @@ class StageRenderer(
     @Volatile private var dlgFrz = -1f
     fun setDialogFreeze(f: Float) { dlgFrz = f }
     /** `--ei btnfont 1`：是/否标签改用字体重画（EX399 验"贴图标签被裁"） */
-    @Volatile private var dlgBtnFont = false
+    // EX400：用户确认"大小调到一样就行" ⇒ 字体重画**默认开**（`--ei btnfont 0` 可回退到图集贴图）
+    @Volatile private var dlgBtnFont = true
     fun setDialogBtnFont(b: Boolean) { dlgBtnFont = b }
 
     /** EX399: 用字体重画 YESNO 的两个标签（--ei btnfont 1 的 A/B 路径）。 */
@@ -2059,10 +2060,13 @@ class StageRenderer(
             val txt = if (res == 1) "是" else "否"
             val sel = (res == 1) == (dlgFocus == 0)
             val c = if (sel) 1f else 0.17f
-            val w = textWidth16(txt) * k
+            val w = textWidth16(txt)
             val cx = (r[0] + r[2]) / 2f
             val cy = (r[1] + r[3]) / 2f
-            drawTextRun(fontCodes16, "textfont16", txt, cx - w / 2f, cy - 8f * k, c, c, c, alpha, k)
+            // EX400（用户："这个字大小明显变小，调到一样就行"）：贴图标签是 21 画布 px 高
+            // （≈15.75 舞台 px）；字体重画原来乘 k=0.75 ⇒ 16×0.75=12 px，明显小一号。
+            // 这里改成 **scale=1.0**（16 px，青 0.25 px），并按字形高度重新居中。
+            drawTextRun(fontCodes16, "textfont16", txt, cx - w / 2f, cy - 8f, c, c, c, alpha, 1f)
         }
     }
 
@@ -5016,7 +5020,11 @@ class StageRenderer(
                           else mdoc.stateNames(o).firstOrNull() ?: "normal"
                 pickState[o] = stt
                 // 同上：`clock` 给真实帧号，否则 EXTRA 菜单里的 `over`/`out` 实例动画会冻在第 0 帧
-                val clk = if (screenMotion == "pm_extra_panel") frameCount.toFloat() else 0f
+                // EX400（用户："load/save 选中态都有呼吸态"）：选中格 `Load_thumbnail/on` 里 `save_on`
+                // 的 opa 是 255→100→255（lastTime=61、loopTime=0）；以前 pm_saveload 的 clock 恒 0，
+                // 实例时钟永远停在第 0 帧 ⇒ 看不到呼吸。这里给真实帧号（与 EXTRA 同一条口径）。
+                val clk = if (screenMotion == "pm_extra_panel" || screenMotion == "pm_saveload")
+                    frameCount.toFloat() else 0f
                 val t0 = when {
                     slPhase != null && stt == slPhase.first -> slPhase.second
                     screenMotion == "pm_extra_panel" && o == "BG" -> bt
@@ -12615,17 +12623,32 @@ class StageRenderer(
         // 我们的数据 `TITLE_MENU_BASE/cursor/レイヤ1` 没有 `particle` 键（⇒ 0），`prt.mask=22` 也没有 range 位
         // ⇒ **PC 就是点发射**。EX398 那版按发射器 32×zy 矩形随机（上下 128 px）读错了，已撤回；
         // 现在默认点发射，`--ei prad N` 只是给现场 A/B 用的圆形半径（舞台 px）。
-        val radius = if (pxRadiusPx >= 0f) pxRadiusPx else fxSpread(e)
-        if (radius > 0f) {
+        // EX400（用户："粒子不是点发射，是随机位置出现的"）：数据里发射器是 **`particle:2`**
+        // （上次只看了 content 没看层属性，误判成 0）。源码 0x1012f308-0x1012f373 这段在**归一化**
+        // 散布向量（`len=sqrt(c0²+c1²+c2²)`，c0/c1 除 len），随后 0x1012f405/0x1012f41b 把它
+        // 乘上随机速度 ⇒ **每颗粒子的飞行方向随机**（layer angle + amin/amax 那条只对 mode 0 生效）。
+        // 位置本身只加 ±1（mode 2 的 rand*2−1，再乘 prt.range=0）⇒ 出生点仍是发射器；
+        // 视觉上的"随机位置"是这几十帧里各自朝不同方向飘开的结果。
+        // `--ei prad N` 仍可给一个出生半径做 A/B（默认 -1 = 按源码，点出生 + 随机方向）。
+        val spreadDir = e.pSpreadMode == 1 || e.pSpreadMode == 2
+        var dirX = 0f
+        var dirY = 0f
+        if (spreadDir) {
             if (e.pSpreadMode == 2) {
-                p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * radius
-                p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * radius
+                dirX = rnd.nextFloat() * 2f - 1f
+                dirY = rnd.nextFloat() * 2f - 1f
             } else {
                 val th = rnd.nextFloat() * 6.2831855f
-                val r = radius * Math.sqrt(rnd.nextFloat().toDouble()).toFloat()
-                p.x = e.cx + Math.cos(th.toDouble()).toFloat() * r
-                p.y = e.cy + Math.sin(th.toDouble()).toFloat() * r
+                dirX = Math.cos(th.toDouble()).toFloat()
+                dirY = Math.sin(th.toDouble()).toFloat()
             }
+            val len = kotlin.math.sqrt(dirX * dirX + dirY * dirY)
+            if (len > 1e-4f) { dirX /= len; dirY /= len } else { dirX = 1f; dirY = 0f }
+        }
+        val radius = if (pxRadiusPx >= 0f) pxRadiusPx else 0f
+        if (radius > 0f) {
+            p.x = e.cx + dirX * radius * rnd.nextFloat()
+            p.y = e.cy + dirY * radius * rnd.nextFloat()
         } else {
             p.x = e.cx
             p.y = e.cy
@@ -12633,9 +12656,17 @@ class StageRenderer(
         p.sc = if (e.pZmax >= e.pZmin) e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
                else e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)   // 倒挂区间（如 2..1）也合法
         val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)
-        val ang = Math.toRadians((e.angle + e.pAmin + rnd.nextFloat() * (e.pAmax - e.pAmin)).toDouble())
-        var vx = (Math.cos(ang) * sp).toFloat()
-        var vy = (Math.sin(ang) * sp).toFloat()
+        // mode 1/2：方向用上面归一化的随机向量（源码 0x1012f405）；mode 0：层 angle + amin..amax
+        var vx: Float
+        var vy: Float
+        if (spreadDir) {
+            vx = dirX * sp
+            vy = dirY * sp
+        } else {
+            val ang = Math.toRadians((e.angle + e.pAmin + rnd.nextFloat() * (e.pAmax - e.pAmin)).toDouble())
+            vx = (Math.cos(ang) * sp).toFloat()
+            vy = (Math.sin(ang) * sp).toFloat()
+        }
         if (e.pApplyZoomToVelocity == 1) { vx *= p.sc; vy *= p.sc }
         else if (e.pApplyZoomToVelocity == 2 && p.sc > 0.001f) { vx /= p.sc; vy /= p.sc }
         p.vx = vx; p.vy = vy

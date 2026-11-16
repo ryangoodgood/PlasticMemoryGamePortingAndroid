@@ -32,6 +32,38 @@ object AppLog {
     private val lock = Any()
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
+    /**
+     * EX400（用户："把日志改为最近 200 条，一旦有问题就能捕获"）：内存里留一圈**最近 200 行**。
+     * ① 崩溃时把这一圈整段写进 app.log（栈之后）；
+     * ② 每 25 行把它覆写到 `cache/recent.log` —— 一小份、永远是最新的，adb 一拉就能看，
+     *    不用在 8 MB 的 app.log 里翻。
+     */
+    private const val RING_MAX = 200
+    private val ring = ArrayDeque<String>(RING_MAX + 8)
+    private var ringWrote = 0
+    private val ringFile: File? get() = file?.let { File(it.parentFile, "recent.log") }
+
+    /** 最近 n 行（新的在后） */
+    fun recent(n: Int = RING_MAX): List<String> = synchronized(lock) { ring.takeLast(n) }
+
+    private fun ringAdd(line: String) {
+        synchronized(lock) {
+            ring.addLast(line)
+            while (ring.size > RING_MAX) ring.removeFirst()
+            ringWrote++
+            if (ringWrote >= 25) { ringWrote = 0; flushRingFile() }
+        }
+    }
+
+    private fun flushRingFile() {
+        val f = ringFile ?: return
+        try {
+            f.writeText(ring.joinToString(""))
+        } catch (t: Throwable) {
+            // 写不出来不影响游戏
+        }
+    }
+
     /** 当前日志文件绝对路径（给日志/界面显示用） */
     @Volatile
     var path: String? = null
@@ -95,6 +127,7 @@ object AppLog {
                 w.write(line.toString())
                 w.flush()
                 size += line.length
+                ringAdd(line.toString())
                 rollIfNeeded()
             } catch (t: Throwable) {
                 // 写盘失败不要影响游戏
@@ -127,9 +160,13 @@ object AppLog {
                         c = c.cause
                     }
                 }
+                sb.append("---- 最近 ").append(ring.size).append(" 条日志 ----\n")
+                for (l in ring) sb.append(l)
+                sb.append("---- 最近日志结束 ----\n")
                 w.write(sb.toString())
                 w.flush()
                 size += sb.length
+                flushRingFile()
                 rollIfNeeded()
             } catch (t: Throwable) {
                 out = null

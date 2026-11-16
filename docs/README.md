@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-16**，对应 **EX399** / 全量包 `pm-player-full-EX399.apk`（1,610,934,799 B / `75A63AF17AD6BBF0FB7643C4B814193D`，**已装机**）。
+> 最后整理：**2026-11-16**，对应 **EX400** / 全量包 `pm-player-full-EX400.apk`（1,611,092,493 B / `BBAF889378B4C04A6611619DAF12C0DE`，**已装机**）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…246**；106/110/118/187 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…247**；106/110/118/187 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -23,14 +23,14 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **645**（EX399 崩溃/粒子/ISLA） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **646**（EX400 粒子/呼吸/字号/日志） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX399.apk`，1,610,934,799 B，MD5 `75A63AF17AD6BBF0FB7643C4B814193D`（= 崩溃修复 + 崩溃日志 + 粒子回源码 + ISLA 缓存；见进度总览 246） |
-| 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
+| 全量包 | `pm-player-full-EX400.apk`，1,611,092,493 B，MD5 `BBAF889378B4C04A6611619DAF12C0DE`（= 粒子随机方向 + 选中格呼吸 + 弹窗标签字体化 + 日志近 200 条；见进度总览 247） |
+| 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
 | 历史包 | 根目录现留 **EX333 / 334 / 335 / 336 / 337 / 338**（EX326 只在本机试过、没出包；缺 313 是因为它与 314 同一提交、没有独立包；EX311 早就删了）（约 8.6 GB，E: 115 GB 可用）。装全量包前先看 `/data` 余量 —— 设备只剩 ~2 GB 时装不下 1.5 GB 的包。 |
@@ -124,8 +124,8 @@
 | `--ei yesnotest 2` | 同上，并在弹窗出来后 **2 s 自动点「是」**（EX397；配 `dlgfrz` 取证退场） |
 | `--ei dlgfrz N` | 把弹窗**退场**钉在第 N 帧（EX397/EX398；`6` = 窗口未缩、`20` = 窗口 1.05×、`26` = 缩到 0.7 并淡到 0.33 —— 按钮应跟着一起走） |
 | `--ei dlgprobe 1` | 额外打 `dlgHide t=… parts= rebuiltBtn= winSy=`（EX398；查"按钮到底有没有画出来"） |
-| `--ei btnfont 1` | 弹窗「是/否」改用 `textfont16` 重画（EX399；默认仍用图集贴图，A/B 用） |
-| `--ei prad N` | 粒子出生半径（舞台 px；默认 -1 = 点发射，按源码口径；`12` 可看散开效果） |
+| `--ei btnfont 0` | 弹窗「是/否」回退到图集贴图（EX400 起**默认是字体重画**；贴图版边缘会被采样吃掉） |
+| `--ei prad N` | 粒子出生半径（舞台 px；默认 -1 = 按源码"点出生 + 随机方向"；`12` 可再加一圈出生散布） |
 | `--ei isladbg 1` | 逐帧打标题菜单里 ISLA 徽章的部件（`isla dbg n= param= sel= off= :: base/0017 opa=…`） |
 | `--es saveselftest 1` | 存档读→写 round-trip 自检：`save selftest: system=OK p0=OK …`（EX362） |
 | `--es seedprobe 1` | 把「全新安装种子」写成 `save/0000/seed_probe.bin`（不碰真实存档；EX362） |
