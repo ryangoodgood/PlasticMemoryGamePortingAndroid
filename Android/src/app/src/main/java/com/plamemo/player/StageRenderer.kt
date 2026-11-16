@@ -1932,9 +1932,12 @@ class StageRenderer(
 
     /** 按钮被点：回调结果 + 播 hide */
     fun dialogPick(r: Int) {
+        if (dlgHideAt > 0L) return          // EX398：退场中重复点/按键不再派发
         val cb = onDialogResult
         onDialogResult = null
-        dlgYesNo = false
+        // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
+        // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
+        // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
         AppLog.i("Plamemo", "dialog pick " + r)
         clearDialog()
         cb?.invoke(r)
@@ -2060,7 +2063,12 @@ class StageRenderer(
             dt = (now - dlgHideAt) / 1000f * 60f
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
-            if (dt > 30f) { dlgState = null; dlgHideAt = 0L; return }
+            if (dt > 30f) {
+                dlgState = null; dlgHideAt = 0L
+                // EX398：退场播完才作废"是/否"身份（退场期间要保持选中蓝框）
+                dlgYesNo = false; onDialogResult = null
+                return
+            }
         } else {
             dt = (now - dlgT0) / 1000f * 60f
             val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
@@ -2083,11 +2091,14 @@ class StageRenderer(
             val btnParam = if (dlgYesNo)
                 mapOf("bt_maru" to mapOf("select" to fy), "bt_batu" to mapOf("select" to fn))
             else emptyMap()
-            val parts = if (btnParam.isEmpty())
+            // EX398：**不要**再传 `instRoot = "pm_dialog"` —— 那样 YESNO 的按钮实例时钟会跨状态累积，
+            // 一旦超过 `bt_yes/select` 自己的 lastTime(=5) 就取不到 content，整颗按钮从画面消失
+            // （实测 hide t=6：`parts=2`，只有 back+window）。用默认的 `对象/状态` 当根即可，
+            // `select` 参数本来就按值映射到帧（0=off / 1=on），不依赖实例时钟。
+            var parts = if (btnParam.isEmpty())
                 mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             else mdoc.partsWithVars(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f),
-                mapOf("select" to 0f, "disable" to 0f), emptyMap(), clock = dt, instRoot = "pm_dialog",
-                layerParam = btnParam)
+                emptyMap(), emptyMap(), clock = dt, layerParam = btnParam)
             lastDialogParts = parts
             if (dlgYesNo && dlgDbg < 12) {
                 AppLog.i("Plamemo", "dlgYesNo focus=" + dlgFocus + " parts=" +
@@ -2102,28 +2113,62 @@ class StageRenderer(
             // t=21 才 **opa=255**（mask 0 = 没写 opa）⇒ 窗口其实在 **18~21 帧这 3 帧里弹出来**。
             // 以前我们写"dt≥6 就把文字放出来"，于是文字比窗口早 12 帧出现。
             // hide 同理：窗口 18~28 帧缩到 zy=0.5、opa→0，文字必须一起淡，而不是到 28 帧才一下消失。
-            val winOpa = parts.lastOrNull { it.label == "window" }?.opa ?: 0f
+            val winPart = parts.lastOrNull { it.label == "window" }
+            val winOpa = winPart?.opa ?: 0f
             textAlpha = winOpa.coerceIn(0f, 1f)
-            // EX397（用户："弹窗的是/否选项不用自己渐变消失，直接绑在弹窗上一起消失"）：
-            // 数据里 `bt_maru`/`bt_batu` 在 hide 的 **0..14 帧**就把 opa 打到 0，而窗口 18..28 帧才缩小淡出
-            // ⇒ 观感是"按钮先没了、窗口还亮着半秒"。这里把按钮子树（按数据矩形认：confirm_btn）的
-            // 透明度**改为跟 window 的 opa**，于是它跟窗口同生同灭；show 不动（数据里按钮本来就晚出）。
-            // 注意：`dialogPick()` 会先把 dlgYesNo 置 false 再 clearDialog()，所以这里**不能**用 dlgYesNo 当条件，
-            // 只认"hide 中 + 数据里有按钮矩形"（NOTIFY/OK 没有 confirm_btn，自然跳过）。
-            if (dlgHideAt > 0L) {
+            // EX398（用户两轮反馈："选项提前几帧消失；希望绑在弹窗的**形变**上，选中蓝框也一起消失"）：
+            // **数据里按钮层在 hide 的 t≈15 就整层结束了**（`bt_maru` 只有 t=0 / t=14 / 终止帧 t=15），
+            // 所以我们前一轮"只把 opa 改成 window 的 opa"根本救不了 —— t>15 采出来连部件都没有。
+            // 现在改成**自己重建**按钮：退场期间从同一对象的 `normal` 态按同一处矩形取按钮子树
+            // （`select` 仍按 dlgFocus 喂，所以蓝色选中态还在），再把它们按窗口当帧的纵向缩放 rel
+            // 绕窗口中心一起缩、透明度一起淡 ⇒ 视觉上"按钮贴在窗口上、被同一段形变带走"。
+            // show 不动（数据里按钮本来就晚出，t=20 起）；NOTIFY/OK 没有 confirm_btn，自然跳过。
+            var btnN = 0
+            if (dlgHideAt > 0L && winPart != null) {
                 val rects = dialogButtonRects()
                 if (rects.isNotEmpty()) {
-                    for (p in parts) {
+                    val mut = ArrayList(parts)
+                    fun inBtn(p: MotionDoc.Part): Boolean {
                         val px = p.cx * k
                         val py = p.cy * k + dyOff
-                        for ((_, r) in rects) {
-                            if (px >= r[0] - 2f && px <= r[2] + 2f && py >= r[1] - 2f && py <= r[3] + 2f) {
-                                p.opa = winOpa
-                                break
-                            }
+                        return rects.any { (_, r) ->
+                            px >= r[0] - 2f && px <= r[2] + 2f && py >= r[1] - 2f && py <= r[3] + 2f
                         }
                     }
+                    mut.removeAll { inBtn(it) }          // 摘掉数据里那两颗（会提前消失）
+                    // `instRoot` 必须换一个**没用过的**键：嵌套实例的时钟是"内容没变就接着走"
+                    // （instanceClock），拿 show/normal 那套 key 再来采样会得到负的 instT ⇒ 整颗按钮被跳过
+                    // （实测：clock=0 采样 normal 只有 4 个部件、少了「是」）。用独立 root ⇒ 新实例、t=0。
+                    val rawBtn = if (btnParam.isEmpty()) emptyList()
+                        else mdoc.partsWithVars(dobj, "normal", 0f,
+                            mapOf<String, Float>("select" to 0f, "disable" to 0f),
+                            emptyMap(), emptyMap(), clock = dt, instRoot = "pm_dialog/hidebtn",
+                            layerParam = btnParam)
+                    if (dlgProbe) {
+                        val pp2 = mapOf<String, Float>("select" to 0f, "disable" to 0f)
+                        val nPlain = mdoc.parts(dobj, "normal", 0f, pp2)
+                        val nVars = mdoc.partsWithVars(dobj, "normal", 0f, pp2, emptyMap(), emptyMap(), clock = 0f)
+                        AppLog.i("Plamemo", "dlgBtnProbe yesNo=" + dlgYesNo + " btnParam=" + btnParam.size +
+                            " raw=" + rawBtn.size + " plainNor=" + nPlain.size + " varsNor=" + nVars.size +
+                            " :: " + nVars.joinToString(",") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() })
+                    }
+                    val btnParts = rawBtn.filter { inBtn(it) }
+                    btnN = btnParts.size
+                    val rel = winPart.sy.coerceIn(0.2f, 1.5f)
+                    val wyC = winPart.cy
+                    for (p in btnParts) {
+                        p.cy = wyC + (p.cy - wyC) * rel
+                        p.sy *= rel
+                        p.opa = winOpa
+                        mut.add(p)
+                    }
+                    parts = mut
                 }
+            }
+            if (dlgHideAt > 0L && dlgProbe) {
+                AppLog.i("Plamemo", "dlgHide t=" + dt.toInt() + " parts=" + parts.size + " rebuiltBtn=" + btnN +
+                    " winOpa=" + winOpa + " winSy=" + (winPart?.sy) + " :: " +
+                    parts.joinToString(",") { it.label + "/" + it.icon })
             }
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
@@ -2374,6 +2419,7 @@ class StageRenderer(
     }
 
     fun fadeActive(): Boolean = fadePhase != FADE_IDLE
+    fun fadeWhyName(): String = fadeWhy
 
     /** 当前这一帧的黑罩不透明度 0..1（并负责推进转场的四个阶段） */
     private fun fadeLevel(): Float {
@@ -12492,9 +12538,19 @@ class StageRenderer(
     /** 造一颗粒子：位置/方向/速度/缩放全按引擎口径（见 updateParticles 的注释） */
     private fun spawnPx(doc: MotionDoc, e: MotionDoc.Part, rnd: java.util.Random) {
         val p = Px()
+        // EX398（用户："粒子位置应该随机，现在只在一个点上生成"）：数据里 pm_title 的发射器
+        // （`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）是 `zx:1 zy:4`，而 `prt.mask=22` **没有 range 位**
+        // ⇒ `fxSpread()` 返回 0，以前就退化成"永远在同一个点出生"，看着是一颗星原地闪。
+        // 引擎口径（与 skinship 星屑 `spawnStarBurst` 的 area 同一条）：**在发射器 32*zx × 32*zy 的框里随机**。
+        // 所以半径 0 时改用 eW/eH 的矩形内均匀分布（居中，与 type=1 面积层同换算）。
         val spread = fxSpread(e)
-        p.x = e.cx + if (spread > 0f) (rnd.nextFloat() * 2f - 1f) * spread else 0f
-        p.y = e.cy + if (spread > 0f) (rnd.nextFloat() * 2f - 1f) * spread else 0f
+        if (spread > 0f) {
+            p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * spread
+            p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * spread
+        } else {
+            p.x = e.cx + (rnd.nextFloat() - 0.5f) * e.eW.coerceAtLeast(0f)
+            p.y = e.cy + (rnd.nextFloat() - 0.5f) * e.eH.coerceAtLeast(0f)
+        }
         p.sc = if (e.pZmax >= e.pZmin) e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)
                else e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)   // 倒挂区间（如 2..1）也合法
         val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)

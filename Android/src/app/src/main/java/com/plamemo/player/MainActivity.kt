@@ -983,7 +983,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX397 panel-op-particle")
+        log("build EX398 dlg-bind-particle-random")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3011,6 +3011,13 @@ class MainActivity : AppCompatActivity() {
             log("title: continue → submenu expand (TITLEMENU/show2 17f)")
             return
         }
+        // EX398（用户："主菜单点选项转场时，再快速点一次还会再播一遍转场"）：
+        // 转场是 31 帧淡黑 + 面板 show；期间再来一次点击会**重新 startFade**，黑幕从半黑跳回
+        // 全亮再淡一遍，观感就是"又播了一遍"。转场进行中就吞掉这一次（面板真正打开后走面板分支）。
+        if (name.isNotEmpty() && renderer.fadeActive()) {
+            log("title: 转场中（" + renderer.fadeWhyName() + "）→ 忽略重复点击 " + name)
+            return
+        }
         when (name) {
             "newgame" -> startGameNew()
             "continue" -> startGameContinue()
@@ -4225,7 +4232,9 @@ class MainActivity : AppCompatActivity() {
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        log("load panel: pm_saveload/LOAD page=" + (loadPage + 1) + "/10")
+        // EX398（用户要确认的东西）：面板是**叠在标题上**的 —— 这里把当时保留的标题态打出来。
+        // 从 CONTINUE 进来 = "menu"（黑幕下面是菜单）；只有调试口 `--ei loadpanel` 从卡片直接开时才是 "card"。
+        log("load panel: pm_saveload/LOAD page=" + (loadPage + 1) + "/10 bgTitle=" + renderer.titleStateName())
     }
 
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
@@ -4280,7 +4289,7 @@ class MainActivity : AppCompatActivity() {
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10")
+        log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10 bgTitle=" + renderer.titleStateName())
     }
 
     /**
