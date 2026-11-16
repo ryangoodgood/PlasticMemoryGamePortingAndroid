@@ -980,7 +980,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX386 nofake-breath")
+        log("build EX388 dialog-S-name")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3690,13 +3690,13 @@ class MainActivity : AppCompatActivity() {
     private fun sysSaveOnExtraExit(after: () -> Unit = {}) {
         val gen = ++sysSaveGen
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", "系统数据", onTitle = true)
+        renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", "システムデータ", onTitle = true)
         view.requestRender()
         val ok = runCatching { writeSystemData() }.isSuccess
         log("sysSave(EXTRA exit): write save/0000 ok=" + ok +
                 " readed=" + Flow.readed.size + " scenes=" + sceneReaded.size + " sys=" + Flow.sys.size)
         if (!ok) {
-            renderer.setDialogKey("OK_normal", "DIALOG_SAVE_FAILED", "系统数据", onTitle = true)
+            renderer.setDialogKey("OK_normal", "DIALOG_SAVE_FAILED", "システムデータ", onTitle = true)
             android.widget.Toast.makeText(this, "系统数据保存失败", android.widget.Toast.LENGTH_SHORT).show()
         }
         // 留出可见时间：PC 的 ConfirmDialog 在同步存盘期间显示，这里存得太快，至少让“正在保存”能被看到

@@ -1961,7 +1961,13 @@ class StageRenderer(
      * 按 PC 的系统文本键显示对话框（config/text.psb 的 DIALOG_SAVING / DIALOG_READING …）。
      * 文本里的 %C 是颜色前缀、$S 是存储名占位，这里都处理掉。
      */
-    fun setDialogKey(state: String, key: String, sub: String = "游戏数据", onTitle: Boolean = false) {
+    // EX388（用户："那个词在代码哪里，是セーブデータ"）：`$S` 的替换词来自 PC 的
+    // `init.psb` → `saveSystem.BACKUP_DIALOG = "システムデータ"` / `BACKUP_GAMEDIALOG = "セーブデータ"`，
+    // 由 `savesystem.nut:2643` 的 `dialog = segment.dialogName` 传进 `text.nut:35` 的 `$S` 替换。
+    // 以前这里写死中文「游戏数据」⇒ 弹窗变成「游戏数据を要读取吗？」。
+    // （`val` 在类里不能用 const，直接当只读属性）
+
+    fun setDialogKey(state: String, key: String, sub: String = "セーブデータ", onTitle: Boolean = false) {
         var t = sysText(key)
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
