@@ -1861,7 +1861,9 @@ class StageRenderer(
     // 数据：YESNO/normal 里 `bt_maru` 在 coord(-105,86)、`bt_batu` 在 coord(106,86)，按钮图标 194×50（0001 off / 0002 on），
     // 都靠嵌套 `select` 参数切换（0=off、1=on）。命中框按 194×50 的 1.05/1.15 倍放大一点，手指好点。
     @Volatile private var dlgYesNo = false
-    @Volatile private var dlgFocus = 0            // 0 = はい(maru)、1 = いいえ(batu)
+    // EX402（用户："弹窗最开始打开的时候按钮应该都没有状态，点哪个出现状态后再消失"）：
+    // -1 = 都不选中（初始）；0 = はい(maru)；1 = いいえ(batu)。
+    @Volatile private var dlgFocus = -1
     @Volatile var onDialogResult: ((Int) -> Unit)? = null   // 1 = はい、0 = いいえ
 
     fun dialogYesNoOpen(): Boolean = dlgYesNo && dlgState != null && dlgHideAt == 0L
@@ -1870,7 +1872,7 @@ class StageRenderer(
     fun setDialogYesNo(textKey: String, focusNo: Boolean, onResult: (Int) -> Unit) {
         if (dlgState != null) { AppLog.i("Plamemo", "setDialogYesNo: 已有弹窗，忽略 " + textKey); return }
         onDialogResult = onResult
-        dlgFocus = if (focusNo) 1 else 0
+        dlgFocus = -1                              // EX402：初始不选中任何一颗（PC 的 focus 是鼠标位置，触屏没有）
         dlgYesNo = true
         setDialogKey("YESNO_normal", textKey, onTitle = true)
         AppLog.i("Plamemo", "setDialogYesNo " + textKey + " focus=" + (if (focusNo) "no" else "yes"))
@@ -1942,15 +1944,20 @@ class StageRenderer(
     }
 
     /** 按钮被点：回调结果 + 播 hide */
+    private val dlgHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     fun dialogPick(r: Int) {
         if (dlgHideAt > 0L) return          // EX398：退场中重复点/按键不再派发
         val cb = onDialogResult
         onDialogResult = null
+        // EX402（用户："点哪个出现状态后再弹窗消失"）：先把选中态摆到被点的那一颗，
+        // 停 180 ms（≈11 帧）让人看见蓝色 `on` 态，再开始播 hide。
+        dlgFocus = if (r == 1) 0 else 1
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 180L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
-        AppLog.i("Plamemo", "dialog pick " + r)
-        clearDialog()
+        AppLog.i("Plamemo", "dialog pick " + r + "（先亮 " + (if (r == 1) "是" else "否") + " 180ms 再 hide）")
         cb?.invoke(r)
     }
 
@@ -2069,7 +2076,12 @@ class StageRenderer(
         if (rects.isEmpty()) return
         for ((res, r) in rects) {
             val txt = if (res == 1) "是" else "否"
-            val sel = (res == 1) == (dlgFocus == 0)
+            // EX402：dlgFocus = -1（尚未选中）时两颗都用深色字，别把「否」画成白字白底。
+            val sel = when {
+                dlgFocus < 0 -> false
+                res == 1 -> dlgFocus == 0
+                else -> dlgFocus == 1
+            }
             val c = if (sel) 1f else 0.17f
             val w = textWidth16(txt)
             val cx = (r[0] + r[2]) / 2f
@@ -2077,7 +2089,7 @@ class StageRenderer(
             // EX400（用户："这个字大小明显变小，调到一样就行"）：贴图标签是 21 画布 px 高
             // （≈15.75 舞台 px）；字体重画原来乘 k=0.75 ⇒ 16×0.75=12 px，明显小一号。
             // 这里改成 **scale=1.0**（16 px，青 0.25 px），并按字形高度重新居中。
-            val fs = 1.18f   // EX401（用户："字的大小还要再加"）：贴图 15.75 px，这里 16×1.18 ≈ 18.9 px
+            val fs = 1.32f   // EX402（用户："字再大一点"）：16×1.32 ≈ 21 px（按钮高 38 舞台 px，仍有余量）
             drawTextRun(fontCodes16, "textfont16", txt, cx - (w * fs) / 2f, cy - 8f * fs, c, c, c, alpha, fs)
         }
     }
@@ -12510,7 +12522,10 @@ class StageRenderer(
             // EX401（用户："continue 子层的细线粗细不一致"）：那根线是 `line` 层（icon 0019）的**位图**，
             // 里面是 1px 括号线；整张 2.08× 放大时 GL_LINEAR 把 1px 插成 2/3px 交替 ⇒ 一段粗一段细。
             // 这一类用 NEAREST 画（见 drawQuad 的 nearest 参数）。
-            val nearestTex = (pkg == "pm_title" && p.label == "line")
+            // EX402（用户："子层用 nearest 感觉颜色还变白了，如果是这个原因就恢复"）：确实是 NEAREST 的锅 ——
+            // 那张括号位图的 1px 线两侧是**抗锯齿灰**，NEAREST 只取一个像素就能把灰边丢成纯白（看着发亮）。
+            // 所以回退到 LINEAR；细线的粗细不均匀问题见下方"细长条像素对齐"（只对齐几何、不改采样）。
+            val nearestTex = false
             applyClip(p.clip, k, dyOff + dy)
             // EX38：带 mesh 的部件不走整块四边形 —— 按 4×4 网格细分三角形（纸张卷页）
             var meshDrawn = false
@@ -12625,6 +12640,9 @@ class StageRenderer(
     /** `--ei prad N`：粒子出生半径（舞台 px）；-1 = 按数据（默认点发射）。EX399 A/B 用 */
     @Volatile private var pxRadiusPx = -1f
     fun setParticleRadius(r: Float) { pxRadiusPx = r }
+    /** 出生矩形的一半（舞台 px）；-1 = 不用（退回源码 ±16）。标题菜单每帧按光标矩形灌进来。 */
+    @Volatile private var pxHalfW = -1f
+    @Volatile private var pxHalfH = -1f
     /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
     fun resetParticles() {
         pxList.clear()
@@ -12689,7 +12707,13 @@ class StageRenderer(
             if (len > 1e-4f) { dirX /= len; dirY /= len } else { dirX = 1f; dirY = 0f }
         }
         val radius = if (pxRadiusPx >= 0f) pxRadiusPx else SPREAD
-        if (e.pSpreadMode == 2) {
+        // EX402（用户："pc 版的范围能覆盖整个按钮"）：标题菜单的发射器在 `TITLE_MENU_BASE/cursor` 里，
+        // 它的"活动范围"就是**光标/按钮那一块矩形**（光标 sprite 185×59，刚好盖住 161×24 的菜单项）。
+        // 这里优先用调用方给的 pxHalfW/pxHalfH（= 光标矩形的一半），没有才退回源码的 ±16。
+        if (pxHalfW > 0f || pxHalfH > 0f) {
+            p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * pxHalfW
+            p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * pxHalfH
+        } else if (e.pSpreadMode == 2) {
             // mode 2：每个轴各自 rand·2−1（±16 px 的方框）
             p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * radius
             p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * radius
@@ -12706,16 +12730,10 @@ class StageRenderer(
                else e.pZmin + rnd.nextFloat() * (e.pZmax - e.pZmin)   // 倒挂区间（如 2..1）也合法
         val sp = e.pVmin + rnd.nextFloat() * (e.pVmax - e.pVmin)
         // mode 1/2：方向用上面归一化的随机向量（源码 0x1012f405）；mode 0：层 angle + amin..amax
-        var vx: Float
-        var vy: Float
-        if (spreadDir) {
-            vx = dirX * sp
-            vy = dirY * sp
-        } else {
-            val ang = Math.toRadians((e.angle + e.pAmin + rnd.nextFloat() * (e.pAmax - e.pAmin)).toDouble())
-            vx = (Math.cos(ang) * sp).toFloat()
-            vy = (Math.sin(ang) * sp).toFloat()
-        }
+        // EX402（用户："方向统一朝上"）：方向就用层的 angle（本数据 -90°）+ amin..amax，不再用随机方向。
+        val ang = Math.toRadians((e.angle + e.pAmin + rnd.nextFloat() * (e.pAmax - e.pAmin)).toDouble())
+        var vx = (Math.cos(ang) * sp).toFloat()
+        var vy = (Math.sin(ang) * sp).toFloat()
         if (e.pApplyZoomToVelocity == 1) { vx *= p.sc; vy *= p.sc }
         else if (e.pApplyZoomToVelocity == 2 && p.sc > 0.001f) { vx /= p.sc; vy /= p.sc }
         p.vx = vx; p.vy = vy
@@ -12961,6 +12979,16 @@ class StageRenderer(
         }
         drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
         if (particlesOn) {
+            // EX402：标题菜单的粒子出生范围 = 当帧**光标/按钮**那一块（光标 sprite 185×59，刚好盖住 161×24 的菜单项）。
+            // 从当帧部件里找 cursor（icon 0014）那一层，取它的屏幕尺寸一半灌给 spawnPx。
+            val curPart = parts.firstOrNull { it.icon == "0014" }
+            val curIc = curPart?.let { doc.icon(it.tex, it.icon) }
+            if (curPart != null && curIc != null) {
+                pxHalfW = curIc.w * curPart.sx / 2f
+                pxHalfH = curIc.h * curPart.sy / 2f
+            } else {
+                pxHalfW = -1f; pxHalfH = -1f
+            }
             val emitters = parts.filter { it.emitter }
             if (emitters.isNotEmpty()) updateParticles(doc, emitters)
         }
