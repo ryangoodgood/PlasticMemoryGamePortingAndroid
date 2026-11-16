@@ -389,7 +389,10 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        if (renderer.titleStateName() == "menu") {
+                        // EX397：LOAD/SAVE 面板开着时**不要**走标题的"离开 CONTINUE 就收子层"逻辑 ——
+                        // 面板叠在标题上（titleState 仍是 menu），按面板任何位置都会被这里判成"离开"，
+                        // 于是"进 LOAD → 退出，CONTINUE 被收起来"（用户第 4 条）。
+                        if (renderer.titleStateName() == "menu" && !renderer.saveLoadOpen()) {
                             val p = renderer.screenToStage(e.x, e.y)
                             if (renderer.isSubOpen()) {
                                 // CONTINUE 子层：指针离开「CONTINUE ∪ 子层」就收起；
@@ -980,7 +983,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX395 zh-text-sys")
+        log("build EX397 panel-op-particle")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1085,9 +1088,17 @@ class MainActivity : AppCompatActivity() {
         }
         // EX360：--ei dlgprobe 1 打印按钮命中框；--ei yesnotest 1 直接弹一个 YESNO（验收触摸用）
         renderer.setDialogProbe((intent?.getIntExtra("dlgprobe", 0) ?: 0) == 1)
-        if ((intent?.getIntExtra("yesnotest", 0) ?: 0) == 1) {
+        if (intent?.hasExtra("dlgfrz") == true) {
+            val v = (intent.getIntExtra("dlgfrz", -1)).toFloat()
+            renderer.setDialogFreeze(v)
+            log("dialog freeze = " + v + "（退场钉帧，仅取证用）")
+        }
+        val ynTest = (intent?.getIntExtra("yesnotest", 0) ?: 0)
+        if (ynTest >= 1) {
             ui.postDelayed({
                 renderer.setDialogYesNo("YESNO_INIT", focusNo = true) { rr -> log("yesnotest → " + rr) }
+                // EX397：yesnotest 2 = 弹窗出来 2 s 后自动点「是」，配合 --ei dlgfrz 钉退场帧取证
+                if (ynTest >= 2) ui.postDelayed({ renderer.dialogPick(1) }, 2000L)
             }, 12000L)     // 12 s：等启动弹窗/OP 卡片走完、落到主菜单再弹
         }
         if ((intent?.getIntExtra("dlgtest", 0) ?: 0) == 1) {
@@ -1523,6 +1534,7 @@ class MainActivity : AppCompatActivity() {
     /** 开始流程：先到 Press START 卡片（GL 画的原版界面）；点击后上移进菜单，待机自动播 OP */
     private fun showTitleScreen() {
         titleMode = true
+        opEnabled = true          // EX397：回到卡片 = 重新武装"待机 30 s 播 OP"（PC titleLoop 同口径）
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         renderer.setTitle("card")
         view.requestRender()
@@ -2962,7 +2974,13 @@ class MainActivity : AppCompatActivity() {
                 // CONTINUE 子层的两条真入口：LOAD = 存档列表（读 save/0001），QUICK LOAD = save/0000 的 quickdata
                 log("submenu: " + sub)
                 extraSe("ok", "title submenu: " + sub)
-                renderer.collapseSubMenu(); view.requestRender()
+                // EX397（用户："continue 内的 load 进去再退出，continue 被收起来了，正常不该收起"）：
+                // 这里原来先 collapseSubMenu() 再开面板。面板是**叠在标题上**的（EX344 起不清标题），
+                // 所以一收就再也回不来 —— 黑区退出走渲染器的 hide→32 帧淡回，不经过 closeLoadPanel()。
+                // PC 口径是"子层保持展开、回来时光标还停在 LOAD/QUICK LOAD 那一行"（m_next_mode 仍为 1，
+                // override.nut:6575），所以**开面板时不再收子层**。
+                renderer.setSubSel(if (sub == "quick load") 1 else 0)
+                view.requestRender()
                 when (sub) {
                     "load" -> openLoadPanel()
                     "quick load" -> openQuickLoadPanel()
@@ -3102,7 +3120,14 @@ class MainActivity : AppCompatActivity() {
     private fun scheduleOp() {
         if (!opEnabled) return
         ui.postDelayed({
-            if (opEnabled && renderer.titleStateName() == "card") {
+            // EX397（用户："在 load 界面停太久会播放 op"）：只在**卡片**上、且没有任何面板/房间开着时才播。
+            // 以前只判 titleState=="card" —— 而 LOAD/SAVE 面板是叠在标题上的（EX344 起不清标题），
+            // 从卡片直接开面板（--ei loadpanel / --ei savepanel / 巡检脚本）就等于"卡片还在后台待机"，
+            // 30 s 到点把 OP 播在面板上；播完还会 setTitle("card") 把当前屏幕顶掉并重新排下一次。
+            val onCard = renderer.titleStateName() == "card"
+            val busy = renderer.saveLoadOpen() || renderer.titlePanelOpen() ||
+                       renderer.extraIsOpen() || renderer.skinshipOpen() || inSkinship
+            if (opEnabled && onCard && !busy) {
                 // 原版 `titleMovie()`（override.nut:7285-7292）：`stopBGM(); cleanup(); playMovie(OPMOVIE)`
                 // 之后 `setFileReaded("pm_bgm046")`。
                 // EX365（复核 P1-1）：以前**没停标题曲** ⇒ OP 的音轨和我们 pm_bgm048 叠着放。
@@ -3114,11 +3139,18 @@ class MainActivity : AppCompatActivity() {
                 // EX44：OP 不可跳过（用户第 5 条）—— 只能等它自己播完
                 playBootMovie("op", skippable = true) {
                     if (!opEnabled) return@playBootMovie
-                    renderer.setTitle("card")
-                    view.requestRender()
+                    // EX397：只有**还停在卡片上**才把画面切回卡片并重排下一次。
+                    // 以前无条件 setTitle("card") —— 面板/菜单开着时会把当前屏顶掉，并且重新武装 30 s 计时
+                    // （这就是"在 load 界面待着，OP 一遍遍自己播"的闭环）。
+                    val stillCard = renderer.titleStateName() == "card" &&
+                                    !renderer.saveLoadOpen() && !renderer.titlePanelOpen()
+                    if (stillCard) {
+                        renderer.setTitle("card")
+                        view.requestRender()
+                    }
                     log("title: op end -> resume title bgm")
                     startTitleBgm()          // PC：回 titleLoop → playTitleBgm（幂等）
-                    scheduleOp()
+                    if (stillCard) scheduleOp()
                 }
             }
         }, 30000)

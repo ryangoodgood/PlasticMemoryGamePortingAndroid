@@ -2040,6 +2040,10 @@ class StageRenderer(
         }
     }
 
+    /** `--ei dlgfrz N`：把弹窗退场钉在第 N 帧（EX397：验"按钮跟窗口一起消失"用；-1 = 正常） */
+    @Volatile private var dlgFrz = -1f
+    fun setDialogFreeze(f: Float) { dlgFrz = f }
+
     private fun drawDialog() {
         val st = dlgState ?: return
         // 走统一的 motion 渲染：pm_dialog 的 canvas 是 1280×720，按 960/1280 缩进舞台并垂直居中，
@@ -2054,6 +2058,7 @@ class StageRenderer(
         var dt = 0f
         if (dlgHideAt > 0L) {
             dt = (now - dlgHideAt) / 1000f * 60f
+            if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
             if (dt > 30f) { dlgState = null; dlgHideAt = 0L; return }
         } else {
@@ -2099,6 +2104,27 @@ class StageRenderer(
             // hide 同理：窗口 18~28 帧缩到 zy=0.5、opa→0，文字必须一起淡，而不是到 28 帧才一下消失。
             val winOpa = parts.lastOrNull { it.label == "window" }?.opa ?: 0f
             textAlpha = winOpa.coerceIn(0f, 1f)
+            // EX397（用户："弹窗的是/否选项不用自己渐变消失，直接绑在弹窗上一起消失"）：
+            // 数据里 `bt_maru`/`bt_batu` 在 hide 的 **0..14 帧**就把 opa 打到 0，而窗口 18..28 帧才缩小淡出
+            // ⇒ 观感是"按钮先没了、窗口还亮着半秒"。这里把按钮子树（按数据矩形认：confirm_btn）的
+            // 透明度**改为跟 window 的 opa**，于是它跟窗口同生同灭；show 不动（数据里按钮本来就晚出）。
+            // 注意：`dialogPick()` 会先把 dlgYesNo 置 false 再 clearDialog()，所以这里**不能**用 dlgYesNo 当条件，
+            // 只认"hide 中 + 数据里有按钮矩形"（NOTIFY/OK 没有 confirm_btn，自然跳过）。
+            if (dlgHideAt > 0L) {
+                val rects = dialogButtonRects()
+                if (rects.isNotEmpty()) {
+                    for (p in parts) {
+                        val px = p.cx * k
+                        val py = p.cy * k + dyOff
+                        for ((_, r) in rects) {
+                            if (px >= r[0] - 2f && px <= r[2] + 2f && py >= r[1] - 2f && py <= r[3] + 2f) {
+                                p.opa = winOpa
+                                break
+                            }
+                        }
+                    }
+                }
+            }
             // EX21：点按命中要用"实际画出来的部件"，不手写坐标
             drawMotionParts("pm_dialog", parts, k, dyOff, fadeIn)
         } else {
@@ -12552,8 +12578,11 @@ class StageRenderer(
                 val w = ic.w * q.sx * p.sc
                 val h = ic.h * q.sy * p.sc
                 if (w <= 0.3f || h <= 0.3f) continue
-                val x = p.x + (q.cx - ic.ox * q.sx) * p.sc
-                val y = p.y + (q.cy - ic.oy * q.sy) * p.sc
+                // EX397（用户："主菜单的粒子位置偏了"）：`doc.parts()` 返回的是**绝对**舞台坐标
+                // （中心固定 480,272）；而这里要的是"相对粒子出生点的偏移"。
+                // 以前直接 `p.x + q.cx` ⇒ 每颗粒子被多加了半个屏（+480,+272），整体偏到右下。
+                val x = p.x + (q.cx - 480f - ic.ox * q.sx) * p.sc
+                val y = p.y + (q.cy - 272f - ic.oy * q.sy) * p.sc
                 resetRot()
                 setBlend(blendFor(q))
                 drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
