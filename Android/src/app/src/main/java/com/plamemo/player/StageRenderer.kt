@@ -4502,9 +4502,10 @@ class StageRenderer(
                 b.x * k, b.y * k + dyOff, b.w * k, b.h * k, 1f, 1f, 1f, b.opa)
             drawn++
         }
-        // EX385（用户："存档应该有粉框呼吸"）：选中格画一圈**呼吸的粉色边框** ——
-        // 数据里 select=1 的粉框是静态贴图，PC 的"呼吸"感靠这条补间补上（不动物件本身）。
+        // EX386（用户："游戏内有粉框呼吸的动态效果，不用自己造"）：**删掉**上一版自造的粉框补间，
+        // 选中态只靠数据里的 select=1（粉框贴图）本身。
         run {
+            if (true) return@run
             val sel = slSel.entries.firstOrNull { it.value >= 0.5f && it.value < 1.5f }?.key ?: return@run
             val r2 = cellRects[sel] ?: return@run
             val t = (android.os.SystemClock.uptimeMillis() % 1400L) / 1400f
