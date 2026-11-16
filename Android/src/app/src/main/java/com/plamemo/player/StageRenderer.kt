@@ -2089,7 +2089,7 @@ class StageRenderer(
             // EX400（用户："这个字大小明显变小，调到一样就行"）：贴图标签是 21 画布 px 高
             // （≈15.75 舞台 px）；字体重画原来乘 k=0.75 ⇒ 16×0.75=12 px，明显小一号。
             // 这里改成 **scale=1.0**（16 px，青 0.25 px），并按字形高度重新居中。
-            val fs = 1.32f   // EX402（用户："字再大一点"）：16×1.32 ≈ 21 px（按钮高 38 舞台 px，仍有余量）
+            val fs = 1.25f   // EX403（用户："可以小一点"）：16×1.25 = 20 px
             drawTextRun(fontCodes16, "textfont16", txt, cx - (w * fs) / 2f, cy - 8f * fs, c, c, c, alpha, fs)
         }
     }
@@ -12979,13 +12979,20 @@ class StageRenderer(
         }
         drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
         if (particlesOn) {
-            // EX402：标题菜单的粒子出生范围 = 当帧**光标/按钮**那一块（光标 sprite 185×59，刚好盖住 161×24 的菜单项）。
-            // 从当帧部件里找 cursor（icon 0014）那一层，取它的屏幕尺寸一半灌给 spawnPx。
+            // EX403（用户两轮："能覆盖整个按钮" → "还是大了"）：范围取**当前焦点那一行菜单项的矩形**
+            // （数据里 new game 161×24 / continue 159×23 / … ⇒ 半宽 ≈80、半高 ≈12），
+            // 而不是光标 sprite（185×59，纵向太长）。取不到这一行才退回光标、再退回源码 ±16。
+            val rowLabel = when (titleParam) {
+                0 -> "new game"; 1 -> "continue"; 2 -> "extra"; 3 -> "config"; 4 -> "help"
+                else -> null
+            }
+            val rowPart = rowLabel?.let { rl -> parts.firstOrNull { it.label == rl } }
             val curPart = parts.firstOrNull { it.icon == "0014" }
-            val curIc = curPart?.let { doc.icon(it.tex, it.icon) }
-            if (curPart != null && curIc != null) {
-                pxHalfW = curIc.w * curPart.sx / 2f
-                pxHalfH = curIc.h * curPart.sy / 2f
+            val boxPart = rowPart ?: curPart
+            val boxIc = boxPart?.let { doc.icon(it.tex, it.icon) }
+            if (boxPart != null && boxIc != null) {
+                pxHalfW = boxIc.w * boxPart.sx / 2f
+                pxHalfH = boxIc.h * boxPart.sy / 2f
             } else {
                 pxHalfW = -1f; pxHalfH = -1f
             }
