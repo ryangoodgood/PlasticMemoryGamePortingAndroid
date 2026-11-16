@@ -129,6 +129,9 @@
 | `--ei twotap 1` | 标题菜单两段式（PC 口径：第一下只移焦点 + `cursor`，第二下才决定 + `ok`；EX371） |
 | `--es slfake "文本"` | 存档面板 6 格标题临时替换成该文本（验折行用，不写盘；EX378） |
 | `--ei selslot N --ei selval M` | 强制存档面板第 N 格（0..5）的 `select` = M（0/2/4 = off/over/press；EX382） |
+| `--ei jptext 1` | 关掉弹窗汉化 override，回到 PC 原文 + `セーブデータ`/`システムデータ`（对照用；EX395） |
+| `--ei loadpanel 2 --ei loadpage N` | 直接开 **QUICKLOAD** 面板的第 N 页（1 = LOAD；EX383） |
+| `--ei gtpad N` | 字形顶部额外高度（舞台 px，默认 0；EX376/377 调"顶部被裁"用） |
 
 **标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
 `powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`
