@@ -1984,8 +1984,8 @@ class StageRenderer(
         // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
         // EX407（用户："能不能一变蓝的时候弹窗就收起"）：原来 300 ms 是为了看清补间；
         // 现在只留 90 ms（≈5 帧，蓝色刚起来）就开始 hide，蓝底会跟着窗口一起淡出。
-        // EX408（用户："弹窗的消失改为紧接着白变蓝完成后面"）：`over` 是 10 帧 ≈167 ms，取 **175 ms**
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 175L)
+        // EX409（用户："弹窗是否的等待改为 50 ms"）
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 50L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -13049,6 +13049,12 @@ class StageRenderer(
             // EX408（用户："粒子还是会在菜单加载时画在菜单中间"）：发射器如果没拿到实例偏移，
             // `cx/cy` 就是画布中心 (480,272) —— 那正是"中间那几颗"的来源。这种发射器一律不生成。
             val noOffset = emitters.any { Math.abs(it.cx - 480f) < 1f && Math.abs(it.cy - 272f) < 1f }
+            // EX409（用户："是 start 的粒子，问题是这个粒子没看到，估计在卡片下面"）：卡片里
+            // `bt_START/on` 的发射器挂在 `icon1` 上、坐标 (244,**-410**) —— 在屏幕外，生成出来永远看不见。
+            // 屏幕外（含 32 px 余量）的发射器一律不生成。
+            val offScreen = emitters.isNotEmpty() && emitters.all {
+                it.cy < -32f || it.cy > 544f + 32f || it.cx < -32f || it.cx > 960f + 32f
+            }
             // EX405（用户："能不能菜单完全加载后再生成粒子，不然加载途中会在中间冒几颗"）：
             // 出场动画（`TITLEMENU/show` 62 帧）期间光标部件还没就位、发射器坐标也还在动，
             // 那时生成的粒子就停在"中间"。所以只要 ①还没到稳态（elapsed < 62）或 ②没拿到
@@ -13057,7 +13063,7 @@ class StageRenderer(
             // 于是 elapsed 一进菜单就是 ~66 > 62 —— 只看 elapsed 会在 `show3`（31 帧）还在播时就开粒子，
             // 那些粒子仍然停在"中间"。所以再加一条：`menuReturnT0 == 0L`（show3 播完）才算稳态。
             val menuReady = (st != "menu") || (elapsed >= 62f && menuReturnT0 == 0L)
-            if (emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset) {
+            if (emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset && !offScreen) {
                 updateParticles(doc, emitters)
             } else {
                 pxList.clear(); pxEm.clear()
