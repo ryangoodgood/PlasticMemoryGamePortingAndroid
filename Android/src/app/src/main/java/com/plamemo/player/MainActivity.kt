@@ -999,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX405 btn-over-fade-px-ready")
+        log("build EX406 boot-card-noblack")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3644,8 +3644,23 @@ class MainActivity : AppCompatActivity() {
             }, 48L)
             return
         }
-        hideMovie()
+        // EX406（用户："boot 播完进卡片会有黑屏，不能出现黑屏"）：
+        // 以前这里是 `hideMovie(); cb()` —— 影片层先撤，GL 才开始切卡片，第一帧的贴图还没上传完
+        // ⇒ 中间黑几帧。现在反过来：**先 cb()（切卡片 + 请求渲染）**，等渲染器真的画出标题部件
+        // （`titleHasContent()`）再撤影片层；影片层在 GL 之上，正好把加载期盖住。最多等 500 ms 兜底。
         cb()
+        var waited = 0
+        val poll = object : Runnable {
+            override fun run() {
+                waited += 16
+                if (renderer.titleHasContent() || waited >= 500) {
+                    hideMovie()
+                } else {
+                    ui.postDelayed(this, 16L)
+                }
+            }
+        }
+        ui.postDelayed(poll, 16L)
     }
 
     private fun skipMovie() {

@@ -1699,6 +1699,11 @@ class StageRenderer(
     // PC 的菜单→游戏不是硬切：`MotionPanelLayer.onProcess(result)` 先 `playMotion("hide")`
     // （`motionpanel.nut:5553-5564`），`TITLEMENU/hide` 自带 wipe 层（tex#000/0011，纯黑、zx30 zy17=全屏、
     // opa 0→255，31 帧）盖满屏之后才真正进游戏（`override.nut:6575` 那一带）。
+    // EX406（用户："boot 播完进卡片会黑屏"）：影片层撤掉的那一刻，GL 必须**已经画出卡片**。
+    // 这里记一帧"标题画面真的画出部件了"，MainActivity 用它当撤影片的条件。
+    @Volatile private var titlePartsN = 0
+    fun titleHasContent(): Boolean = titlePartsN > 0
+
     @Volatile private var titleHideT0 = 0L
     @Volatile private var titleHideCb: (() -> Unit)? = null
     fun titleHiding(): Boolean = titleHideT0 > 0L
@@ -12987,6 +12992,7 @@ class StageRenderer(
         if (st == "menu" && menuDbg++ % 20 == 0) {
             AppLog.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
         }
+        titlePartsN = parts.size   // EX406：这一帧标题画面画了多少部件（0 = 还没内容）
         if (islaDbgOn && st == "menu") {
             val isla = parts.filter { p ->
                 p.icon == "0017" || p.label.equals("isla", true) ||
@@ -13021,7 +13027,10 @@ class StageRenderer(
             // 出场动画（`TITLEMENU/show` 62 帧）期间光标部件还没就位、发射器坐标也还在动，
             // 那时生成的粒子就停在"中间"。所以只要 ①还没到稳态（elapsed < 62）或 ②没拿到
             // 出生矩形（boxPart == null），就**不生粒子**并清空已存在的，等稳态后重新开始。
-            val menuReady = (st != "menu") || elapsed >= 62f
+            // ⚠️ 从 EXTRA/CONFIG 回来时 `setTitle(menu, fromExtra)` 会把 `titleT0` 前移 1100 ms（EX46），
+            // 于是 elapsed 一进菜单就是 ~66 > 62 —— 只看 elapsed 会在 `show3`（31 帧）还在播时就开粒子，
+            // 那些粒子仍然停在"中间"。所以再加一条：`menuReturnT0 == 0L`（show3 播完）才算稳态。
+            val menuReady = (st != "menu") || (elapsed >= 62f && menuReturnT0 == 0L)
             if (emitters.isNotEmpty() && menuReady && boxPart != null) {
                 updateParticles(doc, emitters)
             } else {
