@@ -1984,8 +1984,9 @@ class StageRenderer(
         // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
         // EX407（用户："能不能一变蓝的时候弹窗就收起"）：原来 300 ms 是为了看清补间；
         // 现在只留 90 ms（≈5 帧，蓝色刚起来）就开始 hide，蓝底会跟着窗口一起淡出。
-        // EX409（用户："弹窗是否的等待改为 50 ms"）
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 50L)
+        // EX410（用户："白变蓝的时间有多久，按这个设 hide 延时"）：`bt_yes/over` 的 lastTime = **10 帧**，
+        // 60 fps ⇒ **167 ms**（补间正好播完）。hide 就等这个数。
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 167L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -12671,6 +12672,10 @@ class StageRenderer(
         var opa = 1f
         var obj = ""; var st = ""
     }
+    /** EX410（用户："卡片点 START 后的粒子不会立刻清除，进菜单还能看到在原 start 位置消失"）：
+     *  给 MainActivity 一个显式的清粒子入口，在 `enterMenu()` 里调一次。 */
+    fun clearParticlesNow() { pxList.clear(); pxEm.clear() }
+
     private val pxList = ArrayList<Px>()
     private var pxTick = 0
     private var pxDbg = 0

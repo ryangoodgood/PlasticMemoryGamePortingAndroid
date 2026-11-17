@@ -999,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX409 card-after-boot")
+        log("build EX410 hide-after-2f-px-clear")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3144,6 +3144,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun enterMenu() {
         opEnabled = false          // 进菜单就别再自动放 OP 了
+        // EX410：卡片上那颗粒子（bt_START）要在进菜单的**这一拍**就清掉，
+        // 否则它会停在 START 的位置、在菜单出场动画里慢慢消失。
+        runCatching { renderer.clearParticlesNow() }
         runCatching { renderer.refreshIslaEnabled() }   // EX399：进菜单时按当前存档刷新 ISLA 解锁
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -3661,14 +3664,16 @@ class MainActivity : AppCompatActivity() {
         // （`titleHasContent()`）再撤影片层；影片层在 GL 之上，正好把加载期盖住。最多等 500 ms 兜底。
         cb()
         var waited = 0
+        var extra = 0
         val poll = object : Runnable {
             override fun run() {
                 waited += 16
-                if (renderer.titleHasContent() || waited >= 500) {
-                    hideMovie()
-                } else {
-                    ui.postDelayed(this, 16L)
-                }
+                if (!(renderer.titleHasContent() || waited >= 500)) { ui.postDelayed(this, 16L); return }
+                // EX410（用户："还是有一瞬间的黑屏"）：`titleHasContent()` 为真的那一帧可能还没上屏，
+                // 立刻 `hideMovie()` 会让 SurfaceView 的移除比 GL 的 present 早一拍 ⇒ 黑一帧。
+                // 所以**再过 2 帧**（32 ms）才撤影片层。
+                extra += 16
+                if (extra >= 32) hideMovie() else ui.postDelayed(this, 16L)
             }
         }
         ui.postDelayed(poll, 16L)
