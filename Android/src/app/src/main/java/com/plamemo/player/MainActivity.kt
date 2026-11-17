@@ -3322,7 +3322,9 @@ class MainActivity : AppCompatActivity() {
         enterGameFromMenu {
             exitTitleForGame()
             renderer.setTitle(null)
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            // EX423：进游戏后**保持连续渲染** —— 消息窗上的装饰环、羽毛/光效都是逐帧动的，
+            // WHEN_DIRTY 会让它们看起来是静止的（用户：「一个环也看不到/不动」的根因之一）。
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
             pendingScene = "pm00_01.txt|*start"; pendingLi = -1
             beginGame()
         }
@@ -3332,7 +3334,7 @@ class MainActivity : AppCompatActivity() {
         enterGameFromMenu {
             exitTitleForGame()
             renderer.setTitle(null)
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY   // EX423：进游戏保持连续渲染（同上）
             pendingScene = null
             pendingLi = -1
             beginGame()
@@ -3444,6 +3446,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun show(i: Int) {
+        // EX423：每一句都保证**连续渲染**（消息窗的装饰环/打字机效果要逐帧画；WHEN_DIRTY 会冻住）
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         val o = lines.getJSONObject(i)
         li = i
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写

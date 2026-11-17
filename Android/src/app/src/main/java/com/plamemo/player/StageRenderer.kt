@@ -943,7 +943,19 @@ class StageRenderer(
             val t = if (st == "show") el else 0f
             val parts = ArrayList<MotionDoc.Part>(32)
             val baseParts = md.parts("MSGWIN", st, t, emptyMap(), emptyMap())
-                .filterNot { it.label == "ring1" || it.label == "ring2" }
+            // EX423：`normal` 自带的两个装饰环（ring1@251,433 / ring2@439,588，opa=0.5）**就是**原版窗上的环。
+            // 不再另外叠一份（那会“多出一个环”），而是**就地把它们的角度按 `mes_ring1/2` 的周期转起来**：
+            //   mes_ring1 = 696 帧转一圈、mes_ring2 = 601 帧转一圈（数据里帧上就是 angle 0→180→360）。
+            val ring1Len = md.stateLastTime("MSGWIN", "mes_ring1").let { if (it > 0f) it else 696f }
+            val ring2Len = md.stateLastTime("MSGWIN", "mes_ring2").let { if (it > 0f) it else 601f }
+            if (msgWinRings) {
+                for (p in baseParts) {
+                    when (p.label) {
+                        "ring1" -> p.angle = (el * 360f / ring1Len) % 360f
+                        "ring2" -> p.angle = (el * 360f / ring2Len) % 360f
+                    }
+                }
+            }
             if (msgWinDbgLeft > 0) {
                 AppLog.i("Plamemo", "msgwin " + st + " t=" + t.toInt() + " n=" + baseParts.size + " :: " +
                     baseParts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
@@ -956,27 +968,7 @@ class StageRenderer(
             // 之前的做法把它俩以 (480,272) 为中心画上去 ⇒ 屏幕正中多出一个环，而且角度没有真正驱动（两帧 diff=0）。
             // 先默认**不画**（保持窗口本体干净）；真正的挂载点要从引擎 `meswinload` 那条路径找（大概率贴在窗框上、
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
-            for ((ringSt, fps) in (if (msgWinRings) listOf("mes_ring1" to 1f, "mes_ring2" to 0.75f) else emptyList())) {
-                val len = md.stateLastTime("MSGWIN", ringSt)
-                if (len <= 0f) continue
-                val rt = (el * fps) % len
-                val rp = md.parts("MSGWIN", ringSt, rt, emptyMap(), emptyMap())
-                val ccx = if (ringSt == "mes_ring1") 251f else 439f
-                val ccy = if (ringSt == "mes_ring1") 433f else 588f
-                for (rp1 in rp) { rp1.cx = ccx; rp1.cy = ccy }
-                if (msgWinDbgLeft-- > 0) AppLog.i("Plamemo", "msgwin ring " + ringSt + " t=" + rt.toInt() +
-                    " parts=" + rp.size + " " + rp.take(2).joinToString { it.label + "/" + it.tex + "/" + it.icon +
-                    " @" + it.cx.toInt() + "," + it.cy.toInt() + " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa })
-                parts.addAll(rp)
-            }
-            // EX423：两个转动的圈 —— **画在窗本体之下**（原版里它们是窗的底纹，透过半透明窗体若隐若现），
-            // 直接按「图标中心 + 数据角度」画（绕过 mes_ring 部件表，见 drawMainIconRot）。
-            if (msgWinRings) {
-                val a1 = (el * 360f / 696f) % 360f
-                val a2 = (el * 360f / 601f) % 360f
-                drawMainIconRot("0012", 251f, 433f + winDy, a1, wt * 0.5f, 21)
-                drawMainIconRot("0013", 439f, 588f + winDy, a2, wt * 0.5f, 21)
-            }
+            // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
         } else {
             drawParts(ui.optJSONArray("win"), winDy, wt)
@@ -2519,7 +2511,7 @@ class StageRenderer(
     @Volatile var msgWinMotion = true
     private var msgWinDbgLeft = 6
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
-    @Volatile var msgWinRings = false
+    @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     private var sysMenuT0 = 0L
