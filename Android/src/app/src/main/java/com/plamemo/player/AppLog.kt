@@ -166,12 +166,27 @@ object AppLog {
                 w.write(sb.toString())
                 w.flush()
                 size += sb.length
+                // EX420（用户：「加一个看门狗，在程序错误退出后显示错误日志」）：
+                // 另存一份**独立的单文件**，下次启动由 MainActivity 读它弹窗（app.log 是滚动的，不适合直接当提示源）。
+                runCatching {
+                    val f = crashFile()
+                    if (f != null) {
+                        f.writeText(sb.toString().take(12000), Charsets.UTF_8)
+                    }
+                }
                 flushRingFile()
                 rollIfNeeded()
             } catch (t: Throwable) {
                 out = null
             }
         }
+    }
+
+    /** EX420 看门狗：上一次崩溃的独立记录（`cache/crash_last.txt`，下次启动弹窗后删除） */
+    fun crashFile(): java.io.File? {
+        val p = path ?: return null
+        val dir = java.io.File(p).parentFile ?: return null
+        return java.io.File(dir, "crash_last.txt")
     }
 
     fun i(tag: String, msg: String) { Log.i(tag, msg); write('I', tag, msg, null) }

@@ -447,7 +447,10 @@ class StageRenderer(
         GLES20.glDisable(GLES20.GL_BLEND)
         setBlend(0)
         GLES20.glUseProgram(program)
+        // EX420（审查 I5）：`resetRot()` 只改全局变量，必须再把它喂给 shader（FBO 合成是全屏平面）
         resetRot()
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
         GLES20.glUniform1i(uTex, 0)
@@ -1418,6 +1421,10 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, sx / imgW, sy / imgH, sw / imgW, sh / imgH)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
+        // EX420（审查 I5）：文字是平面，必须显式把旋转喂成 0 —— `resetRot()` 只改全局变量、不写 shader
+        resetRot()
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
         GLES20.glUniform1f(uAlpha, a)
         GLES20.glUniform4f(uColor, r, g, b, 1f)
         quad.position(0)
@@ -1504,6 +1511,11 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, u0, v0, uw, vh)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
+        // EX420（审查 I5）：全屏贴图（CG/HELP/正文背景）是平面 —— 与 drawSolid 同款显式归零，
+        // 否则同一帧前面画过带 `angle` 的部件（cursor -90 / 観覧車 -22.5 / close_button 环）会把它转歪。
+        resetRot()
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
         GLES20.glUniform1f(uAlpha, 1f)
         GLES20.glUniform4f(uColor, r, g, b, a)
         quad.position(0)
@@ -12058,13 +12070,15 @@ class StageRenderer(
         return v
     }
     /**
-     * 刷新缓存（读档/写档/进标题时调）。值变化才打日志。
+     * 刷新 ISLA 解锁缓存 —— **唯一**的"读表→写单例变量"入口。值变化才打日志。
      *
-     * EX417（用户：「从 extra 或 config 等界面回来后 isla 依旧会消失」）：**只升不降**。
-     * EXTRA/CONFIG 退出会走 `sysSave` → `writeSystemData()` → `refreshIslaEnabled()`，
-     * 而写档之后、`Flow.sys` 重新装配之前读到的那份表可能还不含 `scn_end` ⇒ 判成"未通关"，
-     * 于是 `isla::disable=1` 把徽章整层压成 opa 0（= 消失）。一旦本会话确认过"已解锁"，
-     * 就不要再被这种半更新降级；只有升级（0→1）才更新缓存。
+     * 调用时机（EX418 定案，EX420 复核）：只在**真的读过系统数据**的那几处 ——
+     * `applySystemMerged()`（启动读完档 / 读档换档，所有从磁盘读 systemdata 都经过它）、
+     * `startGameNew()`（NEW GAME，允许降级）、`backToTitleFromGame()`（剧情可能刚 `setScnEnd`）。
+     * **EXTRA / CONFIG / 房间 / 存档面板退出、卡片→菜单、菜单子项返回都不刷新** ——
+     * 那些路径不改变解锁状态，刷新只会被"写档后 `Flow.sys` 还没重新装配"的半更新带偏。
+     *
+     * 历史：EX417 曾用"只升不降"兜这个半更新，EX418 改为"只在可靠时刻刷新"后已撤掉。
      */
     fun refreshIslaEnabled() {
         // EX418：EX417 那条"只升不降"已撤 —— 现在刷新只发生在"真读了系统数据"的时刻（`applySystemMerged`），
@@ -12736,8 +12750,12 @@ class StageRenderer(
     @Volatile private var pxOvY = Float.NaN
     /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
     fun resetParticles() {
-        pxList.clear()
-        pxEm.clear()
+        // EX420（真机崩溃实锤）：这里原来直接 clear 两张表，而 `pxList/pxEm` 是 **GL 线程**独占的 ——
+        // 20:15:33 抓到的 `FATAL EXCEPTION: GLThread / ConcurrentModificationException at
+        // StageRenderer.updateParticles(StageRenderer.kt:12940)` 就是卡片→菜单那一拍 `setTitle→resetParticles`
+        // 在 UI 线程清表、GL 线程正在 `pxList.iterator()` 造成的（与 EX399 同类）。现在只置标志，
+        // 由 GL 线程在 `updateParticles` 开头 / 粒子块入口消费。
+        pxClearReq = true
         pxLastMs = 0L
     }
 
@@ -12943,6 +12961,7 @@ class StageRenderer(
                 " life=" + f1(p.life) + " at=" + f1(p.x) + "," + f1(p.y) + " sc=" + f1(p.sc) +
                 " parts=" + sub.size + " opa=" + f1(p.opa) +
                 " qopa=" + f1(sub.firstOrNull()?.opa ?: -1f) +
+                " qang=" + f1(sub.firstOrNull()?.angle ?: -1f) +
                 " qsx=" + f1(sub.firstOrNull()?.sx ?: -1f) +
                 " qicon=" + (sub.firstOrNull()?.icon ?: "-") + " qtex=" + (sub.firstOrNull()?.tex ?: "-"))
             for (q in sub) {
@@ -13108,8 +13127,8 @@ class StageRenderer(
             else -> 0f
         }
         val selectFor = mapOf("bt_ISLA" to islaSel)
-        // EX415：焦点离开 ISLA 后撤掉那个"一次年龄偏置"，用户再移上去时 over 仍从 0 播
-        if (titleParam != 5) doc.clearInstanceBias("bt_ISLA")
+        // EX420（审查清理）：这里原有 `if (titleParam != 5) doc.clearInstanceBias("bt_ISLA")`，
+        // 属于早已失效的"年龄偏置"残留（层名还写错成 bt_ISLA），已随整套 bias 机制删除。
         // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
         val subParams = params + ("param" to subSel.toFloat())
         for ((o, s2, t2) in passes) {
