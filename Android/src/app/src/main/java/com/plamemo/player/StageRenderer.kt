@@ -12058,12 +12058,10 @@ class StageRenderer(
      * 就不要再被这种半更新降级；只有升级（0→1）才更新缓存。
      */
     fun refreshIslaEnabled() {
+        // EX418：EX417 那条"只升不降"已撤 —— 现在刷新只发生在"真读了系统数据"的时刻（`applySystemMerged`），
+        // 表是可靠的，所以允许正常降级（NEW GAME / 换到未通关的档要能重新锁上）。
         val v = if (isIslaRouteEnd()) 1 else 0
         val old = islaEnabledCache
-        if (old == 1 && v == 0) {
-            AppLog.i("Plamemo", "isla enabled 1→0 被忽略（写档后半更新，保持已解锁）")
-            return
-        }
         islaEnabledCache = v
         if (old != v) AppLog.i("Plamemo", "isla enabled " + old + "→" + v + "（refreshIslaEnabled）")
     }

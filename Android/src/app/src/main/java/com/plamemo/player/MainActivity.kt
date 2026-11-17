@@ -3161,7 +3161,8 @@ class MainActivity : AppCompatActivity() {
         // EX410：卡片上那颗粒子（bt_START）要在进菜单的**这一拍**就清掉，
         // 否则它会停在 START 的位置、在菜单出场动画里慢慢消失。
         runCatching { renderer.clearParticlesNow() }
-        runCatching { renderer.refreshIslaEnabled() }   // EX399：进菜单时按当前存档刷新 ISLA 解锁
+        // EX418（用户拍板）：**进菜单不刷新 ISLA 解锁** —— 卡片→菜单、菜单子项返回这些路径都不该重算；
+        // 刷新只发生在"真正读了系统数据"的时刻（见 applySystemMerged / NEW GAME / 游戏内回标题）。
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -3222,6 +3223,8 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit().clear().apply()
         // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
         Flow.resetSlot()
+        // EX418：NEW GAME = 唯一需要"重新评估解锁"的时刻之一（换了一档），允许降级成禁用
+        runCatching { renderer.refreshIslaEnabled() }
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         // EX370（复核 P2-7/P2-14）：菜单到游戏先播数据里的 TITLEMENU/hide（31 帧黑 wipe），播完才真的切场景
         // （PC MotionPanelLayer.onProcess -> playMotion(hide)）。
@@ -3854,8 +3857,9 @@ class MainActivity : AppCompatActivity() {
     private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null, quick: Map<String, Any?>? = null) {
         val base = runCatching { saveStore.readSystem() }.getOrNull()
         saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
-        // EX399：写档会改 sysflag（含 scn_end）⇒ 顺手刷新 ISLA 解锁缓存，避免菜单里读到的还是旧值
-        runCatching { renderer.refreshIslaEnabled() }
+        // EX418（用户拍板）：**写档后不刷新 ISLA 解锁**。这条以前是 "EXTRA/CONFIG/房间/存档面板退出后徽章消失"
+        // 的直接触发点：刚写完盘、`Flow.sys` 还没重新装配，读到不含 scn_end 的表就判成"未通关"。
+        // 现在改由"读系统数据"那条路统一刷（applySystemMerged），退出这些界面不再重算。
     }
 
     /**
@@ -4053,6 +4057,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         renderer.setSceneReaded(sceneReaded)
+        // EX418（用户拍板 + 他们的方案）：ISLA 徽章的"唯一真相"是一个**单例变量**（`StageRenderer.islaEnabledCache`），
+        // 按钮只读这个变量；变量只在**真正读了系统数据**的时刻（本函数）由表刷新 —— 也就是
+        // "启动读完档 / 读档换档 / 换新档"这几处。EXTRA/CONFIG/房间/存档面板退出、菜单子项返回、
+        // 卡片→菜单**一律不刷**（那些路径不会改变解锁状态，刷新只会被半更新的表带偏）。
+        runCatching { renderer.refreshIslaEnabled() }
     }
 
     /** 启动日志用：当前 sceneReaded 能判成"已解锁"的 DIARY 条目数（与 StageRenderer.sceneReadedAt 同口径） */
@@ -6225,6 +6234,9 @@ class MainActivity : AppCompatActivity() {
      * PC 对应 `exitGame("totitle")` → titleLoop → title_main_menu。
      */
     private fun backToTitleFromGame() {
+        // EX418：游戏内 → 回标题 = 另一个"需要重算解锁"的时刻（剧情可能刚 setScnEnd 通关）。
+        // 放在写档**之前**读表：此时 `Flow.sys` 是本局结算后的值，不受写档后的半更新影响。
+        runCatching { renderer.refreshIslaEnabled() }
         runCatching { writeSystemData() }
         AudioPlayer.stopVoice()
         AudioPlayer.stopBgm(300)
