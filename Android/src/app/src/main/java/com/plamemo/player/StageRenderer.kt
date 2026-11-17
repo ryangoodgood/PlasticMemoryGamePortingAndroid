@@ -750,6 +750,8 @@ class StageRenderer(
         if (body.isNotEmpty() || speaker.isNotEmpty()) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
         }
+        // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
+        if (sysMenuOn) drawSysMenu()
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
         if (btMs > 0 && btT < 1f) {
             val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
@@ -900,7 +902,32 @@ class StageRenderer(
     private fun drawMsgWin() {
         val wt = winT()
         val winDy = (1f - wt) * 10f            // 从下往上浮 10px
-        drawParts(ui.optJSONArray("win"), winDy, wt)
+        // EX423（用户：「对话框是动态的，有动态的圈在动」「右侧装饰反了」「颜色更暗」）：
+        // 窗本体改回**数据驱动**——播 `pm_main` 的 `MSGWIN`（show 22f → normal），
+        // 数据自带 `fx:1`（右端镜像）与正确的两层底板；静态 atlas（ui_meta.win）只在没数据时兜底。
+        // 目前：数据驱动这条**默认不开**（窗的尺寸/锚点还没按引擎的 icon 尺寸规则对齐，会偏高偏大），
+        // `--ei msgwin 1` 可以打开做 A/B 对比；对齐后改成默认。
+        val md = if (msgWinMotion) motion("pm_main") else null   // 默认 true，`--ei msgwin 0` 退回 atlas
+        val useMotion = md != null && md.hasObject("MSGWIN")
+        if (useMotion) {
+            val showLen = md!!.stateLastTime("MSGWIN", "show")
+            val el = (android.os.SystemClock.uptimeMillis() - winStart) / 1000f * 60f
+            val st = if (showLen > 0f && el < showLen) "show" else "normal"
+            val t = if (st == "show") el else 0f
+            val parts = ArrayList<MotionDoc.Part>(32)
+            parts.addAll(md.parts("MSGWIN", st, t, emptyMap(), emptyMap()))
+            // EX423：用户说的"动态的圈"是 `MSGWIN` 自己的两个长循环状态（mes_ring1 696 帧 / mes_ring2 601 帧）。
+            // 引擎在消息窗加载时把它们叠在窗上跑；这里按各自的 lastTime 取模当循环时钟。
+            for ((ringSt, fps) in listOf("mes_ring1" to 1f, "mes_ring2" to 0.75f)) {
+                val len = md.stateLastTime("MSGWIN", ringSt)
+                if (len <= 0f) continue
+                val rt = (el * fps) % len
+                parts.addAll(md.parts("MSGWIN", ringSt, rt, emptyMap(), emptyMap()))
+            }
+            drawMotionParts("pm_main", parts, 1f, winDy, wt)
+        } else {
+            drawParts(ui.optJSONArray("win"), winDy, wt)
+        }
         val mc = ui.optInt("msgColor", -131844)
         val nc = ui.optInt("nmColor", -9542556)
         val mb = ui.optJSONObject("msg")
@@ -2426,6 +2453,70 @@ class StageRenderer(
     }
 
     fun clearScreen() { screenStateName = null }
+
+    // ===== EX423：系统菜单（PC 在游戏里按 Del 打开的那一屏，#pm_systemmenu）=====
+    // 数据：`SystemMenu` 有 normal/on/out 三态 + 8 个按钮子实例（BACKLOG/SAVE/LOAD/QUICKSAVE/
+    // QUICKLOAD/CONFIG/HELP/TITLE），行距 47、x=‑424（舞台 960×544 的中心坐标系）。
+    /**
+     * EX423：消息窗走 `pm_main/MSGWIN` 的 motion（**默认开**）。
+     * 实拍对比（`_shots/ex423/cmp_window.png`）：motion 版与烘焙版位置一致，且多出窗框装饰弧、
+     * 右端 `fx:1` 镜像生效、底板是 `meswin(opa128)+テキストwin` 两层（不再同图叠两遍 = 不再压暗）。
+     * `--ei msgwin 0` 可退回烘焙 atlas（对比/兜底用）。
+     */
+    @Volatile var msgWinMotion = true
+    @Volatile private var sysMenuOn = false
+    @Volatile private var sysMenuSel = -1
+    private var sysMenuT0 = 0L
+    private var sysMenuClosing = false
+    private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
+    fun sysMenuOpen() = sysMenuOn
+    fun openSysMenu() { sysMenuOn = true; sysMenuClosing = false; sysMenuSel = -1; sysMenuT0 = android.os.SystemClock.uptimeMillis() }
+    fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
+    fun sysMenuSelIndex(sx: Float, sy: Float): Int {
+        if (!sysMenuOn || sysMenuClosing) return -1
+        val cx = 480f; val cy = 272f
+        for (i in SYS_ROWS.indices) {
+            val ry = cy + (-174f + i * 47f)
+            val rx = cx - 424f
+            if (sx >= rx - 10f && sx <= rx + 190f && sy >= ry - 20f && sy <= ry + 20f) return i
+        }
+        return -1
+    }
+    fun setSysMenuSel(i: Int) { sysMenuSel = i }
+
+    private fun drawSysMenu() {
+        val doc = motion("pm_systemmenu") ?: return
+        if (!doc.hasObject("SystemMenu")) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val el = (now - sysMenuT0) / 1000f * 60f
+        var st = "normal"; var t = 0f
+        if (sysMenuClosing) {
+            val len = doc.stateLastTime("SystemMenu", "out")
+            if (el >= len) { sysMenuOn = false; sysMenuClosing = false; onSysMenuClosed?.invoke(); return }
+            st = "out"; t = el
+        }
+        val sel = HashMap<String, Float>()
+        for ((i, n) in SYS_ROWS.withIndex()) sel["bt_$n"] = if (i == sysMenuSel) 2f else 0f
+        val parts = doc.parts("SystemMenu", st, t, emptyMap(), sel)
+        drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
+    }
+    /** 系统菜单关完后回调（MainActivity 用来决定要不要继续 `closeSysMenu` 后的动作） */
+    @Volatile var onSysMenuClosed: (() -> Unit)? = null
+
+    /**
+     * EX423（用户：pm00_01 开头"先黑 → 突然显示背景 → 又变黑 → 恢复"）：**进新场景前把舞台清空**。
+     * 以前 `loadScene` 之后第一帧之前，渲染器还挂着上一屏的 `bgFiles/chars/cgFiles`（标题/菜单的残留），
+     * 于是先闪一下旧背景；等第一行 `setLine(bg=[])` 生效才变黑 —— 就是那一下。
+     * 场景首行本来就该是"黑 + 文字"（pm00_01 前 5 行 `bg=[]`），清干净后首帧就是黑。
+     */
+    fun resetStage() {
+        bgFiles = emptyList(); bgFade = IntArray(0)
+        prevBgs = emptyList(); prevCgs = emptyList()
+        chars = emptyList(); goneChars = emptyList(); emos = emptyList(); emoKey = ""
+        cgFiles = emptyList(); cgFade = IntArray(0)
+        transMs = 0; btMs = 0
+        body = ""; speaker = ""
+    }
 
     // ===== 通用转场：淡出到黑 →（切换）→ 等新内容就绪 → 撤黑（EX23/EX24）=====
     //
@@ -13330,6 +13421,8 @@ class StageRenderer(
      * 在重新逆向之前不改默认 —— 只保留开关与这条矛盾记录，避免"按未证实的结论改渲染"。
      */
     @Volatile private var bm19Multiply = false
+    /** EX423：`bm=21` 按加法（默认）；`--ei bm21 0` 退回 alpha 做 A/B */
+    @Volatile var bm21Add = true
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
@@ -13339,6 +13432,12 @@ class StageRenderer(
         blendCur = bm
         GLES20.glEnable(GLES20.GL_BLEND)
         when (bm) {
+            // EX423：`bm=21` 出现在 `pm_main` 的 `MSGWIN/mes_ring1|2`（消息窗上那两个长循环圆环，
+            // 全库共 18 个部件）。按 `(bm & 0x0F)` 索引混合表：17→idx1=加法（已两次吻合），
+            // 21→idx5。idx5 的方程尚未逆向确证，先按**加法**试（环是发光装饰）；
+            // `--ei bm21 0` 退回 alpha，可 A/B。
+            21 -> if (bm21Add) GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+                  else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
             19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                   else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)

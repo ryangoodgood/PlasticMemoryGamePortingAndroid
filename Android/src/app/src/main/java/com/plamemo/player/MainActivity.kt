@@ -117,6 +117,7 @@ class MainActivity : AppCompatActivity() {
     /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
     private val history = ArrayList<Triple<String, String, String>>()
     private lateinit var bar: LinearLayout
+    private var sysBtn: Button? = null
     private lateinit var rootView: FrameLayout
     private lateinit var titleOverlay: FrameLayout
     private var hasSave = false
@@ -288,6 +289,11 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）
+                        if (renderer.sysMenuOpen()) {
+                            val pd0 = renderer.screenToStage(e.x, e.y)
+                            if (openSysMenuAt(pd0[0], pd0[1])) { view.requestRender(); return@setOnTouchListener true }
+                        }
                         // EX335：YESNO 弹窗优先吃掉点击 —— 点在「はい/いいえ」上就回结果，点别处就关掉（= 取消）
                         if (renderer.dialogYesNoOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
@@ -957,7 +963,20 @@ class MainActivity : AppCompatActivity() {
             addView(autoBtn); addView(skipBtn); addView(logBtn); addView(galBtn)
             addView(menuBtn); addView(qsBtn); addView(qlBtn)
         }
-        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        // EX423（用户：「上面一排按钮可以去掉，用右上角一个有颜色按钮打开 PC 按 Del 的界面」）：
+        // `bar` 仍保留（AUTO/跳过等状态还在用），但**不再挂到视图上**；右上角只留一个半透明小按钮。
+        sysBtn = Button(this).apply {
+            text = "≡"
+            textSize = 20f
+            alpha = 0.35f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(200, 30, 90, 160))
+            setOnClickListener { toggleSysMenu() }
+        }
+        val sysLp = FrameLayout.LayoutParams(96, 96, Gravity.TOP or Gravity.END)
+        sysLp.topMargin = 24
+        sysLp.rightMargin = 24
+        root.addView(sysBtn, sysLp)
         root.addView(status)
         setContentView(root)
         rootView = root
@@ -1146,6 +1165,7 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.setPxDbg((intent?.getIntExtra("pxdbg", 0) ?: 0) == 1)
         bootWaitMs = intent?.getIntExtra("bootwait", 0) ?: 0
+        renderer.msgWinMotion = intent?.getIntExtra("msgwin", 0) == 1   // EX423：A/B 对比消息窗
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
         val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
         if (crashTest > 0) {
@@ -1859,6 +1879,7 @@ class MainActivity : AppCompatActivity() {
             if (o == null) { status.text = "missing: $k"; return }
             scene = o
             sceneKey = k
+            renderer.resetStage()   // EX423：进新场景先清舞台，避免闪上一屏的背景
             val pre = o.optJSONArray("pre")
             if (pre != null) for (i in 0 until pre.length()) Flow.runStmt(pre.getString(i))
             lines = o.optJSONArray("lines") ?: JSONArray()
@@ -3243,6 +3264,49 @@ class MainActivity : AppCompatActivity() {
     }
 
 
+
+    /**
+     * EX423：系统菜单（PC 的 Del 屏）—— 打开/关闭 + 8 个按钮分发。
+     * 打开时把菜单画在 GL 侧（`pm_systemmenu` 的 SystemMenu 三态 + bt_* 子实例），
+     * 点击命中走 `renderer.sysMenuSelIndex()`（舞台坐标），动作复用现有入口。
+     */
+    private fun toggleSysMenu() {
+        if (renderer.sysMenuOpen()) { closeSysMenuNow(); return }
+        renderer.openSysMenu()
+        renderer.onSysMenuClosed = { sysBtn?.alpha = 0.35f }
+        sysBtn?.alpha = 0.9f
+        view.requestRender()
+        log("sysmenu: open")
+    }
+
+    private fun closeSysMenuNow() {
+        renderer.closeSysMenu()
+        view.requestRender()
+        log("sysmenu: close")
+    }
+
+    private fun sysMenuAction(i: Int) {
+        val name = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE").getOrNull(i) ?: return
+        log("sysmenu: act " + name)
+        closeSysMenuNow()
+        when (name) {
+            "BACKLOG" -> showBacklog()
+            "SAVE" -> openSavePanel(0)
+            "LOAD" -> openLoadPanel(0)
+            "QUICKSAVE" -> { autoSavePc(); android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show() }
+            "QUICKLOAD" -> openQuickLoadPanel()
+            "CONFIG" -> { renderer.openTitlePanel("config"); view.requestRender() }
+            "HELP" -> { renderer.openTitlePanel("help"); view.requestRender() }
+            "TITLE" -> backToTitleFromGame()
+        }
+    }
+
+    private fun openSysMenuAt(x: Float, y: Float): Boolean {
+        if (!renderer.sysMenuOpen()) return false
+        val i = renderer.sysMenuSelIndex(x, y)
+        if (i >= 0) { sysMenuAction(i); return true }
+        closeSysMenuNow(); return true
+    }
 
     private fun startGameNew() {
         getSharedPreferences("save", 0).edit().clear().apply()
