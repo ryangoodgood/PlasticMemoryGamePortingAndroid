@@ -222,7 +222,7 @@ class StageRenderer(
 
     private var program = 0
     private var aPos = 0; private var aUV = 0
-    private var uPos = 0; private var uSize = 0; private var uStage = 0; private var uKey = 0
+    private var uPos = 0; private var uSize = 0; private var uStage = 0
     private var uTex = 0; private var uUV = 0; private var uAlpha = 0; private var uColor = 0
     private var uRot = 0; private var uPivot = 0
     private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
@@ -293,7 +293,6 @@ class StageRenderer(
         uniform vec2 uWedgeC;      // 进度环的圆心（舞台 px）
         uniform float uWedgeP;     // 0..1 顺时针进度（0 = 正上方）
         uniform float uWedgeOn;
-        uniform float uKey;        // 1 = 近黑像素当透明（只给粒子用：那张星屑是"黑底+粉星"的加法图）
         uniform highp vec2 uStage; // 与顶点着色器同名：精度必须一致（否则 link FAIL: precision mismatch）
         void main(){
             vec4 c = texture2D(uTex, vUV);
@@ -314,18 +313,7 @@ class StageRenderer(
                 float m = texture2D(uMask, vec2(vScr.x, 1.0 - vScr.y)).r;
                 a *= clamp((uProgress - m) * 255.0 / max(uVague, 1.0), 0.0, 1.0);
             }
-            float aa = c.a * uColor.a * a;
-            if (uKey > 0.5) {
-                // EX413：星屑贴图 `tex#000/0002` 是**黑底 + 粉星**（alpha 全 255），
-                // 原版靠加法把黑底吃掉；但在近白的卡片上加法等于白加白 ⇒ 完全看不见。
-                // 这里按**亮度**反推 alpha（黑→透明、粉星→不透明），再用普通 alpha 混合画，
-                // 浅色背景上就是正常的一颗颗粉色星屑。`--ei pxkey 0` 可退回数据口径（加法）。
-                float lum = max(c.r, max(c.g, c.b));
-                // 先减一个底色门槛再放大：贴图中心的淡红"光晕"（lum 0.1~0.3）几乎全透明，
-                // 只留粉星主体（lum 0.5~1.0），这样白底上不会出现一圈灰晕。
-                aa *= clamp((lum - 0.06) * 2.6, 0.0, 1.0);
-            }
-            gl_FragColor = vec4(c.rgb * uColor.rgb, aa);
+            gl_FragColor = vec4(c.rgb * uColor.rgb, c.a * uColor.a * a);
         }
     """.trimIndent()
 
@@ -337,7 +325,6 @@ class StageRenderer(
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
         uPos = GLES20.glGetUniformLocation(program, "uPos")
-        uKey = GLES20.glGetUniformLocation(program, "uKey")
         uSize = GLES20.glGetUniformLocation(program, "uSize")
         uStage = GLES20.glGetUniformLocation(program, "uStage")
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -1254,7 +1241,7 @@ class StageRenderer(
     private fun drawQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float,
                          cut: Float = 0f, wcX: Float = 0f, wcY: Float = 0f, wedgeP: Float = -1f,
-                         nearest: Boolean = false, key: Boolean = false) {
+                         nearest: Boolean = false) {
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uRot, rotSin, rotCos)
         GLES20.glUniform2f(uPivot, rotPx, rotPy)
@@ -1278,7 +1265,6 @@ class StageRenderer(
             GLES20.glUniform1f(uWedgeOn, 0f)
         }
         GLES20.glUniform1f(uAlpha, 1f)
-        GLES20.glUniform1f(uKey, if (key) 1f else 0f)
         GLES20.glUniform4f(uColor, r, g, b, a)
         quad.position(0)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
@@ -12734,12 +12720,7 @@ class StageRenderer(
     /** EX412：`--ei pxbm N` 强制粒子混合（-1 = 按数据；0 = alpha；17 = 加法），做可见性 A/B */
     @Volatile private var pxBmForce = -1
     fun setPxBmForce(v: Int) { pxBmForce = v }
-    /** EX413：卡片出生框的来源 —— 0 = 胶囊矩形（默认，横向）、1 = 发射器数据 32×zx/zy、2 = 交换两轴 */
-    @Volatile private var pxBoxMode = 0
-    fun setPxBox(m: Int) { pxBoxMode = m }
-    /** EX413：星屑按亮度抠黑底（默认开）；`--ei pxkey 0` 退回数据加法 */
-    @Volatile private var pxKeyOn = true
-    fun setPxKey(b: Boolean) { pxKeyOn = b }
+
     private val pxEm = HashMap<String, PxEm>()
     private var pxLastMs = 0L
 
@@ -12940,35 +12921,18 @@ class StageRenderer(
                 val x = p.x + (q.cx - 480f - ic.ox * q.sx) * p.sc
                 val y = p.y + (q.cy - 272f - ic.oy * q.sy) * p.sc
                 resetRot()
-                // EX413：星屑是"黑底 + 粉星"的加法图 —— 在近白卡片上加法看不见（白加白）。
-                // 默认 `pxKeyOn`：shader 按亮度反推 alpha + 普通 alpha 混合 ⇒ 浅色底上也是一颗颗粉星；
-                // `--ei pxkey 0` 退回数据口径（加法，只在深色处可见）；`--ei pxbm N` 仍可强制混合做 A/B。
-                if (pxBmForce >= 0) setBlend(pxBmForce)
-                else if (pxKeyOn) setBlend(0)
-                else setBlend(blendFor(q))
-                // EX412：粒子也要过 `color` 的 MODULATE2X（EX324 口径：有效倍数 = 2×c/255）。
-                // `bt_START/star` 的 t=15..120 都写着 `color:-1`（纯白副本）⇒ **2 倍**；
-                // 以前粒子完全没应用 color，星屑只有数据亮度的一半，在浅色卡片上几乎看不出来。
-                var pr = 1f; var pg2 = 1f; var pb = 1f
-                if (q.hasColor) {
-                    if (q.color == -1) { pr = 2f; pg2 = 2f; pb = 2f }
-                    else if (q.color != 0) {
-                        val ci = q.color
-                        pr = ((ci shr 16) and 0xFF) / 127.5f
-                        pg2 = ((ci shr 8) and 0xFF) / 127.5f
-                        pb = (ci and 0xFF) / 127.5f
-                    }
-                }
+                // EX414（用户：「对粒子发生器的修改回退，之前的粒子外观就是对的」）：**回到数据口径** ——
+                // 混合按帧上的 `bm`（`bt_START/star` = 17 加法），顶点色恒 1，不再做 MODULATE2X、不再抠黑底。
+                // `--ei pxbm N` 只保留作诊断 A/B（默认 -1 = 按数据）。
+                setBlend(if (pxBmForce >= 0) pxBmForce else blendFor(q))
                 drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                    x, y, w, h, pr, pg2, pb, (q.opa * p.opa).coerceIn(0f, 1f),
-                    key = pxKeyOn)
+                    x, y, w, h, 1f, 1f, 1f, (q.opa * p.opa).coerceIn(0f, 1f))
                 pxDrawn++
             }
         }
         if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdrawn quads=" + pxDrawn +
             " skip=" + pxSkipIcon + " list=" + pxList.size)
         setBlend(0)
-        GLES20.glUniform1f(uKey, 0f)   // 别把"抠黑底"漏给下一帧的普通部件
     }
     /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
     private var titleRowDbg = 0
@@ -13115,7 +13079,9 @@ class StageRenderer(
         if (st == "menu" && menuDbg++ % 20 == 0) {
             AppLog.i("Plamemo", "menu t=" + elapsed.toInt() + "/62 passes=" + passes.size + " parts=" + parts.size)
         }
-        titlePartsN = parts.size   // EX406：这一帧标题画面画了多少部件（0 = 还没内容）
+        // EX414（子代理复核 P1）：以前在 `drawMotionParts` **之前**就把 `titlePartsN` 设成 parts.size ——
+        // 那一帧贴图可能还没上传、一个四边形都没画出去，但 MainActivity 的 boot 轮询已经判定"卡片出图"
+        // 并撤影片层 ⇒ 露出空画面。改成**按真正画出去的面积**判定（下面 draw 之后再赋值）。
         if (islaDbgOn && st == "menu") {
             val isla = parts.filter { p ->
                 p.icon == "0017" || p.label.equals("isla", true) ||
@@ -13126,7 +13092,9 @@ class StageRenderer(
                 isla.joinToString(",") { it.label + "/" + it.icon + " opa=" + f1(it.opa) +
                     "@" + f1(it.cx) + "," + f1(it.cy) })
         }
-        drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
+        val titleCover = drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
+        // EX414：cover > 0 才算"这一帧真的有内容"（0 = 贴图没上传/全部被跳过）
+        titlePartsN = if (titleCover > 0.0005f) parts.size else 0
         if (particlesOn) {
             // EX412：UI 线程的清请求先落地（转场那一下必须立刻清掉 START 位置残留的星屑；
             // 以前只在 updateParticles 里消费，而菜单稳态前 gate=false、那条路根本不会走）
@@ -13195,24 +13163,10 @@ class StageRenderer(
                     val hs = capIc.h * cap.sy
                     pxOvX = cap.cx - capIc.ox * cap.sx + ws / 2f
                     pxOvY = cap.cy - capIc.oy * cap.sy + hs / 2f
-                    // EX413（用户：「卡片粒子的位置不对，应该是横向的」）：出生框就用**胶囊自己的矩形**
-                    // （221×31 ⇒ 半宽 110.5 / 半高 15.5），星屑沿着按钮横着铺开。
-                    // `--ei pxbox 1` 可改回"按发射器数据 32×zx/32×zy（25.6×192 竖条）"，`2` = 交换两轴，做 A/B。
-                    when (pxBoxMode) {
-                        1 -> {
-                            val em0 = emitters.firstOrNull()
-                            if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
-                                pxHalfW = em0.eW / 2f; pxHalfH = em0.eH / 2f
-                            }
-                        }
-                        2 -> {
-                            val em0 = emitters.firstOrNull()
-                            if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
-                                pxHalfW = em0.eH / 2f; pxHalfH = em0.eW / 2f
-                            }
-                        }
-                        else -> { pxHalfW = ws / 2f; pxHalfH = hs / 2f }
-                    }
+                    // EX414：恢复 EX411 的取法（胶囊半宽 ×0.8、半高 ×1.2）——
+                    // 用户说"之前的粒子外观是对的"，出生框也一起回到那一版，先把变量压到最少。
+                    pxHalfW = ws / 2f * 0.8f
+                    pxHalfH = hs / 2f * 1.2f
                 }
                 cardReady = !pxOvX.isNaN() && elapsed >= 40f
             }

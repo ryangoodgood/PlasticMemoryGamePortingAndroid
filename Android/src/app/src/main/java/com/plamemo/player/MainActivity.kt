@@ -858,6 +858,12 @@ class MainActivity : AppCompatActivity() {
         playerView = PlayerView(this).apply {
             useController = false
             visibility = View.GONE
+            // EX414（用户：「boot 的黑幕还在」）：PlayerView 的 **shutter 默认是黑色** ——
+            // 影片一结束、surface 不再出帧，它就把黑底露出来，正好压在 GL 的卡片上，
+            // 直到我们 `visibility=GONE` 为止（≈2–3 帧）⇒ 用户看到的那一帧黑就是它。
+            // 两条一起做：shutter 透明 + 重置播放器时保留最后一帧（不再回黑）。
+            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setKeepContentOnPlayerReset(true)
             isClickable = true
             // EX44：影片铺满"舞台矩形"而不是"窗口减信箱"。RESIZE_MODE_FILL 让画面直接撑满这块
             // 矩形 —— 原版就是这么做的：影片四边形恒为 SCWIDTH×SCHEIGHT = 960×544（savesystem.nut:
@@ -999,7 +1005,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX413 cardpx-horiz-key-boothold")
+        log("build EX414 revert-px-boot")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1115,20 +1121,14 @@ class MainActivity : AppCompatActivity() {
             renderer.setParticleRadius(v)
             log("particle radius = " + v + "（-1 = 点发射/按数据）")
         }
-        // EX412：标题粒子取证 —— `--ei pxdbg 1` 逐帧打发射器坐标/出生框/是否生成；
-        // `--ei pxbm N` 强制粒子混合（-1 = 按数据、0 = alpha、17 = 加法）做可见性 A/B
+        // EX414：只保留**诊断**开关（不改外观）—— `--ei pxdbg 1` 打发射器/绘制数，`--ei pxbm N` 强制混合 A/B
         if (intent?.hasExtra("pxbm") == true) {
             val v = intent.getIntExtra("pxbm", -1)
             renderer.setPxBmForce(v)
             log("particle blend = " + v + "（-1 = 按数据、0 = alpha、17 = 加法）")
         }
         renderer.setPxDbg((intent?.getIntExtra("pxdbg", 0) ?: 0) == 1)
-        // EX413：`--ei pxbox N` 卡片星屑出生框来源（0 = 胶囊矩形/横向 默认、1 = 数据 32×zx/zy、2 = 交换两轴）
-        renderer.setPxBox(intent?.getIntExtra("pxbox", 0) ?: 0)
-        // EX413：`--ei pxkey 0` 星屑退回数据口径（加法；浅色底上几乎看不见）
-        renderer.setPxKey((intent?.getIntExtra("pxkey", 1) ?: 1) != 0)
-        // EX412：`--ei bootdelay N`（ms）—— 片尾停帧到出卡片之间人为延时，供 screencap 取证
-        bootDelayMs = intent?.getIntExtra("bootdelay", 0) ?: 0
+        bootWaitMs = intent?.getIntExtra("bootwait", 0) ?: 0
         renderer.setIslaDbg((intent?.getIntExtra("isladbg", 0) ?: 0) == 1)
         // EX400：默认 1（字体重画）；`--ei btnfont 0` 回退到图集贴图做对照
         renderer.setDialogBtnFont((intent?.getIntExtra("btnfont", 1) ?: 1) == 1)
@@ -3610,10 +3610,8 @@ class MainActivity : AppCompatActivity() {
      *   直接 return，override.nut:5242-5251）⇒ EXTRA 保持可点停，启动/OP 关掉。
      */
     private var bootSkippable = true
-    /** EX412：这条影片是否已经"停在最后一帧"（ENDED 后又回退 34ms 暂停，防止解码器把画面清成黑） */
-    private var bootHeld = false
-    /** EX412：`--ei bootdelay N`（ms）把"停帧→卡片"这段人为拉长，供 screencap 抓证据；0 = 关 */
-    private var bootDelayMs = 0
+    /** EX414 取证：`--ei bootwait N`（ms）—— 卡片出图后**推迟 N ms 才撤影片层**，好让 `screencap` 拍到那一窗 */
+    private var bootWaitMs = 0
 
     /**
      * EX46-④：影片层被撤掉**之前**要先做的事（GL 层先盖黑）。
@@ -3627,51 +3625,16 @@ class MainActivity : AppCompatActivity() {
         hideMovie()
         syncMovieRect()
         bootSkippable = skippable
-        bootHeld = false
         bootPreHide = preHide
         bootOnEnd = onEnd
         val p = ExoPlayer.Builder(this).build()
         exo = p
         playerView.player = p
         playerView.visibility = View.VISIBLE
-        // EX412（用户："boot 视频没有暗帧，我怀疑是没画上 —— 视频放完保持在最后一帧，
-        // 直到卡片渲染完成后再撤掉视频层"）：默认播完会进 STATE_ENDED，解码器输出被回收，
-        // SurfaceView 上就成了一片黑，于是"影片尾黑"和"卡片还没画出来"两件事分不开。
-        // 打开 pauseAtEndOfMediaItems ⇒ 播到最后一帧**暂停**（state=READY、位置=末尾），
-        // 最后一帧一直留在屏上，等 [finishBootMovie] 收到"卡片已出图"的信号再撤层。
-        p.setPauseAtEndOfMediaItems(true)
         p.setMediaItem(MediaItem.fromUri(Uri.parse("asset:///movie/$name.mp4")))
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
-                    // EX412（用户：「视频播放完保持在最后一帧，直到卡片渲染完成后发出信号视频层撤掉」）：
-                    // ├ 实机日志证明 pauseAtEndOfMediaItems 对这一条 asset 没那么灵 —— 还是走到 ENDED。
-                    // ├ ENDED 之后解码输出被回收、SurfaceView 上是黑的 ⇒ 用户看到的「片尾那一瞬暗画面」
-                    // │  很可能就是**这里**，不是影片内容。
-                    // └ 所以：ENDED 一出现就**回退 2 帧再暂停**，让最后一帧重新贴回 SurfaceView 上，
-                    //    然后才走「等卡片出图再撤层」那条路 —— 中间不再出现黑。
-                    if (!bootHeld) {
-                        bootHeld = true
-                        val dur = p.duration
-                        if (dur != androidx.media3.common.C.TIME_UNSET && dur > 80) {
-                            runCatching { p.seekTo(dur - 34); p.pause() }
-                            log("boot movie: 播完 → 回退 34ms 停在最后一帧（dur=" + dur + "ms）")
-                        } else {
-                            log("boot movie: 播完（拿不到 duration，无法兜住最后一帧）")
-                        }
-                    }
-                    ui.post { finishBootMovie() }
-                    return
-                }
-                // 兜底：pauseAtEndOfMediaItems 生效时是 READY + 位置≈duration（不是 ENDED）
-                if (state == Player.STATE_READY) {
-                    val dur = p.duration
-                    val pos = p.currentPosition
-                    if (dur != androidx.media3.common.C.TIME_UNSET && dur > 0 && pos >= dur - 80) {
-                        log("boot movie: 停在最后一帧（pos=" + pos + "/" + dur + "ms）→ 等卡片出图")
-                        ui.post { finishBootMovie() }
-                    }
-                }
+                if (state == Player.STATE_ENDED) ui.post { finishBootMovie() }
             }
             // EX24：影片**首帧真的渲染出来**才撤黑罩（黑罩在 GL 层、影片在 PlayerView 层，
             // 撤早了会先看到 EXTRA 面板）。出处：`thread_movie()`（override.nut:5253-5270）
@@ -3692,27 +3655,6 @@ class MainActivity : AppCompatActivity() {
         p.prepare()
         p.play()
         log("boot movie: " + name)
-        // EX413（用户：「boot 还是有黑屏现象，是不是播放器播放完还会有一帧的黑屏」）：**是**。
-        // 走到 `STATE_ENDED` 时解码输出被回收、SurfaceView 被清成黑，之后我们再 seek 回来
-        // 也要等下一帧解码 ⇒ 中间必然露黑（上一版就是这样）。
-        // 正解是**别让它走到 ENDED**：每 16 ms 看一次位置，剩 ~60 ms 就 `pause()` 把最后一帧钉住，
-        // 然后直接走"等卡片出图再撤层"。代价是片尾最后 60 ms（≈1.5 帧）不放，肉眼不可辨。
-        val guard = object : Runnable {
-            override fun run() {
-                if (bootHeld || exo !== p || bootOnEnd == null) return
-                val dur = p.duration
-                val pos = p.currentPosition
-                if (dur != androidx.media3.common.C.TIME_UNSET && dur > 300 && pos >= dur - 60) {
-                    bootHeld = true
-                    runCatching { p.pause() }
-                    log("boot movie: 剩 " + (dur - pos) + "ms 时暂停并钉住最后一帧（pos=" + pos + "/" + dur + "）→ 等卡片出图")
-                    ui.post { finishBootMovie() }
-                    return
-                }
-                ui.postDelayed(this, 16L)
-            }
-        }
-        ui.postDelayed(guard, 16L)
     }
 
     private fun finishBootMovie() {
@@ -3736,41 +3678,27 @@ class MainActivity : AppCompatActivity() {
         // 以前这里是 `hideMovie(); cb()` —— 影片层先撤，GL 才开始切卡片，第一帧的贴图还没上传完
         // ⇒ 中间黑几帧。现在反过来：**先 cb()（切卡片 + 请求渲染）**，等渲染器真的画出标题部件
         // （`titleHasContent()`）再撤影片层；影片层在 GL 之上，正好把加载期盖住。最多等 500 ms 兜底。
-        // EX412 取证开关 `--ei bootdelay N`（ms）：把「等卡片」那一段人为拉长，
-        // 好让 `adb screencap` 能抓到「影片已停在最后一帧」的那一屏（默认 0 = 不延时）。
-        if (bootDelayMs > 0) {
-            log("boot movie: bootdelay=" + bootDelayMs + "ms → 保持最后一帧等截图")
-            ui.postDelayed({ runCatching { cb() }; runCardPoll() }, bootDelayMs.toLong())
-            return
-        }
         cb()
-        runCardPoll()
-    }
-
-    /** EX412：卡片出图后（再等 2 帧）才撤影片层 —— 影片层一直压在最上面，中间不会露黑。 */
-    private fun runCardPoll() {
         var waited = 0
         var extra = 0
         val poll = object : Runnable {
             override fun run() {
                 waited += 16
-                // EX412：不再 500 ms 就撤层（那样"卡片还没出图"时直接露黑）。影片停在最后一帧
-                // 一直盖着，等到渲染器真的画出标题部件为止；3 s 兜底只防死等（纯渲染故障才会走到）。
-                if (!renderer.titleHasContent()) {
-                    if (waited >= 3000) {
-                        log("boot movie: 等卡片超时 3 s（titleParts=0）→ 强行撤影片层")
-                        hideMovie()
-                    } else ui.postDelayed(this, 16L)
-                    return
-                }
+                if (!(renderer.titleHasContent() || waited >= 500)) { ui.postDelayed(this, 16L); return }
                 // EX410（用户："还是有一瞬间的黑屏"）：`titleHasContent()` 为真的那一帧可能还没上屏，
                 // 立刻 `hideMovie()` 会让 SurfaceView 的移除比 GL 的 present 早一拍 ⇒ 黑一帧。
                 // 所以**再过 2 帧**（32 ms）才撤影片层。
                 extra += 16
-                if (extra >= 32) {
-                    log("boot movie: 卡片已出图（等 " + waited + "ms）→ 撤影片层")
-                    hideMovie()
-                } else ui.postDelayed(this, 16L)
+                if (extra < 32) { ui.postDelayed(this, 16L); return }
+                // EX414 取证开关：卡片已经出图，但**故意多留影片层一会儿**，
+                // 让 `screencap` 能拍到"影片层还在、卡片已在下面"的那一窗（判断黑来自哪一层）。
+                if (bootWaitMs > 0) {
+                    val w = bootWaitMs; bootWaitMs = 0
+                    log("boot movie: bootwait=" + w + "ms（卡片已出图，影片层先不撤，供截图）")
+                    ui.postDelayed({ hideMovie() }, w.toLong())
+                    return
+                }
+                hideMovie()
             }
         }
         ui.postDelayed(poll, 16L)
