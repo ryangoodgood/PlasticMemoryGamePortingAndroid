@@ -1777,7 +1777,13 @@ class StageRenderer(
             // `over` 子实例是这一拍才新建的 ⇒ 只有它从 t=0 淡入（日志 `isla dbg ... base/0017 opa=0.0→1.0`）。
             // 给它一个"已经播了 300 帧"的一次性偏置：回来时直接是稳态；等焦点离开 ISLA 就把偏置清掉，
             // 之后用户自己移过去时 over 动画照常从 0 播。
-            motion()?.setInstanceBias("bt_ISLA", 300f)
+            // EX416：偏置值要落在 `bt_ISLA/over` **呼吸环最暗的相位** —— 该状态 60 帧一循环，
+            // 两个 `bm:17` 的 `isla_hi` 环在 t=0 都是 opa 255（最亮），t=30 一个降到 ~125、一个 100。
+            // 原来给 300（300 % 60 = 0）正好落在最亮帧 ⇒ 回来第一帧仍然"顶"一下（用户：「还是会闪」）。
+            // EX416（用户：「ISLA 按钮还是会闪」）：实测回来第一帧 `isla dbg n=6` —— **两份**徽章同时在画：
+            // 一份是这个状态新合成的（opa 1.0），另一份是进房间之前那个实例**还没死透**（opa 0.4~0.5，正在淡出）。
+            // 所以除了给新实例一个年龄偏置，还要把旧的 ISLA 子树实例**清掉**（等效引擎里那棵子树被重建）。
+            motion()?.let { d -> d.resetInstancesUnder("bt_ISLA"); d.setInstanceBias("bt_ISLA", 30f) }
             // EX366（复核 P1-6 剩余半条）：PC 从 LOAD/QUICKLOAD 回菜单是 **mode=1（子层仍展开）+ show4**
             // （\`title_main_menu\`：\`_motion = m_next_mode == 0 ? "show3" : "show4"\`，override.nut:6575）。
             // 这里先做到"回来时子层是展开态、光标停在对应子项"；show4 的 31 帧入场动画还没接（见文档）。
@@ -12949,6 +12955,11 @@ class StageRenderer(
         if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdrawn quads=" + pxDrawn +
             " skip=" + pxSkipIcon + " list=" + pxList.size)
         setBlend(0)
+        // EX416（用户：「进入小屋时能看到屏幕边缘的黑幕在动，貌似是旋转」）：`rotSin/rotCos/rotPx/rotPy`
+        // 是**全局**绘制状态，`drawQuad` 每帧都把它们喂给 shader。EX415 给星屑加了自转后，
+        // 循环结束没有复位 ⇒ 紧接着画的下一屏（进小屋的帘子/黑边/遮罩）继承了最后一颗星屑的角度，
+        // 表现为「边缘的黑幕在转」。这里补一次复位。
+        resetRot()
     }
     /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
     private var titleRowDbg = 0
@@ -13102,7 +13113,8 @@ class StageRenderer(
         // 并撤影片层 ⇒ 露出空画面。改成**按真正画出去的面积**判定（下面 draw 之后再赋值）。
         if (islaDbgOn && st == "menu") {
             val isla = parts.filter { p ->
-                p.icon == "0017" || p.label.equals("isla", true) ||
+                p.icon == "0017" || p.icon == "0018" || p.label.equals("isla", true) ||
+                    p.label.equals("isla_hi", true) ||
                     p.label.equals("bt_ISLA", true) || p.srcLayer.contains("ISLA", true)
             }
             AppLog.i("Plamemo", "isla dbg n=" + isla.size + " param=" + titleParam +
