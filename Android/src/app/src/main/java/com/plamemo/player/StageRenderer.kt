@@ -1789,7 +1789,16 @@ class StageRenderer(
             // EX416（用户：「ISLA 按钮还是会闪」）：实测回来第一帧 `isla dbg n=6` —— **两份**徽章同时在画：
             // 一份是这个状态新合成的（opa 1.0），另一份是进房间之前那个实例**还没死透**（opa 0.4~0.5，正在淡出）。
             // 所以除了给新实例一个年龄偏置，还要把旧的 ISLA 子树实例**清掉**（等效引擎里那棵子树被重建）。
-            motion()?.let { d -> d.resetInstancesUnder("bt_ISLA"); d.setInstanceBias("bt_ISLA", 30f) }
+            // EX419（用户：「over 呼吸开始一瞬间好像观察到两次变化」）：**不再给年龄偏置**。
+            // 偏置 30 等于把徽章直接塞到呼吸中段（环 A 已在变暗），随后 A 又淡到 0、59→60 再弹回最亮 ——
+            // 一进菜单就看到"变暗 + 变亮"两次变化。现在让它和 PC 一样**从 t=0 起播**（t=0 就是最亮，
+            // 之后线性淡出），只保留"清掉旧子树实例"（那条是修双份残影的，和呼吸相位无关）。
+            // EX419（用户：「ISLA 回菜单消失再出现」）：**层名写错了** —— 数据里徽章的实例层叫 `isla`
+            // （`TITLE_MENU_BASE/normal` 的 layer[1]：label=isla、src=bt_ISLA），而实例 key 是由
+            // **层 label 链**拼的（`sample()` 的 `p2 = path + "/" + L.label`），所以传 "bt_ISLA" 一次都
+            // 匹配不上：旧实例从来没被清掉（实测回来那 ~11 帧 `isla dbg n=6`，多出的一份 base 卡在 opa 0），
+            // 之前 `setInstanceBias("bt_ISLA", …)` 同样从未生效。这里改成真实层名 `isla`。
+            motion()?.resetInstancesUnder("isla")
             // EX366（复核 P1-6 剩余半条）：PC 从 LOAD/QUICKLOAD 回菜单是 **mode=1（子层仍展开）+ show4**
             // （\`title_main_menu\`：\`_motion = m_next_mode == 0 ? "show3" : "show4"\`，override.nut:6575）。
             // 这里先做到"回来时子层是展开态、光标停在对应子项"；show4 的 31 帧入场动画还没接（见文档）。

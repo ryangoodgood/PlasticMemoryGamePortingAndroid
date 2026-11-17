@@ -626,6 +626,19 @@ class MotionDoc(src: String) {
         fun mz(x: Float, y: Float) = x + (y - x) * zf
         /** 不透明度通道（opa）单独一条进度：PC 用帧上的 `occ`→easing */
         fun mo(x: Float, y: Float) = x + (y - x) * of
+        /**
+         * EX419（用户：「菜单的粒子出生后只沿一个方向旋转，现在过程中会突然反向」）：
+         * 角度按**最短路径**插值（差 > 180° 就补/减 360°）。
+         * `bt_START/star` 的帧是 0 → 90 → 180 → 360 → **179** → 359：
+         * 直接线性插值会在 360→179 这一段**倒转 181°**（就是看到的"突然反向"），
+         * 按最短路径则等价于 360→539（继续正转 179°），整圈都是同一个方向。
+         */
+        fun ma(x: Float, y: Float): Float {
+            var d = y - x
+            while (d > 180f) d -= 360f
+            while (d < -180f) d += 360f
+            return x + d * f
+        }
         // mesh：两边都有就逐顶点插值；只有一边有 ⇒ 沿用有值的那一边（中间帧没写 mesh 视为不变）。
         // 依据：`diary/next` 的 `left_mesh` f0 是**终止帧**（t<8 根本不画），f1..f3 每帧都写了 bp；
         // `prev/right_mesh` 的 f0 也是终止帧。真正需要「沿用」的只是段首有、段尾没写的写法。
@@ -637,7 +650,7 @@ class MotionDoc(src: String) {
         val lerpedColor = if (colorLerpEnabled) lerpColor(a, b, f) else (if (a.hasColor) a.color else 0)
         val hasColorOut = if (colorLerpEnabled) colorLerpHad else a.hasColor
         return Content(a.src, a.icon, m(a.cx, b.cx), m(a.cy, b.cy), mz(a.zx, b.zx), mz(a.zy, b.zy),
-            mo(a.opa, b.opa), m(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
+            mo(a.opa, b.opa), ma(a.angle, b.angle), a.bm, m(a.timeOffset, b.timeOffset), true,
             a.ccc, a.zcc, a.bmExplicit, hasColorOut,
             // `color`：默认仍是**离散**（沿用段首帧的判定，press 闪层「4 帧亮 / 4 帧灭」靠它）；
             // EX330：`colorLerpEnabled` 时按**引擎语义**插值（eluna：`interpolate_native_packed_color`）——
