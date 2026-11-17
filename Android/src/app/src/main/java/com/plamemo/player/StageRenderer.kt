@@ -12674,12 +12674,17 @@ class StageRenderer(
         var obj = ""; var st = ""
     }
     /** EX410（用户："卡片点 START 后的粒子不会立刻清除，进菜单还能看到在原 start 位置消失"）：
-     *  给 MainActivity 一个显式的清粒子入口，在 `enterMenu()` 里调一次。 */
-    fun clearParticlesNow() { pxList.clear(); pxEm.clear() }
+     *  给 MainActivity 一个显式的清粒子入口，在 `enterMenu()` 里调一次。
+     *
+     *  EX412：改成**只置标志、由 GL 线程真正清**。以前这里直接 `pxList.clear()` 是从 UI 线程
+     *  改渲染持有者的 ArrayList（与 EX399 的 ConcurrentModificationException 同一类竞态），
+     *  清理与"同帧新生成"还会互相插队 ⇒ 转场里仍能看到没清干净的粒子。 */
+    fun clearParticlesNow() { pxClearReq = true }
 
     private val pxList = ArrayList<Px>()
     private var pxTick = 0
     private var pxDbg = 0
+    private var pxDbgTick = 0
     // EX377（用户 E2："要"）：光标星芒**默认开**。`--ei particles 0` 可关掉做 A/B。
     @Volatile private var particlesOn = true
     fun setParticles(b: Boolean) { particlesOn = b }
@@ -12700,7 +12705,21 @@ class StageRenderer(
     }
 
     /** 每个发射器的运行状态（按 label 区分）。引擎里 trigger=1 的那颗是"边沿脉冲"，只在激活时爆一次。 */
-    private class PxEm { var timer = 0f; var fired = false; var lastSeen = 0L }
+    private class PxEm {
+        var timer = 0f
+        var fired = false
+        var lastSeen = 0L
+        /** EX412：上一次爆在第几个循环周期（-1 = 还没爆过）；周期变了才重新上膛 */
+        var firedCyc = -1
+    }
+    /** EX412：UI 线程请求清粒子（见 clearParticlesNow）；只在 GL 线程消费 */
+    @Volatile private var pxClearReq = false
+    /** EX412：`--ei pxdbg 1` 逐帧打印标题粒子状态（发射器坐标/出生框/是否生成） */
+    @Volatile private var pxDbgOn = false
+    fun setPxDbg(b: Boolean) { pxDbgOn = b; runCatching { motion()?.emitterDbg = b } }
+    /** EX412：`--ei pxbm N` 强制粒子混合（-1 = 按数据；0 = alpha；17 = 加法），做可见性 A/B */
+    @Volatile private var pxBmForce = -1
+    fun setPxBmForce(v: Int) { pxBmForce = v }
     private val pxEm = HashMap<String, PxEm>()
     private var pxLastMs = 0L
 
@@ -12799,21 +12818,41 @@ class StageRenderer(
         pxList.add(p)
     }
 
-    private fun updateParticles(doc: MotionDoc, emitters: List<MotionDoc.Part>) {
+    /**
+     * @param clock 发射器所属实例的当前帧（EX412）。bt_START/on 的发射器只在 t=40 有内容，
+     *              而该状态 loopTime=40 / lastTime=101 ⇒ 每 61 帧回到 t=40 再爆一次；
+     *              <0 表示不按循环上膛（老行为：整个会话只爆一次）。
+     */
+    private fun updateParticles(doc: MotionDoc, emitters: List<MotionDoc.Part>, clock: Float = -1f) {
         val rnd = java.util.Random()
         val now = android.os.SystemClock.uptimeMillis()
         val dt = if (pxLastMs == 0L) 1f else ((now - pxLastMs) / 16.7f).coerceIn(0f, 4f)
         pxLastMs = now
         pxTick++
+        // EX412：UI 线程的清请求在本帧生成之前落地（线程安全 + 不被同帧新粒子插队）
+        if (pxClearReq) { pxClearReq = false; pxList.clear(); pxEm.clear() }
         for (e in emitters) {
             if (e.pMotions.isEmpty()) continue
             val st = pxEm.getOrPut(e.label) { PxEm() }
             st.lastSeen = now
             if (e.pTrigger == 1) {
-                if (st.fired) continue
-                st.fired = true
+                // EX412：按循环周期上膛。bt_START/on = 触发帧 40 + 周期 61 ⇒ 每 ~1 s 爆一次，
+                // 与数据里「胶囊每秒闪一下」是同一拍（EX411 之前只爆一次，之后永远不再出粒子）。
+                val cyc = if (e.pPeriod > 0.5f && clock >= 0f) {
+                    if (clock < e.pTriggerAt) -1 else ((clock - e.pTriggerAt) / e.pPeriod).toInt()
+                } else -1
+                if (cyc >= 0) {
+                    if (st.firedCyc == cyc) continue
+                    st.firedCyc = cyc
+                } else {
+                    if (st.fired) continue
+                    st.fired = true
+                }
                 val n = (e.pFmin + rnd.nextFloat() * (e.pFmax - e.pFmin)).toInt().coerceAtLeast(1)
                 repeat(n) { spawnPx(doc, e, rnd) }
+                if (pxDbgOn) AppLog.i("Plamemo", "px burst em=" + e.label + " n=" + n +
+                    " at=" + f1(if (pxOvX.isNaN()) e.cx else pxOvX) + "," +
+                    f1(if (pxOvY.isNaN()) e.cy else pxOvY) + " cyc=" + cyc + " clock=" + f1(clock))
             } else {
                 st.timer -= dt
                 var guard = 0
@@ -12853,26 +12892,48 @@ class StageRenderer(
                     " life=" + lives.joinToString(";"))
         }
         // 画：把粒子动作在该年龄的部件搬到粒子位置（alpha = 粒子 opa × 发射器 opa；混合按数据 bm）
+        var pxDrawn = 0   // EX412：真正画出去的四边形数（排查"列表里有粒子但屏上没有"）
+        var pxSkipIcon = 0
         for (p in pxList) {
             val sub = doc.parts(p.obj, p.st, p.age)
+            if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdraw p age=" + f1(p.age) +
+                " life=" + f1(p.life) + " at=" + f1(p.x) + "," + f1(p.y) + " sc=" + f1(p.sc) +
+                " parts=" + sub.size + " opa=" + f1(p.opa))
             for (q in sub) {
-                val ic = doc.icon(q.tex, q.icon) ?: continue
-                val pg = motionPage("pm_title", q.tex); if (pg == 0) continue
+                val ic = doc.icon(q.tex, q.icon) ?: run { pxSkipIcon++; continue }
+                val pg = motionPage("pm_title", q.tex); if (pg == 0) { pxSkipIcon++; continue }
                 val (pw, ph) = motionPageSize["pm_title/" + q.tex] ?: (1024 to 1024)
                 val w = ic.w * q.sx * p.sc
                 val h = ic.h * q.sy * p.sc
-                if (w <= 0.3f || h <= 0.3f) continue
+                if (w <= 0.3f || h <= 0.3f) { pxSkipIcon++; continue }
                 // EX397（用户："主菜单的粒子位置偏了"）：`doc.parts()` 返回的是**绝对**舞台坐标
                 // （中心固定 480,272）；而这里要的是"相对粒子出生点的偏移"。
                 // 以前直接 `p.x + q.cx` ⇒ 每颗粒子被多加了半个屏（+480,+272），整体偏到右下。
                 val x = p.x + (q.cx - 480f - ic.ox * q.sx) * p.sc
                 val y = p.y + (q.cy - 272f - ic.oy * q.sy) * p.sc
                 resetRot()
-                setBlend(blendFor(q))
+                // EX412：`--ei pxbm N` 可强制粒子混合做可见性 A/B（-1 = 按数据）
+                setBlend(if (pxBmForce >= 0) pxBmForce else blendFor(q))
+                // EX412：粒子也要过 `color` 的 MODULATE2X（EX324 口径：有效倍数 = 2×c/255）。
+                // `bt_START/star` 的 t=15..120 都写着 `color:-1`（纯白副本）⇒ **2 倍**；
+                // 以前粒子完全没应用 color，星屑只有数据亮度的一半，在浅色卡片上几乎看不出来。
+                var pr = 1f; var pg2 = 1f; var pb = 1f
+                if (q.hasColor) {
+                    if (q.color == -1) { pr = 2f; pg2 = 2f; pb = 2f }
+                    else if (q.color != 0) {
+                        val ci = q.color
+                        pr = ((ci shr 16) and 0xFF) / 127.5f
+                        pg2 = ((ci shr 8) and 0xFF) / 127.5f
+                        pb = (ci and 0xFF) / 127.5f
+                    }
+                }
                 drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                    x, y, w, h, 1f, 1f, 1f, (q.opa * p.opa).coerceIn(0f, 1f))
+                    x, y, w, h, pr, pg2, pb, (q.opa * p.opa).coerceIn(0f, 1f))
+                pxDrawn++
             }
         }
+        if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdrawn quads=" + pxDrawn +
+            " skip=" + pxSkipIcon + " list=" + pxList.size)
         setBlend(0)
     }
     /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
@@ -13033,6 +13094,9 @@ class StageRenderer(
         }
         drawMotionParts("pm_title", parts, 1f, 0f, 1f, titleDy)
         if (particlesOn) {
+            // EX412：UI 线程的清请求先落地（转场那一下必须立刻清掉 START 位置残留的星屑；
+            // 以前只在 updateParticles 里消费，而菜单稳态前 gate=false、那条路根本不会走）
+            if (pxClearReq) { pxClearReq = false; pxList.clear(); pxEm.clear() }
             // EX403（用户两轮："能覆盖整个按钮" → "还是大了"）：范围取**当前焦点那一行菜单项的矩形**
             // （数据里 new game 161×24 / continue 159×23 / … ⇒ 半宽 ≈80、半高 ≈12），
             // 而不是光标 sprite（185×59，纵向太长）。取不到这一行才退回光标、再退回源码 ±16。
@@ -13084,6 +13148,7 @@ class StageRenderer(
             // 偏到按钮位置的。这里直接把**胶囊画出来的那个矩形**（icon 0000 的 ox/oy + 尺寸）
             // 当作出生区，粒子就落在按钮上，而且粒子是在部件之后画的 ⇒ 一定在卡片上面。
             pxOvX = Float.NaN; pxOvY = Float.NaN
+            var cardReady = false
             if (st == "card") {
                 val cap = parts.firstOrNull { it.label == "icon1" && it.icon == "0000" && it.tex == "tex#000" }
                 val capIc = cap?.let { doc.icon(it.tex, it.icon) }
@@ -13095,13 +13160,39 @@ class StageRenderer(
                     pxHalfW = ws / 2f * 0.8f
                     pxHalfH = hs / 2f * 1.2f
                 }
+                // EX412（用户：「卡片界面 start 按钮附近没有粒子，pc 版是有的」）：出生框改用
+                // **发射器自己的尺寸**（`emitterPart` 的 eW/eH = 32×zx / 32×zy）。
+                // `bt_START/on` 的发射器 t=40 是 zx=0.8 / zy=6 ⇒ 25.6 × 192 px，正好是按钮上下一条。
+                val em0 = emitters.firstOrNull()
+                if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
+                    pxHalfW = em0.eW / 2f
+                    pxHalfH = em0.eH / 2f
+                }
+                cardReady = !pxOvX.isNaN() && elapsed >= 40f
             }
-            val menuReady = (st == "card" && !pxOvX.isNaN() && elapsed >= 40f) ||
-                            (st == "menu" && elapsed >= 62f && menuReturnT0 == 0L)
-            if (emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset && !offScreen) {
-                updateParticles(doc, emitters)
+            val menuReady = st == "menu" && elapsed >= 62f && menuReturnT0 == 0L
+            // 卡片这条**不再要求 boxPart**：卡上没有「new game / 光标」这类部件，出生框由上面的 pxOv
+            // 与发射器尺寸给出；`noOffset`/`offScreen` 也只对菜单那套（按发射器原坐标）成立。
+            val canSpawn = if (cardReady) emitters.isNotEmpty()
+                           else emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset && !offScreen
+            if (canSpawn) {
+                if (st == "card") {
+                    // 周期 = bt_START/on 的 (lastTime − loopTime) = 101 − 40 = 61 帧
+                    val per = doc.stateLastTime("bt_START", "on") -
+                              Math.max(0f, doc.stateLoopTime("bt_START", "on"))
+                    for (e in emitters) e.pPeriod = if (per > 1f) per else 0f
+                }
+                updateParticles(doc, emitters, if (st == "card") elapsed else -1f)
             } else {
                 pxList.clear(); pxEm.clear()
+            }
+            if (pxDbgOn && pxDbgTick++ % 6 == 0) {
+                val ems = emitters.joinToString("|") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) +
+                    " e=" + f1(it.eW) + "x" + f1(it.eH) + " trig=" + it.pTrigger + " opa=" + f1(it.opa) }
+                AppLog.i("Plamemo", "pxdbg st=" + st + " t=" + f1(elapsed) + " em=" + emitters.size +
+                    " [" + ems + "] box=" + (boxPart?.label ?: "-") + " ov=" + f1(pxOvX) + "," + f1(pxOvY) +
+                    " hw=" + f1(pxHalfW) + " hh=" + f1(pxHalfH) + " cardReady=" + cardReady +
+                    " menuReady=" + menuReady + " spawn=" + canSpawn + " n=" + pxList.size)
             }
         }
         return true

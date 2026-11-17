@@ -249,6 +249,10 @@ class MotionDoc(src: String) {
         var pTriVolume = false
         /** prt.range（mask bit5）：散布半径；我们的数据没有 range ⇒ 0 */
         var pRange = 0f
+        /** EX412：`trigger=1` 那一帧的**帧号**（`bt_START/on` 的发射器 = t=40），用于按循环周期重新上膛 */
+        var pTriggerAt = 0f
+        /** EX412：该状态的循环周期（lastTime − loopTime，帧；0 = 不循环，只爆一次） */
+        var pPeriod = 0f
         /** particleDeleteOutsideScreen（数据原值）：1 = 飞出屏幕就删 */
         var pDeleteOutside = false
         /**
@@ -484,6 +488,11 @@ class MotionDoc(src: String) {
 
     /** 某个状态的总时长（帧）。粒子寿命按粒子动作自己的 `lastTime` 取，不再硬编码。 */
     fun stateLastTime(obj: String, state: String): Float = st(obj, state)?.lastTime ?: 0f
+    /**
+     * 某个状态的循环下界（帧）。EX412：`bt_START/on` = 101 / loop 40 ⇒ 周期 **61 帧**，
+     * 发射器内容在 t=40（`prt.trigger=1`）⇒ 每 61 帧爆一次，不是整个会话只爆一次。
+     */
+    fun stateLoopTime(obj: String, state: String): Float = st(obj, state)?.loopTime ?: -1f
 
     // ---- 时间线求值 -------------------------------------------------------
 
@@ -1141,7 +1150,15 @@ class MotionDoc(src: String) {
      *  · 状态顶层（`TITLE_MENU_BASE/cursor` 的 `レイヤ1`）→ 走 [sample]；
      *  · 某个层的 children 里（`bt_START/on` 的 `アイラ1` 挂在 `layer[1]` 下面）→ 走 [emitLayer]。
      */
+    /** EX412 取证：打印发射器的 opa 来源（pxdbg 打开时挂上，每秒几条） */
+    @Volatile var emitterDbg = false
+    private var emitterDbgN = 0
+
     private fun emitterPart(L: Layer, c: Content, ox: Float, oy: Float, opaMul: Float, i: Int): Part {
+        if (emitterDbg && emitterDbgN++ % 60 == 0) {
+            AppLog.i("Plamemo", "emitPart " + L.label + " opaMul=" + opaMul + " c.opa=" + c.opa +
+                " c.zx=" + c.zx + " c.zy=" + c.zy + " at=" + (ox + c.cx) + "," + (oy + c.cy))
+        }
         val p = Part()
         p.emitter = true
         p.label = L.label
@@ -1186,6 +1203,9 @@ class MotionDoc(src: String) {
             }
             if (has(32)) p.pRange = prt.optDouble("range", 0.0).toFloat()   // 散布半径（我们的数据没有）
         }
+        // EX412：记下这一帧的帧号 —— `bt_START/on` 的发射器只在 t=40 有内容（trigger=1），
+        // 而该状态 loopTime=40 / lastTime=101 ⇒ 每 61 帧回到 t=40 再爆一次。
+        p.pTriggerAt = L.frames.optJSONObject(i)?.optDouble("time", 0.0)?.toFloat() ?: 0f
         return p
     }
 
