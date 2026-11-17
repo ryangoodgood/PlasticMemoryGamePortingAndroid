@@ -1041,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX422 crashpage-only")
+        log("build EX424 adv-msgwin-wait")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1168,6 +1168,8 @@ class MainActivity : AppCompatActivity() {
         // EX423：**只有显式传了才覆盖**（默认开，见 StageRenderer.msgWinMotion）；`--ei msgwin 0` 退回烘焙 atlas
         if (intent?.hasExtra("msgwin") == true) renderer.msgWinMotion = intent.getIntExtra("msgwin", 1) == 1
         if (intent?.hasExtra("msgwinrings") == true) renderer.msgWinRings = intent.getIntExtra("msgwinrings", 0) == 1
+        // EX424：消息窗逐帧部件表只在显式要求时打（默认关 —— EX423 那版是常开 + 不递减，把 app.log 刷爆）
+        if (intent?.hasExtra("msgdbg") == true) renderer.setMsgWinDbg(intent.getIntExtra("msgdbg", 60))
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
         val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
         if (crashTest > 0) {

@@ -189,6 +189,7 @@ class StageRenderer(
         lipVols = null; lipWho = ""
         // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
         winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
+        waitT0 = 0L                     // EX424：每句重算等待三角的动画起点
     }
 
     /** 窗口动画进度 0..1；1 = 已完成。
@@ -970,16 +971,9 @@ class StageRenderer(
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
-            // EX423：右下角「▶ 等待」三角（`MSGWIN/key_wait`，70 帧循环：三角 + 依次亮起的小刻度）。
-            // `normal` 里那个 `keywait07` 是 opa=0 的占位，位置 (852,557) —— 真动画由这个状态提供。
-            if (revealAll) {
-                val wl = md.stateLastTime("MSGWIN", "key_wait").let { if (it > 0f) it else 70f }
-                val wparts = md.parts("MSGWIN", "key_wait", (el % wl), emptyMap(), emptyMap())
-                if (wparts.isNotEmpty()) {
-                    for (wp in wparts) { wp.cx += 852f; wp.cy += 557f }
-                    drawMotionParts("pm_main", wparts, 1f, winDy, wt)
-                }
-            }
+            // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
+            // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
+            // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
         } else {
             drawParts(ui.optJSONArray("win"), winDy, wt)
         }
@@ -1027,6 +1021,62 @@ class StageRenderer(
             if (idx >= maxLines) break
             drawTextRun(fontCodes, "textfont24", ln, bx, by + 1f + idx * lineH + winDy, mr, mg, mbl)
         }
+        // EX424：等待三角贴在最后一行文字的右端（见 drawMsgWait 注释）
+        drawMsgWait(if (msgWinMotion) motion("pm_main") else null, lines, bx, by, lineH, maxLines, winDy, wt)
+        if (msgWinDbgLeft > 0) msgWinDbgLeft--      // EX424：逐帧日志只在 `--ei msgdbg N` 时打 N 帧
+    }
+
+    /**
+     * EX424：消息窗的「等待输入」标记（`MSGWIN/key_wait`，70 帧一圈）。
+     * 数据实况：t=0..30 是沙漏（icon 0008，t=30 翻面 angle 179），t=31/35/39/43/47/51/55 依次换成
+     * 0002..0007 再回 0008 —— 是**同一个标记在逐格变形**（每帧只有 1 个部件），不是 7 颗刻度一起亮。
+     *
+     * 以前两个问题叠在一起，实机永远看不见它：
+     * ① **位置**：数据里 `normal` 的 `key_wait` 实例落在 (852,557)，而舞台只有 960×544 ⇒ 整块在屏外；
+     *    原版是**运行时**把它挪到"当前文字的绘制位置"（`override.nut:14591 updateWaitState()` /
+     *    `onMotionStop()` 里的 `setCoord(msgAreaLeft + render.getRenderCurX(), msgAreaTop + render.getRenderCurY())`）。
+     * ② **时机**：以前判 `revealAll` —— 那个只有"点一下"才置真，自然打完字永远不会出。
+     *    现在判 `revealed()`（打字机走完或用户点过），与 PC 的 `currentWait` 同口径。
+     */
+    private fun drawMsgWait(md: MotionDoc?, lines: List<String>, bx: Float, by: Float, lineH: Float,
+                            maxLines: Int, winDy: Float, alpha: Float) {
+        val d = md ?: run { waitT0 = 0L; return }
+        if (body.isEmpty() || !revealed() || !d.hasObject("MSGWIN")) { waitT0 = 0L; return }
+        val wl = d.stateLastTime("MSGWIN", "key_wait").let { if (it > 0f) it else 70f }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (waitT0 == 0L) waitT0 = now
+        val wf = ((now - waitT0) / 1000f * 60f) % wl
+        val parts = d.parts("MSGWIN", "key_wait", wf, emptyMap(), emptyMap())
+        if (msgWinDbgLeft > 0) AppLog.i("Plamemo", "msgwait wf=" + wf.toInt() + " n=" + parts.size +
+            " :: " + parts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
+                " " + it.sx + "x" + it.sy + " a=" + it.opa })
+        if (parts.isEmpty()) return
+        val li = (lines.size - 1).coerceIn(0, maxLines - 1)
+        // 笔位 = 消息区左上 + 最后一行已画宽度（与 `drawTextRun` 的 `pen` 同口径）
+        val caretX = bx + textWidth(fontCodes, lines.getOrElse(li) { "" })
+        val caretY = by + li * lineH
+        // ⚠ part 的 cx/cy 已经是**绝对舞台坐标**（`parts()` 采样时加了 w/2、h/2）——
+        // 这个状态自己的锚点就在 (480,272)，所以位移量 = 目标笔位 − (480,272)。
+        // （EX423 那版直接 += 852,557 正是这个错误的第二层：绝对的 852 又加了一次中心 480 = 1332，早出屏了。）
+        val dx = caretX + 10f - 480f
+        val dy = caretY + lineH * 0.42f - 272f
+        for (p in parts) { p.cx += dx; p.cy += dy }
+        drawMotionParts("pm_main", parts, 1f, winDy, alpha)
+    }
+
+    /** 一串字的总前进宽度（口径同 `wrapText` / `drawTextRun`：`width` 优先，缺则 `w`） */
+    private fun textWidth(codes: Map<String, IntArray>, s: String): Float {
+        var w = 0f
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val key = String(Character.toChars(cp))
+            i += Character.charCount(cp)
+            if (key.length == 1 && invisible(key[0])) continue
+            if (codes[key] == null && isBlank(key)) { w += bodySize / 2f; continue }
+            w += advOf(codes, key)
+        }
+        return w
     }
 
     /** 不可见字符：不画、不走位（编辑器 fontInvis；BOM / 零宽 / 双向控制符 / C1 / 控制字符） */
@@ -2519,7 +2569,15 @@ class StageRenderer(
      * `--ei msgwin 0` 可退回烘焙 atlas（对比/兜底用）。
      */
     @Volatile var msgWinMotion = true
-    private var msgWinDbgLeft = 6
+    /**
+     * 逐帧部件表的剩余打印帧数。**默认 0**：EX423 时固定是 6 又没人递减 ⇒ 每帧都往
+     * `app.log` 打 11 行部件表（≈60 行/秒），8 MB 的滚动日志约 11 分钟就被自己冲掉，
+     * 现场取证全废（真机 `cache/recent.log` 已被它刷满）。现在只由 `--ei msgdbg N` 打开。
+     */
+    @Volatile private var msgWinDbgLeft = 0
+    fun setMsgWinDbg(n: Int) { msgWinDbgLeft = n.coerceIn(0, 600) }
+    /** EX424：等待三角的动画起点（正文显示完才开始算；0 = 未开始） */
+    @Volatile private var waitT0 = 0L
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
