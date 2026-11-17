@@ -1465,6 +1465,12 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
+        // EX417（用户：「进入小屋时屏幕边缘的黑幕在动，貌似是旋转」）：`drawSolid` **手写 uniform、
+        // 不经过 drawQuad**，从来没喂过 uRot/uPivot ⇒ 黑罩/底衬会沿用同一帧上一笔设置的角度
+        // （角色/粒子带 `angle` 时就会转）。这里显式归零。
+        resetRot()
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
         GLES20.glUniform1f(uAlpha, 1f)
         GLES20.glUniform4f(uColor, r, g, b, a)
         quad.position(0)
@@ -10633,6 +10639,7 @@ class StageRenderer(
         val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
         val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
         val y = -(1f - prog) * 544f
+        resetRot()   // EX417：帘子是全屏平面，不能继承上一笔的旋转
         drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
             0f, y, 960f, 544f, 1f, 1f, 1f, 1f)
     }
@@ -12041,10 +12048,22 @@ class StageRenderer(
         AppLog.i("Plamemo", "isla enabled=" + islaEnabledCache + "（首次求值 cache）")
         return v
     }
-    /** 刷新缓存（读档/写档/进标题时调）。值变化才打日志。 */
+    /**
+     * 刷新缓存（读档/写档/进标题时调）。值变化才打日志。
+     *
+     * EX417（用户：「从 extra 或 config 等界面回来后 isla 依旧会消失」）：**只升不降**。
+     * EXTRA/CONFIG 退出会走 `sysSave` → `writeSystemData()` → `refreshIslaEnabled()`，
+     * 而写档之后、`Flow.sys` 重新装配之前读到的那份表可能还不含 `scn_end` ⇒ 判成"未通关"，
+     * 于是 `isla::disable=1` 把徽章整层压成 opa 0（= 消失）。一旦本会话确认过"已解锁"，
+     * 就不要再被这种半更新降级；只有升级（0→1）才更新缓存。
+     */
     fun refreshIslaEnabled() {
         val v = if (isIslaRouteEnd()) 1 else 0
         val old = islaEnabledCache
+        if (old == 1 && v == 0) {
+            AppLog.i("Plamemo", "isla enabled 1→0 被忽略（写档后半更新，保持已解锁）")
+            return
+        }
         islaEnabledCache = v
         if (old != v) AppLog.i("Plamemo", "isla enabled " + old + "→" + v + "（refreshIslaEnabled）")
     }
