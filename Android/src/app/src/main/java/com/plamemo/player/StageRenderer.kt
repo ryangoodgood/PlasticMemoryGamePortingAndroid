@@ -1773,6 +1773,11 @@ class StageRenderer(
             // 后 elapsed 只有 31 < 61，steady() 又接着从 t=31 播 `show`。把起点前移过 `show`
             // 的总长（62 帧 ≈ 1033 ms，这里取 1100 ms 留余量）—— 之后 steady() 只走 normal。
             titleT0 = now - MENU_INSTANCE_AGE_MS
+            // EX415（用户：「ISLA 按钮在从小屋回来后还是会闪一下」）：主菜单时钟前移了，但 ISLA 徽章的
+            // `over` 子实例是这一拍才新建的 ⇒ 只有它从 t=0 淡入（日志 `isla dbg ... base/0017 opa=0.0→1.0`）。
+            // 给它一个"已经播了 300 帧"的一次性偏置：回来时直接是稳态；等焦点离开 ISLA 就把偏置清掉，
+            // 之后用户自己移过去时 over 动画照常从 0 播。
+            motion()?.setInstanceBias("bt_ISLA", 300f)
             // EX366（复核 P1-6 剩余半条）：PC 从 LOAD/QUICKLOAD 回菜单是 **mode=1（子层仍展开）+ show4**
             // （\`title_main_menu\`：\`_motion = m_next_mode == 0 ? "show3" : "show4"\`，override.nut:6575）。
             // 这里先做到"回来时子层是展开态、光标停在对应子项"；show4 的 31 帧入场动画还没接（见文档）。
@@ -12921,6 +12926,17 @@ class StageRenderer(
                 val x = p.x + (q.cx - 480f - ic.ox * q.sx) * p.sc
                 val y = p.y + (q.cy - 272f - ic.oy * q.sy) * p.sc
                 resetRot()
+                // EX415（用户：「卡片的粒子有旋转吧」）：**数据里有 angle** —— `bt_START/star` 的帧是
+                // t=0 无 / t=15 `angle:90` / t=30 `180` / t=60 `360` / t=90 `179` / t=120 `359`，
+                // 也就是星屑在**自转**（120 帧转一圈多一点）。以前这里无条件 `resetRot()` ⇒ 只会平移不会转。
+                // 旋转轴与 `drawMotionParts` 同口径：图层的**锚点**（= 图标 origin 所在处），不是四边形中心。
+                if (q.angle != 0f) {
+                    val rad = Math.toRadians(q.angle.toDouble())
+                    rotSin = Math.sin(rad).toFloat()
+                    rotCos = Math.cos(rad).toFloat()
+                    rotPx = p.x + (q.cx - 480f) * p.sc
+                    rotPy = p.y + (q.cy - 272f) * p.sc
+                }
                 // EX414（用户：「对粒子发生器的修改回退，之前的粒子外观就是对的」）：**回到数据口径** ——
                 // 混合按帧上的 `bm`（`bt_START/star` = 17 加法），顶点色恒 1，不再做 MODULATE2X、不再抠黑底。
                 // `--ei pxbm N` 只保留作诊断 A/B（默认 -1 = 按数据）。
@@ -13055,6 +13071,8 @@ class StageRenderer(
             else -> 0f
         }
         val selectFor = mapOf("bt_ISLA" to islaSel)
+        // EX415：焦点离开 ISLA 后撤掉那个"一次年龄偏置"，用户再移上去时 over 仍从 0 播
+        if (titleParam != 5) doc.clearInstanceBias("bt_ISLA")
         // 子层的 param 只喂给子层那几趟：normal2 的 `param` 是「光标行」，和主菜单的 0..5 不是一回事
         val subParams = params + ("param" to subSel.toFloat())
         for ((o, s2, t2) in passes) {

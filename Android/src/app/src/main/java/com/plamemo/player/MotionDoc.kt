@@ -1074,6 +1074,22 @@ class MotionDoc(src: String) {
      * 换成 ConcurrentHashMap 后两边互不干扰。
      */
     private val instStart = java.util.concurrent.ConcurrentHashMap<String, InstKey>()
+    /**
+     * EX415：**一次性实例年龄偏置**。新建实例默认从 t=0 开始（`start = curNow`），
+     * 对"从房间/EXTRA 回到已经站住的主菜单"这种情况是错的 —— 主菜单时钟被前移了 1100 ms（EX46），
+     * 但 ISLA 徽章的 `over` 子实例是这一拍才建的，于是**只有它从 0 淡入**（用户："ISLA 按钮回来会闪一下"）。
+     * 这里给某个 label 子树登记一个"已经播了多少帧"的偏置，**下一个新建实例**用它当起点（用完即删）。
+     */
+    private val instBias = java.util.concurrent.ConcurrentHashMap<String, Float>()
+    fun setInstanceBias(label: String, frames: Float) { if (label.isNotEmpty() && frames > 0f) instBias[label] = frames }
+    fun clearInstanceBias(label: String) { instBias.remove(label) }
+    private fun biasFor(key: String): Float {
+        var best = 0f
+        for ((lab, v) in instBias) {
+            if (key.contains("/" + lab + "/") || key.endsWith("/" + lab)) { if (v > best) best = v }
+        }
+        return best
+    }
 
     /** 当前这次采样的"现在"（帧）。递归中不变，只由 [parts]/[partsWithVars] 设定。 */
     private var curNow = 0f
@@ -1108,7 +1124,8 @@ class MotionDoc(src: String) {
     private fun instanceClock(key: String, c: Content): Float {
         val ck = c.src + "|" + c.icon
         val prev = instStart[key]
-        val start = if (prev != null && prev.content == ck) prev.start else curNow
+        val bias = if (prev != null && prev.content == ck) 0f else biasFor(key)
+        val start = if (prev != null && prev.content == ck) prev.start else curNow - bias
         if (prev == null || prev.content != ck) {
             instStart[key] = InstKey(ck, start)
             if (instDbg) AppLog.i("Plamemo",
