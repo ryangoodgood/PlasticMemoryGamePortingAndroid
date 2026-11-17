@@ -232,6 +232,10 @@ class MotionDoc(src: String) {
         var flipY = false
         // type=4 粒子发射器（目标为空的部件）
         var emitter = false
+        /** EX413：发射器来自哪个对象/状态（`bt_START/on` 的发射器在**菜单**里也还在部件表里 ——
+         *  `menuCardVisible` 那两趟会一直画卡片层 —— 必须按来源过滤，否则菜单里会在 START 位置冒粒子） */
+        var srcObj = ""
+        var srcState = ""
         // prt 缺省值按引擎口径（emotedriver_d 反汇编：零化后写死 f=10/10、v=0/0、a=0/0、z=1/1、trigger=0、range=0）
         var pTrigger = 0                      // 0=周期发射（每 60/f 帧一颗）、1=触发帧一次爆 f 颗
         var pFmin = 10f; var pFmax = 10f      // trigger=0 时是频率(Hz)；=1 时是本次爆发颗数区间
@@ -926,7 +930,7 @@ class MotionDoc(src: String) {
         // 改正后 children 叠在底色之上，加法发光才可见。
         if (L.type == 4) {
             // 粒子发射器：本身不画东西，交给渲染器做模拟
-            out.add(emitterPart(L, c, ox, oy, opaMul, i))
+            out.add(emitterPart(L, c, ox, oy, opaMul, i, obj, state))
             return
         }
         // 子树要继承的网格：本层若有 mesh，就是「本层矩形 + 本层 mesh」；否则沿用祖先的
@@ -1154,13 +1158,16 @@ class MotionDoc(src: String) {
     @Volatile var emitterDbg = false
     private var emitterDbgN = 0
 
-    private fun emitterPart(L: Layer, c: Content, ox: Float, oy: Float, opaMul: Float, i: Int): Part {
+    private fun emitterPart(L: Layer, c: Content, ox: Float, oy: Float, opaMul: Float, i: Int,
+                            objForPart: String = "", stateForPart: String = ""): Part {
         if (emitterDbg && emitterDbgN++ % 60 == 0) {
             AppLog.i("Plamemo", "emitPart " + L.label + " opaMul=" + opaMul + " c.opa=" + c.opa +
                 " c.zx=" + c.zx + " c.zy=" + c.zy + " at=" + (ox + c.cx) + "," + (oy + c.cy))
         }
         val p = Part()
         p.emitter = true
+        p.srcObj = objForPart
+        p.srcState = stateForPart
         p.label = L.label
         p.cx = ox + c.cx
         p.cy = oy + c.cy

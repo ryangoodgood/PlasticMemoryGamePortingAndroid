@@ -999,7 +999,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX412 card-px-lastframe")
+        log("build EX413 cardpx-horiz-key-boothold")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1123,6 +1123,10 @@ class MainActivity : AppCompatActivity() {
             log("particle blend = " + v + "（-1 = 按数据、0 = alpha、17 = 加法）")
         }
         renderer.setPxDbg((intent?.getIntExtra("pxdbg", 0) ?: 0) == 1)
+        // EX413：`--ei pxbox N` 卡片星屑出生框来源（0 = 胶囊矩形/横向 默认、1 = 数据 32×zx/zy、2 = 交换两轴）
+        renderer.setPxBox(intent?.getIntExtra("pxbox", 0) ?: 0)
+        // EX413：`--ei pxkey 0` 星屑退回数据口径（加法；浅色底上几乎看不见）
+        renderer.setPxKey((intent?.getIntExtra("pxkey", 1) ?: 1) != 0)
         // EX412：`--ei bootdelay N`（ms）—— 片尾停帧到出卡片之间人为延时，供 screencap 取证
         bootDelayMs = intent?.getIntExtra("bootdelay", 0) ?: 0
         renderer.setIslaDbg((intent?.getIntExtra("isladbg", 0) ?: 0) == 1)
@@ -3688,6 +3692,27 @@ class MainActivity : AppCompatActivity() {
         p.prepare()
         p.play()
         log("boot movie: " + name)
+        // EX413（用户：「boot 还是有黑屏现象，是不是播放器播放完还会有一帧的黑屏」）：**是**。
+        // 走到 `STATE_ENDED` 时解码输出被回收、SurfaceView 被清成黑，之后我们再 seek 回来
+        // 也要等下一帧解码 ⇒ 中间必然露黑（上一版就是这样）。
+        // 正解是**别让它走到 ENDED**：每 16 ms 看一次位置，剩 ~60 ms 就 `pause()` 把最后一帧钉住，
+        // 然后直接走"等卡片出图再撤层"。代价是片尾最后 60 ms（≈1.5 帧）不放，肉眼不可辨。
+        val guard = object : Runnable {
+            override fun run() {
+                if (bootHeld || exo !== p || bootOnEnd == null) return
+                val dur = p.duration
+                val pos = p.currentPosition
+                if (dur != androidx.media3.common.C.TIME_UNSET && dur > 300 && pos >= dur - 60) {
+                    bootHeld = true
+                    runCatching { p.pause() }
+                    log("boot movie: 剩 " + (dur - pos) + "ms 时暂停并钉住最后一帧（pos=" + pos + "/" + dur + "）→ 等卡片出图")
+                    ui.post { finishBootMovie() }
+                    return
+                }
+                ui.postDelayed(this, 16L)
+            }
+        }
+        ui.postDelayed(guard, 16L)
     }
 
     private fun finishBootMovie() {

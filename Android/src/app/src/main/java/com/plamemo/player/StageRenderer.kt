@@ -222,7 +222,7 @@ class StageRenderer(
 
     private var program = 0
     private var aPos = 0; private var aUV = 0
-    private var uPos = 0; private var uSize = 0; private var uStage = 0
+    private var uPos = 0; private var uSize = 0; private var uStage = 0; private var uKey = 0
     private var uTex = 0; private var uUV = 0; private var uAlpha = 0; private var uColor = 0
     private var uRot = 0; private var uPivot = 0
     private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
@@ -293,6 +293,7 @@ class StageRenderer(
         uniform vec2 uWedgeC;      // 进度环的圆心（舞台 px）
         uniform float uWedgeP;     // 0..1 顺时针进度（0 = 正上方）
         uniform float uWedgeOn;
+        uniform float uKey;        // 1 = 近黑像素当透明（只给粒子用：那张星屑是"黑底+粉星"的加法图）
         uniform highp vec2 uStage; // 与顶点着色器同名：精度必须一致（否则 link FAIL: precision mismatch）
         void main(){
             vec4 c = texture2D(uTex, vUV);
@@ -313,7 +314,18 @@ class StageRenderer(
                 float m = texture2D(uMask, vec2(vScr.x, 1.0 - vScr.y)).r;
                 a *= clamp((uProgress - m) * 255.0 / max(uVague, 1.0), 0.0, 1.0);
             }
-            gl_FragColor = vec4(c.rgb * uColor.rgb, c.a * uColor.a * a);
+            float aa = c.a * uColor.a * a;
+            if (uKey > 0.5) {
+                // EX413：星屑贴图 `tex#000/0002` 是**黑底 + 粉星**（alpha 全 255），
+                // 原版靠加法把黑底吃掉；但在近白的卡片上加法等于白加白 ⇒ 完全看不见。
+                // 这里按**亮度**反推 alpha（黑→透明、粉星→不透明），再用普通 alpha 混合画，
+                // 浅色背景上就是正常的一颗颗粉色星屑。`--ei pxkey 0` 可退回数据口径（加法）。
+                float lum = max(c.r, max(c.g, c.b));
+                // 先减一个底色门槛再放大：贴图中心的淡红"光晕"（lum 0.1~0.3）几乎全透明，
+                // 只留粉星主体（lum 0.5~1.0），这样白底上不会出现一圈灰晕。
+                aa *= clamp((lum - 0.06) * 2.6, 0.0, 1.0);
+            }
+            gl_FragColor = vec4(c.rgb * uColor.rgb, aa);
         }
     """.trimIndent()
 
@@ -325,6 +337,7 @@ class StageRenderer(
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
         uPos = GLES20.glGetUniformLocation(program, "uPos")
+        uKey = GLES20.glGetUniformLocation(program, "uKey")
         uSize = GLES20.glGetUniformLocation(program, "uSize")
         uStage = GLES20.glGetUniformLocation(program, "uStage")
         uTex = GLES20.glGetUniformLocation(program, "uTex")
@@ -1241,7 +1254,7 @@ class StageRenderer(
     private fun drawQuad(tex: Int, texW: Float, texH: Float, sx: Float, sy: Float, sw: Float, sh: Float,
                          x: Float, y: Float, w: Float, h: Float, r: Float, g: Float, b: Float, a: Float,
                          cut: Float = 0f, wcX: Float = 0f, wcY: Float = 0f, wedgeP: Float = -1f,
-                         nearest: Boolean = false) {
+                         nearest: Boolean = false, key: Boolean = false) {
         GLES20.glUseProgram(program)
         GLES20.glUniform2f(uRot, rotSin, rotCos)
         GLES20.glUniform2f(uPivot, rotPx, rotPy)
@@ -1265,6 +1278,7 @@ class StageRenderer(
             GLES20.glUniform1f(uWedgeOn, 0f)
         }
         GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform1f(uKey, if (key) 1f else 0f)
         GLES20.glUniform4f(uColor, r, g, b, a)
         quad.position(0)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
@@ -12720,6 +12734,12 @@ class StageRenderer(
     /** EX412：`--ei pxbm N` 强制粒子混合（-1 = 按数据；0 = alpha；17 = 加法），做可见性 A/B */
     @Volatile private var pxBmForce = -1
     fun setPxBmForce(v: Int) { pxBmForce = v }
+    /** EX413：卡片出生框的来源 —— 0 = 胶囊矩形（默认，横向）、1 = 发射器数据 32×zx/zy、2 = 交换两轴 */
+    @Volatile private var pxBoxMode = 0
+    fun setPxBox(m: Int) { pxBoxMode = m }
+    /** EX413：星屑按亮度抠黑底（默认开）；`--ei pxkey 0` 退回数据加法 */
+    @Volatile private var pxKeyOn = true
+    fun setPxKey(b: Boolean) { pxKeyOn = b }
     private val pxEm = HashMap<String, PxEm>()
     private var pxLastMs = 0L
 
@@ -12891,6 +12911,11 @@ class StageRenderer(
                     " deleteOutside=" + emitters.joinToString(",") { it.pDeleteOutside.toString() } +
                     " life=" + lives.joinToString(";"))
         }
+        // EX413（用户：「卡片上 START 附近看不到星屑」的真因）：**上一次画部件留下的 scissor 裁剪窗没关**。
+        // `applyClip` 只在"下一个部件没有 clip"时才 `glDisable(SCISSOR_TEST)`（12641 行），
+        // 而标题卡最后画的部件（胶囊/logo 那张表里带 `clip` 的）之后就直接进粒子循环 ⇒ 粒子被裁在窗外，
+        // 表现就是"`pxdrawn quads=6` 但屏上一个都没有"。画粒子前无条件关掉。
+        if (clipOn) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); clipOn = false }
         // 画：把粒子动作在该年龄的部件搬到粒子位置（alpha = 粒子 opa × 发射器 opa；混合按数据 bm）
         var pxDrawn = 0   // EX412：真正画出去的四边形数（排查"列表里有粒子但屏上没有"）
         var pxSkipIcon = 0
@@ -12898,7 +12923,10 @@ class StageRenderer(
             val sub = doc.parts(p.obj, p.st, p.age)
             if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdraw p age=" + f1(p.age) +
                 " life=" + f1(p.life) + " at=" + f1(p.x) + "," + f1(p.y) + " sc=" + f1(p.sc) +
-                " parts=" + sub.size + " opa=" + f1(p.opa))
+                " parts=" + sub.size + " opa=" + f1(p.opa) +
+                " qopa=" + f1(sub.firstOrNull()?.opa ?: -1f) +
+                " qsx=" + f1(sub.firstOrNull()?.sx ?: -1f) +
+                " qicon=" + (sub.firstOrNull()?.icon ?: "-") + " qtex=" + (sub.firstOrNull()?.tex ?: "-"))
             for (q in sub) {
                 val ic = doc.icon(q.tex, q.icon) ?: run { pxSkipIcon++; continue }
                 val pg = motionPage("pm_title", q.tex); if (pg == 0) { pxSkipIcon++; continue }
@@ -12912,8 +12940,12 @@ class StageRenderer(
                 val x = p.x + (q.cx - 480f - ic.ox * q.sx) * p.sc
                 val y = p.y + (q.cy - 272f - ic.oy * q.sy) * p.sc
                 resetRot()
-                // EX412：`--ei pxbm N` 可强制粒子混合做可见性 A/B（-1 = 按数据）
-                setBlend(if (pxBmForce >= 0) pxBmForce else blendFor(q))
+                // EX413：星屑是"黑底 + 粉星"的加法图 —— 在近白卡片上加法看不见（白加白）。
+                // 默认 `pxKeyOn`：shader 按亮度反推 alpha + 普通 alpha 混合 ⇒ 浅色底上也是一颗颗粉星；
+                // `--ei pxkey 0` 退回数据口径（加法，只在深色处可见）；`--ei pxbm N` 仍可强制混合做 A/B。
+                if (pxBmForce >= 0) setBlend(pxBmForce)
+                else if (pxKeyOn) setBlend(0)
+                else setBlend(blendFor(q))
                 // EX412：粒子也要过 `color` 的 MODULATE2X（EX324 口径：有效倍数 = 2×c/255）。
                 // `bt_START/star` 的 t=15..120 都写着 `color:-1`（纯白副本）⇒ **2 倍**；
                 // 以前粒子完全没应用 color，星屑只有数据亮度的一半，在浅色卡片上几乎看不出来。
@@ -12928,13 +12960,15 @@ class StageRenderer(
                     }
                 }
                 drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                    x, y, w, h, pr, pg2, pb, (q.opa * p.opa).coerceIn(0f, 1f))
+                    x, y, w, h, pr, pg2, pb, (q.opa * p.opa).coerceIn(0f, 1f),
+                    key = pxKeyOn)
                 pxDrawn++
             }
         }
         if (pxDbgOn && pxDbgTick % 6 == 0) AppLog.i("Plamemo", "pxdrawn quads=" + pxDrawn +
             " skip=" + pxSkipIcon + " list=" + pxList.size)
         setBlend(0)
+        GLES20.glUniform1f(uKey, 0f)   // 别把"抠黑底"漏给下一帧的普通部件
     }
     /** `titleRows` 调试日志只打前两次（EX15 用它对准主菜单点按坐标） */
     private var titleRowDbg = 0
@@ -13118,9 +13152,13 @@ class StageRenderer(
             // 同一个发射器层被采到多次 ⇒ `parts.filter { it.emitter }` 拿到 2~3 个"同一个发射器"，
             // 每次 tick 就各生一颗、叠在同一点。按 (label, 位置) 去重。
             val seen = HashSet<String>()
-            val emitters = parts.filter { it.emitter }.filter {
-                seen.add(it.label + "@" + Math.round(it.cx) + "," + Math.round(it.cy))
-            }
+            // EX413（用户："转场残留依旧存在"）：菜单态里 `menuCardVisible` 会**继续画卡片那两趟**
+            // （`TITLE_BG/stop|normal`），于是 `bt_START/on` 的发射器也留在 `parts` 里 —— 菜单一进稳态，
+            // 它就在 START 那个位置（480,366）又爆一次，看起来就是"转场里没来得及消失的 START 粒子"。
+            // 按**来源对象**过滤：卡片只要 `bt_START`，菜单一律排除 `bt_START`。
+            val emitters = parts.filter { it.emitter }
+                .filter { if (st == "card") it.srcObj == "bt_START" else it.srcObj != "bt_START" }
+                .filter { seen.add(it.label + "@" + Math.round(it.cx) + "," + Math.round(it.cy)) }
             // EX408（用户："粒子还是会在菜单加载时画在菜单中间"）：发射器如果没拿到实例偏移，
             // `cx/cy` 就是画布中心 (480,272) —— 那正是"中间那几颗"的来源。这种发射器一律不生成。
             val noOffset = emitters.any { Math.abs(it.cx - 480f) < 1f && Math.abs(it.cy - 272f) < 1f }
@@ -13157,16 +13195,24 @@ class StageRenderer(
                     val hs = capIc.h * cap.sy
                     pxOvX = cap.cx - capIc.ox * cap.sx + ws / 2f
                     pxOvY = cap.cy - capIc.oy * cap.sy + hs / 2f
-                    pxHalfW = ws / 2f * 0.8f
-                    pxHalfH = hs / 2f * 1.2f
-                }
-                // EX412（用户：「卡片界面 start 按钮附近没有粒子，pc 版是有的」）：出生框改用
-                // **发射器自己的尺寸**（`emitterPart` 的 eW/eH = 32×zx / 32×zy）。
-                // `bt_START/on` 的发射器 t=40 是 zx=0.8 / zy=6 ⇒ 25.6 × 192 px，正好是按钮上下一条。
-                val em0 = emitters.firstOrNull()
-                if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
-                    pxHalfW = em0.eW / 2f
-                    pxHalfH = em0.eH / 2f
+                    // EX413（用户：「卡片粒子的位置不对，应该是横向的」）：出生框就用**胶囊自己的矩形**
+                    // （221×31 ⇒ 半宽 110.5 / 半高 15.5），星屑沿着按钮横着铺开。
+                    // `--ei pxbox 1` 可改回"按发射器数据 32×zx/32×zy（25.6×192 竖条）"，`2` = 交换两轴，做 A/B。
+                    when (pxBoxMode) {
+                        1 -> {
+                            val em0 = emitters.firstOrNull()
+                            if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
+                                pxHalfW = em0.eW / 2f; pxHalfH = em0.eH / 2f
+                            }
+                        }
+                        2 -> {
+                            val em0 = emitters.firstOrNull()
+                            if (em0 != null && em0.eW > 0.5f && em0.eH > 0.5f) {
+                                pxHalfW = em0.eH / 2f; pxHalfH = em0.eW / 2f
+                            }
+                        }
+                        else -> { pxHalfW = ws / 2f; pxHalfH = hs / 2f }
+                    }
                 }
                 cardReady = !pxOvX.isNaN() && elapsed >= 40f
             }
