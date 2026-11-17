@@ -995,11 +995,8 @@ class MainActivity : AppCompatActivity() {
             }
             log("crash logger installed → " + (AppLog.path ?: "?"))
         }
-        // EX420（用户：「加一个看门狗，在程序错误退出后显示错误日志」）：
-        // 崩溃时 `AppLog.crash()` 会另写一份 `cache/crash_last.txt`；这里在启动 5 s 后（启动流程走完）检查它，
-        // 有就弹一个对话框显示崩溃时间 + 栈（最多 24 行），按钮「复制日志」/「关闭」，两种都删掉文件。
-        // 只在**纯手动启动**（intent 没有任何 extras）时自动弹，避免干扰验收脚本；`--ei crashdlg 1` 可强制弹。
-        runCatching { showCrashWatchdog(intent) }
+        // EX422（用户：「下次启动弹窗不要」）：EX420 那个"下次启动再弹"的看门狗**已移除** ——
+        // 现在只在崩溃那一刻用 `:crash` 进程里的 CrashActivity 显示（见上面的 handler）。
 
         val sp = getSharedPreferences("save", 0)
         pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
@@ -1025,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX421 crashpage")
+        log("build EX422 crashpage-only")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3245,51 +3242,7 @@ class MainActivity : AppCompatActivity() {
         }, 30000)
     }
 
-    /**
-     * EX420 崩溃看门狗：上次运行若有未捕获异常，启动 5 s 后把日志弹出来。
-     * 触发条件：`cache/crash_last.txt` 存在，且（本次是纯手动启动 或 `--ei crashdlg 1`）。
-     */
-    private fun showCrashWatchdog(intent: android.content.Intent?) {
-        val f = AppLog.crashFile() ?: return
-        if (!f.exists() || f.length() == 0L) return
-        val manual = (intent?.extras == null) || intent.extras!!.isEmpty
-        val forced = (intent?.getIntExtra("crashdlg", 0) ?: 0) == 1
-        if (!manual && !forced) { log("crash watchdog: 有崩溃记录，但非手动启动（跳过弹窗）"); return }
-        val text = runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
-        if (text.isBlank()) return
-        ui.postDelayed({
-            runCatching {
-                val lines = text.split("\n")
-                val head = lines.take(24).joinToString("\n")
-                val more = if (lines.size > 24) "\n…（共 " + lines.size + " 行，完整日志见 cache/app.log）" else ""
-                val tv = android.widget.TextView(this).apply {
-                    setText(head + more)
-                    setTextIsSelectable(true)
-                    textSize = 10f
-                    typeface = android.graphics.Typeface.MONOSPACE
-                    setPadding(28, 20, 28, 20)
-                }
-                val sv = android.widget.ScrollView(this).apply { addView(tv) }
-                val dlg = android.app.AlertDialog.Builder(this)
-                    .setTitle("上次运行崩溃了（看门狗）")
-                    .setView(sv)
-                    .setPositiveButton("复制日志") { _, _ ->
-                        runCatching {
-                            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("plamemo-crash", text))
-                            android.widget.Toast.makeText(this, "日志已复制到剪贴板", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        f.delete()
-                    }
-                    .setNegativeButton("关闭") { _, _ -> f.delete() }
-                    .create()
-                dlg.show()
-                log("crash watchdog: 已弹出上次崩溃日志（" + lines.size + " 行）")
-                // 20 s 自动关，避免挡住其它操作
-                ui.postDelayed({ runCatching { if (dlg.isShowing) dlg.dismiss() } }, 20000L)
-            }.onFailure { log("crash watchdog: 弹窗失败 " + it) }
-        }, 5000L)
-    }
+
 
     private fun startGameNew() {
         getSharedPreferences("save", 0).edit().clear().apply()

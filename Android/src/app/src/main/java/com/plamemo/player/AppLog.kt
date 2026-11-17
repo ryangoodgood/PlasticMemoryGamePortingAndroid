@@ -182,8 +182,8 @@ object AppLog {
         }
     }
 
-    /** EX420 看门狗：上一次崩溃的独立记录（`cache/crash_last.txt`，下次启动弹窗后删除） */
-    fun crashFile(): java.io.File? {
+    /** EX420/421：上一次崩溃的独立记录（`cache/crash_last.txt`，由 `:crash` 进程的 CrashActivity 读并删除） */
+    private fun crashFile(): java.io.File? {
         val p = path ?: return null
         val dir = java.io.File(p).parentFile ?: return null
         return java.io.File(dir, "crash_last.txt")
