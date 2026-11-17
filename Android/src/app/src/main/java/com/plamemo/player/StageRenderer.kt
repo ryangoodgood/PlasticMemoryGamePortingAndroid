@@ -899,6 +899,33 @@ class StageRenderer(
 
     // ---------------- 消息窗 + 文字 ----------------
 
+    /**
+     * EX423：把 `pm_main` 的一个图标按「中心 + 角度」直接画出去（消息窗上那两个转动的圈用）。
+     * 不走 `drawMotionParts`：那两个 `mes_ring` 状态没有 `coord`，走部件表会被算成 0 尺寸/被 clip 吃掉。
+     */
+    private fun drawMainIconRot(icon: String, cx: Float, cy: Float, ang: Float, alpha: Float, bm: Int) {
+        val doc = motion("pm_main") ?: return
+        val ic = doc.icon("tex", icon)
+        val pg = motionPage("pm_main", "tex")
+        if (msgWinDbgLeft > 0) AppLog.i("Plamemo", "ring draw " + icon + " ic=" + (ic?.let { it.w.toInt().toString() + "x" + it.h.toInt() } ?: "null") +
+            " pg=" + pg + " a=" + ang.toInt() + " alpha=" + alpha)
+        if (ic == null || pg == 0) return
+        val (pw, ph) = motionPageSize["pm_main/tex"] ?: (1024 to 1024)
+        val rad = Math.toRadians(ang.toDouble())
+        rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
+        rotPx = cx; rotPy = cy
+        // 关键：`drawQuad` 不碰 `uUseMask`。上一笔若是带遮罩的转场（uUseMask=1），
+        // 这两颗环就会去采样 unit1 的遮罩 ⇒ 被整片裁掉（表现就是「画了但看不见」）。
+        GLES20.glUseProgram(program)
+        GLES20.glUniform1f(uUseMask, 0f)
+        GLES20.glUniform1f(uCut, 0f)
+        GLES20.glUniform1f(uWedgeOn, 0f)
+        setBlend(bm)
+        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+            cx - ic.ox, cy - ic.oy, ic.w, ic.h, 1f, 1f, 1f, alpha)
+        resetRot()
+    }
+
     private fun drawMsgWin() {
         val wt = winT()
         val winDy = (1f - wt) * 10f            // 从下往上浮 10px
@@ -941,6 +968,14 @@ class StageRenderer(
                     " parts=" + rp.size + " " + rp.take(2).joinToString { it.label + "/" + it.tex + "/" + it.icon +
                     " @" + it.cx.toInt() + "," + it.cy.toInt() + " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa })
                 parts.addAll(rp)
+            }
+            // EX423：两个转动的圈 —— **画在窗本体之下**（原版里它们是窗的底纹，透过半透明窗体若隐若现），
+            // 直接按「图标中心 + 数据角度」画（绕过 mes_ring 部件表，见 drawMainIconRot）。
+            if (msgWinRings) {
+                val a1 = (el * 360f / 696f) % 360f
+                val a2 = (el * 360f / 601f) % 360f
+                drawMainIconRot("0012", 251f, 433f + winDy, a1, wt * 0.5f, 21)
+                drawMainIconRot("0013", 439f, 588f + winDy, a2, wt * 0.5f, 21)
             }
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
         } else {
@@ -13443,7 +13478,7 @@ class StageRenderer(
      */
     @Volatile private var bm19Multiply = false
     /** EX423：`bm=21` 按加法（默认）；`--ei bm21 0` 退回 alpha 做 A/B */
-    @Volatile var bm21Add = true
+    @Volatile var bm21Add = false
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
