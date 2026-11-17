@@ -27,5 +27,16 @@
             android:exported="true"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
+        <!--
+            EX421 崩溃页：**独立进程**（`:crash`）—— 主进程被系统回收/自杀之后它才能活下来，
+            这是"崩溃那一刻就把日志弹出来"能成立的前提。主题用系统对话框外观。
+        -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog" />
     </application>
 </manifest>

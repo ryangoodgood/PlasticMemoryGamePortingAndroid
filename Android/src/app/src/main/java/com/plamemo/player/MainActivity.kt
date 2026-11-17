@@ -976,7 +976,22 @@ class MainActivity : AppCompatActivity() {
                         " title=" + renderer.titleStateName() + " panel=" + renderer.titlePanelName() +
                         " sl=" + renderer.saveLoadMode(), ex)
                 }
-                prevHandler?.uncaughtException(th, ex)
+                // EX421（用户：「看门狗能不能在崩溃时用 Android 系统弹窗展示错误日志」）：
+                // 系统那个「应用已停止运行」对话框**不允许第三方塞文本**，所以做法是自己起一个外观像系统弹窗的
+                // 崩溃页 —— 关键在 `:crash` **独立进程**：主进程随后会被系统杀掉，同进程的 Activity 活不下来。
+                // 顺序：先 startActivity（AMS 收下令牌）→ 睡 700 ms 让启动请求被受理 → 再杀自己。
+                runCatching {
+                    val it = android.content.Intent(this, CrashActivity::class.java)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                  android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    startActivity(it)
+                }.onFailure { AppLog.e("Plamemo", "crash page 启动失败: " + it) }
+                runCatching { android.os.SystemClock.sleep(700) }
+                runCatching {
+                    // 不要再交给系统默认 handler（那会在 CrashActivity 起来之前把进程连同待启动的 Activity 一起收掉）
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+                runCatching { prevHandler?.uncaughtException(th, ex) }
             }
             log("crash logger installed → " + (AppLog.path ?: "?"))
         }
@@ -1010,7 +1025,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX420 crashfix-watchdog")
+        log("build EX421 crashpage")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1134,6 +1149,12 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.setPxDbg((intent?.getIntExtra("pxdbg", 0) ?: 0) == 1)
         bootWaitMs = intent?.getIntExtra("bootwait", 0) ?: 0
+        // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
+        val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
+        if (crashTest > 0) {
+            log("crashtest: " + crashTest + "s 后在 GL 线程抛异常（验证崩溃页）")
+            ui.postDelayed({ runCatching { view.queueEvent { throw RuntimeException("crashtest: 故意崩溃（EX421 验收用）") } } }, crashTest * 1000L)
+        }
         renderer.setIslaDbg((intent?.getIntExtra("isladbg", 0) ?: 0) == 1)
         // EX400：默认 1（字体重画）；`--ei btnfont 0` 回退到图集贴图做对照
         renderer.setDialogBtnFont((intent?.getIntExtra("btnfont", 1) ?: 1) == 1)

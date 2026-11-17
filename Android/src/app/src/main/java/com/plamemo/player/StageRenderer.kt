@@ -1757,6 +1757,9 @@ class StageRenderer(
 
     fun setTitle(state: String?, fromExtra: Boolean = false, focusIndex: Int = 2,
                  subOpen: Boolean = false, subSelIndex: Int = 0) {
+        // EX420（审查遗留、用户拍板顺手修）：撤标题时把"这一帧标题画了多少"清零，
+        // 否则 `titleHasContent()` 会残留上一次的 true（OP 场景最多少等一轮，不黑屏但不干净）。
+        if (state == null) titlePartsN = 0
         islaPressT0 = 0L        // EX372：换屏/重开菜单时清掉 ISLA 的 press 态
         // 切标题/进游戏时清掉上一屏的弹窗（不播 hide），避免"EXTRA 退回菜单闪一下弹窗"
         if (dlgState != null) cancelDialog()
