@@ -915,14 +915,32 @@ class StageRenderer(
             val st = if (showLen > 0f && el < showLen) "show" else "normal"
             val t = if (st == "show") el else 0f
             val parts = ArrayList<MotionDoc.Part>(32)
-            parts.addAll(md.parts("MSGWIN", st, t, emptyMap(), emptyMap()))
+            val baseParts = md.parts("MSGWIN", st, t, emptyMap(), emptyMap())
+                .filterNot { it.label == "ring1" || it.label == "ring2" }
+            if (msgWinDbgLeft > 0) {
+                AppLog.i("Plamemo", "msgwin " + st + " t=" + t.toInt() + " n=" + baseParts.size + " :: " +
+                    baseParts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
+                    " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa })
+            }
+            parts.addAll(baseParts)
             // EX423：用户说的"动态的圈"是 `MSGWIN` 自己的两个长循环状态（mes_ring1 696 帧 / mes_ring2 601 帧）。
             // 引擎在消息窗加载时把它们叠在窗上跑；这里按各自的 lastTime 取模当循环时钟。
-            for ((ringSt, fps) in listOf("mes_ring1" to 1f, "mes_ring2" to 0.75f)) {
+            // EX423（用户实机反馈：「屏幕中间还多出来一个环」）：这两个 `mes_ring` 状态**不该无条件叠在屏幕中心**。
+            // 之前的做法把它俩以 (480,272) 为中心画上去 ⇒ 屏幕正中多出一个环，而且角度没有真正驱动（两帧 diff=0）。
+            // 先默认**不画**（保持窗口本体干净）；真正的挂载点要从引擎 `meswinload` 那条路径找（大概率贴在窗框上、
+            // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
+            for ((ringSt, fps) in (if (msgWinRings) listOf("mes_ring1" to 1f, "mes_ring2" to 0.75f) else emptyList())) {
                 val len = md.stateLastTime("MSGWIN", ringSt)
                 if (len <= 0f) continue
                 val rt = (el * fps) % len
-                parts.addAll(md.parts("MSGWIN", ringSt, rt, emptyMap(), emptyMap()))
+                val rp = md.parts("MSGWIN", ringSt, rt, emptyMap(), emptyMap())
+                val ccx = if (ringSt == "mes_ring1") 251f else 439f
+                val ccy = if (ringSt == "mes_ring1") 433f else 588f
+                for (rp1 in rp) { rp1.cx = ccx; rp1.cy = ccy }
+                if (msgWinDbgLeft-- > 0) AppLog.i("Plamemo", "msgwin ring " + ringSt + " t=" + rt.toInt() +
+                    " parts=" + rp.size + " " + rp.take(2).joinToString { it.label + "/" + it.tex + "/" + it.icon +
+                    " @" + it.cx.toInt() + "," + it.cy.toInt() + " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa })
+                parts.addAll(rp)
             }
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
         } else {
@@ -2464,6 +2482,9 @@ class StageRenderer(
      * `--ei msgwin 0` 可退回烘焙 atlas（对比/兜底用）。
      */
     @Volatile var msgWinMotion = true
+    private var msgWinDbgLeft = 6
+    /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
+    @Volatile var msgWinRings = false
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     private var sysMenuT0 = 0L

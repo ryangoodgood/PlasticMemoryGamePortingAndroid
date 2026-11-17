@@ -1165,7 +1165,9 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.setPxDbg((intent?.getIntExtra("pxdbg", 0) ?: 0) == 1)
         bootWaitMs = intent?.getIntExtra("bootwait", 0) ?: 0
-        renderer.msgWinMotion = intent?.getIntExtra("msgwin", 0) == 1   // EX423：A/B 对比消息窗
+        // EX423：**只有显式传了才覆盖**（默认开，见 StageRenderer.msgWinMotion）；`--ei msgwin 0` 退回烘焙 atlas
+        if (intent?.hasExtra("msgwin") == true) renderer.msgWinMotion = intent.getIntExtra("msgwin", 1) == 1
+        if (intent?.hasExtra("msgwinrings") == true) renderer.msgWinRings = intent.getIntExtra("msgwinrings", 0) == 1
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
         val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
         if (crashTest > 0) {
