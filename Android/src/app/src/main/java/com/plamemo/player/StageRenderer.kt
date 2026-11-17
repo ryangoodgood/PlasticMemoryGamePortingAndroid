@@ -1984,9 +1984,10 @@ class StageRenderer(
         // 原因同样是"嵌套实例时钟超过该状态的 lastTime"。暂不启用，先让白→蓝的补间可见。
         // EX407（用户："能不能一变蓝的时候弹窗就收起"）：原来 300 ms 是为了看清补间；
         // 现在只留 90 ms（≈5 帧，蓝色刚起来）就开始 hide，蓝底会跟着窗口一起淡出。
-        // EX410（用户："白变蓝的时间有多久，按这个设 hide 延时"）：`bt_yes/over` 的 lastTime = **10 帧**，
-        // 60 fps ⇒ **167 ms**（补间正好播完）。hide 就等这个数。
-        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 167L)
+        // EX411（用户实测："白变蓝的时间很短，不可能 167 ms，而且肉眼还有一段停留"）：
+        // 数据上的 `over` 是 10 帧，但实机看起来蓝是**立刻**就满的（实例时钟只跑了一两帧就到位），
+        // 所以延时收到 **60 ms**，让"变蓝 → 收起"连着发生、不要有停留。
+        dlgHandler.postDelayed({ if (dlgState != null && dlgHideAt == 0L) clearDialog() }, 60L)
         // EX398：**不**在这里清 dlgYesNo —— 退场这 0.5 s 里还要靠它喂按钮的 `select`，
         // 否则一点下去蓝框立刻没了、窗口还在（用户："选中状态要和选项一起消失"）。
         // 由 drawDialog 在 hide 播完那一帧清（其余路径 cancelDialog() 会清）。
@@ -12688,6 +12689,9 @@ class StageRenderer(
     /** 出生矩形的一半（舞台 px）；-1 = 不用（退回源码 ±16）。标题菜单每帧按光标矩形灌进来。 */
     @Volatile private var pxHalfW = -1f
     @Volatile private var pxHalfH = -1f
+    /** EX411：卡片 START 的发射器没有 coord，必须用"按钮胶囊画出来的那个矩形"覆盖它的出生点 */
+    @Volatile private var pxOvX = Float.NaN
+    @Volatile private var pxOvY = Float.NaN
     /** 切界面时清空粒子与发射器状态（标题卡/菜单/EXTRA 之间的切换） */
     fun resetParticles() {
         pxList.clear()
@@ -12755,9 +12759,11 @@ class StageRenderer(
         // EX402（用户："pc 版的范围能覆盖整个按钮"）：标题菜单的发射器在 `TITLE_MENU_BASE/cursor` 里，
         // 它的"活动范围"就是**光标/按钮那一块矩形**（光标 sprite 185×59，刚好盖住 161×24 的菜单项）。
         // 这里优先用调用方给的 pxHalfW/pxHalfH（= 光标矩形的一半），没有才退回源码的 ±16。
+        val ox = if (!pxOvX.isNaN()) pxOvX else e.cx
+        val oy = if (!pxOvY.isNaN()) pxOvY else e.cy
         if (pxHalfW > 0f || pxHalfH > 0f) {
-            p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * pxHalfW
-            p.y = e.cy + (rnd.nextFloat() * 2f - 1f) * pxHalfH
+            p.x = ox + (rnd.nextFloat() * 2f - 1f) * pxHalfW
+            p.y = oy + (rnd.nextFloat() * 2f - 1f) * pxHalfH
         } else if (e.pSpreadMode == 2) {
             // mode 2：每个轴各自 rand·2−1（±16 px 的方框）
             p.x = e.cx + (rnd.nextFloat() * 2f - 1f) * radius
@@ -13067,7 +13073,31 @@ class StageRenderer(
             // ⚠️ 从 EXTRA/CONFIG 回来时 `setTitle(menu, fromExtra)` 会把 `titleT0` 前移 1100 ms（EX46），
             // 于是 elapsed 一进菜单就是 ~66 > 62 —— 只看 elapsed 会在 `show3`（31 帧）还在播时就开粒子，
             // 那些粒子仍然停在"中间"。所以再加一条：`menuReturnT0 == 0L`（show3 播完）才算稳态。
-            val menuReady = (st != "menu") || (elapsed >= 62f && menuReturnT0 == 0L)
+            // EX411（用户："卡片上需要在 START 附近有粒子，现在的粒子画在卡片下面看不见；
+            // 而且卡片→菜单的转场里还会看到 start 的粒子"）：
+            // 卡片那颗发射器（`bt_START/on` 的 `レイヤ1`）没有 coord，采样出来就是**舞台中心 (480,272)**；
+            // START 胶囊本身是靠 icon 的 origin 偏移画到按钮位置的 —— 两者不是同一个点，
+            // 所以它生成出来只会出现在"中间"、并残留到菜单转场里。这一轮**卡片上一律不生成粒子**，
+            // 等把发射器映射到按钮矩形（下一步）再开。
+            // EX411（用户："需要在 START 按钮附近有粒子，现在画在卡片下面看不见"）：
+            // `bt_START/on` 的发射器没有 coord ⇒ 采样出来是舞台中心；而 START 胶囊是靠 icon 的 origin
+            // 偏到按钮位置的。这里直接把**胶囊画出来的那个矩形**（icon 0000 的 ox/oy + 尺寸）
+            // 当作出生区，粒子就落在按钮上，而且粒子是在部件之后画的 ⇒ 一定在卡片上面。
+            pxOvX = Float.NaN; pxOvY = Float.NaN
+            if (st == "card") {
+                val cap = parts.firstOrNull { it.label == "icon1" && it.icon == "0000" && it.tex == "tex#000" }
+                val capIc = cap?.let { doc.icon(it.tex, it.icon) }
+                if (cap != null && capIc != null) {
+                    val ws = capIc.w * cap.sx
+                    val hs = capIc.h * cap.sy
+                    pxOvX = cap.cx - capIc.ox * cap.sx + ws / 2f
+                    pxOvY = cap.cy - capIc.oy * cap.sy + hs / 2f
+                    pxHalfW = ws / 2f * 0.8f
+                    pxHalfH = hs / 2f * 1.2f
+                }
+            }
+            val menuReady = (st == "card" && !pxOvX.isNaN() && elapsed >= 40f) ||
+                            (st == "menu" && elapsed >= 62f && menuReturnT0 == 0L)
             if (emitters.isNotEmpty() && menuReady && boxPart != null && !noOffset && !offScreen) {
                 updateParticles(doc, emitters)
             } else {
