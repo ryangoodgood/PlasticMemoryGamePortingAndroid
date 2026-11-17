@@ -970,6 +970,16 @@ class StageRenderer(
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
+            // EX423：右下角「▶ 等待」三角（`MSGWIN/key_wait`，70 帧循环：三角 + 依次亮起的小刻度）。
+            // `normal` 里那个 `keywait07` 是 opa=0 的占位，位置 (852,557) —— 真动画由这个状态提供。
+            if (revealAll) {
+                val wl = md.stateLastTime("MSGWIN", "key_wait").let { if (it > 0f) it else 70f }
+                val wparts = md.parts("MSGWIN", "key_wait", (el % wl), emptyMap(), emptyMap())
+                if (wparts.isNotEmpty()) {
+                    for (wp in wparts) { wp.cx += 852f; wp.cy += 557f }
+                    drawMotionParts("pm_main", wparts, 1f, winDy, wt)
+                }
+            }
         } else {
             drawParts(ui.optJSONArray("win"), winDy, wt)
         }
