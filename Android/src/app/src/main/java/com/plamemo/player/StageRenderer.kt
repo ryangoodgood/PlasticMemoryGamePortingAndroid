@@ -1179,8 +1179,11 @@ class StageRenderer(
         // ⚠ part 的 cx/cy 已经是**绝对舞台坐标**（`parts()` 采样时加了 w/2、h/2）——
         // 这个状态自己的锚点就在 (480,272)，所以位移量 = 目标笔位 − (480,272)。
         // （EX423 那版直接 += 852,557 正是这个错误的第二层：绝对的 852 又加了一次中心 480 = 1332，早出屏了。）
-        val dx = caretX + 10f - 480f
-        val dy = caretY + lineH * 0.42f - 272f
+        // EX440（按引擎源码 override.nut:14608 / 14670）：
+        //   _mot.setCoord(msgAreaLeft + _render.getRenderCurX(), msgAreaTop + _render.getRenderCurY());
+        // 即**严格等于笔位**，没有任何 +10 / 0.42 行高的经验偏移（那两处是之前为了"看起来对"加的）。
+        val dx = caretX - 480f
+        val dy = caretY - 272f
         for (p in parts) { p.cx += dx; p.cy += dy }
         drawMotionParts("pm_main", parts, 1f, winDy, alpha)
     }
