@@ -2655,6 +2655,8 @@ class StageRenderer(
     private var sysMenuOpening = false
     /** EX426：把入场动画钉在第 N 帧（`--ei sysfrz N`，-1 = 正常播；逐帧取证/对位用） */
     @Volatile var sysMenuFrz = -1
+    /** EX427：入场擦除窗改"左上角原点"的那版（默认关；`--ei syswipe 1` 打开做 A/B） */
+    @Volatile var sysMenuWipeFix = false
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
     fun openSysMenu() {
@@ -2700,12 +2702,10 @@ class StageRenderer(
         val sel = HashMap<String, Float>()
         for ((i, n) in SYS_ROWS.withIndex()) sel["bt_$n"] = if (i == sysMenuSel) 2f else 0f
         val parts = doc.parts("SystemMenu", st, t, emptyMap(), sel)
-        // EX426（用户：「矩形还是能看出来不对，做出来 PC 版那种效果」）：入场的背景擦除窗 `レイヤ1`
-        // 的 `coord` 是固定的 (-494,-286)、`zx/zy` 从 1 长到 30/17（= 960×544）。通用裁剪窗是
-        // **以 coord 为中心**算的 ⇒ 窗口只覆盖左上一半 (-494..466)，播到 20 帧就卡成"半个屏幕的矩形"，
-        // 再切 `normal` 时又突然补齐 —— 用户看到的就是那个矩形。这里改成**以左上角为原点**增长
-        // （尺寸仍取数据自己的 zx/zy），20 帧后正好铺满 960×544，擦除是连续扫过全屏的一条边。
-        if (st == "on") {
+        // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
+        // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
+        // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
+        if (st == "on" && sysMenuWipeFix) {
             for (p in parts) {
                 val cp = p.clip ?: continue
                 if (p.label == "config_bg") p.clip = floatArrayOf(0f, 0f, cp[2], cp[3])
