@@ -2301,8 +2301,23 @@ class StageRenderer(
     // 以前这里写死中文「游戏数据」⇒ 弹窗变成「游戏数据を要读取吗？」。
     // （`val` 在类里不能用 const，直接当只读属性）
 
+    /**
+     * EX437：PC 的文本管线是 **两段**（EX435/EX436 取证）：
+     *   PSB 原文 --format(text, arg)--> "--TextRender 标记层--> 屏幕
+     * · `%%` 是 **printf 的转义**（`savesystem.nut:3480` 用 `this.format(getSystemText("DIALOG_NO_HDD_SPACE"), kb)`），
+     *   折成字面 `%` 后**再**被标记层当 `%C` 解析；渲染器层本身没有 `%%` 转义
+     *   （`0x40306A` 里 `%`+`%` 越界 → `0x403A06` 默认分支 = 跳到 `;`/串尾）。
+     * · `%d` 由同一处 `format()` 用参数吃掉，标记层永远读不到它。
+     * 数据侧只有 `DIALOG_NO_HDD_SPACE` 一条是 `%%C…%d…`（其余 71 条是单 `%C`）。
+     */
+    private fun pcFormat(s: String, num: Int? = null): String {
+        var t = s.replace("%%", "\u0001")
+        if (num != null) t = t.replace("%d", num.toString())
+        return t.replace("\u0001", "%")
+    }
+
     fun setDialogKey(state: String, key: String, sub: String = dataName(true), onTitle: Boolean = false) {
-        var t = sysText(key)
+        var t = pcFormat(sysText(key))
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
         val oldObj = dlgState?.substringBeforeLast('_')
@@ -2633,13 +2648,16 @@ class StageRenderer(
      * `%%` 当字面百分号。字号仍走 [stripSizeTag]（`%NN`）。
      */
     private fun splitAlignTag(s: String): Pair<String, String> {
-        val re = Regex("%%([CLR])")
+        // EX437：兼容 `%C` 与 `%%C`（`%%` 是 printf 层产物；pcFormat 之后一般已是单 `%`）
+        val re = Regex("%%?([CLR])")
         val m = re.find(s) ?: return s to "C"
         return s.replace(re, "") to m.groupValues[1]
     }
 
     private fun stripSizeTag(s: String): List<Pair<String, Float>> {
-        val src = s.replace("%%", "\u0001")          // %% = 字面百分号（先藏起来，别被下面的规则吃掉）
+        // EX437：`%;` = 恢复基础字号（PC 0x403084：`[ecx+0x8] = [ecx+0xA8]`），等价于 `%100`；
+        // 顺序必须在 `%%` 之前处理不到它（`%;` 与 `%%` 互斥），再藏 `%%`。
+        val src = s.replace("%;", "%100").replace("%%", "\u0001")   // %% = 字面百分号（PC 由 format() 折成 %，这里兜底）
         val re = Regex("(?<![0-9])%(\\d{1,3})")
         val out = ArrayList<Pair<String, Float>>(4)
         var last = 0
