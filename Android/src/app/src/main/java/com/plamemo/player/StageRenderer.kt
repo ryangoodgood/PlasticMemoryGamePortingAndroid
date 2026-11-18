@@ -228,6 +228,9 @@ class StageRenderer(
     private var uRot = 0; private var uPivot = 0
     private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
     private var uCut = 0
+    private var uMaskMul = 0
+    /** EX428：正在按遮罩 alpha 画（只对消息窗装饰环生效） */
+    private var maskMulOn = false
     private var uWedgeC = 0
     private var uWedgeP = 0
     private var uWedgeOn = 0
@@ -291,6 +294,7 @@ class StageRenderer(
         uniform float uProgress;   // 0..1
         uniform float uVague;      // 引擎 trans.vague，默认 64
         uniform float uCut;        // 1 = stencil 遮罩通道：alpha<0.02 的碎片直接丢弃（不写 stencil）
+        uniform float uMaskMul;    // 1 = 逐像素乘遮罩图的 alpha（消息窗里装饰环"只在窗内显示"）
         uniform vec2 uWedgeC;      // 进度环的圆心（舞台 px）
         uniform float uWedgeP;     // 0..1 顺时针进度（0 = 正上方）
         uniform float uWedgeOn;
@@ -314,6 +318,12 @@ class StageRenderer(
                 float m = texture2D(uMask, vec2(vScr.x, 1.0 - vScr.y)).r;
                 a *= clamp((uProgress - m) * 255.0 / max(uVague, 1.0), 0.0, 1.0);
             }
+            if (uMaskMul > 0.5) {
+                // EX428（用户：「是只在窗内显示，需要遮罩裁剪」）：用**消息窗面板自己的 alpha** 当遮罩 ——
+                // 环只在面板不透明的像素上出现，边缘跟着面板的柔和边，而不是被裁成一个矩形。
+                // 注意 V 不翻转：这张遮罩是 Android Bitmap 顶行在下传的，和转场用的 mask 图方向相反
+                a *= texture2D(uMask, vec2(vScr.x, vScr.y)).a;
+            }
             gl_FragColor = vec4(c.rgb * uColor.rgb, c.a * uColor.a * a);
         }
     """.trimIndent()
@@ -323,6 +333,7 @@ class StageRenderer(
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stBits, 0)
         AppLog.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
         program = build(vs, fs)
+        msgMaskTex = 0        // EX428：surface 重建后 GL 贴图全丢，遮罩要重烘
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
         uPos = GLES20.glGetUniformLocation(program, "uPos")
@@ -339,6 +350,7 @@ class StageRenderer(
         uProgress = GLES20.glGetUniformLocation(program, "uProgress")
         uVague = GLES20.glGetUniformLocation(program, "uVague")
         uCut = GLES20.glGetUniformLocation(program, "uCut")
+        uMaskMul = GLES20.glGetUniformLocation(program, "uMaskMul")
         uWedgeC = GLES20.glGetUniformLocation(program, "uWedgeC")
         uWedgeP = GLES20.glGetUniformLocation(program, "uWedgeP")
         uWedgeOn = GLES20.glGetUniformLocation(program, "uWedgeOn")
@@ -967,24 +979,21 @@ class StageRenderer(
             // 视觉上就是「圈转的一卡一卡的」。改：`msgRingT0` 毫秒差在 **Double** 里换算帧号，再取模。
             val ringT0 = if (msgRingT0 == 0L) { msgRingT0 = nowMs; nowMs } else msgRingT0
             val ringEl = (nowMs - ringT0).toDouble() / 1000.0 * 60.0
-            // EX425（用户：「圈是只在对话框显示的」）：环按 `テキストwin` 的矩形裁掉窗外的部分
-            // （数据里两条环的 `mask` 都是 524290 —— 原版是靠 mask 贴在窗上，我们这版没有 mask 系统，
-            //  用同几何的裁剪窗等价表达）。`--ei ringclip 0` 可关掉做 A/B。
-            val winClip: FloatArray? = if (msgWinClip) run {
-                val wp = baseParts.firstOrNull { it.label == "テキストwin" } ?: return@run null
-                val ic = md.icon("tex", "0015") ?: return@run null
-                floatArrayOf(wp.cx - ic.ox * wp.sx, wp.cy - ic.oy * wp.sy, ic.w * wp.sx, ic.h * wp.sy)
-            } else null
+            // EX428（用户：「是只在窗内显示，需要遮罩裁剪」）：**不再用矩形 scissor**。
+            // 做法：把两条环从窗部件里**摘出来**，等窗面板画完之后，用「窗面板自己的 alpha」当遮罩再画一遍 ——
+            // 环只会出现在面板不透明的像素上，边缘跟着面板的柔和边走，不会再有"被矩形切断"的直线。
+            // （`--ei ringclip 0` 关掉遮罩，退回"环直接画在窗上、不遮"的对照；`--ei msgwinrings 0` 干脆不画环。）
+            val ringParts = java.util.ArrayList<MotionDoc.Part>(2)
             if (msgWinRings) {
                 for (p in baseParts) {
                     when (p.label) {
                         "ring1" -> {
                             p.angle = ((ringEl % ring1Len) / ring1Len * 360.0).toFloat()
-                            if (winClip != null) p.clip = winClip.copyOf()
+                            ringParts.add(p)
                         }
                         "ring2" -> {
                             p.angle = ((ringEl % ring2Len) / ring2Len * 360.0).toFloat()
-                            if (winClip != null) p.clip = winClip.copyOf()
+                            ringParts.add(p)
                         }
                     }
                 }
@@ -995,7 +1004,7 @@ class StageRenderer(
                     " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa +
                     (if (it.angle != 0f) " ang=" + String.format("%.1f", it.angle) else "") })
             }
-            parts.addAll(baseParts)
+            for (p in baseParts) if (p.label != "ring1" && p.label != "ring2") parts.add(p)
             // EX423：用户说的"动态的圈"是 `MSGWIN` 自己的两个长循环状态（mes_ring1 696 帧 / mes_ring2 601 帧）。
             // 引擎在消息窗加载时把它们叠在窗上跑；这里按各自的 lastTime 取模当循环时钟。
             // EX423（用户实机反馈：「屏幕中间还多出来一个环」）：这两个 `mes_ring` 状态**不该无条件叠在屏幕中心**。
@@ -1004,6 +1013,7 @@ class StageRenderer(
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
+            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
             // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
@@ -1057,6 +1067,66 @@ class StageRenderer(
         // EX424：等待三角贴在最后一行文字的右端（见 drawMsgWait 注释）
         drawMsgWait(if (msgWinMotion) motion("pm_main") else null, lines, bx, by, lineH, maxLines, winDy, wt)
         if (msgWinDbgLeft > 0) msgWinDbgLeft--      // EX424：逐帧日志只在 `--ei msgdbg N` 时打 N 帧
+    }
+
+    /** EX428：消息窗面板的 alpha 遮罩（960×544，烘一次）：把 `tex/0015` 按窗的位置画进一张空图。 */
+    private var msgMaskTex = 0
+    private fun msgWinMaskTex(): Int {
+        if (msgMaskTex != 0) return msgMaskTex
+        val md = motion("pm_main") ?: return 0
+        val ic = md.icon("tex", "0015") ?: return 0
+        val page = motionPageBitmap("pm_main", "tex") ?: return 0
+        val out = try {
+            val b = android.graphics.Bitmap.createBitmap(960, 544, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b)
+            c.drawBitmap(
+                page,
+                android.graphics.Rect(ic.left.toInt(), ic.top.toInt(), (ic.left + ic.w).toInt(), (ic.top + ic.h).toInt()),
+                android.graphics.RectF(32f, 412f, 32f + ic.w, 412f + ic.h),
+                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            )
+            b
+        } catch (e: Throwable) { AppLog.w("Plamemo", "msgmask bake fail: " + e); return 0 }
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, out, 0)
+        val pa = android.graphics.Color.alpha(out.getPixel(480, 478))
+        val pa2 = android.graphics.Color.alpha(out.getPixel(480, 300))
+        out.recycle()
+        msgMaskTex = id[0]
+        AppLog.i("Plamemo", "msgmask bake 960x544 panel=" + ic.w.toInt() + "x" + ic.h.toInt() +
+            " a(480,478)=" + pa + " a(480,300)=" + pa2 + " uMaskMulLoc=" + uMaskMul + " uMaskLoc=" + uMask)
+        return msgMaskTex
+    }
+
+    /**
+     * EX428（用户：「是只在窗内显示，需要遮罩裁剪」）：**带遮罩**画两条装饰环。
+     * 遮罩图就是窗面板自己的 alpha 烘出来的 A 通道 —— 环只出现在面板不透明的像素上，
+     * 边缘跟着面板的柔和渐变，不会像 scissor 那样出现一条直线。
+     * `--ei ringclip 0` 关掉遮罩（退回"直接画在窗上"的对照）。
+     */
+    private fun drawMsgRings(rings: List<MotionDoc.Part>, dyOff: Float, alpha: Float) {
+        // 兜底：**再叠一层窗框 scissor**（硬边界），这样即使遮罩采样出意外，环也不可能画到窗外；
+        // 窗框边缘处面板 alpha≈0，遮罩已经让环先淡掉，所以 scissor 那条线看不见。
+        val md = motion("pm_main")
+        val ic = md?.icon("tex", "0015")
+        val wp = if (md != null && ic != null) floatArrayOf(32f, 412f, ic.w, ic.h) else null
+        if (wp != null) for (p in rings) p.clip = wp.copyOf()
+        val mt = if (msgWinClip) msgWinMaskTex() else 0
+        if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
+        GLES20.glUniform1i(uMask, 1)
+        maskMulOn = true
+        drawMotionParts("pm_main", rings, 1f, dyOff, alpha)
+        maskMulOn = false
+        GLES20.glUniform1f(uMaskMul, 0f)     // 不能让后面的正文/字形继承遮罩乘算
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
     /**
@@ -1421,6 +1491,8 @@ class StageRenderer(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
         }
         GLES20.glUniform1i(uTex, 0)
+        // EX428：遮罩乘算只在"画消息窗装饰环"这一小段里开
+        GLES20.glUniform1f(uMaskMul, if (maskMulOn) 1f else 0f)
         GLES20.glUniform4f(uUV, sx / texW, sy / texH, sw / texW, sh / texH)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
@@ -1634,6 +1706,7 @@ class StageRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex)
         GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1f(uMaskMul, 0f)   // EX428：黑罩/底衬不能继承"环的遮罩乘算"
         GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
