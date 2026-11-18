@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…293**；106/110/118/187 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…294**；106/110/118/187 已标注被取代；ADV 消息窗批次见 294 汇总） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -23,13 +23,13 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **692**（EX440：环/沙漏脚本源码取证 + 等待标记严格钉笔位，9/9 + 7/7） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **693**（EX440 收尾：文档整理轮，进度总览新增 294 批次汇总） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX438.apk`，1,612,313,962 B，MD5 `5D725DF3719B7B9A8105B538EAA5FAD7`（= EX437 + ADV 消息窗两修：`winStart==0` 不再被判成 show@0（消失）、装饰环改回按数据顺序就地画（被文字面板压暗）；上一版 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）是文本标记补齐：`pcFormat()` 折 `%%`（printf 层语义，`DIALOG_NO_HDD_SPACE` 唯一一条走 format）、`%;` = 恢复基础字号（PC `0x403084`）；解析器实证见进度总览 284/285；`ignore_size`/`bigfontsize`/`smallfontsize`；见进度总览 271–278） |
+| 全量包 | `pm-player-full-EX438.apk`，1,612,313,962 B，MD5 `5D725DF3719B7B9A8105B538EAA5FAD7`（= EX437 之后 ADV 消息窗整批收口：①文字标记 `%C/%L/%R` + `%NN` + `%;` + `pcFormat()` 折 `%%`；②`winStart==0` 不再被判成 `show@0`（对话框不再闪没）；③装饰环角度**按数据关键帧**（ring1 正 / ring2 反）、混合 `dst*(1-a)`、暗度 `ringlight=70`、只在窗内；④沙漏等待按 motion 序列播并**严格钉笔位**。汇总见进度总览 **294**；上一版 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）只有文本标记那一条） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
@@ -145,7 +145,9 @@
 | `--ei msgwin 0` | 消息窗退回烘焙 atlas（默认走 `pm_main/MSGWIN` motion；EX423） |
 | `--ei msgwinrings 0` | 关掉消息窗自带装饰环的旋转（默认开；EX423） |
 | `--ei bm21 0` | `bm=21` 用 alpha 而非加法（A/B 用；EX423） |
-| `--ei msgdbg N` | 消息窗逐帧部件表/等待标记/环角度（`ang=`）日志，**打满 N 帧自停**（默认 0 = 不打；EX424/425） |
+| `--ei msgdbg N` | 消息窗逐帧部件表/等待标记/环角度（`ang=`/`ring ang`）日志，**打满 N 帧自停**（默认 0 = 不打；EX424/425/439） |
+| `--ei bm21 0/1/2` | 装饰环混合 A/B：`0`=alpha、`1`=REVSUBTRACT（过黑）、`2`=`dst*(1-a)`（默认；EX438e） |
+| `--ei ringlight 0..100` | 装饰环暗度百分比（默认 **70**；只乘环的 alpha，不动正文/面板；EX438f） |
 | `--ei ringclip 0` | 关掉装饰环的"面板 alpha 遮罩"（EX428；A/B 用，默认开） |
 | `--ei sysmenu 1` | 3 s 后自动打开系统菜单（验收入场动画 + 对话窗收起；EX425） |
 | `--ei sysfrz N` | 把系统菜单入场动画钉在第 N 帧（配 `sysmenu 1`；EX426，逐帧对位用） |
@@ -156,6 +158,17 @@
 **标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
 `powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`
 覆盖 5 项：菜单 BACK→卡片 / CONTINUE 展开态 BACK→收起 / 标题 SE / 游戏内 BACK→YESNO_TITLE / LOAD 返回保持子层。
+## 2d. ADV 消息窗速查（EX423–EX440 收口；汇总见进度总览 294）
+
+| 项 | 现状 | 证据 |
+|---|---|---|
+| 文字标记 | `%C` 居中 / `%L` 左 / `%R` 右；`%NN` = 字号百分比（`wcstol`→÷100→×基础字号）；`%;` = 恢复基础字号；`%%` 属 printf 层（先由 `pcFormat()` 折成 `%`） | 反编译 `work/ghidra/FUN_00402bb0.c`（`case 0x25`）；引擎 0x402F5A / 0x403084 / 0x403331-0x40334D |
+| 窗消失 | `winStart==0`（连续对话）判成 `normal`，不再画 `show@0` 的透明态 | 日志 `msgwin normal t=0 n=11`（修前是 `show t=0 n=6` 刷屏） |
+| 装饰环角度 | **按数据关键帧**：`mes_ring1` 696 帧 0→180→360（正）、`mes_ring2` 601 帧 0→270→180→90→0（**反**） | `ring ang t1=… a1=+9.5 / t2=… a2=-11.0` 日志 |
+| 装饰环混合/暗度 | `bm=21` 默认 `dst*(1-a)`；暗度 `ringlight=70`；画在面板之上，用面板 alpha 遮罩裁在窗内 | `_shots/ex438/{modes_r,light}.png`；像素差：窗上方 max=0 |
+| 沙漏等待 | 位置**严格钉笔位**（`msgAreaLeft+renderCurX, msgAreaTop+renderCurY`）；动画是 motion 序列（0008 翻面 30 帧 → 0002…0007 每 4 帧一级，周期 70） | `override.nut:14591/14608`、`envplayer.nut:659`；日志 `wf=31 → keywait01/0002` |
+| 已知未证 | `bm`→混合表索引的换算（`bm&0x0F` 读出的 idx5 是"不画"）只有"族"级证据 | 进度总览 289/294 |
+
 ## 3. 已知差异 / 未做
 
 - 8 区命中：数据 `hit_*` 矩形 + 页面 transform 反解；**EX301 起按下会取一张 120×72 alpha 掩膜**判"点空隙"（不再靠包围盒兜底），矩形全 miss 时取最近区；姿态变化仍会略偏（逐帧形状要 A6-B 的 eluna 采样）。
