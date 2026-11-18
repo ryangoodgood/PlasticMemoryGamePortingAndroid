@@ -1041,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX425 msgwin-ring-sysmenu")
+        log("build EX426 sysmenu-wipe-pct")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1174,6 +1174,8 @@ class MainActivity : AppCompatActivity() {
         if (intent?.hasExtra("ringclip") == true) renderer.msgWinClip = intent.getIntExtra("ringclip", 1) == 1
         // EX425：`--ei sysmenu 1` —— 3 s 后自动打开系统菜单（验收入场动画 + 对话窗收起，免手动点右上角）
         if (intent?.getIntExtra("sysmenu", 0) == 1) ui.postDelayed({ if (!renderer.sysMenuOpen()) toggleSysMenu() }, 3000)
+        // EX426：入场动画钉帧（`--ei sysfrz N`，配合 `--ei sysmenu 1` 逐帧看擦除）
+        if (intent?.hasExtra("sysfrz") == true) renderer.sysMenuFrz = intent.getIntExtra("sysfrz", -1)
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
         val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
         if (crashTest > 0) {

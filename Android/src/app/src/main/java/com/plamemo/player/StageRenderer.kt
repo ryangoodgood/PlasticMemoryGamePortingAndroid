@@ -2492,6 +2492,9 @@ class StageRenderer(
         // 数据：NOTIFY/OK/YESNO 的 textarea = coord(0,-36)、zx/zy = 47×9（1 单位=16 px），
         // 换算到舞台 = 564×108 @ (198,191)；文字 24px / 行高 28（pm_dialog.json textBoxes）。
         if (dlgText.isNotEmpty()) {
+            // EX426（用户：「%80 貌似是后面的字大小变为 80%」）：弹窗正文里的 `%NN` 是**字号指令**，
+            // 不是要画的字符。剥掉它、把后面的字按 NN% 画（折行宽度换算回基准字号再折，居中按缩放后的宽度）。
+            val runs = stripSizeTag(dlgText)
             // PC pm_dialog 的 textDefault.color = -13619152 = 0x2B2B2B（不是纯黑）。
             val c = 0xFF2B2B2B.toInt()
             val r = ((c shr 16) and 0xFF) / 255f
@@ -2517,22 +2520,47 @@ class StageRenderer(
             // EX333（用户："检查一下目前弹窗问题"）：数据 `motioninfo[2].textOption.word_break = true`、
             // `shape = "textarea"` ⇒ 原版在**框宽内自动折行**（CJK 逐字可断、ASCII 整词优先）。
             // 我们原来只按 `\n` 切分 ⇒ 长句会溢出到框外。这里补一个按宽折行。
-            val wrapped = wrapDialogText(dlgText, bw - 8f)
-            if (dlgDbg++ < 8) AppLog.i("Plamemo", "dlgWrap max=" + f1(bw - 8f) + " n=" + wrapped.size + " :: " +
-                wrapped.joinToString(" | ") { it + "(" + f1(textWidth(it)) + ")" })
-            val lines = wrapped.filter { it.isNotEmpty() }
+            // 逐段折行：每段按**自己的**字号折算可容纳宽度（`(bw-8)/scale`），画的时候再乘回去
+            val lines = ArrayList<Pair<String, Float>>(6)
+            for ((seg, sc) in runs) {
+                for (ln in wrapDialogText(seg, (bw - 8f) / sc)) if (ln.isNotEmpty()) lines.add(ln to sc)
+            }
+            if (dlgDbg++ < 8) AppLog.i("Plamemo", "dlgWrap max=" + f1(bw - 8f) + " runs=" + runs.size + " n=" + lines.size + " :: " +
+                lines.joinToString(" | ") { it.first + "(" + f1(textWidth(it.first)) + "@" + it.second + ")" })
             // EX333：文字**裁在 textarea 里**（引擎的 textarea 会裁剪）——
             // 折行后行数可能超过框高（4 行=112 > 108），不裁就会像现在这样画出窗口。
             applyClip(floatArrayOf(bx, by, bw, bh), 1f, 0f)
             var y = by + (bh - lines.size * lineH) / 2f + 2f
-            for (ln in lines) {
-                val w = textWidth(ln) * tsc
+            for ((ln, sc) in lines) {
+                val w = textWidth(ln) * tsc * sc
                 val x = bx + (bw - w) / 2f
-                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha, tsc)
+                drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha, tsc * sc)
                 y += lineH
             }
             applyClip(null, k, dyOff)
         }
+    }
+
+    /**
+     * EX426：弹窗正文里的 `%NN` 是**字号指令**（用户：「%80 貌似是后面的字大小变为 80%」）。
+     * 返回**分段**列表 `(文字, 倍数)`：`%NN` 之后的字按 NN% 画，`%100` 可以回到原大小。
+     * 只有「`%` 前面不是数字」才算指令 —— 别把 `50%` 这种真百分号吃掉。
+     */
+    private fun stripSizeTag(s: String): List<Pair<String, Float>> {
+        val re = Regex("(?<![0-9])%(\\d{1,3})")
+        val out = ArrayList<Pair<String, Float>>(4)
+        var last = 0
+        var scale = 1f
+        var any = false
+        for (m in re.findAll(s)) {
+            any = true
+            if (m.range.first > last) out.add(s.substring(last, m.range.first) to scale)
+            scale = ((m.groupValues[1].toIntOrNull() ?: 100).coerceIn(20, 200)) / 100f
+            last = m.range.last + 1
+        }
+        if (last < s.length) out.add(s.substring(last) to scale)
+        if (!any) return listOf(s to 1f)
+        return out
     }
 
     /**
@@ -2625,6 +2653,8 @@ class StageRenderer(
     private var sysMenuClosing = false
     /** EX425：正在播 `SystemMenu/on`（38 帧入场动画）—— 用户：「进入系统菜单的动态效果没做」 */
     private var sysMenuOpening = false
+    /** EX426：把入场动画钉在第 N 帧（`--ei sysfrz N`，-1 = 正常播；逐帧取证/对位用） */
+    @Volatile var sysMenuFrz = -1
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
     fun openSysMenu() {
@@ -2664,11 +2694,23 @@ class StageRenderer(
             // EX425（用户：「进入系统菜单的动态效果没做」）：先播数据里的 `SystemMenu/on`（38 帧 ≈633 ms，
             // 里面是 `レイヤ1/2` 两个 type=7 遮罩把面板从 32×32 揭开到整屏），播完才进 `normal`。
             val len = doc.stateLastTime("SystemMenu", "on").let { if (it > 0f) it else 38f }
-            if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
+            if (sysMenuFrz >= 0) { st = "on"; t = sysMenuFrz.toFloat() }
+            else if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
         }
         val sel = HashMap<String, Float>()
         for ((i, n) in SYS_ROWS.withIndex()) sel["bt_$n"] = if (i == sysMenuSel) 2f else 0f
         val parts = doc.parts("SystemMenu", st, t, emptyMap(), sel)
+        // EX426（用户：「矩形还是能看出来不对，做出来 PC 版那种效果」）：入场的背景擦除窗 `レイヤ1`
+        // 的 `coord` 是固定的 (-494,-286)、`zx/zy` 从 1 长到 30/17（= 960×544）。通用裁剪窗是
+        // **以 coord 为中心**算的 ⇒ 窗口只覆盖左上一半 (-494..466)，播到 20 帧就卡成"半个屏幕的矩形"，
+        // 再切 `normal` 时又突然补齐 —— 用户看到的就是那个矩形。这里改成**以左上角为原点**增长
+        // （尺寸仍取数据自己的 zx/zy），20 帧后正好铺满 960×544，擦除是连续扫过全屏的一条边。
+        if (st == "on") {
+            for (p in parts) {
+                val cp = p.clip ?: continue
+                if (p.label == "config_bg") p.clip = floatArrayOf(0f, 0f, cp[2], cp[3])
+            }
+        }
         drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
     }
     /** 系统菜单关完后回调（MainActivity 用来决定要不要继续 `closeSysMenu` 后的动作） */
