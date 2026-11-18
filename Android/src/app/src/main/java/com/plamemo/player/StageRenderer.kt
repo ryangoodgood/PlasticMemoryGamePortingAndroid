@@ -13765,13 +13765,22 @@ class StageRenderer(
     private fun setBlend(bm: Int) {
         blendCur = bm
         GLES20.glEnable(GLES20.GL_BLEND)
+        // 方程是全局状态：每个部件都要先复位，否则 REVSUBTRACT 会漏给后面的部件
+        GLES20.glBlendEquation(GLES20.GL_FUNC_ADD)
         when (bm) {
             // EX423：`bm=21` 出现在 `pm_main` 的 `MSGWIN/mes_ring1|2`（消息窗上那两个长循环圆环，
             // 全库共 18 个部件）。按 `(bm & 0x0F)` 索引混合表：17→idx1=加法（已两次吻合），
             // 21→idx5。idx5 的方程尚未逆向确证，先按**加法**试（环是发光装饰）；
             // `--ei bm21 0` 退回 alpha，可 A/B。
-            21 -> if (bm21Add) GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
-                  else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            // EX438c（用户两次纠正：「PC 就是偏黑」）：这**不是**发光环，而是**压暗环**。
+            // 引擎混合表里有一族 REVSUBTRACT：Final = dst*ONE - src*SRC_ALPHA，
+            // 效果就是"用环贴图把背景压暗"，与 PC 上看到的黑环一致。
+            // GL 等价写法：GL_FUNC_REVERSE_SUBTRACT + (src=SRC_ALPHA, dst=ONE)。
+            // --ei bm21 0 退回 alpha 做对照。
+            21 -> if (bm21Add) {
+                      GLES20.glBlendEquation(GLES20.GL_FUNC_REVERSE_SUBTRACT)
+                      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+                  } else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
             19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                   else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
