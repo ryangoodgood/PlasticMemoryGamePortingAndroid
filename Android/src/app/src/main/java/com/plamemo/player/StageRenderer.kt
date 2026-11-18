@@ -2567,7 +2567,8 @@ class StageRenderer(
         if (dlgText.isNotEmpty()) {
             // EX426（用户：「%80 貌似是后面的字大小变为 80%」）：弹窗正文里的 `%NN` 是**字号指令**，
             // 不是要画的字符。剥掉它、把后面的字按 NN% 画（折行宽度换算回基准字号再折，居中按缩放后的宽度）。
-            val runs = stripSizeTag(dlgText)
+            val (alignedText, dlgAlign) = splitAlignTag(dlgText)
+            val runs = stripSizeTag(alignedText)
             // PC pm_dialog 的 textDefault.color = -13619152 = 0x2B2B2B（不是纯黑）。
             val c = 0xFF2B2B2B.toInt()
             val r = ((c shr 16) and 0xFF) / 255f
@@ -2606,7 +2607,12 @@ class StageRenderer(
             var y = by + (bh - lines.size * lineH) / 2f + 2f
             for ((ln, sc) in lines) {
                 val w = textWidth(ln) * tsc * sc
-                val x = bx + (bw - w) / 2f
+                // EX429：`%C` 居中 / `%L` 左 / `%R` 右（数据里 72 条弹窗全以 %C 开头）
+                val x = when (dlgAlign) {
+                    "L" -> bx + 4f
+                    "R" -> bx + bw - w - 4f
+                    else -> bx + (bw - w) / 2f
+                }
                 drawTextRun(fontCodes, "textfont24", ln, x, y, r, gg, b, textAlpha, tsc * sc)
                 y += lineH
             }
@@ -2619,20 +2625,34 @@ class StageRenderer(
      * 返回**分段**列表 `(文字, 倍数)`：`%NN` 之后的字按 NN% 画，`%100` 可以回到原大小。
      * 只有「`%` 前面不是数字」才算指令 —— 别把 `50%` 这种真百分号吃掉。
      */
+    /**
+     * EX429（用户：「%NN 肯定能找到，但可能不叫 %NN —— 从含义去找」）：引擎 `TextRender` 的选项表里
+     * 有 `ignore_size`（= 忽略文本里的字号标记）、`bigfontsize`/`smallfontsize`、`ignore_color`、
+     * `ignore_delay`、`ignore_over*`、`align` —— 说明正文里是一套**内联标记**（字号/颜色/等待/对齐）。
+     * 这里按同一族补上对齐标记：`%C` 居中（数据里 72 条弹窗全都以它开头）、`%L` 左、`%R` 右；
+     * `%%` 当字面百分号。字号仍走 [stripSizeTag]（`%NN`）。
+     */
+    private fun splitAlignTag(s: String): Pair<String, String> {
+        val re = Regex("%%([CLR])")
+        val m = re.find(s) ?: return s to "C"
+        return s.replace(re, "") to m.groupValues[1]
+    }
+
     private fun stripSizeTag(s: String): List<Pair<String, Float>> {
+        val src = s.replace("%%", "\u0001")          // %% = 字面百分号（先藏起来，别被下面的规则吃掉）
         val re = Regex("(?<![0-9])%(\\d{1,3})")
         val out = ArrayList<Pair<String, Float>>(4)
         var last = 0
         var scale = 1f
         var any = false
-        for (m in re.findAll(s)) {
+        for (m in re.findAll(src)) {
             any = true
-            if (m.range.first > last) out.add(s.substring(last, m.range.first) to scale)
+            if (m.range.first > last) out.add(src.substring(last, m.range.first).replace("\u0001", "%") to scale)
             scale = ((m.groupValues[1].toIntOrNull() ?: 100).coerceIn(20, 200)) / 100f
             last = m.range.last + 1
         }
-        if (last < s.length) out.add(s.substring(last) to scale)
-        if (!any) return listOf(s to 1f)
+        if (last < src.length) out.add(src.substring(last).replace("\u0001", "%") to scale)
+        if (!any) return listOf(src.replace("\u0001", "%") to 1f)
         return out
     }
 
