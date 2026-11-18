@@ -123,7 +123,16 @@ class MotionDoc(src: String) {
          * 放在参数表最后是为了不动现有构造点（有默认值）。
          * 数据面与语义见文件头的 [occEasingOn]。
          */
-        val occ: Int = -1
+        val occ: Int = -1,
+        /**
+         * **角度通道**（angle）的曲线索引（帧上的 acc，mask 位 **0x1000**）：<0 = 没写，保持线性。
+         * 出处：docs/源码结论.md §「五个键 ccc/occ/acc/zcc/scc，共用同一张 easing 表，
+         * 由 mask 位 0x800/0x8000/0x1000/0x2000/0x4000 保护」。
+         * 数据面：全库只有 3 帧带 acc —— 其中就有消息窗等待沙漏
+         * （pm_main.json → MSGWIN/key_wait/keywait07 t=0：acc:2、mask 4096=0x1000），
+         * 也就是「沙漏翻面」的角速度曲线。EX441 之前它被丢掉 ⇒ 翻面按线性走。
+         */
+        val acc: Int = -1
 
     )
     class Layer(
@@ -573,7 +582,9 @@ class MotionDoc(src: String) {
             c.has("ox") || c.has("oy"),
             c.optDouble("fx", 0.0).toFloat(), c.optDouble("fy", 0.0).toFloat(),
             // EX300：不透明度通道的曲线索引（只有 opa 走它，见 [occEasingOn]）
-            c.optInt("occ", -1)
+            c.optInt("occ", -1),
+            // EX441：角度通道的曲线索引（mask 0x1000 保护；沙漏翻面唯一的 acc:2 就走这里）
+            c.optInt("acc", -1)
         )
     }
 
@@ -618,7 +629,8 @@ class MotionDoc(src: String) {
      * ⚠️ 段首/段尾的早退必须**三个通道一起判**：否则"位置已经到位、opa 还没走完"的段
      * 会被当成终点直接返回 b（抖动一帧）。
      */
-    private fun lerp(a: Content, b: Content, f: Float, zf: Float = f, of: Float = f): Content {
+    private fun lerp(a: Content, b: Content, f: Float, zf: Float = f, of: Float = f,
+                     af: Float = f): Content {
         if (f <= 0f && zf <= 0f && of <= 0f) return a
         if (f >= 1f && zf >= 1f && of >= 1f) return b
         fun m(x: Float, y: Float) = x + (y - x) * f
@@ -637,7 +649,8 @@ class MotionDoc(src: String) {
             var d = y - x
             while (d > 180f) d -= 360f
             while (d < -180f) d += 360f
-            return x + d * f
+            // EX441：角度走**自己的**进度 af（帧上的 acc），不是位置的 f
+            return x + d * af
         }
         // mesh：两边都有就逐顶点插值；只有一边有 ⇒ 沿用有值的那一边（中间帧没写 mesh 视为不变）。
         // 依据：`diary/next` 的 `left_mesh` f0 是**终止帧**（t<8 根本不画），f1..f3 每帧都写了 bp；
@@ -657,7 +670,7 @@ class MotionDoc(src: String) {
             // 中性值 0x80 = 1.0×，「有 color → 没 color」也要渐变（CONFIG 滑条 `out` 的"慢慢变暗"就是它）。
             lerpedColor, mesh,
             if (a.hasOxy) a.ox else b.ox, if (a.hasOxy) a.oy else b.oy, a.hasOxy || b.hasOxy,
-            a.fx, a.fy, a.occ)
+            a.fx, a.fy, a.occ, a.acc)
     }
 
     /**
@@ -923,7 +936,11 @@ class MotionDoc(src: String) {
                 // 全库 48 处：拖动拖尾的环/闪、ALBUM/MOVIE 缩略图 over/press、HELP 的 title 淡入淡出。
                 // 索引取自**段首帧**（与 ccc/zcc 同口径）；没写就是 `ef`（线性）。`--ei occ 0` 回退。
                 val of = if (occEasingOn && cur.occ >= 0) easeAt(cur.occ, f) else ef
-                c = lerp(cur, nxt, ef, zf, of)
+                // EX441：**角度通道**走帧上的 acc（mask 0x1000）。消息窗等待沙漏的翻面
+                // （pm_main / MSGWIN.key_wait / keywait07 t=0：acc:2）就是它 —— 以前按线性走，
+                // 180° 翻面的角速度曲线与 PC 不同，看起来"转速不对"。
+                val af = if (cur.acc >= 0) easeAt(cur.acc, f) else ef
+                c = lerp(cur, nxt, ef, zf, of, af)
                 if (occDbg && cur.occ >= 0 && occDbgLeft > 0) {
                     occDbgLeft--
                     AppLog.i("PMEmote", "occ: " + obj + "/" + state + "/" + L.label +

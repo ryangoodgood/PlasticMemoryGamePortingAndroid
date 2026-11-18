@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
     /** 是否停在开始界面（GL 标题模式） */
     private var titleMode = false
     /** 自动模式：一句显示完后等多久（引擎 autoWait） */
-    private var autoWaitMs = 800L
+    private var autoWaitMs = 1200L      // EX441：PC 默认 autoSpeed=0.4 ⇒ (1-0.4)*2000 = 1200ms
 
     // ---- 设置（标题界面「设置」面板改的就是这几个；存在 SharedPreferences("settings")）----
     private var setMsPerChar = 20L
@@ -228,9 +228,16 @@ class MainActivity : AppCompatActivity() {
                 // 回调却不接管 ⇒ 停在纯黑。改成只在"对局/房间/存档面板"里才不接管，
                 // 其余情况一律把标题菜单接回来（幂等：已经在菜单里也没副作用）。
                 val inGame = renderer.titleStateName() == null && !renderer.titlePanelOpen()
-                if (renderer.titlePanelName() == null &&
+                // EX441（用户："系统面板的 config 退出问题"）：**游戏内**开的 CONFIG/HELP 关完要回到
+                // 游戏画面，不能掉回标题菜单。以前这里只打一行"跳过接回菜单"的 log，**却没有 return**
+                // —— 同一段里仍然 setTitle("menu")，于是游戏里点一下 CONFIG 再关就跑到标题去了。
+                if (!titleMode && inGame) {
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
+                    view.requestRender()
+                    log("title: panel closed (" + closedPanel + ") → 游戏内，回到游戏画面")
+                } else if (renderer.titlePanelName() == null &&
                     !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
-                    if (!titleMode && inGame) log("title: panel closed → 非标题上下文，跳过接回菜单")
                     // EX364（巡检 P2-2）：回到菜单时粉线落在**刚关闭的那一项**（config=3 / help=4），
                     // 不再一律 hover=extra（PC exitFunc 的 m_next_focus 语义）。
                     val focus = when (closedPanel) {
@@ -1041,7 +1048,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX438 msgwin-fix")
+        log("build EX441 wait-sysmenu-speed")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1074,8 +1081,27 @@ class MainActivity : AppCompatActivity() {
             }
             renderer.configInit()
             val nSaved = renderer.configApplySaved()
-            if (nSaved > 0) for ((k, v) in renderer.configValues()) applyConfigValue(k, v)
-            log("config 载入已保存设置 " + nSaved + " 键")
+            // EX441：**不管有没有读回存档，都要把生效值打回去**。以前只在 nSaved>0 时打，
+            // 而全量包没有 `unlocks.json`、`"loadUnlocks"` 那段又 early return ⇒ 一次都不会调
+            // `applyConfigValue`，msPerChar / autoWaitMs 永远停在字段默认值上（28ms / 800ms），
+            // 与 PC 的 0.6/0.4（20ms / 1200ms）对不上。
+            // 迁移：旧版本把 backup 的类型码当档位算，SP 里可能存着 textSpeed=1.0 / autoSpeed=1.0
+            // （= 4ms / 200ms，肉眼"瞬显 + 秒切"）。那是 bug 的指纹，直接改回 PC 默认。
+            val spMig = getSharedPreferences("plamemo_config", MODE_PRIVATE)
+            if (!spMig.getBoolean("mig441", false)) {
+                val ts0 = spMig.getFloat("cfg.textSpeed", -1f)
+                val as0 = spMig.getFloat("cfg.autoSpeed", -1f)
+                if (ts0 == 1.0f && as0 == 1.0f) {
+                    spMig.edit().putFloat("cfg.textSpeed", 0.6f).putFloat("cfg.autoSpeed", 0.4f).apply()
+                    renderer.setConfigValue("textSpeed", 0.6f)
+                    renderer.setConfigValue("autoSpeed", 0.4f)
+                    log("config 迁移（EX441）：textSpeed 1.0→0.6 / autoSpeed 1.0→0.4")
+                }
+                spMig.edit().putBoolean("mig441", true).apply()
+            }
+            for ((k, v) in renderer.configValues()) applyConfigValue(k, v)
+            log("config 载入已保存设置 " + nSaved + " 键（生效 msPerChar=" + setMsPerChar +
+                " autoWait=" + autoWaitMs + "）")
         }.onFailure { log("config 载入失败: " + it) }
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
@@ -1808,16 +1834,21 @@ class MainActivity : AppCompatActivity() {
             if (cfg != null) {
                 val ts = cfg.optDouble("textSpeed", 0.6)
                 val aspeed = cfg.optDouble("autoSpeed", 0.4)
-                val ms = Math.round((1.0 - ts) * 50.0).coerceIn(4L, 120L)
+                // EX441：下限放到 **0**（PC 的 6 档最快档就是 0ms = 整句瞬显），上限 50/2000 就是 PC 的两端
+                val ms = Math.round((1.0 - ts) * 50.0).coerceIn(0L, 50L)
+                setMsPerChar = ms
                 renderer.setMsPerChar(ms)
-                autoWaitMs = Math.round((1.0 - aspeed) * 2000.0).coerceIn(200L, 4000L)
+                autoWaitMs = Math.round((1.0 - aspeed) * 2000.0).coerceIn(0L, 2000L)
                 // 音量：不按 PC 配置设会削波（语音+BGM+SE 叠加），听起来就是爆音
                 val vb = cfg.optDouble("bgmVolume", 0.6).toFloat()
                 val vs = cfg.optDouble("seVolume", 0.6).toFloat()
                 val vv = cfg.optDouble("voiceVolume", 0.667).toFloat()
-                // 用户在「设置」里改过的值优先
+                // 用户在「设置」里改过的值优先。
+                // EX441：**每字毫秒不再从这里覆盖** —— 该存的是 CONFIG 的 textSpeed（6 档，PC 口径），
+                // 由 `applyConfigValue` 统一换算；旧调试对话框存过的 40/20/12 不是 PC 档位，
+                // 会盖掉刚对齐的 0.6→20ms。
                 val sp = getSharedPreferences("settings", 0)
-                setMsPerChar = sp.getLong("msPerChar", ms)
+                setMsPerChar = ms
                 setVolBgm = sp.getFloat("volBgm", vb)
                 setVolSe = sp.getFloat("volSe", vs)
                 setVolVoice = sp.getFloat("volVoice", vv)
@@ -1978,26 +2009,40 @@ class MainActivity : AppCompatActivity() {
         choices.visibility = View.VISIBLE
     }
 
+    /** EX441：自动模式"整句停留"的起算时刻（= 文字打完那一拍）。0 = 还没打完 */
+    private var autoRevT0 = 0L
+
     private val autoRunnable = object : Runnable {
         override fun run() {
             if (!autoMode && !skipMode) return
-            if (exo != null || waitingChoice) { ui.postDelayed(this, 150); return }
+            if (exo != null || waitingChoice) { autoRevT0 = 0L; ui.postDelayed(this, 150); return }
             // 「跳过」只跳已读：碰到没读过的台词就停下（引擎的 skipMode 就是这个语义）
             if (skipMode && !autoMode && !curIsRead && !skipAll) {
                 skipMode = false
                 skipBtn.alpha = 0.5f
+                autoRevT0 = 0L
                 log("skip stop: unread at " + sceneKey + " #" + li)
                 return
             }
-            if (!renderer.revealed()) { ui.postDelayed(this, 100); return }
-            next()
+            // EX441（用户："config 的自动速度和 PC 一样吗"）：**整句停留从"打完字"起算**。
+            // PC 的链路：打字循环退出（envplayer.nut:4986）→ 立刻 waitKey（:5010-5042）→
+            // 在 waitKey 里才 `time = autoWait`（:4759）开始计时。以前我们从换行 show() 就起表，
+            // 于是"停留"里白白吃掉整段打字时间（20ms × 字数），短句看起来像"没停就直接翻"。
+            if (!renderer.revealed()) { autoRevT0 = 0L; ui.postDelayed(this, 30); return }
+            val now = android.os.SystemClock.uptimeMillis()
+            if (autoRevT0 == 0L) autoRevT0 = now
+            val wait = if (skipMode) 80L else autoWaitMs
+            if (now - autoRevT0 >= wait) { autoRevT0 = 0L; next(); return }
+            ui.postDelayed(this, 30)
         }
     }
 
     private fun scheduleAuto() {
         ui.removeCallbacks(autoRunnable)
+        // EX441：换行只负责"重新上膛"，真正计时在 autoRunnable 里从 revealed() 那一刻起算。
+        autoRevT0 = 0L
         // 自动模式的间隔来自 PC 配置：envplayer.nut:3228 autoWait = (1 - autoSpeed) * 2000（默认 0.4 → 1200 ms）
-        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 80 else autoWaitMs)
+        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 80 else 30L)
     }
 
     /** 顶部三个按钮 3 秒后自动隐藏（不挡画面）；碰一下屏幕就回来 */
@@ -2032,8 +2077,11 @@ class MainActivity : AppCompatActivity() {
             closeLoadPanel()
             return
         }
-        // EX425：系统菜单（PC 的 Del 屏）开着 ⇒ 返回键先关菜单，不能穿到"回标题"确认框
-        if (renderer.sysMenuOpen()) {
+        // EX425：系统菜单（PC 的 Del 屏）开着 ⇒ 返回键先关菜单，不能穿到"回标题"确认框。
+        // EX441：**面板优先** —— 从菜单里点开 CONFIG/HELP 之后，BACK 该关的是面板，不是那个已经
+        // 不在场上的菜单（以前菜单状态滞留 ⇒ BACK 被"关菜单"吞掉，面板永远关不掉）。
+        if (renderer.titlePanelOpen()) { /* 落到下面那条去处理 */ }
+        else if (renderer.sysMenuOpen()) {
             closeSysMenuNow()
             return
         }
@@ -3314,11 +3362,28 @@ class MainActivity : AppCompatActivity() {
             "BACKLOG" -> showBacklog()
             "SAVE" -> openSavePanel(0)
             "LOAD" -> openLoadPanel(0)
-            "QUICKSAVE" -> { autoSavePc(); android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show() }
-            "QUICKLOAD" -> openQuickLoadPanel()
-            "CONFIG" -> { renderer.openTitlePanel("config"); view.requestRender() }
-            "HELP" -> { renderer.openTitlePanel("help"); view.requestRender() }
-            "TITLE" -> backToTitleFromGame()
+            // EX441：按 PC 的 cmdQuickSave / cmdQuickLoad 拆开（以前 QUICKSAVE 复用了自动存档，
+            // 一次快速保存会吃掉一个 autopoint 轮转槽；QUICKLOAD 又去开自动存档的 10 页面板）
+            "QUICKSAVE" -> quickSavePc()
+            "QUICKLOAD" -> quickLoadPc()
+            // EX441：面板会盖满屏，右上角那颗"≡"留在上面正好压住 HELP 的标题字样 ⇒ 开面板时藏起来，
+            // 关面板回游戏时再放出来（放在具体分支里，别在公共段里藏 —— 快速保存这类动作不关面板，
+            // 藏了以后菜单按钮就再也点不到了）。
+            "CONFIG" -> { sysBtn?.visibility = View.GONE; renderer.openTitlePanel("config"); view.requestRender() }
+            // EX441（用户："系统面板的 help 接入主菜单的 help"）：游戏内 HELP 直接开标题菜单那张
+            // `pm_help`（对象 `help_title`），与菜单里 HELP 同一条路；以前传的是 "help"，
+            // 而点按关闭（`titlePanelName() == "pm_help"`）与关面板后的焦点回写
+            // （`closedPanel == "pm_help"`）都只认 "pm_help" ⇒ 点不掉、粉线落错行。
+            "HELP" -> { sysBtn?.visibility = View.GONE; renderer.openTitlePanel("pm_help"); view.requestRender() }
+            // EX441（用户："点击 title 后会弹出弹窗"）：与游戏内 BACK 同一条确认路径
+            // （PC `cmdToTitle` → `confirm(YESNO_TITLE, "no")`，envplayer.nut:7188-7199）
+            "TITLE" -> {
+                renderer.setDialogYesNo("YESNO_TITLE", focusNo = true) { r ->
+                    if (r == 1) ui.post { backToTitleFromGame() }
+                }
+                view.requestRender()
+                log("sysmenu: TITLE → YESNO_TITLE 确认框")
+            }
         }
     }
 
@@ -3559,7 +3624,8 @@ class MainActivity : AppCompatActivity() {
             bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, o.optInt("tr", 0),
             cs.maxOfOrNull { it.animMs } ?: 0, gone.maxOfOrNull { it.animMs } ?: 0
         )
-        animateFor(maxOf(text.length * 28L + 400L, fadeMax + 120L))
+        // EX441：重绘窗口要跟**当前生效**的每字毫秒走（以前写死 28ms；慢档会停在半句）
+        animateFor(maxOf(text.length * setMsPerChar + 400L, fadeMax + 120L))
         if (text.isNotEmpty()) {
             history.add(Triple(who, text, o.optString("v", "")))
             if (history.size > 400) history.removeAt(0)
@@ -3650,13 +3716,17 @@ class MainActivity : AppCompatActivity() {
     private fun applyConfigValue(k: String, v: Float) {
         when (k) {
             "textSpeed" -> {
-                setMsPerChar = Math.round((1f - v) * 50f).toLong().coerceIn(4L, 120L)
+                // EX441：PC 的 6 档 = chStep {50,40,30,20,10,0} ms/字（override.nut:2528-2532），
+                // 最快档是 **0** —— 以前 coerceIn(4,120) 把它截成 4ms，永远比 PC 慢一点。
+                setMsPerChar = Math.round((1f - v) * 50f).toLong().coerceIn(0L, 50L)
                 renderer.setMsPerChar(setMsPerChar)
                 getSharedPreferences("settings", 0).edit().putLong("msPerChar", setMsPerChar).apply()
                 log("config→ textSpeed " + v + " ⇒ msPerChar=" + setMsPerChar)
             }
             "autoSpeed" -> {
-                autoWaitMs = Math.round((1f - v) * 2000f).toLong().coerceIn(200L, 4000L)
+                // EX441：PC 的 autoWait = (1-autoSpeed)*2000，6 档 {2000,1600,1200,800,400,0}，
+                // 最快档 0ms（PC 里 <=0 按 1ms 走）。以前下限 200ms 把最快档顶掉了。
+                autoWaitMs = Math.round((1f - v) * 2000f).toLong().coerceIn(0L, 2000L)
                 getSharedPreferences("settings", 0).edit().putLong("autoWaitMs", autoWaitMs).apply()
                 log("config→ autoSpeed " + v + " ⇒ autoWait=" + autoWaitMs)
             }
@@ -4322,10 +4392,69 @@ class MainActivity : AppCompatActivity() {
             val page = no / 6; val idx = no % 6
             val gd = makeGamedata(lastThumbRgb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
             saveStore.putSlot(page, idx, gd)
-            // EX362：QUICK SAVE 的完整快照（PC `cmdQuickSave` → title0.quickdata），随同一条记录写 systemdata
-            writeSystemData(autopoint = (ap + 1) % 60, quick = gd)
+            // EX441：自动存档**只写轮转槽 + autopoint**（PC `doAutoSave`，savesystem.nut:3219-3269）。
+            // 以前这里顺手把 quickdata 也写了 ⇒ 自动存档会把用户的"快速存档"覆盖掉；
+            // 现在 quickdata 只由 `quickSavePc()`（PC `cmdQuickSave`）写。
+            writeSystemData(autopoint = (ap + 1) % 60)
             log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) + " scene=" + sceneKey)
         }.onFailure { log("PcSave auto fail: " + it) }
+    }
+
+    /**
+     * EX441：PC 的 `cmdQuickSave`（envplayer.nut:7227-7233）—— **只写 title0.quickdata 一份快照**
+     * （`doQuickSave`，savesystem.nut:3163-3200），**不占用**自动存档的 autopoint 轮转槽。
+     * 以前这里复用 `autoSavePc()`：既写轮转槽又写 quickdata ⇒ 一次"快速保存"吃掉一个自动存档位，
+     * "快速读档"也变成"自动存档列表"。现在按 PC 拆成两条路。
+     * 确认框：PC 由 `CONFIRM_QSAVE` 开关控制，默认不弹（`--ei qsconfirm 1` 可开成 YESNO_QSAVE）。
+     */
+    private fun quickSavePc(confirmed: Boolean = false) {
+        if (titleMode || sceneKey.isBlank() || lines.length() == 0) {
+            android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!confirmed && (intent?.getIntExtra("qsconfirm", 0) ?: 0) == 1) {
+            renderer.setDialogYesNo("YESNO_QSAVE", focusNo = true) { r ->
+                if (r == 1) ui.post { quickSavePc(true) }
+            }
+            view.requestRender()
+            return
+        }
+        captureSaveThumb { rgb ->
+            runCatching {
+                val gd = makeGamedata(rgb ?: lastThumbRgb, null)
+                writeSystemData(quick = gd)
+                log("PcSave quick -> title0.quickdata scene=" + sceneKey +
+                    " point=" + saveStore.pointAt(sceneKey, txNow().coerceAtLeast(0)))
+                ui.post { android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show() }
+            }.onFailure {
+                log("PcSave quick fail: " + it)
+                ui.post { android.widget.Toast.makeText(this, "快速保存失败", android.widget.Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    /**
+     * EX441：PC 的 `cmdQuickLoad`（envplayer.nut:7235-7251）—— 读 `title0.quickdata`，
+     * 非空才 `confirm("YESNO_QLOAD","no")`，确认后直接进那条记录（`exitGame("restart", scene)`）。
+     * 以前系统菜单的 QUICKLOAD 开的是"自动存档 10 页面板"，那属于 `doAutoLoad` 的语义，不是快速读档。
+     * 保留面板入口：`--ei qlpanel 1` 时回到旧的 10 页面板（A/B 与调试用）。
+     */
+    private fun quickLoadPc() {
+        if ((intent?.getIntExtra("qlpanel", 0) ?: 0) == 1) { openQuickLoadPanel(); return }
+        val sys = runCatching { saveStore.readSystem() }.getOrNull()
+        val t0 = sys?.get("title0") as? Map<*, *>
+        val qd = t0?.get("quickdata") as? Map<*, *>
+        val storage = qd?.get("storage")?.toString() ?: ""
+        if (qd == null || storage.isEmpty()) {
+            android.widget.Toast.makeText(this, "没有快速存档", android.widget.Toast.LENGTH_SHORT).show()
+            log("PcSave quick load: quickdata 为空（先 QUICKSAVE 一次）")
+            return
+        }
+        log("PcSave quick load: quickdata " + storage + " → YESNO_QLOAD")
+        renderer.setDialogYesNo("YESNO_QLOAD", focusNo = true) { r ->
+            if (r == 1) ui.post { loadQuickData() } else view.requestRender()
+        }
+        view.requestRender()
     }
 
     /** 截当前 GL 画面 → 320×180 PNG 存到 filesDir/<名字>.png（存档缩略图 / 标题背景） */

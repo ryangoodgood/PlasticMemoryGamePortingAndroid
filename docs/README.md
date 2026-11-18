@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-18**，对应 **EX438**；全量包 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）。上一个全量 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。更早的全量 `pm-player-full-EX428.apk`（1,612,084,397 B / `D58A7F7DB7AB9A7D76D4AB45737D1AB1`）。
+> 最后整理：**2026-11-19**，对应 **EX441**；全量包 `pm-player-full-EX441.apk`（1,612,476,798 B / `ABB4F3FEE424D829095C3B753F9AA0E2`）。上一个全量 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…295**；106/110/118/187 已标注被取代；ADV 消息窗批次见 294 汇总；**295 = 2026-11-18 未做目标总排期**，排期本体在 [下一阶段施工计划.md](下一阶段施工计划.md) §二十） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…296**；106/110/118/187 已标注被取代；ADV 消息窗批次见 294 汇总；295 = 未做目标总排期（§二十），**296 = EX441 沙漏/系统面板/CONFIG 速度**） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板；**§二十 = 2026-11-18 未做目标总排期（B1–B7 + C1–C4 + 待拍板）** | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -23,13 +23,13 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **694** = 2026-11-18 计划轮（未做目标总排期，无代码改动）；上一条 693 = EX440 收尾文档整理（进度总览新增 294 批次汇总） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **695** = EX441（沙漏/系统面板/CONFIG 速度）；上一条 694 = 2026-11-18 计划轮（未做目标总排期），693 = EX440 收尾文档整理 | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX438.apk`，1,612,313,962 B，MD5 `5D725DF3719B7B9A8105B538EAA5FAD7`（= EX437 之后 ADV 消息窗整批收口：①文字标记 `%C/%L/%R` + `%NN` + `%;` + `pcFormat()` 折 `%%`；②`winStart==0` 不再被判成 `show@0`（对话框不再闪没）；③装饰环角度**按数据关键帧**（ring1 正 / ring2 反）、混合 `dst*(1-a)`、暗度 `ringlight=70`、只在窗内；④沙漏等待按 motion 序列播并**严格钉笔位**。汇总见进度总览 **294**；上一版 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）只有文本标记那一条） |
+| 全量包 | `pm-player-full-EX441.apk`，1,612,476,798 B，MD5 `ABB4F3FEE424D829095C3B753F9AA0E2`（= EX441：①等待沙漏**锚点 +12/13**（waiton 层）且**相位跟窗**、角度走 `acc` 曲线；②系统面板 HELP 接主菜单那张 `pm_help`、关 CONFIG 回到游戏、点 TITLE 弹 `YESNO_TITLE`；③QUICK SAVE/LOAD 按 PC `cmdQuickSave`/`cmdQuickLoad` 拆开；④CONFIG 速度默认 0.6/0.4 ⇒ 20ms/1200ms、autoSpeed 滑条方向修正；⑤游戏内 YESNO 弹窗**现在真的画出来了**）。上一版 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）是 ADV 消息窗整批收口 |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
@@ -154,6 +154,8 @@
 | `--ei syswipe 1` | 打开 EX426 那版「左上角原点」的入场擦除（默认回退到 EX425 口径；EX427 A/B 用） |
 | `--ei pxbox N` | **EX414 已删**（出生框回退到胶囊×0.8/×1.2）；保留 `--ei pxbm N` 做混合 A/B |
 | `--ei bootwait N` | 卡片出图后**推迟 N ms 才撤影片层**（`screencap` 拍"影片层还在、卡片已就绪"那一窗用；EX414） |
+| `--ei qsconfirm 1` | 系统菜单 QUICK SAVE 先弹 `YESNO_QSAVE`（PC 由 `CONFIRM_QSAVE` 控制，默认不弹；EX441） |
+| `--ei qlpanel 1` | 系统菜单 QUICK LOAD 回到旧的"自动存档 10 页面板"（默认按 PC `cmdQuickLoad` 直接读 `title0.quickdata` + `YESNO_QLOAD`；EX441） |
 
 **标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
 `powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`
@@ -166,7 +168,7 @@
 | 窗消失 | `winStart==0`（连续对话）判成 `normal`，不再画 `show@0` 的透明态 | 日志 `msgwin normal t=0 n=11`（修前是 `show t=0 n=6` 刷屏） |
 | 装饰环角度 | **按数据关键帧**：`mes_ring1` 696 帧 0→180→360（正）、`mes_ring2` 601 帧 0→270→180→90→0（**反**） | `ring ang t1=… a1=+9.5 / t2=… a2=-11.0` 日志 |
 | 装饰环混合/暗度 | `bm=21` 默认 `dst*(1-a)`；暗度 `ringlight=70`；画在面板之上，用面板 alpha 遮罩裁在窗内 | `_shots/ex438/{modes_r,light}.png`；像素差：窗上方 max=0 |
-| 沙漏等待 | 位置**严格钉笔位**（`msgAreaLeft+renderCurX, msgAreaTop+renderCurY`）；动画是 motion 序列（0008 翻面 30 帧 → 0002…0007 每 4 帧一级，周期 70） | `override.nut:14591/14608`、`envplayer.nut:659`；日志 `wf=31 → keywait01/0002` |
+| 沙漏等待 | 位置 = **笔位 + (12,13)**（PC 的 `setCoord` 打在 `normal` 的 `key_wait` 实例层，它嵌套的 `waiton` 再带 [12,13]）；相位**跟窗不跟句**（`waitEpoch` = 窗出现时刻）；角度走帧上的 `acc:2` ⇒ easing[2]（起手 ≈28°/帧、收尾 ≈1.1°/帧，不是匀速） | `override.nut:14591/14608`、`pm_main.json` 2268、`envplayer.nut:538-558`；日志 `wf=0 ang=23.0 / wf=5 ang=93.0`（EX441） |
 | 已知未证 | `bm`→混合表索引的换算（`bm&0x0F` 读出的 idx5 是"不画"）只有"族"级证据 | 进度总览 289/294 |
 
 ## 3. 已知差异 / 未做

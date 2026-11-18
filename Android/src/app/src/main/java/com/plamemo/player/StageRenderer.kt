@@ -131,10 +131,15 @@ class StageRenderer(
     @Volatile private var speaker = ""
     @Volatile private var revealStart = 0L
     @Volatile private var revealAll = false
-    @Volatile private var msPerChar = 28L
+    /** 每字毫秒。EX441：PC 的 6 档里**最快档是 0**（textSpeed=1 ⇒ chStep=0 ⇒ 整句瞬显），
+     *  以前这里拒收 0、调用方又把下限压到 4ms ⇒ 永远比 PC 慢一点点。默认也改回 PC 的 0.6 档 = 20ms。 */
+    @Volatile private var msPerChar = 20L
 
-    /** 每字毫秒（引擎 chStep = (1 - textSpeed) * 50，见 envplayer.nut:3227） */
-    fun setMsPerChar(ms: Long) { if (ms in 1..200) msPerChar = ms }
+    /** 每字毫秒（引擎 chStep = (1 - textSpeed) * 50，见 envplayer.nut:3227）；0 = 整句瞬显 */
+    fun setMsPerChar(ms: Long) { if (ms in 0..200) msPerChar = ms }
+
+    /** 调试/验收：把当前生效值打出来用 */
+    fun msPerCharNow(): Long = msPerChar
     @Volatile private var animStart = 0L
     /* 消息窗「弹出来」的动画起点。PC 版是 pm_main 里 MSGWIN/show 的 E-mote 时间线
        （mes_ring1/mes_ring2 两个环形子动效），完全照搬要跑 E-mote 插值；
@@ -189,7 +194,12 @@ class StageRenderer(
         lipVols = null; lipWho = ""
         // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
         winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
-        waitT0 = 0L                     // EX424：每句重算等待三角的动画起点
+        // EX441（用户："沙漏转速不对"）：等待标记的相位**跟窗走，不跟句子走**。
+        // PC 的 key_wait 是 MSGWIN 里的一条嵌套 motion，msgon 建好实例就一直在播（70 帧一圈），
+        // wait 变量只切 waiton 的 0/1 两帧显隐、**不重启动画**（envplayer.nut:538-558、pm_main 2254-2322）。
+        // 以前我们每句把 waitT0 清零 ⇒ 每句都从"最快那一段"（easing[2] 起步 ≈28°/帧）重播，
+        // 看起来就是"转得飞快"。现在只在**窗从无到有**时记一次起点。
+        if (!hadWindow) waitEpoch = android.os.SystemClock.uptimeMillis()
     }
 
     /** 窗口动画进度 0..1；1 = 已完成。
@@ -217,8 +227,10 @@ class StageRenderer(
     fun revealNow() { revealAll = true }
 
     fun revealed(): Boolean {
+        if (revealAll) return true
+        if (msPerChar <= 0L) return true          // EX441：0ms/字 = PC 的 textSpeed=1（整句瞬显）
         val now = android.os.SystemClock.uptimeMillis()
-        return revealAll || now - revealStart >= body.length * msPerChar
+        return now - revealStart >= body.length * msPerChar
     }
 
     private var program = 0
@@ -695,10 +707,18 @@ class StageRenderer(
             return
         }
         // 对话框模式：黑底 + 对话框（启动时的「读文档」弹窗）
+        // EX441（用户："点击 title 后会弹出弹窗"）：这条**只给"场上什么都没有"的启动弹窗**用。
+        // 以前只要 dlgState 非空就直接到这里 return —— 游戏内弹的 YESNO_TITLE / YESNO_QLOAD 于是
+        // 只剩黑底 + 弹窗（舞台、消息窗、系统菜单全不画）；更糟的是系统菜单的 `out` 动画只由
+        // drawSysMenu 推进，菜单状态永远停在 true ⇒ BACK 一直被"关菜单"吞掉、弹窗也取消不了。
+        // 现在：舞台有内容就落到下面的 ADV 分支（画舞台 → 系统菜单 → 弹窗）。
         if (dlgState != null) {
-            drawDialog()
-            recordFrame(t0)
-            return
+            val stageEmpty = bgFiles.isEmpty() && cgFiles.isEmpty() && chars.isEmpty() && body.isEmpty()
+            if (stageEmpty) {
+                drawDialog()
+                recordFrame(t0)
+                return
+            }
         }
         // ① 背景 / 图层（zpos 降序 → 先画远的）。有转场时先把上一行的图按 (1−t) 垫在下面
         val bgT = maxFade(bgFade)
@@ -765,6 +785,13 @@ class StageRenderer(
         }
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
         if (sysMenuOn) drawSysMenu()
+        // ④'' 游戏内的确认框（YESNO_TITLE / YESNO_QLOAD / YESNO_LOAD …）
+        // EX441：以前 ADV 这一支**根本不画弹窗** —— drawDialog() 只在 EXTRA / 标题面板 / 标题 /
+        // 启动弹窗四处调，所以游戏内按 BACK 弹的 YESNO_TITLE"状态在、画面没有"
+        // （verify_title_p1 第 4 项只 grep 日志，于是一直 PASS）。判据与 EXTRA 那支同口径。
+        if (dlgState != null) {
+            if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
+        }
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
         if (btMs > 0 && btT < 1f) {
             val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
@@ -1070,7 +1097,7 @@ class StageRenderer(
             }
         }
 
-        val shown = if (revealAll) body else {
+        val shown = if (revealAll || msPerChar <= 0L) body else {
             val n = ((android.os.SystemClock.uptimeMillis() - revealStart) / msPerChar).toInt()
             body.take(n.coerceIn(0, body.length))
         }
@@ -1159,18 +1186,32 @@ class StageRenderer(
      * ② **时机**：以前判 `revealAll` —— 那个只有"点一下"才置真，自然打完字永远不会出。
      *    现在判 `revealed()`（打字机走完或用户点过），与 PC 的 `currentWait` 同口径。
      */
+    /**
+     * EX441：等待标记锚点的**局部偏移**（舞台 px）。
+     * `MSGWIN/normal` 的 `key_wait` 实例层 coord = [360,272]，被 PC 的 `setCoord` 换成笔位之后，
+     * 它嵌套的 `MSGWIN/waiton` 的 `wait` 层仍带 **[12,13]** 的局部位移
+     * （pm_main.json → `object.MSGWIN.motion.waiton.layer[0].frameList[1].content.coord`）。
+     * 我们直接采样 `key_wait` 状态时这层被跳过 ⇒ 必须在这里补上；13 px 的作用是把沙漏
+     * 从"行的上沿"压回"行内"。
+     */
+    private val WAIT_OFF_X = 12f
+    private val WAIT_OFF_Y = 13f
+
     private fun drawMsgWait(md: MotionDoc?, lines: List<String>, bx: Float, by: Float, lineH: Float,
                             maxLines: Int, winDy: Float, alpha: Float) {
-        val d = md ?: run { waitT0 = 0L; return }
-        if (body.isEmpty() || !revealed() || !d.hasObject("MSGWIN")) { waitT0 = 0L; return }
+        val d = md ?: return
+        if (body.isEmpty() || !revealed() || !d.hasObject("MSGWIN")) return
         val wl = d.stateLastTime("MSGWIN", "key_wait").let { if (it > 0f) it else 70f }
         val now = android.os.SystemClock.uptimeMillis()
-        if (waitT0 == 0L) waitT0 = now
-        val wf = ((now - waitT0) / 1000f * 60f) % wl
+        // EX441：相位基准 = **窗出现那一刻**（waitEpoch），20 行里的 setLine 只在新窗时写它。
+        // 这里不再"每句清零"，也不再在不可见时清零 —— 灯灭灯亮不该把动画拨回第 0 帧。
+        if (waitEpoch == 0L) waitEpoch = now
+        val wf = ((now - waitEpoch) / 1000f * 60f) % wl
         val parts = d.parts("MSGWIN", "key_wait", wf, emptyMap(), emptyMap())
         if (msgWinDbgLeft > 0) AppLog.i("Plamemo", "msgwait wf=" + wf.toInt() + " n=" + parts.size +
             " :: " + parts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
-                " " + it.sx + "x" + it.sy + " a=" + it.opa })
+                " " + it.sx + "x" + it.sy + " a=" + it.opa +
+                " ang=" + String.format("%.1f", it.angle) })
         if (parts.isEmpty()) return
         val li = (lines.size - 1).coerceIn(0, maxLines - 1)
         // 笔位 = 消息区左上 + 最后一行已画宽度（与 `drawTextRun` 的 `pen` 同口径）
@@ -1182,8 +1223,14 @@ class StageRenderer(
         // EX440（按引擎源码 override.nut:14608 / 14670）：
         //   _mot.setCoord(msgAreaLeft + _render.getRenderCurX(), msgAreaTop + _render.getRenderCurY());
         // 即**严格等于笔位**，没有任何 +10 / 0.42 行高的经验偏移（那两处是之前为了"看起来对"加的）。
-        val dx = caretX - 480f
-        val dy = caretY - 272f
+        // ⚠ EX441（用户："沙漏位置不对"）：**锚点不是笔位本身**。PC 的 `_mot.setCoord(...)` 作用在
+        // `normal` 里那个名叫 `key_wait` 的**实例层**上（它的 coord 是 [360,272]），而这一层嵌套的是
+        // `MSGWIN/waiton`，`waiton` 自己的 `wait` 层 coord = **[12,13]**（pm_main.json：
+        // `MSGWIN.motion.waiton.layer[0].frameList[1].content.coord`）。
+        // ⇒ 标记的真正锚点 = 笔位 + **(12,13)**。我们以前直接采样 `key_wait` 状态（跳过了 waiton 这层），
+        // 少的正是这 12/13 px：画面上表现为"沙漏浮在文字左上、压到上一行"。
+        val dx = caretX - 480f + WAIT_OFF_X
+        val dy = caretY - 272f + WAIT_OFF_Y
         for (p in parts) { p.cx += dx; p.cy += dy }
         drawMotionParts("pm_main", parts, 1f, winDy, alpha)
     }
@@ -2769,8 +2816,12 @@ class StageRenderer(
      */
     @Volatile private var msgWinDbgLeft = 0
     fun setMsgWinDbg(n: Int) { msgWinDbgLeft = n.coerceIn(0, 600) }
-    /** EX424：等待三角的动画起点（正文显示完才开始算；0 = 未开始） */
-    @Volatile private var waitT0 = 0L
+    /**
+     * EX441：等待标记（沙漏）的**相位起点** = 消息窗出现的那一刻（不是每句、也不是打字完成）。
+     * PC 的 `key_wait` 是嵌在 MSGWIN 里的 motion，窗一建实例就连续播（70 帧一圈）；
+     * `wait` 变量只负责显隐。每句清零会让每句都重播"最快的那一段"。
+     */
+    @Volatile private var waitEpoch = 0L
     /** EX425：对话窗收起（系统菜单打开）的起点；0 = 正常显示，非 0 = 正在播 `MSGWIN/hide` */
     @Volatile private var msgWinHideT0 = 0L
     /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
@@ -2821,6 +2872,7 @@ class StageRenderer(
                 sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false
                 // EX425：菜单关完 ⇒ 对话窗回到屏上（重播 MSGWIN/show），用户要求"开菜单时对话框关闭"那一半的收尾
                 msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()
+                waitEpoch = winStart      // EX441：窗重新出现 ⇒ 沙漏相位也跟着重新起算
                 onSysMenuClosed?.invoke(); return
             }
             st = "out"; t = el
@@ -3439,6 +3491,17 @@ class StageRenderer(
     fun titlePanelName(): String? = titlePanel
 
     fun openTitlePanel(pkg: String) {
+        // EX441：一旦开标题类面板，系统菜单就"不在场上"了 —— 必须在这里清掉它的状态。
+        // 菜单的 `out` 动画只由 drawSysMenu 推进，而"面板开着"那条绘制分支根本不画菜单
+        // ⇒ `sysMenuOn` 会永远停在 true，BACK 一直先被"关菜单"吞掉（实测：游戏里开 CONFIG 后
+        // 按返回，日志是 `sysmenu: close`，面板关不掉）。
+        if (sysMenuOn) {
+            sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1
+            AppLog.i("Plamemo", "sysmenu: 被面板接管 → 状态清除（pkg=" + pkg + "）")
+        }
+        // 菜单打开时对话窗是收起的（MSGWIN/hide）；面板关掉回游戏要立刻看到它
+        msgWinHideT0 = 0L
+        waitEpoch = android.os.SystemClock.uptimeMillis()
         titlePanel = pkg
         tpOpenT0 = android.os.SystemClock.uptimeMillis()
         tpClosing = false
@@ -3929,31 +3992,72 @@ class StageRenderer(
     /** 当前全部配置值（键 = backup.psb 的 51 个键；0..1 归一化）—— 启动时用来把音量/速度打回去 */
     fun configValues(): Map<String, Float> = HashMap(cfgVal)
 
+    /** EX441：外部直接写一个配置值（迁移/调试用），走和面板改值同一条落盘通道 */
+    fun setConfigValue(k: String, v: Float) {
+        val nv = v.coerceIn(0f, 1f)
+        cfgVal[k] = nv
+        Companion.cfgSink?.invoke(k, nv)
+    }
+
     /** 量化（规格 §4）：`tointeger(v*(n-1)+0.5)/(n-1)` */
     fun configInit() {
         if (cfgVal.isNotEmpty()) return
         runCatching {
+            // EX441（用户："CONFIG 的文本速度/自动速度是不是和 PC 一样"）：默认值**不能**取
+            // `config/backup.psb.m.json` 的 `config` 段 —— 那是一张**结构(schema)表**，每键数组里的
+            // 数字是**类型码**（`[5]` = float32，见 `docs/存档字段表.md` §类型码；旁证
+            // `gamedata0.thumbnail:[10,53400]` 的第二项是字节数）。以前把它当"档位下标 / 5"，
+            // 于是 textSpeed/autoSpeed 默认都算成 **1.0**（旋钮顶到头），启动日志实测
+            // `config→ textSpeed 1.0 ⇒ msPerChar=4`、`autoSpeed 1.0 ⇒ autoWait=200`。
+            // PC 的真默认是 **0.6 / 0.4**（`GUI/资源/config/config.psb.m.json` 的 init 段，
+            // 由 `Android/tools/make_saveindex.js` 写进 `assets/config/save_index.json` 的
+            // `configDefaults`；PC 存档反解同样是 0.6/0.4）。
+            cfgVal.clear(); cfgBackup.clear()
+            val idx = runCatching {
+                val t = assets.open("config/save_index.json").bufferedReader().use { it.readText() }
+                org.json.JSONObject(t).optJSONObject("configDefaults")
+            }.getOrNull()
+            if (idx != null) for (k in idx.keys()) {
+                val v = idx.optDouble(k, Double.NaN)
+                if (v.isNaN()) continue
+                val nv = v.coerceIn(0.0, 1.0).toFloat()
+                cfgVal[k] = nv; cfgBackup[k] = nv
+            }
+            // 51 键里 configDefaults 没覆盖到的（很少）才回落到 schema 表，且**只认已经归一化的值**
+            // （<=1 的浮点）；类型码那种整数一律当"没定义"，保底 0，绝不拿它去换算档位。
             val t = assets.open("config/backup.psb.m.json").bufferedReader().use { it.readText() }
             val j = org.json.JSONObject(t)
             val c = j.optJSONObject("config") ?: j
             for (k in c.keys()) {
-                // 值是**数组**：`{"autoSpeed":[5], "bgmVolume":[5], …}`（每键 1 个元素），
-                // 数组里存的是**档位下标**（0..n-1），按该键档位数归一化成 0..1（规格 §4）
+                if (cfgVal.containsKey(k)) continue
                 val raw = c.optJSONArray(k)?.optDouble(0, Double.NaN) ?: c.optDouble(k, Double.NaN)
-                if (raw.isNaN()) continue
-                val steps = cfgSteps(k).coerceAtLeast(2)
-                val nv = (raw / (steps - 1)).coerceIn(0.0, 1.0).toFloat()
+                val nv = if (!raw.isNaN() && raw in 0.0..1.0) raw.toFloat() else 0f
                 cfgVal[k] = nv; cfgBackup[k] = nv
             }
-            AppLog.i("Plamemo", "config backup: " + cfgVal.size + " 键")
-        }.onFailure { AppLog.i("Plamemo", "config backup 读取失败: " + it) }
+            AppLog.i("Plamemo", "config defaults: " + cfgVal.size + " 键（save_index.configDefaults 优先，" +
+                "textSpeed=" + (cfgVal["textSpeed"] ?: -1f) + " autoSpeed=" + (cfgVal["autoSpeed"] ?: -1f) + "）")
+        }.onFailure { AppLog.i("Plamemo", "config 默认值读取失败: " + it) }
     }
 
-    /** 显示值：`skipMode` 取反（规格 §5 的 `"!cf.skipMode"`） */
+    /**
+     * 显示值：**两处取反**（都在 PC 脚本里做反，不是 UI 口味）：
+     *  · `skipMode` —— 规格 §5 的 `!cf.skipMode`（显示取反、**存原值**）；
+     *  · `autoSpeed` —— `override.nut:2579-2587`：`getAutoWaitTime() = 1.0 - getConfig("autoSpeed")`、
+     *    `setAutoWaitTime(v) = setConfig("autoSpeed", 1.0 - v)` ⇒ 滑条**左端=最快、右端=等最久**。
+     *    EX441 之前我们把滑条直接当 `autoSpeed` 用 ⇒ 往右拖反而更快，与 PC 相反。
+     */
     private fun configDisplayValue(row: CfgRow): Float {
         val n = row.varName ?: return 0f
-        return if (n == "skipMode") 1f - (cfgVal[n] ?: 0f) else (cfgVal[n] ?: 0f)
+        return displayFromStored(n, cfgVal[n] ?: 0f)
     }
+
+    /** 存储值 → 滑条显示值（skipMode / autoSpeed 取反） */
+    private fun displayFromStored(n: String, v: Float): Float =
+        if (n == "skipMode" || n == "autoSpeed") 1f - v else v
+
+    /** 滑条显示值 → 存储值（同一条取反规则的逆运算） */
+    private fun storedFromDisplay(n: String, v: Float): Float =
+        if (n == "skipMode" || n == "autoSpeed") 1f - v else v
 
     /** 改一行 ±1 档；写回内存 + 落盘。四处反直觉读写照规格 §5。 */
     fun configChange(row: Int, d: Int): Boolean {
@@ -3963,7 +4067,7 @@ class StageRenderer(
         val nSteps = if (r.kind == 1) 2 else cfgSteps(n)
         val k = (Math.round(configDisplayValue(r) * (nSteps - 1)) + d).coerceIn(0, nSteps - 1)
         val v = k.toFloat() / (nSteps - 1)
-        val stored = if (n == "skipMode") 1f - v else v              // 规格 §5：取反存
+        val stored = storedFromDisplay(n, v)                        // 规格 §5：skipMode / autoSpeed 取反存
         cfgVal[n] = stored; Companion.cfgSink?.invoke(n, stored)
         if (n == "seVolume") { cfgVal["sysseVolume"] = stored; Companion.cfgSink?.invoke("sysseVolume", stored) }
         AppLog.i("Plamemo", "config " + n + " → " + f1(stored) + " (" + (k + 1) + "/" + nSteps + ")")
@@ -4010,7 +4114,7 @@ class StageRenderer(
         val frac = ((sx - lEnd) / (rEnd - lEnd)).coerceIn(0f, 1f)
         val k = Math.round(frac * (nSteps - 1)).coerceIn(0, nSteps - 1)
         val v = k.toFloat() / (nSteps - 1)
-        val stored = if (n == "skipMode") 1f - v else v
+        val stored = storedFromDisplay(n, v)
         cfgVal[n] = stored
         Companion.cfgSink?.invoke(n, stored)
         if (n == "seVolume") { cfgVal["sysseVolume"] = stored; Companion.cfgSink?.invoke("sysseVolume", stored) }
