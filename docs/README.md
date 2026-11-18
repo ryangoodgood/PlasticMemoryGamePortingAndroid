@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-19**，对应 **EX441**；全量包 `pm-player-full-EX441.apk`（1,612,476,798 B / `ABB4F3FEE424D829095C3B753F9AA0E2`）。上一个全量 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。
+> 最后整理：**2026-11-19**，对应 **EX441**；全量包 `pm-player-full-EX441.apk`（1,612,093,194 B / `842EC4FFF65387531FAFCA8CEBB8FD92`）。上一个全量 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -29,11 +29,11 @@
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX441.apk`，1,612,476,798 B，MD5 `ABB4F3FEE424D829095C3B753F9AA0E2`（= EX441：①等待沙漏**锚点 +12/13**（waiton 层）且**相位跟窗**、角度走 `acc` 曲线；②系统面板 HELP 接主菜单那张 `pm_help`、关 CONFIG 回到游戏、点 TITLE 弹 `YESNO_TITLE`；③QUICK SAVE/LOAD 按 PC `cmdQuickSave`/`cmdQuickLoad` 拆开；④CONFIG 速度默认 0.6/0.4 ⇒ 20ms/1200ms、autoSpeed 滑条方向修正；⑤游戏内 YESNO 弹窗**现在真的画出来了**）。上一版 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）是 ADV 消息窗整批收口 |
+| 全量包 | `pm-player-full-EX441.apk`，1,612,093,194 B，MD5 `842EC4FFF65387531FAFCA8CEBB8FD92`（= EX441：①等待沙漏**锚点 +12/13**（waiton 层）且**相位跟窗**、角度走 `acc` 曲线；②系统面板 HELP 接主菜单那张 `pm_help`、关 CONFIG 回到游戏、点 TITLE 弹 `YESNO_TITLE`；③QUICK SAVE/LOAD 按 PC `cmdQuickSave`/`cmdQuickLoad` 拆开；④CONFIG 速度默认 0.6/0.4 ⇒ 20ms/1200ms、autoSpeed 滑条方向修正；⑤游戏内 YESNO 弹窗**现在真的画出来了**）。上一版 `pm-player-full-EX438.apk`（1,612,313,962 B / `5D725DF3719B7B9A8105B538EAA5FAD7`）是 ADV 消息窗整批收口 |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX425/EX424/EX422` + 里程碑 `EX420`（GL 线程 CME 修复）、`EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 6 个 ≈7.9 GB**（EX424 那轮把 62 个 85.3 GB 删到 6 个，释放 78.88 GB；EX425 起每出一包按同一规则轮换，本轮删掉 EX421）。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（196 个 tag），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
+| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX441/EX438/EX437` + 里程碑 `EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 5 个 ≈7.27 GB**（EX441 这轮删掉 EX422/EX429，释放 3.2 GB）；EX425 起每出一包按同一规则轮换。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（`git tag --list` 现在到 **EX441**，共 197 个），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 

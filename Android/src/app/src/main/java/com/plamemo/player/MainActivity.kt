@@ -6495,6 +6495,18 @@ class MainActivity : AppCompatActivity() {
 
     /** 从 LOAD 面板返回标题菜单（不重建标题实例，播 show3） */
     private fun closeLoadPanel() {
+        // EX441（用户："系统面板的 config 退出问题"的同类）：**游戏内**开的 LOAD/SAVE 面板关掉要
+        // 回到游戏，不能切到标题菜单。这条函数原本只服务"标题 CONTINUE → LOAD"那条路
+        // （所以直接 setTitle("menu")）；系统菜单也能开同一个面板 ⇒ 必须按上下文分流。
+        if (!titleMode && renderer.titleStateName() == null) {
+            if (renderer.saveLoadOpen()) {
+                renderer.saveLoadClose()      // 播面板自己的 hide 16 帧 + 32 帧淡回游戏画面
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+            }
+            log("load panel: back → 游戏内，回到游戏画面")
+            return
+        }
         // EX366（复核 P1-6 剩余半条）：PC 从 LOAD/QUICKLOAD 回来时 `m_next_focus` = CONTINUE（1）、
         // `m_next_mode` 仍是 1 ⇒ 子层**保持展开**（LOAD/QUICKLOAD 各自的光标位），不是收起后再展开。
         val wasQuick = renderer.saveLoadMode() == "QUICKLOAD"
