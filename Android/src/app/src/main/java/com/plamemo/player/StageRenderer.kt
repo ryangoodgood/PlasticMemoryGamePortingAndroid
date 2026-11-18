@@ -1019,14 +1019,11 @@ class StageRenderer(
             // 先默认**不画**（保持窗口本体干净）；真正的挂载点要从引擎 `meswinload` 那条路径找（大概率贴在窗框上、
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
-            // 按顺序逐段画：普通部件攒成一批，遇到环就 flush 并把环就地（带遮罩）画掉。
-            for (p in baseParts) {
-                if (p.label == "ring1" || p.label == "ring2") {
-                    if (parts.isNotEmpty()) { drawMotionParts("pm_main", parts, 1f, winDy, wt); parts.clear() }
-                    drawMsgRings(listOf(p), winDy, wt)
-                } else parts.add(p)
-            }
-            if (parts.isNotEmpty()) drawMotionParts("pm_main", parts, 1f, winDy, wt)
+            // EX438b（用户：「这个环感觉是偏黑的」）：环要**在面板之上**、且按**加法**画才是原版的浅色发光环。
+            // 之前试过"就地画（夹在面板与正文之间）"，结果环被正文面板压成近黑 —— 撤回。
+            for (p in baseParts) if (p.label != "ring1" && p.label != "ring2") parts.add(p)
+            drawMotionParts("pm_main", parts, 1f, winDy, wt)
+            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
             // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
