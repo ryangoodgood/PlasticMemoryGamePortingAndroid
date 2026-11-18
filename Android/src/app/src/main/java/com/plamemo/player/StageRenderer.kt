@@ -13755,8 +13755,13 @@ class StageRenderer(
      * 在重新逆向之前不改默认 —— 只保留开关与这条矛盾记录，避免"按未证实的结论改渲染"。
      */
     @Volatile private var bm19Multiply = false
-    /** EX423：`bm=21` 按加法（默认）；`--ei bm21 0` 退回 alpha 做 A/B */
-    @Volatile var bm21Add = true
+    /**
+     * EX438e：`bm=21` 的混合模式（A/B 用 `--ei bm21 0/1/2`）。
+     * 关键事实：环贴图（`tex-texture.webp` 的 icon 0012）本身就是**灰色细线环**（不透明像素以灰为主），
+     * 所以只要**普通 alpha** 盖在面板上就已经是"偏黑"的淡环 —— 不需要再去减色。
+     * 0 = alpha（默认，最接近 PC）；1 = REVSUBTRACT（减色，会过黑）；2 = dst*(1-a)（按 alpha 压暗）。
+     */
+    @Volatile var bm21Mode = 2
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
@@ -13772,15 +13777,19 @@ class StageRenderer(
             // 全库共 18 个部件）。按 `(bm & 0x0F)` 索引混合表：17→idx1=加法（已两次吻合），
             // 21→idx5。idx5 的方程尚未逆向确证，先按**加法**试（环是发光装饰）；
             // `--ei bm21 0` 退回 alpha，可 A/B。
-            // EX438c（用户两次纠正：「PC 就是偏黑」）：这**不是**发光环，而是**压暗环**。
-            // 引擎混合表里有一族 REVSUBTRACT：Final = dst*ONE - src*SRC_ALPHA，
-            // 效果就是"用环贴图把背景压暗"，与 PC 上看到的黑环一致。
-            // GL 等价写法：GL_FUNC_REVERSE_SUBTRACT + (src=SRC_ALPHA, dst=ONE)。
-            // --ei bm21 0 退回 alpha 做对照。
-            21 -> if (bm21Add) {
-                      GLES20.glBlendEquation(GLES20.GL_FUNC_REVERSE_SUBTRACT)
-                      GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
-                  } else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            // EX438d（用户：「圈太黑了，不像 pc 的」）：REVSUBTRACT 是"减色"，减法量 = 环贴图的颜色，
+            // 白环一减就过头 ⇒ 比 PC 黑得多。引擎里同一族的另一种写法是**按 alpha 压暗**：
+            //     Final = dst * (1 - srcAlpha)          （= GL_ZERO / GL_ONE_MINUS_SRC_ALPHA）
+            // 环贴图的 alpha 本身是柔和渐变（opa=0.5），压暗量就有层次，才是 PC 那种"淡黑影"。
+            // --ei bm21 0/1/2 可切：0=alpha、1=REVSUBTRACT、2=dst*(1-a)（默认）。
+            21 -> when (bm21Mode) {
+                1 -> {
+                    GLES20.glBlendEquation(GLES20.GL_FUNC_REVERSE_SUBTRACT)
+                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+                }
+                2 -> GLES20.glBlendFunc(GLES20.GL_ZERO, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            }
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
             19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                   else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)

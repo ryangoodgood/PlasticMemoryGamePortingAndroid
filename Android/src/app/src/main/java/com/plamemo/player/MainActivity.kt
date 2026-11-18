@@ -1453,6 +1453,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         return@runOnUiThread
                     }
+                    // EX438e：这两档 A/B 必须在 `if (dbg)` 之前生效 —— 走 `--es scn` 直接进场景时
+                    // dbg=true，原来写在 else 分支里会被整个跳过（实测三档截图逐像素相同才发现）。
+                    intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
+                    intent?.takeIf { it.hasExtra("bm21") }?.let { renderer.bm21Mode = it.getIntExtra("bm21", 0) }
                     if (dbg) beginGame() else {
                         if (intent?.getIntExtra("noop", 0) == 1) opEnabled = false   // 截图用：禁掉自动 OP
                         (intent?.getStringExtra("mskip"))?.let { renderer.setMotionSkip(it) }
@@ -1461,8 +1465,6 @@ class MainActivity : AppCompatActivity() {
                         // 2026-11-11（EX232）：标题/菜单的粒子按引擎口径重写后**默认打开**（PC 就是有粒子）
         // `--ei particles 0` 可关掉做 A/B。
         renderer.setParticles((intent?.getIntExtra("particles", 1) ?: 1) != 0)
-                        // A/B：--ei bm19 1 把 bm=19 切到逆向读法（乘算族）；默认 alpha
-                        intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
                         // 判据实验：--ei pilladd 1 把「有 color 位、无 bm 位」的帧按加法画（默认关）
                         if (intent?.getIntExtra("pilladd", 0) == 1) renderer.setPillAdd(true)
                         if (intent?.hasExtra("tfreeze") == true) renderer.setTitleFreeze(intent.getIntExtra("tfreeze", 0).toFloat())
