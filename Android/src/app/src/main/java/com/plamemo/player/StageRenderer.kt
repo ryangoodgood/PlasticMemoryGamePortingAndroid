@@ -989,18 +989,25 @@ class StageRenderer(
             // （`--ei ringclip 0` 关掉遮罩，退回"环直接画在窗上、不遮"的对照；`--ei msgwinrings 0` 干脆不画环。）
             val ringParts = java.util.ArrayList<MotionDoc.Part>(2)
             if (msgWinRings) {
+                // EX439（用户：「有一个圈转反了」）：角度必须用**数据自己的关键帧**，不能自己按 0→360 匀速生成。
+                // 数据（pm_main MSGWIN）：
+                //   mes_ring1：t=0 角 0 / t=348 角 180 / t=695 角 360   ← 正向、均匀
+                //   mes_ring2：t=0 角 0 / t=150 角 270 / t=300 180 / t=450 90 / t=600 0   ← 反向（越转越小）
+                // 之前两条都用 (el%len)/len*360 ⇒ ring2 的方向就反了。
+                val a1t = ((ringEl % ring1Len).toFloat()).coerceAtLeast(0f)
+                val a2t = ((ringEl % ring2Len).toFloat()).coerceAtLeast(0f)
+                val ang1 = md!!.parts("MSGWIN", "mes_ring1", a1t, emptyMap(), emptyMap())
+                    .firstOrNull { it.label == "ring1" }?.angle
+                val ang2 = md.parts("MSGWIN", "mes_ring2", a2t, emptyMap(), emptyMap())
+                    .firstOrNull { it.label == "ring2" }?.angle
                 for (p in baseParts) {
                     when (p.label) {
-                        "ring1" -> {
-                            p.angle = ((ringEl % ring1Len) / ring1Len * 360.0).toFloat()
-                            ringParts.add(p)
-                        }
-                        "ring2" -> {
-                            p.angle = ((ringEl % ring2Len) / ring2Len * 360.0).toFloat()
-                            ringParts.add(p)
-                        }
+                        "ring1" -> { if (ang1 != null) p.angle = ang1; ringParts.add(p) }
+                        "ring2" -> { if (ang2 != null) p.angle = ang2; ringParts.add(p) }
                     }
                 }
+                if (msgWinDbgLeft > 0) AppLog.i("Plamemo", "ring ang t1=" + a1t.toInt() + " a1=" + (ang1 ?: -1f) +
+                    " t2=" + a2t.toInt() + " a2=" + (ang2 ?: -1f))
             }
             if (msgWinDbgLeft > 0) {
                 AppLog.i("Plamemo", "msgwin " + st + " t=" + t.toInt() + " n=" + baseParts.size + " :: " +
@@ -13764,7 +13771,7 @@ class StageRenderer(
      */
     @Volatile var bm21Mode = 2
     /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
-    @Volatile var ringLight = 0.45f
+    @Volatile var ringLight = 0.70f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；

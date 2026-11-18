@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-18**，对应 **EX438**；全量包 `pm-player-full-EX438.apk`（1,612,313,472 B / `854FDACF89D7C583AC450ECC03488DD8`）。上一个全量 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。更早的全量 `pm-player-full-EX428.apk`（1,612,084,397 B / `D58A7F7DB7AB9A7D76D4AB45737D1AB1`）。
+> 最后整理：**2026-11-18**，对应 **EX438**；全量包 `pm-player-full-EX438.apk`（1,612,313,956 B / `39841E36876F947052A3E7E23C8FC08C`）。上一个全量 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）。更早的全量 `pm-player-full-EX429.apk`（1,611,933,737 B / `0076B6743C1C02C3739F53E6019C7144`）。更早的全量 `pm-player-full-EX428.apk`（1,612,084,397 B / `D58A7F7DB7AB9A7D76D4AB45737D1AB1`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…291**；106/110/118/187 已标注被取代） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…292**；106/110/118/187 已标注被取代） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板 | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -23,13 +23,13 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **690**（EX438f：环调浅 `ringlight` + 像素差证明只在窗内，9/9 + 7/7） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **691**（EX439：环方向按数据关键帧 + 环深 70% + 沙漏等待数据，9/9 + 7/7） | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX438.apk`，1,612,313,472 B，MD5 `854FDACF89D7C583AC450ECC03488DD8`（= EX437 + ADV 消息窗两修：`winStart==0` 不再被判成 show@0（消失）、装饰环改回按数据顺序就地画（被文字面板压暗）；上一版 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）是文本标记补齐：`pcFormat()` 折 `%%`（printf 层语义，`DIALOG_NO_HDD_SPACE` 唯一一条走 format）、`%;` = 恢复基础字号（PC `0x403084`）；解析器实证见进度总览 284/285；`ignore_size`/`bigfontsize`/`smallfontsize`；见进度总览 271–278） |
+| 全量包 | `pm-player-full-EX438.apk`，1,612,313,956 B，MD5 `39841E36876F947052A3E7E23C8FC08C`（= EX437 + ADV 消息窗两修：`winStart==0` 不再被判成 show@0（消失）、装饰环改回按数据顺序就地画（被文字面板压暗）；上一版 `pm-player-full-EX437.apk`（1,612,313,067 B / `C6117169B5E9047D8730EA0FF673A077`）是文本标记补齐：`pcFormat()` 折 `%%`（printf 层语义，`DIALOG_NO_HDD_SPACE` 唯一一条走 format）、`%;` = 恢复基础字号（PC `0x403084`）；解析器实证见进度总览 284/285；`ignore_size`/`bigfontsize`/`smallfontsize`；见进度总览 271–278） |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
