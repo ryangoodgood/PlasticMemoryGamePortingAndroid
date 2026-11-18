@@ -1023,7 +1023,8 @@ class StageRenderer(
             // 之前试过"就地画（夹在面板与正文之间）"，结果环被正文面板压成近黑 —— 撤回。
             for (p in baseParts) if (p.label != "ring1" && p.label != "ring2") parts.add(p)
             drawMotionParts("pm_main", parts, 1f, winDy, wt)
-            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt)
+            // EX438f（用户：「环再浅一点」）：环的暗度单独一个系数，`--ei ringlight 0..100`（默认 45）。
+            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt * ringLight)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
             // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
@@ -13762,6 +13763,8 @@ class StageRenderer(
      * 0 = alpha（默认，最接近 PC）；1 = REVSUBTRACT（减色，会过黑）；2 = dst*(1-a)（按 alpha 压暗）。
      */
     @Volatile var bm21Mode = 2
+    /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
+    @Volatile var ringLight = 0.45f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；

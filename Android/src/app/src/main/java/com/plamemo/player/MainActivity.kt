@@ -1456,7 +1456,9 @@ class MainActivity : AppCompatActivity() {
                     // EX438e：这两档 A/B 必须在 `if (dbg)` 之前生效 —— 走 `--es scn` 直接进场景时
                     // dbg=true，原来写在 else 分支里会被整个跳过（实测三档截图逐像素相同才发现）。
                     intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
-                    intent?.takeIf { it.hasExtra("bm21") }?.let { renderer.bm21Mode = it.getIntExtra("bm21", 0) }
+                    intent?.takeIf { it.hasExtra("bm21") }?.let { renderer.bm21Mode = it.getIntExtra("bm21", 2) }
+                    // EX438f：环的明暗（0..100，默认 45）
+                    intent?.takeIf { it.hasExtra("ringlight") }?.let { renderer.ringLight = it.getIntExtra("ringlight", 45) / 100f }
                     if (dbg) beginGame() else {
                         if (intent?.getIntExtra("noop", 0) == 1) opEnabled = false   // 截图用：禁掉自动 OP
                         (intent?.getStringExtra("mskip"))?.let { renderer.setMotionSkip(it) }
