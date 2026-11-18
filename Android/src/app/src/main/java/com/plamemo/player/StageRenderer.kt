@@ -964,7 +964,11 @@ class StageRenderer(
             val showLen = md!!.stateLastTime("MSGWIN", "show")
             // 连续对话时 `winStart = 0`（窗一直在）⇒ 以前 `el` 会变成 1e11 量级的 Float，尾数只有 24 位，
             // 逐帧几乎不动、偶尔跳一大截（环就是那样「一卡一卡」）。这里只在真的在播 show 时才用 el。
-            val el = if (winStart == 0L) 0f else (nowMs - winStart) / 1000f * 60f
+            // EX438（用户：「对话框时不时消失」）：`winStart == 0` 表示**窗一直在**（连续对话），
+            // 此时以前给 `el = 0` ⇒ `st` 被判成 `show` 且 `t = 0`（show 的第 0 帧是透明/缩小的），
+            // 于是每帧都画"刚出现的样子"，窗口就一闪一闪/干脆看不见，日志里正是 `msgwin show t=0` 刷屏。
+            // 正确做法：`winStart == 0` 时直接当 `normal`（用一个大于 showLen 的值让它走 else 分支）。
+            val el = if (winStart == 0L) Float.MAX_VALUE else (nowMs - winStart) / 1000f * 60f
             val st = if (showLen > 0f && el < showLen) "show" else "normal"
             val t = if (st == "show") el else 0f
             val parts = ArrayList<MotionDoc.Part>(32)
@@ -1004,7 +1008,10 @@ class StageRenderer(
                     " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa +
                     (if (it.angle != 0f) " ang=" + String.format("%.1f", it.angle) else "") })
             }
-            for (p in baseParts) if (p.label != "ring1" && p.label != "ring2") parts.add(p)
+            // EX438（用户：「圈颜色不对」）：环必须**按数据顺序就地画**（meswin → ring1 → ring2 → テキストwin → …）。
+            // 以前把两条环从序列里摘出来、等整窗画完再补在最上层 ⇒ 环"浮"在文字面板之上，
+            // 既没有被 テキストwin 压暗的关系，也和背景（金柱）叠成一条发黄的高光 —— 观感自然不对。
+            // 现在：遇到环就先 flush 前面的部件、单独带遮罩画环、再继续后面的部件。
             // EX423：用户说的"动态的圈"是 `MSGWIN` 自己的两个长循环状态（mes_ring1 696 帧 / mes_ring2 601 帧）。
             // 引擎在消息窗加载时把它们叠在窗上跑；这里按各自的 lastTime 取模当循环时钟。
             // EX423（用户实机反馈：「屏幕中间还多出来一个环」）：这两个 `mes_ring` 状态**不该无条件叠在屏幕中心**。
@@ -1012,8 +1019,14 @@ class StageRenderer(
             // 先默认**不画**（保持窗口本体干净）；真正的挂载点要从引擎 `meswinload` 那条路径找（大概率贴在窗框上、
             // 或只在加载/切换消息窗的那几帧出现）。`--ei msgwinrings 1` 可以重新打开做取证。
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
-            drawMotionParts("pm_main", parts, 1f, winDy, wt)
-            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt)
+            // 按顺序逐段画：普通部件攒成一批，遇到环就 flush 并把环就地（带遮罩）画掉。
+            for (p in baseParts) {
+                if (p.label == "ring1" || p.label == "ring2") {
+                    if (parts.isNotEmpty()) { drawMotionParts("pm_main", parts, 1f, winDy, wt); parts.clear() }
+                    drawMsgRings(listOf(p), winDy, wt)
+                } else parts.add(p)
+            }
+            if (parts.isNotEmpty()) drawMotionParts("pm_main", parts, 1f, winDy, wt)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
             // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
@@ -13746,7 +13759,7 @@ class StageRenderer(
      */
     @Volatile private var bm19Multiply = false
     /** EX423：`bm=21` 按加法（默认）；`--ei bm21 0` 退回 alpha 做 A/B */
-    @Volatile var bm21Add = false
+    @Volatile var bm21Add = true
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
