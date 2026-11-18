@@ -1041,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX424 adv-msgwin-wait")
+        log("build EX425 msgwin-ring-sysmenu")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1170,6 +1170,10 @@ class MainActivity : AppCompatActivity() {
         if (intent?.hasExtra("msgwinrings") == true) renderer.msgWinRings = intent.getIntExtra("msgwinrings", 0) == 1
         // EX424：消息窗逐帧部件表只在显式要求时打（默认关 —— EX423 那版是常开 + 不递减，把 app.log 刷爆）
         if (intent?.hasExtra("msgdbg") == true) renderer.setMsgWinDbg(intent.getIntExtra("msgdbg", 60))
+        // EX425：环是否按窗框裁剪（默认开；`--ei ringclip 0` 关掉做 A/B）
+        if (intent?.hasExtra("ringclip") == true) renderer.msgWinClip = intent.getIntExtra("ringclip", 1) == 1
+        // EX425：`--ei sysmenu 1` —— 3 s 后自动打开系统菜单（验收入场动画 + 对话窗收起，免手动点右上角）
+        if (intent?.getIntExtra("sysmenu", 0) == 1) ui.postDelayed({ if (!renderer.sysMenuOpen()) toggleSysMenu() }, 3000)
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
         val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
         if (crashTest > 0) {
@@ -2018,6 +2022,11 @@ class MainActivity : AppCompatActivity() {
         // CONTINUE → LOAD 的 pm_saveload 面板：返回回标题菜单
         if (renderer.saveLoadOpen()) {
             closeLoadPanel()
+            return
+        }
+        // EX425：系统菜单（PC 的 Del 屏）开着 ⇒ 返回键先关菜单，不能穿到"回标题"确认框
+        if (renderer.sysMenuOpen()) {
+            closeSysMenuNow()
             return
         }
         // CONFIG / HELP 开着：返回键播数据里的 `hide`（26 / 21 帧），播完自己回标题菜单（EX15）

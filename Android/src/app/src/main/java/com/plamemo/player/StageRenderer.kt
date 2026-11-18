@@ -938,8 +938,21 @@ class StageRenderer(
         val md = if (msgWinMotion) motion("pm_main") else null   // 默认 true，`--ei msgwin 0` 退回 atlas
         val useMotion = md != null && md.hasObject("MSGWIN")
         if (useMotion) {
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            // EX425（用户：「打开系统菜单时对话框应该关闭」）：菜单开着/正在关时，对话窗先播
+            // `MSGWIN/hide`（11 帧 ≈183 ms）收起，收完这一帧起**不画**(含正文与等待标记)；
+            // 菜单关完后由 `drawSysMenu` 清掉 `msgWinHideT0` 并重播 `show`。
+            if (msgWinHideT0 != 0L) {
+                val hl = md!!.stateLastTime("MSGWIN", "hide").let { if (it > 0f) it else 11f }
+                val he = (nowMs - msgWinHideT0) / 1000f * 60f
+                if (he >= hl) return
+                drawMotionParts("pm_main", md.parts("MSGWIN", "hide", he, emptyMap(), emptyMap()), 1f, 0f, 1f)
+                return
+            }
             val showLen = md!!.stateLastTime("MSGWIN", "show")
-            val el = (android.os.SystemClock.uptimeMillis() - winStart) / 1000f * 60f
+            // 连续对话时 `winStart = 0`（窗一直在）⇒ 以前 `el` 会变成 1e11 量级的 Float，尾数只有 24 位，
+            // 逐帧几乎不动、偶尔跳一大截（环就是那样「一卡一卡」）。这里只在真的在播 show 时才用 el。
+            val el = if (winStart == 0L) 0f else (nowMs - winStart) / 1000f * 60f
             val st = if (showLen > 0f && el < showLen) "show" else "normal"
             val t = if (st == "show") el else 0f
             val parts = ArrayList<MotionDoc.Part>(32)
@@ -949,18 +962,38 @@ class StageRenderer(
             //   mes_ring1 = 696 帧转一圈、mes_ring2 = 601 帧转一圈（数据里帧上就是 angle 0→180→360）。
             val ring1Len = md.stateLastTime("MSGWIN", "mes_ring1").let { if (it > 0f) it else 696f }
             val ring2Len = md.stateLastTime("MSGWIN", "mes_ring2").let { if (it > 0f) it else 601f }
+            // EX425：环的时钟**单独算**。原来用 `el`（winStart 起算的帧数），而连续对话时 `winStart=0`
+            // ⇒ `el` 是「开机毫秒/1000*60」≈1e11 的 Float，24 位尾数 ⇒ 一帧根本不变、偶尔跳一大截，
+            // 视觉上就是「圈转的一卡一卡的」。改：`msgRingT0` 毫秒差在 **Double** 里换算帧号，再取模。
+            val ringT0 = if (msgRingT0 == 0L) { msgRingT0 = nowMs; nowMs } else msgRingT0
+            val ringEl = (nowMs - ringT0).toDouble() / 1000.0 * 60.0
+            // EX425（用户：「圈是只在对话框显示的」）：环按 `テキストwin` 的矩形裁掉窗外的部分
+            // （数据里两条环的 `mask` 都是 524290 —— 原版是靠 mask 贴在窗上，我们这版没有 mask 系统，
+            //  用同几何的裁剪窗等价表达）。`--ei ringclip 0` 可关掉做 A/B。
+            val winClip: FloatArray? = if (msgWinClip) run {
+                val wp = baseParts.firstOrNull { it.label == "テキストwin" } ?: return@run null
+                val ic = md.icon("tex", "0015") ?: return@run null
+                floatArrayOf(wp.cx - ic.ox * wp.sx, wp.cy - ic.oy * wp.sy, ic.w * wp.sx, ic.h * wp.sy)
+            } else null
             if (msgWinRings) {
                 for (p in baseParts) {
                     when (p.label) {
-                        "ring1" -> p.angle = (el * 360f / ring1Len) % 360f
-                        "ring2" -> p.angle = (el * 360f / ring2Len) % 360f
+                        "ring1" -> {
+                            p.angle = ((ringEl % ring1Len) / ring1Len * 360.0).toFloat()
+                            if (winClip != null) p.clip = winClip.copyOf()
+                        }
+                        "ring2" -> {
+                            p.angle = ((ringEl % ring2Len) / ring2Len * 360.0).toFloat()
+                            if (winClip != null) p.clip = winClip.copyOf()
+                        }
                     }
                 }
             }
             if (msgWinDbgLeft > 0) {
                 AppLog.i("Plamemo", "msgwin " + st + " t=" + t.toInt() + " n=" + baseParts.size + " :: " +
                     baseParts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
-                    " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa })
+                    " " + it.sx.toInt() + "x" + it.sy.toInt() + " a=" + it.opa +
+                    (if (it.angle != 0f) " ang=" + String.format("%.1f", it.angle) else "") })
             }
             parts.addAll(baseParts)
             // EX423：用户说的"动态的圈"是 `MSGWIN` 自己的两个长循环状态（mes_ring1 696 帧 / mes_ring2 601 帧）。
@@ -2578,15 +2611,27 @@ class StageRenderer(
     fun setMsgWinDbg(n: Int) { msgWinDbgLeft = n.coerceIn(0, 600) }
     /** EX424：等待三角的动画起点（正文显示完才开始算；0 = 未开始） */
     @Volatile private var waitT0 = 0L
+    /** EX425：对话窗收起（系统菜单打开）的起点；0 = 正常显示，非 0 = 正在播 `MSGWIN/hide` */
+    @Volatile private var msgWinHideT0 = 0L
+    /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
+    @Volatile private var msgRingT0 = 0L
+    /** EX425：环是否按窗框裁剪（默认开；`--ei ringclip 0` 关闭做 A/B） */
+    @Volatile var msgWinClip = true
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     private var sysMenuT0 = 0L
     private var sysMenuClosing = false
+    /** EX425：正在播 `SystemMenu/on`（38 帧入场动画）—— 用户：「进入系统菜单的动态效果没做」 */
+    private var sysMenuOpening = false
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
-    fun openSysMenu() { sysMenuOn = true; sysMenuClosing = false; sysMenuSel = -1; sysMenuT0 = android.os.SystemClock.uptimeMillis() }
+    fun openSysMenu() {
+        sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
+        sysMenuT0 = android.os.SystemClock.uptimeMillis()
+        msgWinHideT0 = sysMenuT0        // EX425：菜单一开，对话窗先播 hide 收起（用户要求）
+    }
     fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
     fun sysMenuSelIndex(sx: Float, sy: Float): Int {
         if (!sysMenuOn || sysMenuClosing) return -1
@@ -2608,8 +2653,18 @@ class StageRenderer(
         var st = "normal"; var t = 0f
         if (sysMenuClosing) {
             val len = doc.stateLastTime("SystemMenu", "out")
-            if (el >= len) { sysMenuOn = false; sysMenuClosing = false; onSysMenuClosed?.invoke(); return }
+            if (el >= len) {
+                sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false
+                // EX425：菜单关完 ⇒ 对话窗回到屏上（重播 MSGWIN/show），用户要求"开菜单时对话框关闭"那一半的收尾
+                msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()
+                onSysMenuClosed?.invoke(); return
+            }
             st = "out"; t = el
+        } else if (sysMenuOpening) {
+            // EX425（用户：「进入系统菜单的动态效果没做」）：先播数据里的 `SystemMenu/on`（38 帧 ≈633 ms，
+            // 里面是 `レイヤ1/2` 两个 type=7 遮罩把面板从 32×32 揭开到整屏），播完才进 `normal`。
+            val len = doc.stateLastTime("SystemMenu", "on").let { if (it > 0f) it else 38f }
+            if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
         }
         val sel = HashMap<String, Float>()
         for ((i, n) in SYS_ROWS.withIndex()) sel["bt_$n"] = if (i == sysMenuSel) 2f else 0f
