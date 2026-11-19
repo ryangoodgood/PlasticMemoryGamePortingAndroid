@@ -2913,6 +2913,9 @@ class StageRenderer(
                 if (p.label == "config_bg") p.clip = floatArrayOf(0f, 0f, cp[2], cp[3])
             }
         }
+        if (screenPanelDbg) AppLog.i("Plamemo", "sysParts n=" + parts.size + " :: " +
+            parts.joinToString(" | ") { it.srcLayer + "/" + it.label + "/" + it.tex + "/" + it.icon +
+                "@" + f1(it.cx) + "," + f1(it.cy) })
         // EX448（用户："系统面板的按钮感觉有点歪，把所有选项的最左侧像素对齐"）：
         // 8 行的文字图（backlog/save/…）在数据里各自有一点点 x 偏移，取最小左缘当基准，整行平移对齐。
         alignSysMenuRows(doc, parts)
@@ -2924,26 +2927,25 @@ class StageRenderer(
      * 只平移每行的文字部件（label = 行名 / 行名_on），圆点与分隔线不动 —— 它们的左缘本来就是共线的。
      */
     private fun alignSysMenuRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
-        val rowParts = ArrayList<ArrayList<MotionDoc.Part>>()
-        val rowLeft = ArrayList<Float>()
-        for (n in SYS_ROWS) {
-            val mine = parts.filter { it.label == n || it.label == n + "_on" }
-            if (mine.isEmpty()) continue
-            var left = Float.MAX_VALUE
-            for (p in mine) {
-                val ic = doc.icon(p.tex, p.icon) ?: continue
-                left = minOf(left, p.cx - ic.ox * p.sx)
-            }
-            if (left == Float.MAX_VALUE) continue
-            rowParts.add(ArrayList(mine)); rowLeft.add(left)
+        // 数据事实（EX448 修正）：8 行的文字层**全都叫 backlog**（靠 icon 区分：0000/0020/0011/0016/
+        // 0014/0003/0007/0023，按 cy 递增就是 BACKLOG…TITLE），`srcLayer` 是空的 ——
+        // 所以既不能按层名也不能按实例名匹配，只能取 label=="backlog" 且 cy 递增的那 8 个。
+        val texts = parts.filter { it.label == "backlog" }.sortedBy { it.cy }
+        if (texts.size < 8) return
+        val lefts = FloatArray(8)
+        for (i in 0 until 8) {
+            val p = texts[i]
+            val ic = doc.icon(p.tex, p.icon) ?: return
+            lefts[i] = p.cx - ic.ox * p.sx
         }
-        if (rowParts.size < 2) return
-        val target = rowLeft.min()
-        for (i in rowParts.indices) {
-            val dx = target - rowLeft[i]
+        val target = lefts.min()
+        for (i in 0 until 8) {
+            val dx = target - lefts[i]
             if (Math.abs(dx) < 0.05f) continue
-            for (p in rowParts[i]) p.cx += dx
+            texts[i].cx += dx
         }
+        if (screenPanelDbg) AppLog.i("Plamemo", "sysAlign target=" + f1(target) + " lefts=" +
+            lefts.joinToString(",") { f1(it) })
     }
     /** 系统菜单关完后回调（MainActivity 用来决定要不要继续 `closeSysMenu` 后的动作） */
     @Volatile var onSysMenuClosed: (() -> Unit)? = null
