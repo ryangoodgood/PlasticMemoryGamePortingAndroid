@@ -1096,7 +1096,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX455 backlog-rows-close-anim")
+        log("build EX456 cfg-30fps-save-preload-loadfade")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -4811,10 +4811,15 @@ class MainActivity : AppCompatActivity() {
         if (panelFromMenu()) {
             // EX446：系统菜单打开的 SAVE 也不黑屏，面板叠在菜单上
             renderer.panelOverAdv = true
-            renderer.openSaveLoad("SAVE")
-            renderer.setScreenParam(loadPage)
+            // EX456（用户："save 面板覆盖时 6 个存档格会闪一下"）：**先**把 6 格的文字与缩略图灌好，
+            // 下一帧再让面板可见 —— 以前是先开面板、后灌数据，面板第一两帧是空槽/旧图，看着就是"闪"。
             pushSaveLoadTexts(loadPage)
             refreshSlotThumbs(loadPage)
+            ui.postDelayed({
+                renderer.openSaveLoad("SAVE")
+                renderer.setScreenParam(loadPage)
+                view.requestRender()
+            }, 32L)
         } else {
             renderer.panelOverAdv = false
             renderer.startFade(hold = { renderer.contentReady() }, why = "save") {
@@ -4850,8 +4855,12 @@ class MainActivity : AppCompatActivity() {
             if (r == 1) {
                 log("load panel: 槽 " + abs + " 确认读取")
                 renderer.clearSaveSlotSelect()
-                renderer.clearScreen()
-                loadSlotPage(page, slot)
+                // EX456（用户："当 load 存档时，应该先黑屏，然后逐渐显示 ADV 主线"）：
+                // 走和 EXTRA/标题同一条"淡到黑 → 黑里切场景 → 内容就绪再淡出"的转场。
+                renderer.startFade(hold = { renderer.contentReady() }, downFrames = 24f, why = "load") {
+                    renderer.clearScreen()
+                    loadSlotPage(page, slot)
+                }
             } else {
                 log("load panel: 槽 " + abs + " 取消读取（留在面板）")
                 view.requestRender()

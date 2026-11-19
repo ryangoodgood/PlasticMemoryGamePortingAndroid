@@ -4503,7 +4503,11 @@ class StageRenderer(
         val obj = if (pkg == "config") "CONFIG" else "help_title"
         if (!doc.hasObject(obj)) return
         val now = android.os.SystemClock.uptimeMillis()
-        fun frames(t0: Long): Float = (now - t0) / 1000f * 60f
+        // EX456（用户："系统面板的 config 打开关闭速度太快了"）：**动线的 lastTime 是"帧"，按游戏的
+        // 30fps 计**（PSV 就是这个帧率）。我们一直按 60fps 换算 ⇒ config 的 show(46f)/hide(26f)
+        // 只用了 767/433ms，PC 是 1533/867ms —— 看起来就是"唰一下就没了"。
+        // 这里把标题面板（config / help_title）的时间基改成 30fps。
+        fun frames(t0: Long): Float = (now - t0) / 1000f * 30f
         var st = "normal"
         var t = 0f
         if (tpClosing) {
