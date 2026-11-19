@@ -4817,8 +4817,12 @@ class StageRenderer(
         }
     }
 
-    /** EX442：`--ei cfgbarfix 0` 关掉"把 0069 拉满到 0070"的盖线处理（A/B 用） */
-    @Volatile var cfgBarFix = true
+    /**
+     * EX442 的"把实心层拉满盖掉边线"默认**关**（EX443 按 PC 截图回退）：
+     * PC 的选中条就是"实心蓝 + 左侧隔开一条细边"（0070 的 L 形左边），拉满会把这根线一起盖掉。
+     * @@--ei cfgbarfix 1@@ 可重新打开做 A/B。
+     */
+    @Volatile var cfgBarFix = false
 
     /**
      * EX442（用户："CONFIG 的蓝色选中条有灰线，不是有两个素材吗，用其中一个叠在另一个上面盖住"）：

@@ -261,7 +261,12 @@ class MainActivity : AppCompatActivity() {
                 if (closedPanel == "config" && cfgDirtySinceOpen) {
                     cfgDirtySinceOpen = false
                     log("config close: 有改动 → sysSave + DIALOG_SAVING（PC checkConfig）")
-                    sysSaveOnExtraExit { ui.post { finish() } }
+                    // EX443（用户："主菜单 config 关闭会黑屏"）：**先把菜单/画面接回来，再弹保存框**。
+                    // 以前是"先 sysSave（弹窗压在纯黑上）→ 700ms 后才 setTitle(menu)"，于是关面板那一拍
+                    // 屏上只有黑底 + 弹窗（用户看到的就是"黑屏"）。PC 的顺序是面板关掉、菜单已经在下面，
+                    // sysSave 的 ConfirmDialog 只叠在菜单上（application.nut:362-375 在 open 返回之后）。
+                    finish()
+                    sysSaveOnExtraExit { }
                 } else {
                     finish()
                 }
@@ -1065,7 +1070,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX442 help-reveal-menu-persist-cfgdlg")
+        log("build EX443 help-mask-fix-cfgclose-order")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1121,7 +1126,7 @@ class MainActivity : AppCompatActivity() {
                 " autoWait=" + autoWaitMs + "）")
         }.onFailure { log("config 载入失败: " + it) }
         // --ei cfgbarfix 0：关掉"选中条实心层拉满盖掉边线"（EX442，A/B 用）
-        renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 1) ?: 1) != 0
+        renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 0) ?: 0) != 0
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）

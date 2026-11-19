@@ -521,15 +521,61 @@ class MotionDoc(src: String) {
         val s = st(obj, state) ?: return null
         for (L in s.layers) {
             if (L.type != 7) continue
-            val sg = segAt(L.frames, t) ?: continue
-            val i = sg[0].toInt()
-            val cur = contentOf(L.frames, i) ?: continue
-            val nxt = contentOf(L.frames, i + 1)
-            val f = if (sg[2] > sg[1]) ((t - sg[1]) / (sg[2] - sg[1])).coerceIn(0f, 1f) else 0f
-            fun mix(a: Float, b: Float) = if (nxt != null) a + (b - a) * f else a
-            val zx = mix(cur.zx, nxt?.zx ?: cur.zx)
-            val zy = mix(cur.zy, nxt?.zy ?: cur.zy)
-            return floatArrayOf(480f + cur.cx, 272f + cur.cy, zx * 32f, zy * 32f)
+            // EX443：**帧是增量的** —— 一个帧只写它改动的字段（`coord`/`zx`/`zy`），没写的沿用上一帧。
+            // 以前这里各帧独立取值 ⇒ `pm_help/help/show` 到 t=20 那帧（只写 zx/zy、没写 coord）
+            // 的 coord 会变成 0 ⇒ 窗口从"左上角"跳到"以中心为原点"⇒ 揭幕到终点闪一下、只剩右下 1/4；
+            // 收起时（t=0 只写 zx/zy）同理，从右下 1/4 开始缩。
+            // 帧序列，每项 [time, cx, cy, zx, zy, type]
+            val fr = ArrayList<FloatArray>(L.frames.length())
+            // EX443：同一层的 coord 在**切状态时不会复位**（引擎里是同一个 layer 对象）。
+            // 典型：`help/hide` 的 t=0 帧只写 zx/zy，coord 要沿用 `show` 里那句 (-480,-272)，
+            // 否则收起会从"以中心为原点"的右下 1/4 开始缩。所以先用本对象**其它状态**里
+            // 第一个写过的 coord 打底（优先 show/normal），再由本状态的帧覆盖。
+            var cx = 0f; var cy = 0f
+            runCatching {
+                val mo = objects[obj]?.optJSONObject("motion") ?: return@runCatching
+                val names = mo.keys().asSequence()
+                    .sortedBy { when (it) { "show" -> 0; "normal" -> 1; else -> 2 } }
+                for (sn in names) {
+                    if (sn == state) continue
+                    val ms = st(obj, sn) ?: continue
+                    for (L2 in ms.layers) {
+                        if (L2.type != 7) continue
+                        for (k in 0 until L2.frames.length()) {
+                            val c2 = L2.frames.getJSONObject(k).optJSONObject("content") ?: continue
+                            val co2 = c2.optJSONArray("coord") ?: continue
+                            if (co2.length() >= 2) {
+                                cx = co2.optDouble(0).toFloat(); cy = co2.optDouble(1).toFloat()
+                                return@runCatching
+                            }
+                        }
+                    }
+                }
+            }
+            for (k in 0 until L.frames.length()) {
+                val f = L.frames.getJSONObject(k)
+                val c = f.optJSONObject("content") ?: continue
+                val co = c.optJSONArray("coord")
+                if (co != null && co.length() > 0) cx = co.optDouble(0, cx.toDouble()).toFloat()
+                if (co != null && co.length() > 1) cy = co.optDouble(1, cy.toDouble()).toFloat()
+                // 尺寸**按帧**取：没写就 = 0（掩膜"这一帧没有面积"），不是沿用上一帧。
+                // 依据：help/show 的 t=0 与 hide 的 t=20 都不写 zx/zy —— 前者是"从 0 长到整屏"，
+                // 后者是"从整屏缩到 0"；若沿用就会两头都不动（收起时整屏停住再消失）。
+                val zx = c.optDouble("zx", 0.0).toFloat()
+                val zy = c.optDouble("zy", 0.0).toFloat()
+                fr.add(floatArrayOf(f.optDouble("time", 0.0).toFloat(), cx, cy, zx, zy,
+                    f.optInt("type", 0).toFloat()))
+            }
+            if (fr.isEmpty()) continue
+            var i = -1
+            for (k in fr.indices) if (fr[k][0] <= t + 0.0001f) i = k else break
+            if (i < 0) i = 0
+            val a = fr[i]
+            val b = if (i + 1 < fr.size) fr[i + 1] else null
+            val f = if (b != null && b[0] > a[0]) ((t - a[0]) / (b[0] - a[0])).coerceIn(0f, 1f) else 0f
+            fun mix(x: Float, y: Float) = if (b != null && a[5] == 3f) x + (y - x) * f else x
+            return floatArrayOf(480f + mix(a[1], b?.get(1) ?: a[1]), 272f + mix(a[2], b?.get(2) ?: a[2]),
+                mix(a[3], b?.get(3) ?: a[3]) * 32f, mix(a[4], b?.get(4) ?: a[4]) * 32f)
         }
         return null
     }
