@@ -4363,6 +4363,10 @@ class StageRenderer(
      *   · `hide` 21 帧：掩膜从整屏缩回 32×32。
      * 观感就是用户说的"从左上角开始显示、向四周扩散"。标题菜单那张仍是 16 帧淡入。
      */
+    /** EX444 诊断开关：逐帧打印 HELP 掩膜矩形（`--ei helpdbg 1`） */
+    @Volatile private var helpDbg = false
+    fun setHelpDbg(b: Boolean) { helpDbg = b }
+
     private fun drawAdvHelp() {
         val doc = motion("pm_help") ?: run { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
         if (!doc.hasObject("help")) { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
@@ -4390,7 +4394,15 @@ class StageRenderer(
         if (parts.isEmpty()) return
         if (st != "normal") {
             val r = runCatching { doc.maskRect("help", st, t) }.getOrNull()
+            // EX444：掩膜收到 <0.5px ⇒ 这一帧**什么都不画**（别拿退化 clip 去画，否则 scissor 会留下）。
+            if (r != null && (r[2] < 0.5f || r[3] < 0.5f)) {
+                applyClip(null, 1f, 0f)
+                return
+            }
             if (r != null) for (p in parts) p.clip = floatArrayOf(r[0], r[1], r[2], r[3])
+            // EX444 诊断（`--ei helpdbg 1`）：把逐帧掩膜矩形打出来，确认收起是从整屏往左上缩。
+            if (helpDbg && r != null) AppLog.i("Plamemo", "advhelp st=" + st + " t=" + f1(t) +
+                " mask=" + f1(r[0]) + "," + f1(r[1]) + " " + f1(r[2]) + "x" + f1(r[3]))
         }
         drawMotionParts("pm_help", parts, 1f, 0f, 1f)
     }
@@ -4818,11 +4830,11 @@ class StageRenderer(
     }
 
     /**
-     * EX442 的"把实心层拉满盖掉边线"默认**关**（EX443 按 PC 截图回退）：
-     * PC 的选中条就是"实心蓝 + 左侧隔开一条细边"（0070 的 L 形左边），拉满会把这根线一起盖掉。
-     * @@--ei cfgbarfix 1@@ 可重新打开做 A/B。
+     * EX444（用户："能不能只把下面拉长，盖住下面的灰线"）：**只把 0069 的底边拉到 0070 的底边**。
+     * 数据差 2px（288.5 → 290.5），那 2px 就是蓝条下面露出的灰线；左侧的"细边 + 白缝"是 PC 本来的样子（EX443 拍过 PC 截图），一律不动。
+     * `--ei cfgbarfix 0` 可关掉做 A/B。
      */
-    @Volatile var cfgBarFix = false
+    @Volatile var cfgBarFix = true
 
     /**
      * EX442（用户："CONFIG 的蓝色选中条有灰线，不是有两个素材吗，用其中一个叠在另一个上面盖住"）：
@@ -4848,14 +4860,18 @@ class StageRenderer(
                 val bi = doc.icon(base.tex, base.icon)
                 val fi = doc.icon(fill.tex, fill.icon)
                 if (bi != null && fi != null && fi.w > 0f && fi.h > 0f) {
-                    val bx = base.cx - bi.ox * base.sx
                     val by = base.cy - bi.oy * base.sy
-                    val bw = bi.w * base.sx
                     val bh = bi.h * base.sy
-                    fill.sx = bw / fi.w
-                    fill.sy = bh / fi.h
-                    fill.cx = bx + fi.ox * fill.sx
-                    fill.cy = by + fi.oy * fill.sy
+                    // EX444（用户："能不能只把下面拉长，盖住下面的灰线"）：**只对齐底边**。
+                    // 数据：0069 的底 = cy 272 + 16.5 = 288.5，0070 的底 = 273 + 17.5 = 290.5，
+                    // 差 2px —— 那 2px 就是蓝条下面露出来的那条灰线。左右/上边一律不动，
+                    // 左边的"细边 + 白缝"（PC 本来就有）保持不变。
+                    val fillTop = fill.cy - fi.oy * fill.sy
+                    val newH = (by + bh) - fillTop
+                    if (newH > 1f) {
+                        fill.sy = newH / fi.h
+                        fill.cy = fillTop + fi.oy * fill.sy
+                    }
                 }
             }
             i = j
@@ -13300,6 +13316,10 @@ class StageRenderer(
                 cr = ((ci shr 16) and 0xFF) / 127.5f
                 cg = ((ci shr 8) and 0xFF) / 127.5f
                 cb = (ci and 0xFF) / 127.5f
+            } else if (isCfgRowOn(p)) {
+                // EX444：CONFIG 选中行的文字是 **MODULATE2X 2×**（见 isCfgRowOn）——
+                // 原本灰色的字乘 2 后每通道饱和 ⇒ PC 上那种"很白"；加法做不到（会把蓝底加进来）。
+                cr = 2f; cg = 2f; cb = 2f
             }
             // EX325（用户："外层胶囊有灰点，像没裁好"）：**图集渗色**。GL_LINEAR 采样会在图标边缘
             // 把图集里**相邻图标**的像素混进来（`tex#000` 里 0071 左边紧挨着另一张 203×35 的图、只隔 1~2px；
@@ -13337,7 +13357,12 @@ class StageRenderer(
         val y = ((544f - (yTop + clip[3] * k)) * s + tgtY).toInt()
         val w = (clip[2] * k * s).toInt()
         val h = (clip[3] * k * s).toInt()
-        if (w <= 0 || h <= 0) return
+        // EX444：退化矩形（掩膜收到 0）必须**关掉** scissor。以前直接 return，上一帧的裁剪窗
+        // 会继续裁后面的所有绘制（HELP 收起最后几帧"闪一下"就是这个）。
+        if (w <= 0 || h <= 0) {
+            if (clipOn) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); clipOn = false }
+            return
+        }
         if (!clipOn) { GLES20.glEnable(GLES20.GL_SCISSOR_TEST); clipOn = true }
         GLES20.glScissor(x, y, w, h)
     }
@@ -13943,8 +13968,27 @@ class StageRenderer(
      *    实例上 —— 它们是 tint 语义（压暗），**不**走加法；本判据要求 `color == -1`，所以它们保持原样。
      * 旧的 `--ei pilladd 1`（任何 color 位都按加法）保留为 A/B 开关，默认关。
      */
+    /**
+     * EX444（用户："CONFIG 蓝色选中条里字的颜色怎么变的？PC 很白"）：**源码是改字色，不是透明**。
+     * 数据里每一行选中态多一层 `on`：`tex#001/0017/0044..0064 ` + **`color:-1`**；
+     * eluna 的语义（`third_party/eluna/.../emote.rs:3495-3504`，EX324 已核过反汇编）：
+     * `bm` 高 4 位 0x10 = **MODULATE2X**，顶点色中性值 0x80，有效倍数 = **2 × c/255**
+     * ⇒ `color:0xFFFFFFFF` = **2 倍**：灰色字 ×2 后每通道饱和到白。
+     * 我们以前把它当"纯白副本 ⇒ 加法"（EX25），灰字 + 蓝底相加就成了淡蓝 ⇒ 看起来"不够白"。
+     * 判据限定 `tex#001` + 层名 `on` + 图标 0017/0044..0064（全库只有 CONFIG 的行文字用这套）。
+     */
+    private fun isCfgRowOn(p: MotionDoc.Part): Boolean {
+        if (!p.hasColor || p.color != -1) return false
+        if (p.tex != "tex#001" || p.label != "on") return false
+        val n = p.icon.toIntOrNull() ?: return false
+        return n in 0x11..0x40
+    }
+
     private fun blendFor(p: MotionDoc.Part): Int {
         if (p.bmExplicit) return p.bm
+        // EX444：CONFIG 选中行的文字**不是**"纯白闪光副本"，而是 MODULATE2X 的 2 倍字色
+        // （PC 的 bm 高 4 位 0x10 = MODULATE2X，color 0xFFFFFFFF ⇒ 2×c/255）。走 alpha + 2× 才是白的。
+        if (isCfgRowOn(p)) return p.bm
         if (p.hasColor && p.color == -1) return 17      // 纯白副本 ⇒ 加法（发光/闪一下）
         if (pillAddColor && p.hasColor) return 17       // A/B：任何 color 位都按加法
         return p.bm

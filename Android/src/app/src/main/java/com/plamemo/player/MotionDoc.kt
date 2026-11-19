@@ -533,7 +533,9 @@ class MotionDoc(src: String) {
             // 第一个写过的 coord 打底（优先 show/normal），再由本状态的帧覆盖。
             var cx = 0f; var cy = 0f
             runCatching {
-                val mo = objects[obj]?.optJSONObject("motion") ?: return@runCatching
+                // objects[名字] **就是** motion 节点（不是外层对象），直接用它取各状态；
+                // 早期写成 objects[obj].optJSONObject("motion") ⇒ 恒为 null ⇒ 打底失效（收起时 coord 从 0 起）。
+                val mo = objects[obj] ?: return@runCatching
                 val names = mo.keys().asSequence()
                     .sortedBy { when (it) { "show" -> 0; "normal" -> 1; else -> 2 } }
                 for (sn in names) {
