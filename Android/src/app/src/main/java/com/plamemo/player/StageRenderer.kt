@@ -681,7 +681,9 @@ class StageRenderer(
         }
         // PC 的 title_help/title_config 会先退出 title menu（titleState=null），
         // 面板是开在**黑屏**上的。此时也必须画 titlePanel，否则就是整屏纯黑。
-        if (titleState == null && titlePanel != null) {
+        // EX442：游戏内 HELP（对象 help）是"掩膜揭开"效果 —— 底下得先有游戏画面/系统菜单，
+        // 所以它**不**走这条"只画面板"的分支，而是在 ADV 分支末尾盖上去（见 drawAdvHelp）。
+        if (titleState == null && titlePanel != null && !helpFromAdv) {
             drawTitlePanel()
             if (dlgState != null) {
                 if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
@@ -792,6 +794,8 @@ class StageRenderer(
         if (dlgState != null) {
             if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
         }
+        // ④''' EX442：游戏内 HELP（对象 help）—— 盖在游戏/系统菜单之上，用 type=7 掩膜揭开
+        if (helpFromAdv && titlePanel == "pm_help") drawAdvHelp()
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
         if (btMs > 0 && btT < 1f) {
             val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
@@ -3364,6 +3368,14 @@ class StageRenderer(
     //
     // 进出场沿用 EXTRA 那套：记起始时刻，按数据里的 `lastTime` 播 `show`/`hide`，播完落到 `normal`/关闭。
     @Volatile private var titlePanel: String? = null      // "config" | "pm_help"；null = 没开
+    /**
+     * EX442：这次 HELP 是**游戏内**（系统菜单）打开的还是标题菜单打开的。
+     * PC `openHelp(fromTitle)` 用的是两个对象（`override.nut:6892-6907`）：
+     *  · 标题 → `help_title`：整张图 16 帧淡入（现状）；
+     *  · 游戏内 → `help`：**type=7 掩膜从舞台左上角 32×32 长到整屏**（31 帧），
+     *    所以观感是"从左上角开始显示、向四周扩散"（用户 2026-11-19 的描述）。
+     */
+    @Volatile private var helpFromAdv = false
     private var tpOpenT0 = 0L
     private var tpCloseT0 = 0L
     @Volatile private var tpClosing = false
@@ -3490,18 +3502,14 @@ class StageRenderer(
     fun titlePanelOpen(): Boolean = titlePanel != null
     fun titlePanelName(): String? = titlePanel
 
-    fun openTitlePanel(pkg: String) {
-        // EX441：一旦开标题类面板，系统菜单就"不在场上"了 —— 必须在这里清掉它的状态。
-        // 菜单的 `out` 动画只由 drawSysMenu 推进，而"面板开着"那条绘制分支根本不画菜单
-        // ⇒ `sysMenuOn` 会永远停在 true，BACK 一直先被"关菜单"吞掉（实测：游戏里开 CONFIG 后
-        // 按返回，日志是 `sysmenu: close`，面板关不掉）。
-        if (sysMenuOn) {
-            sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1
-            AppLog.i("Plamemo", "sysmenu: 被面板接管 → 状态清除（pkg=" + pkg + "）")
-        }
-        // 菜单打开时对话窗是收起的（MSGWIN/hide）；面板关掉回游戏要立刻看到它
-        msgWinHideT0 = 0L
-        waitEpoch = android.os.SystemClock.uptimeMillis()
+    fun openTitlePanel(pkg: String, adv: Boolean = false) {
+        // EX442（用户："系统菜单在打开子层时不关闭，从所有子层返回时都显示系统菜单"）：
+        // 菜单**保留**，只把入场动画收尾（面板盖在上面时 drawSysMenu 不会被调用，
+        // 停在 \`on\` 中间反而会在关面板那一拍"接着播动画"）。
+        if (sysMenuOn) { sysMenuClosing = false; sysMenuOpening = false }
+        // 菜单开着时对话窗是收起的（MSGWIN/hide），关面板回游戏也不该把它放出来 ——
+        // 由 drawSysMenu 的 \`out\` 播完那一拍统一恢复（EX425/441）。
+        helpFromAdv = adv
         titlePanel = pkg
         tpOpenT0 = android.os.SystemClock.uptimeMillis()
         tpClosing = false
@@ -4346,6 +4354,46 @@ class StageRenderer(
      *   · 页签切换 → `trans_XtoY`（30 帧），播完落 `normal`
      *   · 返回 → `hide`，播完 `titlePanel = null`（回标题菜单）
      */
+    /**
+     * EX442：**游戏内 HELP**（pm_help 的对象 `help`）。PC 从系统菜单进来用的是这个对象
+     * （`openHelp(fromTitle=false)`，override.nut:6892-6907），而不是标题那张 `help_title`：
+     *   · `show` 31 帧：`レイヤ1` 是 type=7 掩膜，coord(-480,-272) 即舞台左上角 (0,0)，
+     *     zx/zy 从 1 长到 30/17（×32px）= 32×32 → 960×544，20 帧到位、后 11 帧保持；
+     *   · `normal` 1 帧：整张 help 图（tex/0000）；
+     *   · `hide` 21 帧：掩膜从整屏缩回 32×32。
+     * 观感就是用户说的"从左上角开始显示、向四周扩散"。标题菜单那张仍是 16 帧淡入。
+     */
+    private fun drawAdvHelp() {
+        val doc = motion("pm_help") ?: run { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
+        if (!doc.hasObject("help")) { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
+        val now = android.os.SystemClock.uptimeMillis()
+        fun frames(t0: Long): Float = (now - t0) / 1000f * 60f
+        var st = "normal"
+        var t = 0f
+        if (tpClosing) {
+            val len = doc.stateLastTime("help", "hide").let { if (it > 0f) it else 21f }
+            val el = frames(tpCloseT0)
+            if (len > 0f && el >= len) {
+                val pkg = titlePanel
+                titlePanel = null; tpClosing = false; tpCloseFrames = 0f; helpFromAdv = false
+                titlePanelSettled = false
+                onTitlePanelClosed?.invoke(pkg ?: "pm_help")
+                return
+            }
+            st = "hide"; t = el
+        } else {
+            val len = doc.stateLastTime("help", "show").let { if (it > 0f) it else 31f }
+            val el = frames(tpOpenT0)
+            if (el < len) { st = "show"; t = el } else titlePanelSettled = true
+        }
+        val parts = ArrayList(doc.parts("help", "normal", 0f))
+        if (parts.isEmpty()) return
+        if (st != "normal") {
+            val r = runCatching { doc.maskRect("help", st, t) }.getOrNull()
+            if (r != null) for (p in parts) p.clip = floatArrayOf(r[0], r[1], r[2], r[3])
+        }
+        drawMotionParts("pm_help", parts, 1f, 0f, 1f)
+    }
     private fun drawTitlePanel() {
         val pkg = titlePanel ?: return
         val doc = motion(pkg) ?: return
@@ -4542,7 +4590,8 @@ class StageRenderer(
             AppLog.i("Plamemo", "guide trace t=" + f1(t) + " n=" + g.size + " :: " +
                 g.joinToString(",") { it.label + "@" + f1(it.cx) + " o" + f1(it.opa * 255f) })
         }
-        var cfgDraw2 = if (pkg == "config") cfgOrderByRow(cfgDraw) else cfgDraw
+        // EX442：先按行重排，再把选中行的实心蓝拉满盖掉边线（`--ei cfgbarfix 0` 可回退）
+        var cfgDraw2 = if (pkg == "config") cfgBlueBarCover(cfgOrderByRow(cfgDraw)) else cfgDraw
         // EX325（取证）：`--es skipicon 0070` 逐个排除"外层胶囊灰点"是谁画的
         if (pkg == "config" && skipIcon.isNotEmpty()) {
             val before = cfgDraw2.size
@@ -4768,6 +4817,47 @@ class StageRenderer(
         }
     }
 
+    /** EX442：`--ei cfgbarfix 0` 关掉"把 0069 拉满到 0070"的盖线处理（A/B 用） */
+    @Volatile var cfgBarFix = true
+
+    /**
+     * EX442（用户："CONFIG 的蓝色选中条有灰线，不是有两个素材吗，用其中一个叠在另一个上面盖住"）：
+     * 数据里一行的选中态是两层 —— `cursorbase`(tex#000/0070，533×35，比实心层大一圈的 L 形边)
+     * + `cursor_highlight`(tex#000/0069，511×33 实心蓝)。按原坐标叠，边会比实心层宽出
+     * 约 (9,0,13,2)px，看起来就是"蓝条外还有一条浅色/灰线"。
+     * 这里把实心层**拉满到边层的矩形**（原点对齐），把那条线整个盖住。
+     */
+    private fun cfgBlueBarCover(list: List<MotionDoc.Part>): List<MotionDoc.Part> {
+        if (!cfgBarFix || list.size < 2) return list
+        val doc = motion("config") ?: return list
+        val out = ArrayList<MotionDoc.Part>(list.size)
+        out.addAll(list)
+        var i = 0
+        while (i < out.size) {
+            val cy0 = out[i].cy
+            var j = i + 1
+            while (j < out.size && Math.abs(out[j].cy - cy0) < 12f) j++
+            val seg = out.subList(i, j)
+            val base = seg.firstOrNull { it.tex == "tex#000" && it.icon == "0070" }
+            val fill = seg.firstOrNull { it.tex == "tex#000" && it.icon == "0069" }
+            if (base != null && fill != null) {
+                val bi = doc.icon(base.tex, base.icon)
+                val fi = doc.icon(fill.tex, fill.icon)
+                if (bi != null && fi != null && fi.w > 0f && fi.h > 0f) {
+                    val bx = base.cx - bi.ox * base.sx
+                    val by = base.cy - bi.oy * base.sy
+                    val bw = bi.w * base.sx
+                    val bh = bi.h * base.sy
+                    fill.sx = bw / fi.w
+                    fill.sy = bh / fi.h
+                    fill.cx = bx + fi.ox * fill.sx
+                    fill.cy = by + fi.oy * fill.sy
+                }
+            }
+            i = j
+        }
+        return out
+    }
     private fun cfgOrderByRow(list: List<MotionDoc.Part>): List<MotionDoc.Part> {
         if (list.size < 2) return list
         val out = ArrayList<MotionDoc.Part>(list.size)

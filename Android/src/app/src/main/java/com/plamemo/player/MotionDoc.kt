@@ -507,6 +507,33 @@ class MotionDoc(src: String) {
      */
     fun stateLoopTime(obj: String, state: String): Float = st(obj, state)?.loopTime ?: -1f
 
+    /**
+     * EX442：**type=7 掩膜窗**在 [t] 帧的矩形（舞台坐标：左上角 + 宽高）。
+     *
+     * 语义（由数据反推、两条独立用例都对上）：
+     *  · 坐标是**左上角**，相对舞台中心 (480,272) 记 —— 不是"以 coord 为中心"；
+     *  · 尺寸 = `zx * 32` × `zy * 32`（type=7 的 1 单位 = 32px）。
+     * 用例①：`pm_help/help/show` 的 `レイヤ1`：coord(-480,-272)、zx/zy 从 1 长到 30/17
+     *        ⇒ 从舞台左上角 (0,0) 的 32×32 长到整屏 960×544（用户说的"从左上角开始向四周扩散"）。
+     * 用例②：`pm_systemmenu/SystemMenu/on` 的同款背景窗（EX426 当时靠临时分支凑出来）。
+     */
+    fun maskRect(obj: String, state: String, t: Float): FloatArray? {
+        val s = st(obj, state) ?: return null
+        for (L in s.layers) {
+            if (L.type != 7) continue
+            val sg = segAt(L.frames, t) ?: continue
+            val i = sg[0].toInt()
+            val cur = contentOf(L.frames, i) ?: continue
+            val nxt = contentOf(L.frames, i + 1)
+            val f = if (sg[2] > sg[1]) ((t - sg[1]) / (sg[2] - sg[1])).coerceIn(0f, 1f) else 0f
+            fun mix(a: Float, b: Float) = if (nxt != null) a + (b - a) * f else a
+            val zx = mix(cur.zx, nxt?.zx ?: cur.zx)
+            val zy = mix(cur.zy, nxt?.zy ?: cur.zy)
+            return floatArrayOf(480f + cur.cx, 272f + cur.cy, zx * 32f, zy * 32f)
+        }
+        return null
+    }
+
     // ---- 时间线求值 -------------------------------------------------------
 
     /**

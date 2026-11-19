@@ -228,28 +228,42 @@ class MainActivity : AppCompatActivity() {
                 // 回调却不接管 ⇒ 停在纯黑。改成只在"对局/房间/存档面板"里才不接管，
                 // 其余情况一律把标题菜单接回来（幂等：已经在菜单里也没副作用）。
                 val inGame = renderer.titleStateName() == null && !renderer.titlePanelOpen()
-                // EX441（用户："系统面板的 config 退出问题"）：**游戏内**开的 CONFIG/HELP 关完要回到
-                // 游戏画面，不能掉回标题菜单。以前这里只打一行"跳过接回菜单"的 log，**却没有 return**
-                // —— 同一段里仍然 setTitle("menu")，于是游戏里点一下 CONFIG 再关就跑到标题去了。
-                if (!titleMode && inGame) {
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
-                    view.requestRender()
-                    log("title: panel closed (" + closedPanel + ") → 游戏内，回到游戏画面")
-                } else if (renderer.titlePanelName() == null &&
-                    !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
-                    // EX364（巡检 P2-2）：回到菜单时粉线落在**刚关闭的那一项**（config=3 / help=4），
-                    // 不再一律 hover=extra（PC exitFunc 的 m_next_focus 语义）。
-                    val focus = when (closedPanel) {
-                        "config" -> 3
-                        "pm_help" -> 4
-                        else -> 2
+                // 收尾动作：回游戏画面，或（标题上下文）把菜单接回来并将粉线落在刚关掉的那一项。
+                val finish: () -> Unit = {
+                    // EX441（用户："系统面板的 config 退出问题"）：**游戏内**开的 CONFIG/HELP 关完要回到
+                    // 游戏画面，不能掉回标题菜单。以前这里只打一行"跳过接回菜单"的 log，**却没有 return**
+                    // —— 同一段里仍然 setTitle("menu")，于是游戏里点一下 CONFIG 再关就跑到标题去了。
+                    if (!titleMode && inGame) {
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
+                        view.requestRender()
+                        log("title: panel closed (" + closedPanel + ") → 游戏内，回到游戏画面")
+                    } else if (renderer.titlePanelName() == null &&
+                        !renderer.saveLoadOpen() && !renderer.skinshipOpen()) {
+                        // EX364（巡检 P2-2）：回到菜单时粉线落在**刚关闭的那一项**（config=3 / help=4），
+                        // 不再一律 hover=extra（PC exitFunc 的 m_next_focus 语义）。
+                        val focus = when (closedPanel) {
+                            "config" -> 3
+                            "pm_help" -> 4
+                            else -> 2
+                        }
+                        renderer.setTitle("menu", fromExtra = true, focusIndex = focus)
+                        startTitleBgm()
+                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        view.requestRender()
+                        log("title: panel closed (" + closedPanel + ") → title menu show, focus=" + focus)
                     }
-                    renderer.setTitle("menu", fromExtra = true, focusIndex = focus)
-                    startTitleBgm()
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
-                    view.requestRender()
-                    log("title: panel closed (" + closedPanel + ") → title menu show, focus=" + focus)
+                }
+                // EX442（用户："从主菜单 config 返回时应该也有弹窗"）：PC 的 CONFIG 走
+                // `openMenuPanel(..., checkConfig=true)`（application.nut:340-376）—— 面板里真的改过值
+                // （`changeConfig == true`）就在关闭后 `sysSave()`；`sysSave` 自己会弹
+                // `DIALOG_SAVING`（savesystem.nut:1426-1444）。所以这里补"改了才弹"的那一次保存。
+                if (closedPanel == "config" && cfgDirtySinceOpen) {
+                    cfgDirtySinceOpen = false
+                    log("config close: 有改动 → sysSave + DIALOG_SAVING（PC checkConfig）")
+                    sysSaveOnExtraExit { ui.post { finish() } }
+                } else {
+                    finish()
                 }
             }
         }
@@ -296,8 +310,11 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
-                        // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）
-                        if (renderer.sysMenuOpen()) {
+                        // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）。
+                        // EX442：**菜单现在会一直开着**（PC 的 SystemMenuFunction 不关菜单），
+                        // 所以"面板/弹窗开着"时必须先把点击让给它们，否则点 HELP 会被当成点菜单空白关掉。
+                        if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() &&
+                            !renderer.dialogYesNoOpen() && !renderer.saveLoadOpen()) {
                             val pd0 = renderer.screenToStage(e.x, e.y)
                             if (openSysMenuAt(pd0[0], pd0[1])) { view.requestRender(); return@setOnTouchListener true }
                         }
@@ -1048,7 +1065,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX441 wait-sysmenu-speed")
+        log("build EX442 help-reveal-menu-persist-cfgdlg")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1103,6 +1120,8 @@ class MainActivity : AppCompatActivity() {
             log("config 载入已保存设置 " + nSaved + " 键（生效 msPerChar=" + setMsPerChar +
                 " autoWait=" + autoWaitMs + "）")
         }.onFailure { log("config 载入失败: " + it) }
+        // --ei cfgbarfix 0：关掉"选中条实心层拉满盖掉边线"（EX442，A/B 用）
+        renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 1) ?: 1) != 0
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）
@@ -1398,6 +1417,7 @@ class MainActivity : AppCompatActivity() {
                         ui.postDelayed({
                             renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                                 renderer.setTitle(null)
+                                cfgDirtySinceOpen = false
                                 renderer.openTitlePanel("config")
                                 // --ei cfgtab 0..3：直接以 level 2 打开某一页（EX307 逐页截图/位置核对用）
                                 val ct = intent.getIntExtra("cfgtab", -1)
@@ -3227,6 +3247,7 @@ class MainActivity : AppCompatActivity() {
                 // 改成与 EXTRA 同一条曲线：startFade(32f 淡到黑) → 黑里切面板 → 面板 show 播完 → 一帧撤黑。
                 renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                     renderer.setTitle(null)
+                    cfgDirtySinceOpen = false
                     renderer.openTitlePanel("config")
                 }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -3357,7 +3378,10 @@ class MainActivity : AppCompatActivity() {
     private fun sysMenuAction(i: Int) {
         val name = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE").getOrNull(i) ?: return
         log("sysmenu: act " + name)
-        closeSysMenuNow()
+        // EX442（用户："系统菜单在打开子层时不关闭，从所有子层返回时都显示系统菜单"）：
+        // PC 的 SystemMenuFunction.decideMode 只是把子面板**叠**上去（override.nut:14497-14555），
+        // 菜单本身不关；子层关掉时菜单还在下面。这里不再 closeSysMenuNow()。
+        sysMenuActPending = true
         when (name) {
             "BACKLOG" -> showBacklog()
             "SAVE" -> openSavePanel(0)
@@ -3369,12 +3393,22 @@ class MainActivity : AppCompatActivity() {
             // EX441：面板会盖满屏，右上角那颗"≡"留在上面正好压住 HELP 的标题字样 ⇒ 开面板时藏起来，
             // 关面板回游戏时再放出来（放在具体分支里，别在公共段里藏 —— 快速保存这类动作不关面板，
             // 藏了以后菜单按钮就再也点不到了）。
-            "CONFIG" -> { sysBtn?.visibility = View.GONE; renderer.openTitlePanel("config"); view.requestRender() }
+            "CONFIG" -> {
+                sysBtn?.visibility = View.GONE
+                cfgDirtySinceOpen = false
+                renderer.openTitlePanel("config"); view.requestRender()
+            }
             // EX441（用户："系统面板的 help 接入主菜单的 help"）：游戏内 HELP 直接开标题菜单那张
             // `pm_help`（对象 `help_title`），与菜单里 HELP 同一条路；以前传的是 "help"，
             // 而点按关闭（`titlePanelName() == "pm_help"`）与关面板后的焦点回写
             // （`closedPanel == "pm_help"`）都只认 "pm_help" ⇒ 点不掉、粉线落错行。
-            "HELP" -> { sysBtn?.visibility = View.GONE; renderer.openTitlePanel("pm_help"); view.requestRender() }
+            // EX442（用户："系统菜单的 help 显示不是主菜单的显示方法，是从左上角开始显示、向四周扩散"）：
+            // 游戏内走 pc 的 `openHelp(fromTitle=false)` —— 对象 `help`（type=7 掩膜从左上角长到整屏）。
+            // 标题菜单那张（`help_title` 16 帧淡入）只留给标题用。
+            "HELP" -> {
+                sysBtn?.visibility = View.GONE
+                renderer.openTitlePanel("pm_help", adv = true); view.requestRender()
+            }
             // EX441（用户："点击 title 后会弹出弹窗"）：与游戏内 BACK 同一条确认路径
             // （PC `cmdToTitle` → `confirm(YESNO_TITLE, "no")`，envplayer.nut:7188-7199）
             "TITLE" -> {
@@ -3713,7 +3747,16 @@ class MainActivity : AppCompatActivity() {
      *     `sysseVolume`，见 `configChange`）。
      * 其余键只落盘，等用到它的地方读 SharedPreferences。
      */
+    /**
+     * EX442：本次打开 CONFIG 之后**有没有真的改过值**。PC 的 @@openMenuPanel(..., checkConfig=true)@@
+     * 只在 changeConfig 为真时才 sysSave（application.nut:340-376）；sysSave 自己弹 DIALOG_SAVING。
+     */
+    private var cfgDirtySinceOpen = false
+    /** EX442：系统菜单刚派发过一个动作（子层关掉时用来判断"菜单本来就开着"） */
+    private var sysMenuActPending = false
+
     private fun applyConfigValue(k: String, v: Float) {
+        if (renderer.titlePanelName() == "config") cfgDirtySinceOpen = true
         when (k) {
             "textSpeed" -> {
                 // EX441：PC 的 6 档 = chStep {50,40,30,20,10,0} ms/字（override.nut:2528-2532），
