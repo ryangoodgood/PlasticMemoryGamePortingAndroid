@@ -233,7 +233,11 @@ class MainActivity : AppCompatActivity() {
                     // EX441（用户："系统面板的 config 退出问题"）：**游戏内**开的 CONFIG/HELP 关完要回到
                     // 游戏画面，不能掉回标题菜单。以前这里只打一行"跳过接回菜单"的 log，**却没有 return**
                     // —— 同一段里仍然 setTitle("menu")，于是游戏里点一下 CONFIG 再关就跑到标题去了。
-                    if (!titleMode && inGame) {
+                    // EX446（用户："有时候主菜单 config 退出后会黑屏，按返回会显示是否回到标题"）：
+                    // 判据只看 titleState/titlePanel 不够 —— 从标题卡直接进 CONFIG 时 titleMode=false、
+                    // titleState=null ⇒ 被当成"游戏内"，于是不接回菜单 ⇒ 停在纯黑，BACK 才弹 YESNO_TITLE。
+                    // 现在**必须真的有场景在跑**才走游戏内分支（sceneKey 非空且本行有文本）。
+                    if (!titleMode && inGame && sceneKey.isNotBlank() && lines.length() > 0) {
                         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
                         sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
                         view.requestRender()
@@ -1069,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX445 quicksave-autoslot-quickload-page")
+        log("build EX446 bar-left-helpfade-panel-over-menu")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1127,6 +1131,7 @@ class MainActivity : AppCompatActivity() {
         // --ei cfgbarfix 0：关掉"选中条实心层拉满盖掉边线"（EX442，A/B 用）
         renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 1) ?: 1) != 0
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
+        renderer.setHelpFadeOn((intent?.getIntExtra("helpfade", 1) ?: 1) != 0)
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）
@@ -4648,6 +4653,13 @@ class MainActivity : AppCompatActivity() {
      * 6 格 = `save/0001/savedata_00.bin` 的 slot 0..5；缩略图由 [refreshSlotThumbs] 贴进数据矩形。
      * 这一步是**读档专用**（不显示"保存到此处"），保存仍走原工具条/存档页。
      */
+    /**
+     * EX446（用户："save/load/quick save/quick load 在系统菜单打开时背景为系统菜单，无需黑屏"）：
+     * 从系统菜单进来的面板**不做黑幕**（不 startFade），并把渲染器切到"面板叠在 ADV 之上"的模式
+     * （@@panelOverAdv@@）—— 这样底下是游戏画面 + 系统菜单，面板只是盖上去。
+     */
+    private fun panelFromMenu(): Boolean = renderer.sysMenuOpen()
+
     private fun openLoadPanel(page: Int = 0) {
         loadPage = page.coerceIn(0, 9)
         // EX343（用户："进入是直接黑屏，没有渐变"）：`setTitle(null)` / `clearScreen()` 必须在**到黑那一帧**
@@ -4656,11 +4668,22 @@ class MainActivity : AppCompatActivity() {
         // EX344（用户："退出到主菜单不用重新画，保证退出时是进入时的画面"）：
         // **不清标题** —— LOAD 面板本来就画在标题之上（drawScreen 会先垫一层 title），
         // 这样淡入时标题在变暗、退出时同一帧标题原样回来，不用重放菜单动画。
-        renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
+        val overMenu = panelFromMenu()
+        if (overMenu) {
+            // EX446：面板直接叠在系统菜单上，不做黑幕
+            renderer.panelOverAdv = true
             renderer.openSaveLoad("LOAD")
             renderer.setScreenParam(loadPage)
             pushSaveLoadTexts(loadPage)
             refreshSlotThumbs(loadPage)
+        } else {
+            renderer.panelOverAdv = false
+            renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
+                renderer.openSaveLoad("LOAD")
+                renderer.setScreenParam(loadPage)
+                pushSaveLoadTexts(loadPage)
+                refreshSlotThumbs(loadPage)
+            }
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -4684,11 +4707,21 @@ class MainActivity : AppCompatActivity() {
         val off = lastQuickPageOffset.coerceIn(0, 9)
         loadPage = 10 + off
         loadPanelClosing = false
-        renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
+        val overMenu = panelFromMenu()
+        if (overMenu) {
+            renderer.panelOverAdv = true
             renderer.openSaveLoad("QUICKLOAD")
             renderer.setScreenParam(off)
             pushSaveLoadTexts(10 + off)
             refreshSlotThumbs(10 + off)
+        } else {
+            renderer.panelOverAdv = false
+            renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
+                renderer.openSaveLoad("QUICKLOAD")
+                renderer.setScreenParam(off)
+                pushSaveLoadTexts(10 + off)
+                refreshSlotThumbs(10 + off)
+            }
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
@@ -4718,11 +4751,21 @@ class MainActivity : AppCompatActivity() {
     private fun openSavePanelNow(page: Int) {
         loadPage = page.coerceIn(0, 9)
         loadPanelClosing = false
-        renderer.startFade(hold = { renderer.contentReady() }, why = "save") {
+        if (panelFromMenu()) {
+            // EX446：系统菜单打开的 SAVE 也不黑屏，面板叠在菜单上
+            renderer.panelOverAdv = true
             renderer.openSaveLoad("SAVE")
             renderer.setScreenParam(loadPage)
             pushSaveLoadTexts(loadPage)
             refreshSlotThumbs(loadPage)
+        } else {
+            renderer.panelOverAdv = false
+            renderer.startFade(hold = { renderer.contentReady() }, why = "save") {
+                renderer.openSaveLoad("SAVE")
+                renderer.setScreenParam(loadPage)
+                pushSaveLoadTexts(loadPage)
+                refreshSlotThumbs(loadPage)
+            }
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()

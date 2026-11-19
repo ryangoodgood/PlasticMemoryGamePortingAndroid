@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-19**，对应 **EX445**；全量包 `pm-player-full-EX445.apk`（1,612,093,941 B / `016B9AEAFA8192E2D98A41225ADF8685`）。上一个全量 `pm-player-full-EX444.apk`（1,611,943,781 B / `E3C699F56D5A39C01E9E0228559A45E1`）。更早的全量 `pm-player-full-EX443.apk`（1,612,632,753 B / `22A0A54DA427D1AE851989DB5CFC2A57`）。
+> 最后整理：**2026-11-19**，对应 **EX446**；全量包 `pm-player-full-EX446.apk`（1,611,946,114 B / `F0335852AC86C825BD7BE4A7274A5332`）。上一个全量 `pm-player-full-EX445.apk`（1,612,093,941 B / `016B9AEAFA8192E2D98A41225ADF8685`）。更早的全量 `pm-player-full-EX444.apk`（1,611,943,781 B / `E3C699F56D5A39C01E9E0228559A45E1`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…300**；106/110/118/187 已标注被取代；296 = EX441，297 = EX442，298 = EX443，299 = EX444，**300 = EX445**） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…301**；106/110/118/187 已标注被取代；298 = EX443，299 = EX444，300 = EX445，**301 = EX446**） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板；**§二十 = 2026-11-18 未做目标总排期（B1–B7 + C1–C4 + 待拍板）** | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
@@ -23,13 +23,13 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **699** = EX445（QUICK SAVE/LOAD 接回 PC 自动存档路）；上一条 698 = EX444，697 = EX443 | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **700** = EX446（选中条左边/配置退出黑屏/HELP 透明度/面板叠菜单）；上一条 699 = EX445，698 = EX444 | **现行**；461–491 行（EX192–EX222）曾被编码损坏，已按 GBK→UTF-8 反解修复，个别丢字节处留 `?` |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX445.apk`，1,612,093,941 B，MD5 `016B9AEAFA8192E2D98A41225ADF8685`（= EX445：系统菜单 **QUICK SAVE** = PC `cmdAutoSave`（YESNO_QSAVE 默认否 → 保存框 → 写 autopoint 轮转槽，缩略图现截且不画菜单）；**QUICK LOAD** = PC `openQuickLoad` 那 10 页面板，并翻到上次保存那一页）。上一版 `pm-player-full-EX444.apk`（1,611,943,781 B / `E3C699F56D5A39C01E9E0228559A45E1`）是 HELP 收起/字色/底边那一批 |
+| 全量包 | `pm-player-full-EX446.apk`，1,611,946,114 B，MD5 `F0335852AC86C825BD7BE4A7274A5332`（= EX446：CONFIG 选中条实心层左缘再左 0.5 舞台 px 盖掉抗锯齿灰；CONFIG 退出按"真的有场景"判游戏内、不再黑屏；游戏内 HELP 补 ~10 帧透明度渐变；系统菜单打开的 SAVE/LOAD/QUICK 面板叠在菜单上、不黑屏）。上一版 `pm-player-full-EX445.apk`（1,612,093,941 B / `016B9AEAFA8192E2D98A41225ADF8685`）是 QUICK SAVE/LOAD 那一批 |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
@@ -158,6 +158,7 @@
 | `--ei qlpanel 1` | 系统菜单 QUICK LOAD 回到旧的"自动存档 10 页面板"（默认按 PC `cmdQuickLoad` 直接读 `title0.quickdata` + `YESNO_QLOAD`；EX441） |
 | `--ei cfgbarfix 0` | 关掉"CONFIG 选中行只把**底边**拉到 0070 的底边"（默认开；那条 2px 灰线就是两层底边差出来的，EX444） |
 | `--ei helpdbg 1` | 逐帧打印 HELP 掩膜矩形（`advhelp st=… t=… mask=x,y wxh`），诊断"从哪个角扩散/收起"用 |
+| `--ei helpfade 0` | 关掉游戏内 HELP 的 ~10 帧透明度渐变（EX446 加的；默认开） |
 
 **标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
 `powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`

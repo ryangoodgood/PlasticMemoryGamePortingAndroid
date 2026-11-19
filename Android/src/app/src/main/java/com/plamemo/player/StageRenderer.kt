@@ -638,7 +638,7 @@ class StageRenderer(
         // 整屏合成模式（EXTRA 面板等）—— **必须排在标题分支之前**（EX22-①）：
         // 进 EXTRA 时标题先留着当"上一帧画面"（避免点一下就变黑），只有这一支会去画面板；
         // 若先走标题分支就永远不会画面板（实测：亮度一直停在标题的 132，面板打不开）。
-        if (screenStateName != null) {
+        if (screenStateName != null && !panelOverAdv) {
             if (titleState != null) drawTitle()      // 面板首帧有内容之前，标题垫在下面
             screenParts = 0
             screenPartsTried = 0
@@ -790,6 +790,8 @@ class StageRenderer(
         }
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
         if (sysMenuOn && !hideUIForCapture) drawSysMenu()
+        // EX446：从系统菜单打开的 SAVE/LOAD/QUICK 面板 —— 叠在游戏画面 + 菜单之上（不黑屏）
+        if (panelOverAdv && screenStateName != null) drawScreen()
         // ④'' 游戏内的确认框（YESNO_TITLE / YESNO_QLOAD / YESNO_LOAD …）
         // EX441：以前 ADV 这一支**根本不画弹窗** —— drawDialog() 只在 EXTRA / 标题面板 / 标题 /
         // 启动弹窗四处调，所以游戏内按 BACK 弹的 YESNO_TITLE"状态在、画面没有"
@@ -4366,6 +4368,13 @@ class StageRenderer(
      *   · `hide` 21 帧：掩膜从整屏缩回 32×32。
      * 观感就是用户说的"从左上角开始显示、向四周扩散"。标题菜单那张仍是 16 帧淡入。
      */
+    /** EX446：SAVE/LOAD/QUICK 面板叠在 ADV（游戏画面 + 系统菜单）之上，而不是独占一屏黑底 */
+    @Volatile var panelOverAdv = false
+
+    /** EX446：HELP 揭幕/收起的透明度渐变（默认开；`--ei helpfade 0` 关掉做 A/B） */
+    @Volatile var helpFade = true
+    fun setHelpFadeOn(b: Boolean) { helpFade = b }
+
     /** EX444 诊断开关：逐帧打印 HELP 掩膜矩形（`--ei helpdbg 1`） */
     @Volatile private var helpDbg = false
     fun setHelpDbg(b: Boolean) { helpDbg = b }
@@ -4403,6 +4412,16 @@ class StageRenderer(
                 return
             }
             if (r != null) for (p in parts) p.clip = floatArrayOf(r[0], r[1], r[2], r[3])
+            // EX446（用户："系统菜单的 help 显示还有透明度变化，翻源码加上"）：
+            // `pm_help` 的数据里**没有** opa 通道（整包扫过：只有 `help_title` 的 show t=0 / hide t=12 写了 opa:0，
+            // 那是标题那张的整图淡入）—— 游戏内这张的透明度是**面板层 open/hide 的引擎级淡入淡出**
+            // （`MotionPanelLayer.open/hide`，脚本里没有 opa 关键字，属引擎默认）。
+            // 这里按同一条时间轴补 ~10 帧的 alpha 渐变：揭开时 0→1、收起时 1→0。`--ei helpfade 0` 可关。
+            if (helpFade) {
+                val k2 = 10f
+                val a2 = if (st == "hide") (1f - t / k2).coerceIn(0f, 1f) else (t / k2).coerceIn(0f, 1f)
+                if (a2 < 1f) for (p in parts) p.opa *= a2
+            }
             // EX444 诊断（`--ei helpdbg 1`）：把逐帧掩膜矩形打出来，确认收起是从整屏往左上缩。
             if (helpDbg && r != null) AppLog.i("Plamemo", "advhelp st=" + st + " t=" + f1(t) +
                 " mask=" + f1(r[0]) + "," + f1(r[1]) + " " + f1(r[2]) + "x" + f1(r[3]))
@@ -4875,6 +4894,13 @@ class StageRenderer(
                         fill.sy = newH / fi.h
                         fill.cy = fillTop + fi.oy * fill.sy
                     }
+                    // EX446（用户选"最小方案"）：左边再往左 0.5 舞台 px（= 1 设备 px），
+                    // 把实心层左缘那条抗锯齿灰盖掉；白缝还剩 ~3 设备 px，PC 的"细边 + 缝"观感不变。
+                    val fillLeft = fill.cx - fi.ox * fill.sx
+                    val fillRight = fill.cx + (fi.w - fi.ox) * fill.sx
+                    val nl = fillLeft - 0.5f
+                    fill.sx = (fillRight - nl) / fi.w
+                    fill.cx = nl + fi.ox * fill.sx
                 }
             }
             i = j
