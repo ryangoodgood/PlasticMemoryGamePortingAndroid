@@ -1073,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX446 bar-left-helpfade-panel-over-menu")
+        log("build EX447 bar-seam-fill-panel-over-menu")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1132,6 +1132,7 @@ class MainActivity : AppCompatActivity() {
         renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 1) ?: 1) != 0
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
         renderer.setHelpFadeOn((intent?.getIntExtra("helpfade", 1) ?: 1) != 0)
+        renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）
@@ -4658,7 +4659,7 @@ class MainActivity : AppCompatActivity() {
      * 从系统菜单进来的面板**不做黑幕**（不 startFade），并把渲染器切到"面板叠在 ADV 之上"的模式
      * （@@panelOverAdv@@）—— 这样底下是游戏画面 + 系统菜单，面板只是盖上去。
      */
-    private fun panelFromMenu(): Boolean = renderer.sysMenuOpen()
+    private fun panelFromMenu(): Boolean = !titleMode
 
     private fun openLoadPanel(page: Int = 0) {
         loadPage = page.coerceIn(0, 9)
@@ -4769,7 +4770,8 @@ class MainActivity : AppCompatActivity() {
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
-        log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10 bgTitle=" + renderer.titleStateName())
+        log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10 bgTitle=" + renderer.titleStateName() +
+            " overAdv=" + renderer.panelOverAdv + " titleMode=" + titleMode)
     }
 
     /**

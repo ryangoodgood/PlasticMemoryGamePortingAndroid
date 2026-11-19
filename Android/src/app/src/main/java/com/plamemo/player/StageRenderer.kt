@@ -791,7 +791,11 @@ class StageRenderer(
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
         if (sysMenuOn && !hideUIForCapture) drawSysMenu()
         // EX446：从系统菜单打开的 SAVE/LOAD/QUICK 面板 —— 叠在游戏画面 + 菜单之上（不黑屏）
-        if (panelOverAdv && screenStateName != null) drawScreen()
+        if (panelOverAdv && screenStateName != null) {
+            if (screenPanelDbg) AppLog.i("Plamemo", "panelOverAdv draw: bg=" + bgFiles.size +
+                " chars=" + chars.size + " body=" + body.length + " menu=" + sysMenuOn)
+            drawScreen()
+        }
         // ④'' 游戏内的确认框（YESNO_TITLE / YESNO_QLOAD / YESNO_LOAD …）
         // EX441：以前 ADV 这一支**根本不画弹窗** —— drawDialog() 只在 EXTRA / 标题面板 / 标题 /
         // 启动弹窗四处调，所以游戏内按 BACK 弹的 YESNO_TITLE"状态在、画面没有"
@@ -1942,6 +1946,8 @@ class StageRenderer(
     private var titleDbg = 0
     private var menuDbg = 0
     private var screenDbg = 0
+    /** EX447 诊断：逐帧打印整屏面板的部件表（`--ei paneldbg 1`） */
+    @Volatile var screenPanelDbg = false
     private var mpDbg = 0
     private val titlePageTex = HashMap<String, Int>()
     private val titlePageSize = HashMap<String, Pair<Int, Int>>()
@@ -4726,6 +4732,8 @@ class StageRenderer(
         // 我们的解析一直是按 `content.opa` 读的（lerp 里 `mo()` 用 `occ` 曲线插），所以只要真的进 `out`，
         // 环就会**自己淡出**；之前"没看到"是 EX332 上面那个"点亮被自己熄掉"的手势 bug 造成的观感。
         drawMotionParts(pkg, cfgDraw2, k, dyOff, 1f)
+        // EX447：把选中条左侧那条"细边→实心层"的缝用实心蓝补掉（几何拉伸压不住抗锯齿）
+        if (pkg == "config") drawCfgSeams()
         // EX321（用户："TEXT 面板下选中设置后原版会出现明显的字"）：TEXT 页的示例文字是**逐字打出来的**。
         if (pkg == "config") drawCfgTextSample(cfgDraw2, cfgPanelDx, k, dyOff)
     }
@@ -4865,7 +4873,18 @@ class StageRenderer(
      * 约 (9,0,13,2)px，看起来就是"蓝条外还有一条浅色/灰线"。
      * 这里把实心层**拉满到边层的矩形**（原点对齐），把那条线整个盖住。
      */
+    /** EX447：选中条"细边与实心层之间"的缝矩形（画完部件后用实心蓝补一笔，见 [drawCfgSeams]） */
+    private val cfgSeamRects = ArrayList<FloatArray>()
+
+    private fun drawCfgSeams() {
+        if (!cfgBarFix || cfgSeamRects.isEmpty()) return
+        setBlend(0)
+        for (r in cfgSeamRects) drawSolid(r[0], r[1], r[2], r[3], 0.318f, 0.686f, 0.945f, 1f)
+        resetRot()
+    }
+
     private fun cfgBlueBarCover(list: List<MotionDoc.Part>): List<MotionDoc.Part> {
+        cfgSeamRects.clear()
         if (!cfgBarFix || list.size < 2) return list
         val doc = motion("config") ?: return list
         val out = ArrayList<MotionDoc.Part>(list.size)
@@ -4876,9 +4895,14 @@ class StageRenderer(
             var j = i + 1
             while (j < out.size && Math.abs(out[j].cy - cy0) < 12f) j++
             val seg = out.subList(i, j)
-            val base = seg.firstOrNull { it.tex == "tex#000" && it.icon == "0070" }
-            val fill = seg.firstOrNull { it.tex == "tex#000" && it.icon == "0069" }
-            if (base != null && fill != null) {
+            // EX447：一行里可能同时有**两份** 0069/0070（选中态与上层副本叠在一起），
+            // 以前只取 firstOrNull ⇒ 只盖了其中一份，屏幕上看到的那条边没动。
+            // 现在按 cy 最近配对，每一对都处理。
+            val bases = seg.filter { it.tex == "tex#000" && it.icon == "0070" }
+            val fills = seg.filter { it.tex == "tex#000" && it.icon == "0069" }
+            for (fill in fills) {
+            val base = bases.minByOrNull { Math.abs(it.cy - fill.cy) }
+            if (base != null) {
                 val bi = doc.icon(base.tex, base.icon)
                 val fi = doc.icon(fill.tex, fill.icon)
                 if (bi != null && fi != null && fi.w > 0f && fi.h > 0f) {
@@ -4894,14 +4918,27 @@ class StageRenderer(
                         fill.sy = newH / fi.h
                         fill.cy = fillTop + fi.oy * fill.sy
                     }
-                    // EX446（用户选"最小方案"）：左边再往左 0.5 舞台 px（= 1 设备 px），
-                    // 把实心层左缘那条抗锯齿灰盖掉；白缝还剩 ~3 设备 px，PC 的"细边 + 缝"观感不变。
+                    // EX447（用户："虚线没压到，再拉一点"）：0.5 舞台 px 只是把灰线挪进缝里，肉眼还在。
+                    // 缝总宽 ≈2.4 舞台 px（细边右缘 234.7 → 实心层左缘 237.1），拉到 **2.0 舞台 px**
+                    // 就把两条抗锯齿灰（490 / 494）都盖住，蓝条与细边连成一片。
+                    // （想要回 PC 的"细边 + 白缝"：`--ei cfgbarfix 0` 关掉整个对齐即可。）
                     val fillLeft = fill.cx - fi.ox * fill.sx
                     val fillRight = fill.cx + (fi.w - fi.ox) * fill.sx
-                    val nl = fillLeft - 0.5f
+                    val nl = fillLeft - 0.2f
                     fill.sx = (fillRight - nl) / fi.w
                     fill.cx = nl + fi.ox * fill.sx
+                    // 记下"细边右缘 → 实心层左缘"这条缝，最后用实心蓝补掉（几何拉伸压不住那条抗锯齿灰）
+                    val baseLeft = base.cx - bi.ox * base.sx
+                    if (fillLeft - baseLeft > 0.05f) {
+                        val ty = fill.cy - fi.oy * fill.sy
+                        val th = fi.h * fill.sy
+                        cfgSeamRects.add(floatArrayOf(baseLeft, ty, fillLeft - baseLeft + 0.3f, th))
+                    }
+                    if (screenPanelDbg) AppLog.i("Plamemo", "cfgBar fill " + fill.icon +
+                        " left " + f1(fillLeft) + " → " + f1(nl) + " (fi.ox=" + f1(fi.ox) + " len=" + f1(fi.w) +
+                        ") base " + base.icon + " bottom=" + f1(by + bh))
                 }
+            }
             }
             i = j
         }
@@ -5522,7 +5559,10 @@ class StageRenderer(
         // EX346（用户："主菜单渐变到黑后应该一直黑，面板下面是黑屏，不是菜单当背景"）：
         // LOAD/SAVE 面板铺**纯黑底**。标题（菜单）本身**不清**，这样退出时它还是进入时那一帧、
         // 不用重放 TITLEMENU/show；只是被这层黑盖住而已。
-        if (screenMotion == "pm_saveload") {
+        // EX447（用户："系统菜单打开的 SAVE/LOAD/QUICK LOAD 依旧是黑屏的…系统菜单的 config 也是不黑屏"）：
+        // 这块纯黑底是 EX346 为**标题那条路**加的（"渐变到黑后应该一直黑"）。从系统菜单打开时
+        // （panelOverAdv）必须**不画**，这样面板四周露出游戏画面 + 系统菜单，和 CONFIG 的观感一致。
+        if (screenMotion == "pm_saveload" && !panelOverAdv) {
             val kk = 960f / (mdoc?.w ?: 960f)
             val dy0 = (544f - (mdoc?.h ?: 544f) * kk) / 2f
             resetRot(); setBlend(0)
@@ -5827,6 +5867,10 @@ class StageRenderer(
             if (screenMotion == "pm_extra_panel") fixTabLabelOx(parts)
             if (parts.isNotEmpty()) {
                 if (screenDbg++ < 3) AppLog.i("Plamemo", "drawScreen(motion) " + screenMotion + "/" + st + " objs=" + picks + " parts=" + parts.size)
+                // EX447 诊断：把面板部件（label/icon/矩形）打出来，找"铺满全屏的那块底"
+                if (screenPanelDbg) AppLog.i("Plamemo", "screenParts " + screenMotion + "/" + st + " :: " +
+                    parts.joinToString(",") { it.label + "@" + f1(it.cx) + "," + f1(it.cy) +
+                        "(" + f1(it.sx) + "," + f1(it.sy) + ")" + "/" + it.icon })
                 // 逐帧取证：菜单态（② 分支）的 BG/show|hide 进度 —— 四行标签 opa 与四根横线 y
                 if (instDbgWanted && screenMotion == "pm_extra_panel") {
                     val ink = parts.filter { it.label == "base" && it.tex == "tex#001" }
