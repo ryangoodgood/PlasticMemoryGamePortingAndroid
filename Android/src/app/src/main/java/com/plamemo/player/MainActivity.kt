@@ -318,6 +318,12 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
+                        if (renderer.backlogOpen()) {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            backlogTouchY = pd[1]
+                            return@setOnTouchListener true
+                        }
                         // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）。
                         // EX442：**菜单现在会一直开着**（PC 的 SystemMenuFunction 不关菜单），
                         // 所以"面板/弹窗开着"时必须先把点击让给它们，否则点 HELP 会被当成点菜单空白关掉。
@@ -458,6 +464,17 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
+                        if (renderer.backlogOpen()) {
+                            val pd = renderer.screenToStage(e.x, e.y)
+                            val dy = backlogTouchY - pd[1]
+                            if (Math.abs(dy) >= 24f) {
+                                renderer.backlogScrollBy(if (dy > 0) 1 else -1)
+                                backlogTouchY = pd[1]
+                                view.requestRender()
+                            }
+                            return@setOnTouchListener true
+                        }
                         // EX310：CONFIG 滑条拖动 —— 实时跟手（同一手势内不再派发点击）
                         if (cfgDrag) {
                             val pd = renderer.screenToStage(e.x, e.y)
@@ -1073,7 +1090,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX451 ring-unclipped")
+        log("build EX452 ring-mask-only-backlog-panel")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1133,6 +1150,14 @@ class MainActivity : AppCompatActivity() {
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
         renderer.setHelpFadeOn((intent?.getIntExtra("helpfade", 1) ?: 1) != 0)
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
+        // EX452 诊断：--ei blpanel 1 直接开回想面板（不推进剧情）
+        if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
+            ui.postDelayed({
+                renderer.openBacklog(listOf("香月" to "就算急着找我，也没有人和你组队了。", "" to "嗯，的确没有通知……但是那个“组队”是什么意思？", "水柿司" to "那个，请问“终端服务”是个啥部门？"))
+                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                view.requestRender()
+            }, 1500L)
+        }
         // EX451：BACKLOG 面板的数据已就位（assets/motion/pm_backlog.json），面板本体下一轮接
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
@@ -2098,6 +2123,14 @@ class MainActivity : AppCompatActivity() {
         // OP（START 待机 30s 后播）允许点一下取消；启动影片仍不可跳过（上面那条）。
         if (bootOnEnd != null) {
             skipMovie()
+            return
+        }
+        // EX452：回想面板 —— BACK 直接关（PC 的 bt_back 也是 exitProc，override.nut:103）
+        if (renderer.backlogOpen()) {
+            renderer.closeBacklog()
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
+            log("backlog close(panel)")
             return
         }
         // アイラの部屋（skinship）：返回标题菜单
@@ -3397,7 +3430,17 @@ class MainActivity : AppCompatActivity() {
         // 菜单本身不关；子层关掉时菜单还在下面。这里不再 closeSysMenuNow()。
         sysMenuActPending = true
         when (name) {
-            "BACKLOG" -> showBacklog()
+            // EX452：BACKLOG 走真面板（pm_backlog）；`--ei oldbacklog 1` 回退到原生列表
+            "BACKLOG" -> {
+                if ((intent?.getIntExtra("oldbacklog", 0) ?: 0) == 1) showBacklog()
+                else {
+                    closeSysMenuNow()
+                    renderer.openBacklog(history.map { it.first to it.second })
+                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    view.requestRender()
+                    log("backlog open(panel): " + history.size)
+                }
+            }
             "SAVE" -> openSavePanel(0)
             "LOAD" -> openLoadPanel(0)
             // EX445（用户："quicksave/quickload 打开后是显示 10-19 的存档，而不是直接存的"）——
@@ -4701,6 +4744,8 @@ class MainActivity : AppCompatActivity() {
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
     /** EX445：上次"快速保存"落在 QUICKLOAD 面板的第几页（0..9）；-1 = 还没存过 */
     private var lastQuickPageOffset = 0
+    /** EX452：回想面板里手指按下的舞台 y（拖动翻页用） */
+    private var backlogTouchY = 0f
 
     /** EX383：调试入口用 —— 直接开 QUICKLOAD 的某一页（page 0..9） */
     private fun openQuickLoadPanelAt(page: Int) {

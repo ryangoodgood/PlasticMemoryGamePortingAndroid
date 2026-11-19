@@ -1177,12 +1177,10 @@ class StageRenderer(
         // EX451（用户："装饰环现在断口，应该是完整的一个环"）：以前这里**同时**上了两道裁剪 ——
         // 硬 scissor 到窗框矩形 + 用窗面板 alpha 当遮罩 ⇒ 两个环只剩落在窗内的那几段弧，看着就是"断口"。
         // 关掉裁剪（默认 msgWinClip=false）后就是完整的一圈，靠 bm=21 的混合和 ringLight 调暗度。
+        // EX452（用户："我说的转一圈是完整的，之前转一圈会发现缺口，只加遮罩，只用窗面板作遮罩"）：
+        // 硬 scissor 是那个"缺口"的来源 —— 环转到矩形边界就被切一刀。
+        // 现在**只保留窗面板 alpha 遮罩**（软边），不再给任何矩形裁剪。
         val md = motion("pm_main")
-        val ic = md?.icon("tex", "0015")
-        if (msgWinClip) {
-            val wp = if (md != null && ic != null) floatArrayOf(32f, 412f, ic.w, ic.h) else null
-            if (wp != null) for (p in rings) p.clip = wp.copyOf()
-        }
         val mt = if (msgWinClip) msgWinMaskTex() else 0
         if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -2850,7 +2848,7 @@ class StageRenderer(
     /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
     @Volatile private var msgRingT0 = 0L
     /** EX425/EX451：环是否按窗框裁剪（**默认关**：用户要求"完整的一个环"；`--ei ringclip 1` 可恢复裁剪） */
-    @Volatile var msgWinClip = false
+    @Volatile var msgWinClip = true
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
@@ -5582,6 +5580,88 @@ class StageRenderer(
         }
     }
 
+    // ===== EX452：BACKLOG（回想）=====
+    /** 面板打开时刻（uptime ms）；0 = 没开 */
+    @Volatile private var backlogT0 = 0L
+    @Volatile private var backlogScroll = 0      // 从底部往上滚的行数
+    @Volatile private var backlogRows: List<Pair<String, String>> = emptyList()   // (名字, 正文)
+    fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L
+
+    fun openBacklog(rows: List<Pair<String, String>>) {
+        backlogRows = rows
+        backlogScroll = 0
+        backlogT0 = android.os.SystemClock.uptimeMillis()
+        setScreen("pm_backlog", "show")
+    }
+
+    fun closeBacklog() {
+        if (screenMotion != "pm_backlog") return
+        backlogT0 = 0L
+        clearScreen()
+    }
+
+    fun backlogScrollBy(n: Int) {
+        val maxScroll = (backlogRows.size * 3).coerceAtLeast(0)
+        backlogScroll = (backlogScroll - n).coerceIn(0, maxScroll)
+    }
+
+    /** 面板本体：BACKLOG 的 show→normal + 我们自己的文本行（PC 的行是运行时生成的，见 override.nut:1144-1300） */
+    private fun drawBacklog(mdoc: MotionDoc?) {
+        val doc = mdoc ?: motion("pm_backlog") ?: return
+        if (!doc.hasObject("BACKLOG")) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val el = (now - backlogT0) / 1000f * 60f
+        val showLen = doc.stateLastTime("BACKLOG", "show").let { if (it > 0f) it else 16f }
+        val st = if (el < showLen) "show" else "normal"
+        val t = if (st == "show") el else 0f
+        resetRot(); setBlend(0)
+        drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
+        val parts = doc.parts("BACKLOG", st, t, emptyMap(), emptyMap())
+        if (screenPanelDbg) AppLog.i("Plamemo", "backlog parts=" + parts.size + " :: " +
+            parts.joinToString(",") { it.label + "/" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) })
+        drawMotionParts("pm_backlog", parts, 1f, 0f, 1f)
+        drawBacklogRows(doc, parts)
+    }
+
+    /**
+     * EX452：回想面板的文本行。
+     * PC 的行是运行时生成的（`genTextBtn` / `genNameBtn`，override.nut:1144-1300），数据里 12 个
+     * `win/0005` 都在同一坐标 ⇒ 版面得自己排：取 `backlogwin`（底板）的矩形，内缩后均分 12 行。
+     */
+    private fun drawBacklogRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
+        if (backlogRows.isEmpty()) return
+        val bw = parts.firstOrNull { it.label == "backlogwin" } ?: return
+        val ic = doc.icon(bw.tex, bw.icon) ?: return
+        val left = bw.cx - ic.ox * bw.sx
+        val top = bw.cy - ic.oy * bw.sy
+        val w = ic.w * bw.sx
+        val h = ic.h * bw.sy
+        val padL = 26f
+        val padT = 46f
+        val padB = 30f
+        val x0 = left + padL
+        val y0 = top + padT
+        val rows = 12
+        val lineH = (h - padT - padB) / rows
+        val maxW = w - padL - 30f
+        // 从最新一条往上画；backlogScroll = 往上滚了几行
+        val total = backlogRows.size
+        for (i in 0 until rows) {
+            val idx = total - 1 - backlogScroll - i
+            if (idx < 0 || idx >= total) continue
+            val row = backlogRows[idx]
+            val ry = y0 + (rows - 1 - i) * lineH
+            if (row.first.isNotEmpty()) {
+                drawTextRun(fontCodes16, "textfont16", row.first, x0, ry, 0.28f, 0.42f, 0.62f, 1f, 1f)
+            }
+            // 正文按宽度粗略截断（PC 会折行；这里先单行，超宽用省略号）
+            var line = row.second.replace("\n", " ")
+            val fsz = 16f
+            val maxChars = (maxW / (fsz * 0.85f)).toInt().coerceAtLeast(4)
+            if (line.length > maxChars) line = line.substring(0, maxChars - 1) + "…"
+            drawTextRun(fontCodes16, "textfont16", line, x0 + 96f, ry, 0.18f, 0.18f, 0.20f, 1f, fsz / 16f)
+        }
+    }
     private fun drawScreen() {
         val st = screenStateName ?: return
         // ① EXTRA 内部的四个面板：一个包 = 一个面板 = 一个底板对象（见 EXTRA_PANEL_OBJ）。
@@ -5622,6 +5702,8 @@ class StageRenderer(
         // EX447（用户："系统菜单打开的 SAVE/LOAD/QUICK LOAD 依旧是黑屏的…系统菜单的 config 也是不黑屏"）：
         // 这块纯黑底是 EX346 为**标题那条路**加的（"渐变到黑后应该一直黑"）。从系统菜单打开时
         // （panelOverAdv）必须**不画**，这样面板四周露出游戏画面 + 系统菜单，和 CONFIG 的观感一致。
+        // EX452：BACKLOG（回想）面板 —— PC 的 command panel（pm_backlog 的 BACKLOG/normal 底板）
+        if (screenMotion == "pm_backlog") { drawBacklog(mdoc); return }
         if (screenMotion == "pm_saveload" && !panelOverAdv) {
             val kk = 960f / (mdoc?.w ?: 960f)
             val dy0 = (544f - (mdoc?.h ?: 544f) * kk) / 2f
@@ -14149,7 +14231,7 @@ class StageRenderer(
      */
     @Volatile var bm21Mode = 2
     /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
-    @Volatile var ringLight = 0.45f
+    @Volatile var ringLight = 0.70f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
