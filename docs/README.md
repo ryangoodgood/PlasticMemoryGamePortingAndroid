@@ -34,7 +34,7 @@
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX458/EX456/EX455` + 里程碑 `EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 5 个 ≈6.9 GB**（EX458 这轮删掉 EX454）；EX425 起每出一包按同一规则轮换。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（`git tag --list` 现在到 **EX458**，共 214 个），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
+| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX459/EX458/EX456` + 里程碑 `EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 5 个 ≈6.9 GB**（EX459 这轮删掉 EX455）；EX425 起每出一包按同一规则轮换。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（`git tag --list` 现在到 **EX459**，共 215 个），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
