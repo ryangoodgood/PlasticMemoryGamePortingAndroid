@@ -1180,8 +1180,12 @@ class StageRenderer(
         // EX452（用户："我说的转一圈是完整的，之前转一圈会发现缺口，只加遮罩，只用窗面板作遮罩"）：
         // 硬 scissor 是那个"缺口"的来源 —— 环转到矩形边界就被切一刀。
         // 现在**只保留窗面板 alpha 遮罩**（软边），不再给任何矩形裁剪。
+        // EX453（用户："环本身被切了，形状不对了"）：**窗面板 alpha 遮罩也会切环** ——
+        // PC 参照图（_shots/ex423/ring9_cmp.png 上半）里两个刻度环**整片盖在场景上、伸到窗外**，
+        // 说明原版根本不做窗内裁剪；被切掉的形状就是遮罩造的。
+        // 所以这里遮罩与矩形 clip 一律不用，只按数据顺序（meswin → ring1 → ring2 → テキストwin）之后整片画。
         val md = motion("pm_main")
-        val mt = if (msgWinClip) msgWinMaskTex() else 0
+        val mt = 0
         if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
@@ -2848,7 +2852,7 @@ class StageRenderer(
     /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
     @Volatile private var msgRingT0 = 0L
     /** EX425/EX451：环是否按窗框裁剪（**默认关**：用户要求"完整的一个环"；`--ei ringclip 1` 可恢复裁剪） */
-    @Volatile var msgWinClip = true
+    @Volatile var msgWinClip = false
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
@@ -5598,6 +5602,22 @@ class StageRenderer(
         if (screenMotion != "pm_backlog") return
         backlogT0 = 0L
         clearScreen()
+    }
+
+    /**
+     * EX453（用户："打开 backlog 后，需要点击弹出面板之外的区域返回，像 save 面板的处理方式"）：
+     * 判断舞台点是否落在面板**外面**（面板 = `backlogwin/0000` 的矩形）。
+     */
+    fun backlogHitOutside(sx: Float, sy: Float): Boolean {
+        val doc = motion("pm_backlog") ?: return false
+        val parts = runCatching { doc.parts("BACKLOG", "normal", 0f, emptyMap(), emptyMap()) }.getOrNull() ?: return false
+        val bw = parts.firstOrNull { it.label == "backlogwin" } ?: return false
+        val ic = doc.icon(bw.tex, bw.icon) ?: return false
+        val left = bw.cx - ic.ox * bw.sx
+        val top = bw.cy - ic.oy * bw.sy
+        val right = left + ic.w * bw.sx
+        val bottom = top + ic.h * bw.sy
+        return sx < left || sx > right || sy < top || sy > bottom
     }
 
     fun backlogScrollBy(n: Int) {
@@ -14231,7 +14251,7 @@ class StageRenderer(
      */
     @Volatile var bm21Mode = 2
     /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
-    @Volatile var ringLight = 0.70f
+    @Volatile var ringLight = 1.0f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；

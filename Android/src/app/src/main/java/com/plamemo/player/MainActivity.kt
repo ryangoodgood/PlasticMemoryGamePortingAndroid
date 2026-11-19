@@ -321,7 +321,13 @@ class MainActivity : AppCompatActivity() {
                         // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
                         if (renderer.backlogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
-                            backlogTouchY = pd[1]
+                            // EX453：点面板**外面** = 关闭（与 SAVE 面板同一条处理方式）
+                            if (renderer.backlogHitOutside(pd[0], pd[1])) {
+                                renderer.closeBacklog()
+                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                view.requestRender()
+                                log("backlog close: 点面板外")
+                            } else backlogTouchY = pd[1]
                             return@setOnTouchListener true
                         }
                         // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）。
@@ -1090,7 +1096,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX452 ring-mask-only-backlog-panel")
+        log("build EX453 ring-nomask-backlog-outside-close")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
