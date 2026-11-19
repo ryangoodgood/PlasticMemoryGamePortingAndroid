@@ -1073,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX447 bar-seam-fill-panel-over-menu")
+        log("build EX448 seam-line-only-helpfade20-cfg-over-menu-rowalign")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1429,6 +1429,7 @@ class MainActivity : AppCompatActivity() {
                             renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                                 renderer.setTitle(null)
                                 cfgDirtySinceOpen = false
+                                renderer.titlePanelOverAdv = false   // EX448：标题这条路仍独占屏（压黑）
                                 renderer.openTitlePanel("config")
                                 // --ei cfgtab 0..3：直接以 level 2 打开某一页（EX307 逐页截图/位置核对用）
                                 val ct = intent.getIntExtra("cfgtab", -1)
@@ -3259,6 +3260,7 @@ class MainActivity : AppCompatActivity() {
                 renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
                     renderer.setTitle(null)
                     cfgDirtySinceOpen = false
+                    renderer.titlePanelOverAdv = false   // EX448：标题这条路仍独占屏（压黑）
                     renderer.openTitlePanel("config")
                 }
                 view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -3414,6 +3416,8 @@ class MainActivity : AppCompatActivity() {
             "CONFIG" -> {
                 sysBtn?.visibility = View.GONE
                 cfgDirtySinceOpen = false
+                // EX448：游戏里开的 CONFIG 叠在游戏 + 菜单上（以前走"只画面板"分支 ⇒ 黑底）
+                renderer.titlePanelOverAdv = true
                 renderer.openTitlePanel("config"); view.requestRender()
             }
             // EX441（用户："系统面板的 help 接入主菜单的 help"）：游戏内 HELP 直接开标题菜单那张

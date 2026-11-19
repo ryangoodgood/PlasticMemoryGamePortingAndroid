@@ -686,7 +686,7 @@ class StageRenderer(
         // 面板是开在**黑屏**上的。此时也必须画 titlePanel，否则就是整屏纯黑。
         // EX442：游戏内 HELP（对象 help）是"掩膜揭开"效果 —— 底下得先有游戏画面/系统菜单，
         // 所以它**不**走这条"只画面板"的分支，而是在 ADV 分支末尾盖上去（见 drawAdvHelp）。
-        if (titleState == null && titlePanel != null && !helpFromAdv) {
+        if (titleState == null && titlePanel != null && !helpFromAdv && !titlePanelOverAdv) {
             drawTitlePanel()
             if (dlgState != null) {
                 if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
@@ -790,6 +790,9 @@ class StageRenderer(
         }
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
         if (sysMenuOn && !hideUIForCapture) drawSysMenu()
+        // EX448（用户："系统菜单的 config 的黑底还没去掉"）：CONFIG 也从系统菜单"叠"上来，
+        // 底下照样是游戏 + 系统菜单（以前它走 titleState==null 的"只画面板"分支 ⇒ 面板下面是黑底）。
+        if (titlePanelOverAdv && titlePanel != null) drawTitlePanel()
         // EX446：从系统菜单打开的 SAVE/LOAD/QUICK 面板 —— 叠在游戏画面 + 菜单之上（不黑屏）
         if (panelOverAdv && screenStateName != null) {
             if (screenPanelDbg) AppLog.i("Plamemo", "panelOverAdv draw: bg=" + bgFiles.size +
@@ -2910,7 +2913,37 @@ class StageRenderer(
                 if (p.label == "config_bg") p.clip = floatArrayOf(0f, 0f, cp[2], cp[3])
             }
         }
+        // EX448（用户："系统面板的按钮感觉有点歪，把所有选项的最左侧像素对齐"）：
+        // 8 行的文字图（backlog/save/…）在数据里各自有一点点 x 偏移，取最小左缘当基准，整行平移对齐。
+        alignSysMenuRows(doc, parts)
         drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
+    }
+
+    /**
+     * EX448：把系统菜单 8 行文字的左缘对齐到同一像素。
+     * 只平移每行的文字部件（label = 行名 / 行名_on），圆点与分隔线不动 —— 它们的左缘本来就是共线的。
+     */
+    private fun alignSysMenuRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
+        val rowParts = ArrayList<ArrayList<MotionDoc.Part>>()
+        val rowLeft = ArrayList<Float>()
+        for (n in SYS_ROWS) {
+            val mine = parts.filter { it.label == n || it.label == n + "_on" }
+            if (mine.isEmpty()) continue
+            var left = Float.MAX_VALUE
+            for (p in mine) {
+                val ic = doc.icon(p.tex, p.icon) ?: continue
+                left = minOf(left, p.cx - ic.ox * p.sx)
+            }
+            if (left == Float.MAX_VALUE) continue
+            rowParts.add(ArrayList(mine)); rowLeft.add(left)
+        }
+        if (rowParts.size < 2) return
+        val target = rowLeft.min()
+        for (i in rowParts.indices) {
+            val dx = target - rowLeft[i]
+            if (Math.abs(dx) < 0.05f) continue
+            for (p in rowParts[i]) p.cx += dx
+        }
     }
     /** 系统菜单关完后回调（MainActivity 用来决定要不要继续 `closeSysMenu` 后的动作） */
     @Volatile var onSysMenuClosed: (() -> Unit)? = null
@@ -4374,6 +4407,9 @@ class StageRenderer(
      *   · `hide` 21 帧：掩膜从整屏缩回 32×32。
      * 观感就是用户说的"从左上角开始显示、向四周扩散"。标题菜单那张仍是 16 帧淡入。
      */
+    /** EX448：CONFIG 面板叠在 ADV（游戏画面 + 系统菜单）之上，而不是独占一屏黑底 */
+    @Volatile var titlePanelOverAdv = false
+
     /** EX446：SAVE/LOAD/QUICK 面板叠在 ADV（游戏画面 + 系统菜单）之上，而不是独占一屏黑底 */
     @Volatile var panelOverAdv = false
 
@@ -4424,9 +4460,14 @@ class StageRenderer(
             // （`MotionPanelLayer.open/hide`，脚本里没有 opa 关键字，属引擎默认）。
             // 这里按同一条时间轴补 ~10 帧的 alpha 渐变：揭开时 0→1、收起时 1→0。`--ei helpfade 0` 可关。
             if (helpFade) {
-                val k2 = 10f
-                val a2 = if (st == "hide") (1f - t / k2).coerceIn(0f, 1f) else (t / k2).coerceIn(0f, 1f)
-                if (a2 < 1f) for (p in parts) p.opa *= a2
+                // EX448（用户："help 的展开没有透明度变化，要加上"）：以前只给前 10 帧渐变，
+                // 10 帧 ≈166ms，和"20 帧把掩膜推到整屏"叠在一起几乎看不出来。
+                // 现在**整段 show/hide 都走**（show 20 帧、hide 20 帧），用 smoothstep 收尾，
+                // 前 1/3 尤其明显 —— 观感就是"图从透明里浮出来"。
+                val len2 = if (st == "hide") 20f else 20f
+                val k2 = (t / len2).coerceIn(0f, 1f)
+                val a2 = if (st == "hide") 1f - k2 * k2 * (3f - 2f * k2) else k2 * k2 * (3f - 2f * k2)
+                for (p in parts) p.opa *= a2
             }
             // EX444 诊断（`--ei helpdbg 1`）：把逐帧掩膜矩形打出来，确认收起是从整屏往左上缩。
             if (helpDbg && r != null) AppLog.i("Plamemo", "advhelp st=" + st + " t=" + f1(t) +
@@ -4924,18 +4965,17 @@ class StageRenderer(
                     // （想要回 PC 的"细边 + 白缝"：`--ei cfgbarfix 0` 关掉整个对齐即可。）
                     val fillLeft = fill.cx - fi.ox * fill.sx
                     val fillRight = fill.cx + (fi.w - fi.ox) * fill.sx
-                    val nl = fillLeft - 0.2f
-                    fill.sx = (fillRight - nl) / fi.w
-                    fill.cx = nl + fi.ox * fill.sx
-                    // 记下"细边右缘 → 实心层左缘"这条缝，最后用实心蓝补掉（几何拉伸压不住那条抗锯齿灰）
-                    val baseLeft = base.cx - bi.ox * base.sx
-                    if (fillLeft - baseLeft > 0.05f) {
-                        val ty = fill.cy - fi.oy * fill.sy
-                        val th = fi.h * fill.sy
-                        cfgSeamRects.add(floatArrayOf(baseLeft, ty, fillLeft - baseLeft + 0.3f, th))
-                    }
-                    if (screenPanelDbg) AppLog.i("Plamemo", "cfgBar fill " + fill.icon +
-                        " left " + f1(fillLeft) + " → " + f1(nl) + " (fi.ox=" + f1(fi.ox) + " len=" + f1(fi.w) +
+                    // EX448（用户："白缝不需要遮，只要遮住灰线就行"）：实心层几何**不动**（不动就不会
+                    // 把抗锯齿灰挪位置），只在自己的左缘补一条 **0.6 舞台 px**（≈1.2 设备 px）的实心蓝，
+                    // 盖住那颗灰像素；白缝 3 设备 px 保留。
+                    val ty = fill.cy - fi.oy * fill.sy
+                    val th = fi.h * fill.sy
+                    // 实机实测（2.083×）：实心层的**绘制**左缘比 fill.cx-ox*sx 再靠左 ≈5.4 舞台 px
+                    // （0069 图集里左侧留了一圈透明边），灰线就在它左侧 0.5 舞台 px 处。
+                    // 这里按"绘制左缘 - 0.5"定位那 1 设备 px 的灰，宽度 0.7 只盖它，白缝（3 设备 px）保留。
+                    cfgSeamRects.add(floatArrayOf(fillLeft - 5.9f, ty, 0.7f, th))
+                    if (screenPanelDbg) AppLog.i("Plamemo", "cfgBar seam fill " + fill.icon +
+                        " left=" + f1(fillLeft) + " seamW=0.6 (fi.ox=" + f1(fi.ox) + " len=" + f1(fi.w) +
                         ") base " + base.icon + " bottom=" + f1(by + bh))
                 }
             }
