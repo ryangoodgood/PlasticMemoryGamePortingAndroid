@@ -1096,7 +1096,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX456 cfg-30fps-save-preload-loadfade")
+        log("build EX458 p0-cg1to1-skipfast-seloop")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2092,10 +2092,20 @@ class MainActivity : AppCompatActivity() {
             // PC 的链路：打字循环退出（envplayer.nut:4986）→ 立刻 waitKey（:5010-5042）→
             // 在 waitKey 里才 `time = autoWait`（:4759）开始计时。以前我们从换行 show() 就起表，
             // 于是"停留"里白白吃掉整段打字时间（20ms × 字数），短句看起来像"没停就直接翻"。
+            // EX458（P0-3，PC 口径）：SKIP 时 actSkipSpeed = skipSpeed = 0（envplayer.nut:3269/3372-3383）
+            // ⇒ 每字 diffTime = chStep*0 = 0（:4908）⇒ 文字**瞬时**、转场停（:7158-7181）、
+            // 每帧一行。以前我们固定 80ms/行、还先等打字机（20ms×字数）⇒ 慢 8~40 倍。
+            if (skipMode && !autoMode) {
+                renderer.revealNow()          // 整句瞬显（= PC textSkipMode）
+                renderer.cutTransitions()     // 转场直接收掉（= PC stopTransition）
+                autoRevT0 = 0L
+                next()                        // 一帧一行
+                return
+            }
             if (!renderer.revealed()) { autoRevT0 = 0L; ui.postDelayed(this, 30); return }
             val now = android.os.SystemClock.uptimeMillis()
             if (autoRevT0 == 0L) autoRevT0 = now
-            val wait = if (skipMode) 80L else autoWaitMs
+            val wait = autoWaitMs
             if (now - autoRevT0 >= wait) { autoRevT0 = 0L; next(); return }
             ui.postDelayed(this, 30)
         }
@@ -3766,8 +3776,21 @@ class MainActivity : AppCompatActivity() {
         val seArr = o.optJSONArray("se")
         if (seArr != null) {
             for (k in 0 until seArr.length()) {
-                val name = seArr.getString(k).substringAfter(':')
-                pool.execute { decodeAndPlaySe(name) }
+                val e = seArr.getString(k)
+                // EX458（P0-1）：烘焙侧现在给三种前缀 ——
+                //   `se:NAME`   一次性音效（PC 的 se）
+                //   `lse:NAME`  / `lse2:NAME`  循环音效起播（replay.loop=1 + state=1）
+                //   `lse!:NAME` / `lse2!:NAME` 循环音效停止（state=0；以前被当成"再播一次"）
+                val kind = e.substringBefore(':')
+                val name = e.substringAfter(':')
+                if (kind.endsWith("!")) {
+                    val base = kind.dropLast(1)
+                    pool.execute { AudioPlayer.stopLoopSe(base + ":" + name) }
+                } else if (kind.startsWith("lse")) {
+                    pool.execute { decodeAndLoopSe(kind + ":" + name, name) }
+                } else {
+                    pool.execute { decodeAndPlaySe(name) }
+                }
             }
         }
         // 口型：vols（60fps 三态）+ vn（角色名），语音解码完再开播放头
@@ -6925,6 +6948,16 @@ class MainActivity : AppCompatActivity() {
             val sr = Atrac9.sampleRate()
             val cn = Atrac9.channels()
             ui.post { AudioPlayer.playSe(pcm, sr, cn) }
+        } catch (e: Throwable) { }
+    }
+
+    /** EX458（P0-1）：循环音效（PC 的 lse/lse2，loop=1）。key 用"类型:名字"区分 lse 与 lse2 两条轨。 */
+    private fun decodeAndLoopSe(key: String, name: String) {
+        try {
+            val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
+            val sr = Atrac9.sampleRate()
+            val cn = Atrac9.channels()
+            ui.post { AudioPlayer.playLoopSe(key, pcm, sr, cn) }
         } catch (e: Throwable) { }
     }
 

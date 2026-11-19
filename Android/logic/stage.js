@@ -112,20 +112,44 @@ function applyParam(o, st) {
  *  原来的写法先判 `p.name !== undefined` ⇒ 它们一律走进 applyParam，
  *  **下面两条 else-if 是死代码** —— 编辑器底部读数带里的 "BGM xxx" 从来没显示过。
  *  现改为【先按 c[0] 归音频】再走通用参数。 */
+/**
+ * EX458（P0-1）：音频条目统一入口。
+ * 以前有两处会把音频丢掉：
+ *  ① @@applyNodeData@@ 只认数组形式 @@["se","se",{replay}]@@，普通对象 @@{name:"se",replay}@@ 落到 applyParam；
+ *  ② @@applyCmd@@ 的 update 数组里 @@{name:"lse",replay}@@ 同样落到 applyParam ⇒ **一次性 SE 324 条全丢**。
+ * 另外 @@lse/lse2@@ 的 @@replay.state@@（0=停 / 1=播，见 world.nut:1849-1863）以前不看 ⇒ 7,169+414 条"停"
+ * 被当成"再播一次"。现在：停事件写成 @@lse!:名字@@ / @@lse2!:名字@@，运行侧据此停轨。
+ */
+function pushAudio(k, rep, st) {
+  if (!rep || !rep.filename) return false;
+  const nm = rep.filename;
+  if (k === "bgm") {
+    st.bgm = nm;
+    st.bgmState = typeof rep.state === "number" ? rep.state : 1;
+    return true;
+  }
+  const stop = (typeof rep.state === "number" && rep.state === 0);
+  st.se.push((stop ? k + "!" : k + ":") + nm);
+  return true;
+}
+
+const AUDIO_KEYS = { bgm: 1, se: 1, lse: 1, lse2: 1 };
+
 function applyNodeData(d, st) {
   if (!Array.isArray(d)) return;
   for (const c of d) {
-    if (!Array.isArray(c)) continue;
+    // EX458（P0-1）：以前 @@if (!Array.isArray(c)) continue@@ 把**普通对象形式**的音频条目整条丢掉 ——
+    // 原始数据里一次性 SE 与循环 SE 大量写成 @@{name:"se",replay:{...}}@@ / @@{name:"lse",replay:{...,state:0}}@@。
+    if (!Array.isArray(c)) {
+      if (c && typeof c === "object" && c.name) {
+        if (AUDIO_KEYS[c.name] && pushAudio(c.name, c.replay, st)) continue;
+        applyParam(c, st);
+      }
+      continue;
+    }
     const p = c[2];
     const k = c[0];
-    if ((k === "bgm" || k === "se" || k === "lse" || k === "lse2") && p && p.replay && p.replay.filename) {
-      if (k === "bgm") {
-        st.bgm = p.replay.filename;
-        // replay.state 才是 0=stop / 1=play / 2=pause（world.nut:1684-1701）；update.state 的 0 是空操作
-        st.bgmState = typeof p.replay.state === "number" ? p.replay.state : 1;
-      } else st.se.push(k + ":" + p.replay.filename);
-      continue;                       // 音频条目没有绘图语义，不建舞台对象
-    }
+    if (AUDIO_KEYS[k] && pushAudio(k, p && p.replay, st)) continue;  // 音频条目没有绘图语义，不建舞台对象
     if (p && typeof p === "object" && p.name !== undefined) applyParam(p, st);
   }
 }
@@ -149,7 +173,11 @@ function applyCmd(v, st) {
           if (Array.isArray(x)) {
             if (x[0] === "new" && x[1]) { if (!st.objs[x[1]]) st.objs[x[1]] = newObj(x[1], x[2]); }
             else if (x[0] === "del" && x[1]) { delete st.objs[x[1]]; }
-          } else if (x && typeof x === "object" && x.name) applyParam(x, st);
+          } else if (x && typeof x === "object" && x.name) {
+            // EX458（P0-1）：对象形式的音频条目（一次性 SE 走这里，324 条以前全丢）
+            if (AUDIO_KEYS[x.name] && pushAudio(x.name, x.replay, st)) continue;
+            applyParam(x, st);
+          }
         }
       }
       i += 2; continue;

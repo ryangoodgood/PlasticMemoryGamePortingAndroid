@@ -229,6 +229,18 @@ class StageRenderer(
 
     fun revealNow() { revealAll = true }
 
+    /**
+     * EX458（P0-3）：SKIP 时"转场直接收掉"—— PC 在 skipMode==2 时 @@stopTransition@@
+     * （@@envplayer.nut:7158-7181@@）、进 playMode 时 @@msg.doClear@@（@@:3145-3156@@）。
+     * 这里把进行中的 blacktrans / 整帧 trans 一并结束，并清掉"上一帧画面"缓存。
+     */
+    fun cutTransitions() {
+        btMs = 0; transMs = 0
+        prevStageBgs = emptyList(); prevStageChars = emptyList(); prevStageCgs = emptyList()
+        prevBgs = emptyList(); prevCgs = emptyList()
+        winStart = android.os.SystemClock.uptimeMillis()
+    }
+
     fun revealed(): Boolean {
         if (revealAll) return true
         if (msPerChar <= 0L) return true          // EX441：0ms/字 = PC 的 textSpeed=1（整句瞬显）
@@ -728,12 +740,12 @@ class StageRenderer(
         // ① 背景 / 图层（zpos 降序 → 先画远的）。有转场时先把上一行的图按 (1−t) 垫在下面
         val bgT = maxFade(bgFade)
         if (bgT < 1f) for (f in prevBgs) if (f.isNotEmpty())
-            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f - bgT)
+            drawStage1to1(f, 1f - bgT)
         for (i in bgFiles.indices) {
             val f = bgFiles[i]
             if (f.isEmpty()) continue
             val a = layerAlpha(bgFade, i)
-            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, a)
+            drawStage1to1(f, a)
         }
         // ② 立绘：先画正在淡出的（上一行的人），再画当前的
         for (c in goneChars) drawChar(c)
@@ -743,20 +755,18 @@ class StageRenderer(
         // ③ CG（event，恒在立绘之上）
         val cgT = maxFade(cgFade)
         if (cgT < 1f) for (f in prevCgs) if (f.isNotEmpty())
-            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f - cgT)
+            drawStage1to1(f, 1f - cgT)
         for (i in cgFiles.indices) {
             val f = cgFiles[i]
             if (f.isEmpty()) continue
-            drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, layerAlpha(cgFade, i))
+            drawStage1to1(f, layerAlpha(cgFade, i))
         }
         // ③'' blacktrans：前半段让旧画面**完全盖住**新画面并压黑，后半段露新画面、黑幕退场
         val btT = if (btMs > 0) ((android.os.SystemClock.uptimeMillis() - btStart).toFloat() / btMs).coerceIn(0f, 1f) else 1f
         if (btMs > 0 && btT < 0.5f) {
-            for (f in prevStageBgs) if (f.isNotEmpty())
-                drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f)
+            for (f in prevStageBgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
             for (c in prevStageChars) drawChar(c)
-            for (f in prevStageCgs) if (f.isNotEmpty())
-                drawTex(f, 0f, 0f, 1f, 1f, 0f, 0f, 960f, 544f, 1f, 1f, 1f, 1f)
+            for (f in prevStageCgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
         }
         // ③' 整帧转场：旧舞台按 (1−t) 盖在新画面上（含它自己的背景/立绘/CG）
         if (btMs == 0 && transMs > 0) {
@@ -1827,6 +1837,22 @@ class StageRenderer(
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
         bmp.recycle()
         return id[0]
+    }
+
+    /**
+     * EX458（P0-2）：**按 1:1 原尺寸居中**画舞台图（bg / CG），超出 960×544 的部分由舞台裁掉。
+     * 依据：PC 的 event / stage 容器是 1:1 + clip（@@envsystem.nut:43-51@@），不做整体缩放；
+     * 数据里有 10 张 CG + 5 张 bg 高度 ≠544（pm_ev030a 960×1188、pmbg0327aa 1145 …），
+     * 以前按 uv 整张铺 960×544 ⇒ 纵向被压扁（最惨 2.18×）。
+     * 960×544 的普通图在这条路上完全等价（x=y=0、w/h 不变）。
+     */
+    private fun drawStage1to1(file: String, alpha: Float) {
+        if (alpha <= 0.004f) return
+        if (texOf(file) == null) return
+        val sz = texSize[file] ?: (960 to 544)
+        val w = sz.first.toFloat()
+        val h = sz.second.toFloat()
+        drawTex(file, 0f, 0f, 1f, 1f, (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, alpha)
     }
 
     private fun drawTex(file: String, u0: Float, v0: Float, uw: Float, vh: Float,

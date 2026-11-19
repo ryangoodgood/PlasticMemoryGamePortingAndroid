@@ -158,6 +158,56 @@ object AudioPlayer {
         fadeOutAndRelease(t, 40, volVoice)
     }
 
+    // ===== EX458（P0-1）：循环音效（PC 的 lse / lse2，world.nut:1849-1863 的 loop:1 + state）=====
+    /** 正在播的循环 SE：名字 → 轨道 */
+    private val loopSes = HashMap<String, AudioTrack>()
+
+    /** 起一条循环 SE（同名的已经在放就先停掉再来） */
+    @Synchronized
+    fun playLoopSe(name: String, src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+        stopLoopSe(name)
+        val pcm = faded(src, channels)
+        val t = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(mask(channels))
+                        .build()
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        } catch (e: Throwable) { null } ?: return
+        try {
+            t.setVolume(volSe)
+            t.write(pcm, 0, pcm.size)
+            t.setLoopPoints(0, pcm.size / maxOf(1, channels), -1)   // -1 = 无限循环
+            t.play()
+            loopSes[name] = t
+        } catch (e: Throwable) { runCatching { t.release() } }
+    }
+
+    /** 停一条循环 SE（PC 的 state=0） */
+    @Synchronized
+    fun stopLoopSe(name: String) {
+        val t = loopSes.remove(name) ?: return
+        fadeOutAndRelease(t, 60, volSe)
+    }
+
+    /** 全部停（换场景/回标题时兜底） */
+    @Synchronized
+    fun stopAllLoopSe() {
+        for (k in loopSes.keys.toList()) stopLoopSe(k)
+    }
+
     /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合）。EX48-②：加锁 */
     @Synchronized
     fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
