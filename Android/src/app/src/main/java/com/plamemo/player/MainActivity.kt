@@ -1069,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX444 help-hide-anchor-cfgtext2x-barbottom")
+        log("build EX445 quicksave-autoslot-quickload-page")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3391,10 +3391,17 @@ class MainActivity : AppCompatActivity() {
             "BACKLOG" -> showBacklog()
             "SAVE" -> openSavePanel(0)
             "LOAD" -> openLoadPanel(0)
-            // EX441：按 PC 的 cmdQuickSave / cmdQuickLoad 拆开（以前 QUICKSAVE 复用了自动存档，
-            // 一次快速保存会吃掉一个 autopoint 轮转槽；QUICKLOAD 又去开自动存档的 10 页面板）
-            "QUICKSAVE" -> quickSavePc()
-            "QUICKLOAD" -> quickLoadPc()
+            // EX445（用户："quicksave/quickload 打开后是显示 10-19 的存档，而不是直接存的"）——
+            // **查回源码：系统菜单这两项本来就不是 quickdata 那条路**。
+            // override.nut:14531-14537 的 decideMode：
+            //   case "QUICKSAVE": this.cmdAutoSave();   case "QUICKLOAD": this.openQuickLoad();
+            // cmdAutoSave（override.nut:391-411）= confirm("YESNO_QSAVE","no") → execAutoSave（doAutoSave，
+            //   写 autopoint 轮转槽 savedata_10..19 那 60 格）；openQuickLoad（override.nut:6862-6872）=
+            //   开 pm_saveload 的 "QUICKLOAD" 面板。⇒ 快速保存写进去的槽，正好出现在快速读档面板里。
+            // （EX441 接的 cmdQuickSave/cmdQuickLoad 是 envplayer 里的 quickdata 版本，全脚本**没有调用者**，
+            //   代价就是"保存了却在面板里看不到"。）
+            "QUICKSAVE" -> cmdAutoSavePc()
+            "QUICKLOAD" -> openQuickLoadPanel()
             // EX441：面板会盖满屏，右上角那颗"≡"留在上面正好压住 HELP 的标题字样 ⇒ 开面板时藏起来，
             // 关面板回游戏时再放出来（放在具体分支里，别在公共段里藏 —— 快速保存这类动作不关面板，
             // 藏了以后菜单按钮就再也点不到了）。
@@ -4429,7 +4436,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 自动存档（10 页 × 6 = 60 个轮转槽；PC doAutoSave no = autopoint，见 savesystem.nut:3219-3269） */
-    private fun autoSavePc() {
+    private fun autoSavePc(thumb: ByteArray? = lastThumbRgb) {
         if (titleMode || sceneKey.isBlank() || lines.length() == 0) return
         runCatching {
             val sys = saveStore.readSystem()
@@ -4438,13 +4445,17 @@ class MainActivity : AppCompatActivity() {
             if (ap !in 0 until 60) ap = 0
             val no = PcSave.AUTO_START + ap
             val page = no / 6; val idx = no % 6
-            val gd = makeGamedata(lastThumbRgb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
+            val gd = makeGamedata(thumb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
             saveStore.putSlot(page, idx, gd)
             // EX441：自动存档**只写轮转槽 + autopoint**（PC `doAutoSave`，savesystem.nut:3219-3269）。
             // 以前这里顺手把 quickdata 也写了 ⇒ 自动存档会把用户的"快速存档"覆盖掉；
             // 现在 quickdata 只由 `quickSavePc()`（PC `cmdQuickSave`）写。
             writeSystemData(autopoint = (ap + 1) % 60)
-            log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) + " scene=" + sceneKey)
+            // EX445：记下这一笔落在**面板的第几页**（面板一页 = 一个文件 savedata_10..19），
+            // 打开"快速读档"时直接翻到这一页 —— 否则刚存的槽可能在 10 页里的某一页，用户看不到。
+            lastQuickPageOffset = (no / 6) - 10
+            log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) +
+                " pageOffset=" + lastQuickPageOffset + " scene=" + sceneKey)
         }.onFailure { log("PcSave auto fail: " + it) }
     }
 
@@ -4502,6 +4513,40 @@ class MainActivity : AppCompatActivity() {
         renderer.setDialogYesNo("YESNO_QLOAD", focusNo = true) { r ->
             if (r == 1) ui.post { loadQuickData() } else view.requestRender()
         }
+        view.requestRender()
+    }
+
+    /**
+     * EX445：PC 系统菜单的 **QUICK SAVE** = `cmdAutoSave`（`override.nut:391-411`）——
+     * 先 `confirm("YESNO_QSAVE","no")`（默认「否」），确认后 `infodlg.show(DIALOG_SAVING)` 再 `execAutoSave()`。
+     * `execAutoSave` 走 `doAutoSave(null, …)`：写 `title0.autopoint` 指向的**轮转槽**（savedata_10..19 那 60 格），
+     * 所以它必然出现在"快速读档"面板里（面板读的就是这批槽）。
+     * 以前的 `quickSavePc()` 写的是 `title0.quickdata`（`cmdQuickSave` 那条路，脚本里无人调用）⇒ 面板里看不到。
+     */
+    private fun cmdAutoSavePc() {
+        if (titleMode || sceneKey.isBlank() || lines.length() == 0) {
+            android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        renderer.setDialogYesNo("YESNO_QSAVE", focusNo = true) { r ->
+            if (r != 1) { AppLog.i("Plamemo", "sys QSAVE 取消"); return@setDialogYesNo }
+            AppLog.i("Plamemo", "sys QSAVE 确认 → DIALOG_SAVING + doAutoSave")
+            renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false))
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            view.requestRender()
+            ui.postDelayed({
+                // EX445：缩略图要**现截**（以前用 lastThumbRgb，可能是标题/启动画面留下的旧图）
+                renderer.hideUIForCapture = true
+                captureSaveThumb { rgb ->
+                    renderer.hideUIForCapture = false
+                    runCatching { autoSavePc(rgb) }.onFailure { AppLog.i("Plamemo", "sys QSAVE fail: " + it) }
+                    renderer.cancelDialog()
+                    view.requestRender()
+                    android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }, 700L)
+        }
+        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()
     }
 
@@ -4625,6 +4670,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
+    /** EX445：上次"快速保存"落在 QUICKLOAD 面板的第几页（0..9）；-1 = 还没存过 */
+    private var lastQuickPageOffset = 0
+
     /** EX383：调试入口用 —— 直接开 QUICKLOAD 的某一页（page 0..9） */
     private fun openQuickLoadPanelAt(page: Int) {
         openQuickLoadPanel()
@@ -4632,13 +4680,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openQuickLoadPanel() {
-        loadPage = 10
+        // EX445：直接翻到上次"快速保存"写的那一页（PC 的面板开在最后一笔的位置更符合"我刚存的那条"）
+        val off = lastQuickPageOffset.coerceIn(0, 9)
+        loadPage = 10 + off
         loadPanelClosing = false
         renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
             renderer.openSaveLoad("QUICKLOAD")
-            renderer.setScreenParam(0)
-            pushSaveLoadTexts(10)
-            refreshSlotThumbs(10)
+            renderer.setScreenParam(off)
+            pushSaveLoadTexts(10 + off)
+            refreshSlotThumbs(10 + off)
         }
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
         view.requestRender()

@@ -114,6 +114,9 @@ class StageRenderer(
     /** 舞台像素矩形（左上原点）：x, y, w, h；未测量时返回 null */
     fun stageRectPx(): IntArray? = stageRect.takeIf { it.size == 4 }?.copyOf()
 
+    /** EX445：抓存档缩略图的这一帧**不画系统菜单**（否则快速保存的缩略图是菜单截图） */
+    @Volatile var hideUIForCapture = false
+
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
         captureCb = cb
         AppLog.i("Plamemo", "capture requested " + surfW + "x" + surfH)
@@ -786,7 +789,7 @@ class StageRenderer(
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
         }
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
-        if (sysMenuOn) drawSysMenu()
+        if (sysMenuOn && !hideUIForCapture) drawSysMenu()
         // ④'' 游戏内的确认框（YESNO_TITLE / YESNO_QLOAD / YESNO_LOAD …）
         // EX441：以前 ADV 这一支**根本不画弹窗** —— drawDialog() 只在 EXTRA / 标题面板 / 标题 /
         // 启动弹窗四处调，所以游戏内按 BACK 弹的 YESNO_TITLE"状态在、画面没有"
