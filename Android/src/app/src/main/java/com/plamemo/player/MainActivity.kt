@@ -1073,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX450 sysmenu-align-cached-all-states")
+        log("build EX451 ring-unclipped")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1133,6 +1133,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
         renderer.setHelpFadeOn((intent?.getIntExtra("helpfade", 1) ?: 1) != 0)
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
+        // EX451：BACKLOG 面板的数据已就位（assets/motion/pm_backlog.json），面板本体下一轮接
         // --ei cfgdbg 1：打印 CONFIG 面板部件（量左侧页签列宽，EX303 取证）
         renderer.setCfgDbg((intent?.getIntExtra("cfgdbg", 0) ?: 0) == 1)
         // --ei cfghit 1：CONFIG 行命中**只报不改**（EX308 逐格核对 VOICE 2 列 × 6 行用）

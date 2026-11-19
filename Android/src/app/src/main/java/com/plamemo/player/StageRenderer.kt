@@ -1174,10 +1174,15 @@ class StageRenderer(
     private fun drawMsgRings(rings: List<MotionDoc.Part>, dyOff: Float, alpha: Float) {
         // 兜底：**再叠一层窗框 scissor**（硬边界），这样即使遮罩采样出意外，环也不可能画到窗外；
         // 窗框边缘处面板 alpha≈0，遮罩已经让环先淡掉，所以 scissor 那条线看不见。
+        // EX451（用户："装饰环现在断口，应该是完整的一个环"）：以前这里**同时**上了两道裁剪 ——
+        // 硬 scissor 到窗框矩形 + 用窗面板 alpha 当遮罩 ⇒ 两个环只剩落在窗内的那几段弧，看着就是"断口"。
+        // 关掉裁剪（默认 msgWinClip=false）后就是完整的一圈，靠 bm=21 的混合和 ringLight 调暗度。
         val md = motion("pm_main")
         val ic = md?.icon("tex", "0015")
-        val wp = if (md != null && ic != null) floatArrayOf(32f, 412f, ic.w, ic.h) else null
-        if (wp != null) for (p in rings) p.clip = wp.copyOf()
+        if (msgWinClip) {
+            val wp = if (md != null && ic != null) floatArrayOf(32f, 412f, ic.w, ic.h) else null
+            if (wp != null) for (p in rings) p.clip = wp.copyOf()
+        }
         val mt = if (msgWinClip) msgWinMaskTex() else 0
         if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -2844,8 +2849,8 @@ class StageRenderer(
     @Volatile private var msgWinHideT0 = 0L
     /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
     @Volatile private var msgRingT0 = 0L
-    /** EX425：环是否按窗框裁剪（默认开；`--ei ringclip 0` 关闭做 A/B） */
-    @Volatile var msgWinClip = true
+    /** EX425/EX451：环是否按窗框裁剪（**默认关**：用户要求"完整的一个环"；`--ei ringclip 1` 可恢复裁剪） */
+    @Volatile var msgWinClip = false
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
@@ -14144,7 +14149,7 @@ class StageRenderer(
      */
     @Volatile var bm21Mode = 2
     /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
-    @Volatile var ringLight = 0.70f
+    @Volatile var ringLight = 0.45f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
