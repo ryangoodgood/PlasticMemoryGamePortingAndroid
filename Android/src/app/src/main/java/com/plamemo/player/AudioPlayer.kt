@@ -165,7 +165,9 @@ object AudioPlayer {
     /** 起一条循环 SE（同名的已经在放就先停掉再来） */
     @Synchronized
     fun playLoopSe(name: String, src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
-        stopLoopSe(name)
+        // EX459：已经在放的同一条**不要重启**（数据每行都会重新描述一次"当前在播的循环 SE"，
+        // 重启就是每句一次爆音/断音）。要换内容时先由 stop 事件把轨停掉。
+        if (loopSes.containsKey(name)) return
         val pcm = faded(src, channels)
         val t = try {
             AudioTrack.Builder()

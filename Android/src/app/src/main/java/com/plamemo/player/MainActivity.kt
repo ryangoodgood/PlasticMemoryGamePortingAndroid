@@ -1096,7 +1096,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX458 p0-cg1to1-skipfast-seloop")
+        log("build EX459 p0-cg1to1-pan-skipfast-seloop-stop")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1311,7 +1311,10 @@ class MainActivity : AppCompatActivity() {
         // 首次启动（没有本地存档）时，如果 assets 里有 resume.json，就从 PC 存档的位置开始
         if (pendingScene == null) applyResume()
         // 调试：--ei skip 1 直接开「跳过」，方便验证「碰到未读就停」
-        skipAll = intent?.getIntExtra("skipall", 0) == 1
+        // EX459：PC 的 allSkip = getConfig("skipMode", 0) != 0（envplayer.nut:3233）—— 既读/全部由配置决定，
+        // 调试 extra 仍可强制打开。
+        skipAll = (intent?.getIntExtra("skipall", 0) == 1) ||
+            runCatching { sp.getFloat("cfg.skipMode", 0f) >= 0.5f }.getOrDefault(false)
         if (intent?.getIntExtra("skip", 0) == 1 || skipAll) {
             skipMode = true; skipBtn.alpha = 1f
             log("skip debug on")
@@ -3718,8 +3721,11 @@ class MainActivity : AppCompatActivity() {
         // 整帧转场时长（引擎是抓屏淡出，见 envsystem.nut:485）
         // --ei trms N 可以把整帧转场拉长，方便截图确认（调试用）
         val trMs = if (trOverride > 0) trOverride else o.optInt("tr", 0)
+        // EX459：画面内平移（bgxy / cgxy，只在真有偏移的行出现）
+        val bgXY = readXY(o, "bgxy", bgs.size)
+        val cgXY = readXY(o, "cgxy", cgs.size)
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
-            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0))
+            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0), bgXY, cgXY)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
         runCatching {
             val want = ArrayList<String>(16)
@@ -3784,9 +3790,11 @@ class MainActivity : AppCompatActivity() {
                 val kind = e.substringBefore(':')
                 val name = e.substringAfter(':')
                 if (kind.endsWith("!")) {
-                    val base = kind.dropLast(1)
-                    pool.execute { AudioPlayer.stopLoopSe(base + ":" + name) }
+                    val key = kind.dropLast(1) + ":" + name
+                    logOnce("lse stop " + key)
+                    pool.execute { AudioPlayer.stopLoopSe(key) }
                 } else if (kind.startsWith("lse")) {
+                    logOnce("lse play " + kind + ":" + name)
                     pool.execute { decodeAndLoopSe(kind + ":" + name, name) }
                 } else {
                     pool.execute { decodeAndPlaySe(name) }
@@ -3815,6 +3823,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 取与图层数组等长的转场时长数组（缺席填 0） */
+    /** EX459：读 [[x,y],…] 平移表；缺席 = 全 0（返回空表，渲染侧按 0 处理） */
+    private fun readXY(o: JSONObject, key: String, n: Int): List<FloatArray> {
+        val a = o.optJSONArray(key) ?: return emptyList()
+        val out = ArrayList<FloatArray>(a.length())
+        for (k in 0 until a.length()) {
+            val e = a.optJSONArray(k)
+            out.add(floatArrayOf(
+                e?.optDouble(0, 0.0)?.toFloat() ?: 0f,
+                e?.optDouble(1, 0.0)?.toFloat() ?: 0f
+            ))
+        }
+        return out
+    }
+
     private fun fadeArr(o: JSONObject, key: String, n: Int): IntArray {
         val a = o.optJSONArray(key) ?: return IntArray(n)
         val out = IntArray(n)

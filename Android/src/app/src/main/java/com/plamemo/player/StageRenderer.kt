@@ -158,13 +158,19 @@ class StageRenderer(
     /** 正文与人名固定 24 / 16（pm_main 的 motioninfo 写死；字库按同尺寸烘焙，倍率恒 1） */
     private val bodySize = 24
     private val nameSize = 16
+    /** EX459：每张 bg / CG 的画面内平移量（与 bgFiles / cgFiles 同序，空数组 = 全 0） */
+    @Volatile private var bgOff: List<FloatArray> = emptyList()
+    @Volatile private var cgOff: List<FloatArray> = emptyList()
 
     fun setLine(
         bg: List<String>, bgF: IntArray, cs: List<CharSpec>, text: String, who: String,
         cg: List<String>, cgF: IntArray, gone: List<CharSpec> = emptyList(),
         emo: List<EmoSpec> = emptyList(), trMs: Int = 0,
-        trRule: String = "", trVague: Int = 64, bt: Int = 0
+        trRule: String = "", trVague: Int = 64, bt: Int = 0,
+        // EX459：画面内平移（舞台像素，来自脚本的 action.xpos/ypos）。高身材 CG/bg 靠它"先看一部分再平移看另一部分"。
+        bgXY: List<FloatArray> = emptyList(), cgXY: List<FloatArray> = emptyList()
     ) {
+        bgOff = bgXY; cgOff = cgXY
         if (bt > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
             btMs = bt; btStart = android.os.SystemClock.uptimeMillis()
@@ -745,7 +751,7 @@ class StageRenderer(
             val f = bgFiles[i]
             if (f.isEmpty()) continue
             val a = layerAlpha(bgFade, i)
-            drawStage1to1(f, a)
+            drawStage1to1(f, a, bgOff.getOrNull(i))
         }
         // ② 立绘：先画正在淡出的（上一行的人），再画当前的
         for (c in goneChars) drawChar(c)
@@ -759,7 +765,7 @@ class StageRenderer(
         for (i in cgFiles.indices) {
             val f = cgFiles[i]
             if (f.isEmpty()) continue
-            drawStage1to1(f, layerAlpha(cgFade, i))
+            drawStage1to1(f, layerAlpha(cgFade, i), cgOff.getOrNull(i))
         }
         // ③'' blacktrans：前半段让旧画面**完全盖住**新画面并压黑，后半段露新画面、黑幕退场
         val btT = if (btMs > 0) ((android.os.SystemClock.uptimeMillis() - btStart).toFloat() / btMs).coerceIn(0f, 1f) else 1f
@@ -1846,13 +1852,18 @@ class StageRenderer(
      * 以前按 uv 整张铺 960×544 ⇒ 纵向被压扁（最惨 2.18×）。
      * 960×544 的普通图在这条路上完全等价（x=y=0、w/h 不变）。
      */
-    private fun drawStage1to1(file: String, alpha: Float) {
+    private fun drawStage1to1(file: String, alpha: Float, off: FloatArray? = null) {
         if (alpha <= 0.004f) return
         if (texOf(file) == null) return
         val sz = texSize[file] ?: (960 to 544)
         val w = sz.first.toFloat()
         val h = sz.second.toFloat()
-        drawTex(file, 0f, 0f, 1f, 1f, (960f - w) / 2f, (544f - h) / 2f, w, h, 1f, 1f, 1f, alpha)
+        val ox = off?.getOrNull(0) ?: 0f
+        val oy = off?.getOrNull(1) ?: 0f
+        // 锚点：**左上**（x 居中、y=0）。证据：960×1188 的 pm_ev030a 取顶部 544 行正好是"完整构图"
+        // （两人相拥 + 星空，见 work/_cg_top.png）；中间/底部那两段是画到画面外的腿和栏杆。
+        // 即：超出部分本来就该在画面外，不是被我们裁掉。
+        drawTex(file, 0f, 0f, 1f, 1f, (960f - w) / 2f + ox, oy, w, h, 1f, 1f, 1f, alpha)
     }
 
     private fun drawTex(file: String, u0: Float, v0: Float, uw: Float, vh: Float,

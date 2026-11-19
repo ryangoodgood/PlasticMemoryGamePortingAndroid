@@ -20,9 +20,9 @@
 
 | 优先级 | 问题 | 证据 | 影响面 |
 |---|---|---|---|
-| **P0** | **音频 SE 全线不对**：一次性 SE 324 条被烘焙丢掉（`stage.js:82-104/146-153` 只认 `["new",name,cls]`）；循环 SE 7,579 条全按一次性播，其中 **7,169+414 条其实是「停」事件**（`world.nut:1849-1863` 是 `loop:1` 常驻、`state=0` 才停） | 我方 `MainActivity.kt:3766-3772` → `AudioPlayer.playSe`（`AudioPlayer.kt:163-168`，无循环轨） | 环境音不循环；该停的地方反而响一遍 |
-| **P0** | **高身材 CG / bg 被纵向压扁**：15 张图高度 ≠544（`pm_ev030a` **960×1188**、`pm_ev081a` 1020、`pmbg0327aa` 1145…），我们按 uv 整张铺 960×544 | 我方 `StageRenderer.kt:745-751`；PC = 1:1 + 舞台容器 clip（`envsystem.nut:43-51`） | 成段剧情形变（pm01_03#19-27、pm01_08#21-25…），最惨 2.18× |
-| **P0** | **SKIP 慢 8~40×**：PC `actSkipSpeed=skipSpeed`（默认 **0.0**）⇒ 每字 `diffTime=chStep*0=0`、转场停、清消息窗、每帧一行 | PC `envplayer.nut:3269/3372-3383/4908/7158-7181/3145-3156`；我方固定 80ms/行且先等打字机（`MainActivity.kt:2098/2095`） | 快进几乎不可用 |
+| **P0** | **音频 SE 全线不对** — **✅ 已修（EX458/459）** | `stage.js` 加 `pushAudio()` 统一「类型:名字」（停 = `lse!:名字`）+ 连续去重；运行侧 `AudioPlayer.playLoopSe/stopLoopSe`（幂等）。烘焙后 `se 270 / lse 288 / lse! 6961 / lse2 5 / lse2! 402`；实机日志 `lse play lse:PMSE_A005`。仍待补：`sound_info` 缺条目、`xpos/ypos` 的 MoveAction 平滑 | 一次性 SE 324 条被烘焙丢掉；循环 SE 当一次性播（其中 7,169+414 条是「停」） |
+| **P0** | **高身材 CG/bg 被纵向压扁** — **✅ 已修（EX458/459）** | `drawStage1to1()` 按原始像素 1:1 画（`(960-w)/2 + xpos, ypos`），超出由舞台裁掉；平移量来自 `action.xpos/ypos`（`pm_ev030a` 带 `ypos:-300` ⇒ 正是「先看一部分再平移」），烘焙出 `bgxy`/`cgxy` | 15 张高度≠544（最惨 960×1188） |
+| **P0** | **SKIP 慢 8~40×** — **✅ 已修（EX458/459）** | SKIP 走 `revealNow() → cutTransitions() → next()`（一帧一行），实测 12s 40 → 191/473 ≈12.5 行/秒；`skipAll` 接 `cfg.skipMode` | 固定 80ms/行且先等打字机 |
 | P1 | **AUTO 不等语音**：PC `voiceWaitMode=0` 先 `for(voice.getAllPlaying() && isAuto())` 再起 `autoWait` | PC `envplayer.nut:4771-4782`；我方只看 `revealed()`（`MainActivity.kt:2082/2095-2099`） | 语音被下一句压掉 |
 | P1 | **后台不停表**：计时全走 `SystemClock.uptimeMillis`，`onPause` 只存档 | PC 帧驱动 `mainTick += getDiffTick*1000/60`（`envplayer.nut:2402-2409`）；我方 `StageRenderer.kt:175/236`、`MainActivity.kt:2096` | 切后台回来"剧情自己走完" |
 | P1 | **系统菜单不停 ADV**：PC `cmdSysMenu` 是阻塞命令（期间 `env.pauseMus` + enterMsgMode） | PC `envplayer.nut:7000-7065`；我方 `MainActivity.kt:3416-3419` 只是状态位 | AUTO 在菜单后继续翻行 |

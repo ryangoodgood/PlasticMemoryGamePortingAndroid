@@ -120,8 +120,10 @@ function applyParam(o, st) {
  * 另外 @@lse/lse2@@ 的 @@replay.state@@（0=停 / 1=播，见 world.nut:1849-1863）以前不看 ⇒ 7,169+414 条"停"
  * 被当成"再播一次"。现在：停事件写成 @@lse!:名字@@ / @@lse2!:名字@@，运行侧据此停轨。
  */
+const AUDIO_STAT = { bgm: 0, se: 0, loop: 0, loopStop: 0, noReplay: 0 };
+
 function pushAudio(k, rep, st) {
-  if (!rep || !rep.filename) return false;
+  if (!rep || !rep.filename) { AUDIO_STAT.noReplay++; return false; }
   const nm = rep.filename;
   if (k === "bgm") {
     st.bgm = nm;
@@ -129,7 +131,14 @@ function pushAudio(k, rep, st) {
     return true;
   }
   const stop = (typeof rep.state === "number" && rep.state === 0);
-  st.se.push((stop ? k + "!" : k + ":") + nm);
+  if (k === "se") AUDIO_STAT.se++;
+  else if (stop) AUDIO_STAT.loopStop++;
+  else AUDIO_STAT.loop++;
+  // 统一成 "类型:名字"（停事件在类型后面加一个 !）：@@lse:NAME@@ / @@lse!:NAME@@
+  // 连续重复的同一条只留一份：原始数据每行都会把"当前正在播的循环 SE"重新描述一遍，
+  // 不去重的话每行都会重启同一条轨（现场听就是每句一次爆音）。
+  const entry = k + (stop ? "!" : "") + ":" + nm;
+  if (st.se.length === 0 || st.se[st.se.length - 1] !== entry) st.se.push(entry);
   return true;
 }
 
@@ -270,4 +279,5 @@ function lipFaceOf(o, face, imgMeta, visNames, vols, who, t) {
 module.exports = {
   MS_TO_FRAME, accelK, evalAnim, propAt, newObj, applyParam, applyNodeData,
   applyCmd, parseStream, buildStage, fileOf, optsOf, afyOf, resOf, resScaleOf, faceOf, lipFaceOf,
+  AUDIO_STAT,
 };
