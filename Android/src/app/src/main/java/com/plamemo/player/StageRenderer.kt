@@ -2863,6 +2863,8 @@ class StageRenderer(
     fun openSysMenu() {
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
         sysMenuT0 = android.os.SystemClock.uptimeMillis()
+        // EX450：先把 8 行的对齐位移算好（用 normal 静态帧），入场/退场都按它平移
+        motion("pm_systemmenu")?.let { computeSysRowDx(it) }
         msgWinHideT0 = sysMenuT0        // EX425：菜单一开，对话窗先播 hide 收起（用户要求）
     }
     fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
@@ -2916,8 +2918,7 @@ class StageRenderer(
         if (screenPanelDbg) AppLog.i("Plamemo", "sysParts n=" + parts.size + " :: " +
             parts.joinToString(" | ") { it.srcLayer + "/" + it.label + "/" + it.tex + "/" + it.icon +
                 "@" + f1(it.cx) + "," + f1(it.cy) })
-        // EX448（用户："系统面板的按钮感觉有点歪，把所有选项的最左侧像素对齐"）：
-        // 8 行的文字图（backlog/save/…）在数据里各自有一点点 x 偏移，取最小左缘当基准，整行平移对齐。
+        // EX448/EX450（用户："把所有选项的最左侧像素对齐"）：按 open 时缓存好的 icon→dx 平移
         alignSysMenuRows(doc, parts)
         drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
     }
@@ -2927,9 +2928,25 @@ class StageRenderer(
      * 只平移每行的文字部件（label = 行名 / 行名_on），圆点与分隔线不动 —— 它们的左缘本来就是共线的。
      */
     private fun alignSysMenuRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
-        // 数据事实（EX448 修正）：8 行的文字层**全都叫 backlog**（靠 icon 区分：0000/0020/0011/0016/
-        // 0014/0003/0007/0023，按 cy 递增就是 BACKLOG…TITLE），`srcLayer` 是空的 ——
-        // 所以既不能按层名也不能按实例名匹配，只能取 label=="backlog" 且 cy 递增的那 8 个。
+        // EX450（用户："系统菜单载入时字的位置没修改"）：入场 `on` 是**从左往右擦出来**的，
+        // 每帧只有部分行有部件，以前 `if (texts.size < 8) return` ⇒ 入场整段都不对齐。
+        // 现在：**打开菜单时**就用 `normal` 态把 8 行的左缘算好、把每行的位移缓存下来（按 icon 索引），
+        // 之后任何状态（on / normal / out）只要该行出现，就按缓存的位移平移。
+        if (sysRowDx.isEmpty()) return
+        for (p in parts) {
+            if (p.label != "backlog") continue
+            val dx = sysRowDx[p.icon] ?: continue
+            if (dx != 0f) p.cx += dx
+        }
+    }
+
+    /** EX450：8 行文字（label=backlog，靠 icon 区分）的**对齐位移**缓存：icon → dx（舞台 px） */
+    private val sysRowDx = HashMap<String, Float>()
+
+    /** 用 `SystemMenu/normal` 的静态帧算出 8 行左缘，取最小者为基准，缓存每行需要的位移 */
+    private fun computeSysRowDx(doc: MotionDoc) {
+        sysRowDx.clear()
+        val parts = runCatching { doc.parts("SystemMenu", "normal", 0f, emptyMap(), emptyMap()) }.getOrNull() ?: return
         val texts = parts.filter { it.label == "backlog" }.sortedBy { it.cy }
         if (texts.size < 8) return
         val lefts = FloatArray(8)
@@ -2939,13 +2956,9 @@ class StageRenderer(
             lefts[i] = p.cx - ic.ox * p.sx
         }
         val target = lefts.min()
-        for (i in 0 until 8) {
-            val dx = target - lefts[i]
-            if (Math.abs(dx) < 0.05f) continue
-            texts[i].cx += dx
-        }
+        for (i in 0 until 8) sysRowDx[texts[i].icon] = target - lefts[i]
         if (screenPanelDbg) AppLog.i("Plamemo", "sysAlign target=" + f1(target) + " lefts=" +
-            lefts.joinToString(",") { f1(it) })
+            lefts.joinToString(",") { f1(it) } + " dx=" + texts.indices.joinToString(",") { f1(sysRowDx[texts[it].icon] ?: 0f) })
     }
     /** 系统菜单关完后回调（MainActivity 用来决定要不要继续 `closeSysMenu` 后的动作） */
     @Volatile var onSysMenuClosed: (() -> Unit)? = null
