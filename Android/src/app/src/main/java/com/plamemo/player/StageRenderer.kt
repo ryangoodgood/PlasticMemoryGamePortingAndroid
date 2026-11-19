@@ -5589,7 +5589,8 @@ class StageRenderer(
     @Volatile private var backlogT0 = 0L
     @Volatile private var backlogScroll = 0      // 从底部往上滚的行数
     @Volatile private var backlogRows: List<Pair<String, String>> = emptyList()   // (名字, 正文)
-    fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L
+    fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L && !backlogClosing
+    fun backlogClosingNow(): Boolean = backlogClosing
 
     fun openBacklog(rows: List<Pair<String, String>>) {
         backlogRows = rows
@@ -5598,8 +5599,19 @@ class StageRenderer(
         setScreen("pm_backlog", "show")
     }
 
+    /** EX455（用户："backlog 的关闭效果没做，类似 save 面板"）：先播 BACKLOG/hide，播完才清屏 */
+    @Volatile private var backlogClosing = false
+    @Volatile private var backlogCloseT0 = 0L
+
     fun closeBacklog() {
-        if (screenMotion != "pm_backlog") return
+        if (screenMotion != "pm_backlog" || backlogClosing) return
+        backlogClosing = true
+        backlogCloseT0 = android.os.SystemClock.uptimeMillis()
+    }
+
+    private fun finishBacklogClose() {
+        backlogClosing = false
+        backlogCloseT0 = 0L
         backlogT0 = 0L
         clearScreen()
     }
@@ -5630,6 +5642,17 @@ class StageRenderer(
         val doc = mdoc ?: motion("pm_backlog") ?: return
         if (!doc.hasObject("BACKLOG")) return
         val now = android.os.SystemClock.uptimeMillis()
+        // EX455：关闭时先播 hide（与 SAVE 面板同一条收尾思路）
+        if (backlogClosing) {
+            val hideLen = doc.stateLastTime("BACKLOG", "hide").let { if (it > 0f) it else 16f }
+            val cel = (now - backlogCloseT0) / 1000f * 60f
+            if (cel >= hideLen) { finishBacklogClose(); return }
+            val hp = doc.parts("BACKLOG", "hide", cel, emptyMap(), emptyMap())
+            resetRot(); setBlend(0)
+            drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
+            drawMotionParts("pm_backlog", hp, 1f, 0f, 1f)
+            return
+        }
         val el = (now - backlogT0) / 1000f * 60f
         val showLen = doc.stateLastTime("BACKLOG", "show").let { if (it > 0f) it else 16f }
         val st = if (el < showLen) "show" else "normal"
@@ -5649,47 +5672,57 @@ class StageRenderer(
      * `win/0005` 都在同一坐标 ⇒ 版面得自己排：取 `backlogwin`（底板）的矩形，内缩后均分 12 行。
      */
     private fun drawBacklogRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
-        // EX454（用户："backlog 每句话的素材没上去"）：每行要**先画自己那块行底**（`win/0005`，862×90），
-        // 再在上面写名字与正文。数据里 12 个 `win` 全叠在同一坐标（运行时才逐行摆），
-        // 这里拿第一个当模板，按 90 的间距逐行复制（一页只放得下 5 行左右）。
+        // EX455（用户："依旧没看到 backlog 里的素材"）：行底不是只有一块 `win/0005` ——
+        // 图集里有 4 种高度的行底：0002(862×28, 1 行) / 0003(862×58, 2 行) / 0004(862×86, 3 行) /
+        // 0005(862×90, 4 行以上)。PC 是按这条消息占几行来挑行底的（genTextBtn 里按 m_msgtotal.height）。
+        // 现在：先按宽度折行、算出占几行、挑对应行底，再画名字 + 正文。
         val bw = parts.firstOrNull { it.label == "backlogwin" } ?: return
         val ic = doc.icon(bw.tex, bw.icon) ?: return
         val pageTop = bw.cy - ic.oy * bw.sy
         val pageBot = pageTop + ic.h * bw.sy
         val pageLeft = bw.cx - ic.ox * bw.sx
-        val winT = parts.firstOrNull { it.label == "win" }
-        val icw = if (winT != null) doc.icon(winT.tex, winT.icon) else null
-        val rowH = if (icw != null && winT != null) icw.h * winT.sy else 90f
-        val firstTop = if (icw != null && winT != null) winT.cy - icw.oy * winT.sy else pageTop + 100f
-        val rows = (((pageBot - firstTop) / rowH).toInt()).coerceIn(1, 8)
+        val tpl = parts.firstOrNull { it.label == "win" } ?: return
+        val textX = pageLeft + 156f
+        val maxW = (pageLeft + ic.w * bw.sx - 60f) - textX
+        val maxChars = (maxW / (16f * 1.06f)).toInt().coerceAtLeast(8)
         val total = backlogRows.size
-        val textX = pageLeft + 150f
-        val maxW = (pageLeft + ic.w * bw.sx - 70f) - textX
-        for (i in 0 until rows) {
+        var y = pageTop + 82f
+        var i = 0
+        while (i < total) {
             val idx = total - 1 - backlogScroll - i
-            if (idx < 0 || idx >= total) continue
-            val ry = firstTop + i * rowH
-            if (winT != null && icw != null) {
-                winT.cy = ry + icw.oy * winT.sy
-                drawMotionParts("pm_backlog", listOf(winT), 1f, 0f, 1f)
-            }
+            if (idx < 0) break
             val row = backlogRows[idx]
-            val ty = ry + 26f
+            val text = row.second.replace("\n", " ")
+            val lines = ((text.length + maxChars - 1) / maxChars).coerceIn(1, 3)
+            // 0002/0003/0004 是**蓝色选中胶囊**（不是行底）；行底只有 0005（862×90 的浅灰带）。
+            // 行高固定 90，一条消息占 1-3 行文字都画在这块带子里。
+            val icon = "0005"
+            // 0005 那张图上**烘了示例日文**（探针在 x+40/y+10 采到 108 的深色像素），
+            // 直接当行底会把示例文字一起画上来 ⇒ 行底自己画：一条 862×90 的浅灰带。
+            val bh = 90f
+            if (y + bh > pageBot + 2f) break
+            val bl = pageLeft + 40f
+            val bwid = 862f * tpl.sx
+            setBlend(0)
+            drawSolid(bl, y, bwid, bh - 2f, 0.93f, 0.93f, 0.93f, 1f)
             if (row.first.isNotEmpty()) {
                 var nm = row.first
                 if (nm.length > 6) nm = nm.substring(0, 6)
-                drawTextRun(fontCodes16, "textfont16", nm, pageLeft + 40f, ty, 0.30f, 0.46f, 0.66f, 1f, 1f)
+                drawTextRun(fontCodes16, "textfont16", nm, bl + 16f, y + 20f, 0.30f, 0.46f, 0.66f, 1f, 1f)
             }
-            var line = row.second.replace("\n", " ")
-            val maxChars = (maxW / (16f * 1.05f)).toInt().coerceAtLeast(6)
-            if (line.length > maxChars) line = line.substring(0, maxChars - 1) + "…"
-            drawTextRun(fontCodes16, "textfont16", line, textX, ty, 0.18f, 0.18f, 0.20f, 1f, 1f)
+            for (k in 0 until lines) {
+                val s0 = k * maxChars
+                if (s0 >= text.length) break
+                val seg = text.substring(s0, minOf(text.length, s0 + maxChars))
+                drawTextRun(fontCodes16, "textfont16", seg, textX, y + 20f + k * 22f, 0.18f, 0.18f, 0.20f, 1f, 1f)
+            }
+            y += bh
+            i++
         }
     }
+
     private fun drawScreen() {
         val st = screenStateName ?: return
-        // ① EXTRA 内部的四个面板：一个包 = 一个面板 = 一个底板对象（见 EXTRA_PANEL_OBJ）。
-        //    这里不写任何坐标：底板/格子/装饰都来自 JSON，`source.<page>.icon` 给 w/h/origin。
         val mdoc = motion(screenMotion)
         // SKINSHIP（pm_skinship）：背景 + 模式 overlay；角色本体是 PC 引擎的 3D，资源包没有。
         if (mdoc != null && screenMotion == "pm_skinship") {
