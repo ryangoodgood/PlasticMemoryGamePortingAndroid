@@ -5649,37 +5649,41 @@ class StageRenderer(
      * `win/0005` 都在同一坐标 ⇒ 版面得自己排：取 `backlogwin`（底板）的矩形，内缩后均分 12 行。
      */
     private fun drawBacklogRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
-        if (backlogRows.isEmpty()) return
+        // EX454（用户："backlog 每句话的素材没上去"）：每行要**先画自己那块行底**（`win/0005`，862×90），
+        // 再在上面写名字与正文。数据里 12 个 `win` 全叠在同一坐标（运行时才逐行摆），
+        // 这里拿第一个当模板，按 90 的间距逐行复制（一页只放得下 5 行左右）。
         val bw = parts.firstOrNull { it.label == "backlogwin" } ?: return
         val ic = doc.icon(bw.tex, bw.icon) ?: return
-        val left = bw.cx - ic.ox * bw.sx
-        val top = bw.cy - ic.oy * bw.sy
-        val w = ic.w * bw.sx
-        val h = ic.h * bw.sy
-        val padL = 26f
-        val padT = 46f
-        val padB = 30f
-        val x0 = left + padL
-        val y0 = top + padT
-        val rows = 12
-        val lineH = (h - padT - padB) / rows
-        val maxW = w - padL - 30f
-        // 从最新一条往上画；backlogScroll = 往上滚了几行
+        val pageTop = bw.cy - ic.oy * bw.sy
+        val pageBot = pageTop + ic.h * bw.sy
+        val pageLeft = bw.cx - ic.ox * bw.sx
+        val winT = parts.firstOrNull { it.label == "win" }
+        val icw = if (winT != null) doc.icon(winT.tex, winT.icon) else null
+        val rowH = if (icw != null && winT != null) icw.h * winT.sy else 90f
+        val firstTop = if (icw != null && winT != null) winT.cy - icw.oy * winT.sy else pageTop + 100f
+        val rows = (((pageBot - firstTop) / rowH).toInt()).coerceIn(1, 8)
         val total = backlogRows.size
+        val textX = pageLeft + 150f
+        val maxW = (pageLeft + ic.w * bw.sx - 70f) - textX
         for (i in 0 until rows) {
             val idx = total - 1 - backlogScroll - i
             if (idx < 0 || idx >= total) continue
-            val row = backlogRows[idx]
-            val ry = y0 + (rows - 1 - i) * lineH
-            if (row.first.isNotEmpty()) {
-                drawTextRun(fontCodes16, "textfont16", row.first, x0, ry, 0.28f, 0.42f, 0.62f, 1f, 1f)
+            val ry = firstTop + i * rowH
+            if (winT != null && icw != null) {
+                winT.cy = ry + icw.oy * winT.sy
+                drawMotionParts("pm_backlog", listOf(winT), 1f, 0f, 1f)
             }
-            // 正文按宽度粗略截断（PC 会折行；这里先单行，超宽用省略号）
+            val row = backlogRows[idx]
+            val ty = ry + 26f
+            if (row.first.isNotEmpty()) {
+                var nm = row.first
+                if (nm.length > 6) nm = nm.substring(0, 6)
+                drawTextRun(fontCodes16, "textfont16", nm, pageLeft + 40f, ty, 0.30f, 0.46f, 0.66f, 1f, 1f)
+            }
             var line = row.second.replace("\n", " ")
-            val fsz = 16f
-            val maxChars = (maxW / (fsz * 0.85f)).toInt().coerceAtLeast(4)
+            val maxChars = (maxW / (16f * 1.05f)).toInt().coerceAtLeast(6)
             if (line.length > maxChars) line = line.substring(0, maxChars - 1) + "…"
-            drawTextRun(fontCodes16, "textfont16", line, x0 + 96f, ry, 0.18f, 0.18f, 0.20f, 1f, fsz / 16f)
+            drawTextRun(fontCodes16, "textfont16", line, textX, ty, 0.18f, 0.18f, 0.20f, 1f, 1f)
         }
     }
     private fun drawScreen() {
