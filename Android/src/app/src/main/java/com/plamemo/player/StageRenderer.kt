@@ -701,6 +701,9 @@ class StageRenderer(
             val avg = sorted.sum() / n
             val p95 = sorted[(n * 95 / 100).coerceAtMost(n - 1)]
             val over32 = sorted.count { it > 32 }
+            // EX476：把"单帧工作量"暴露给刷新率控制器（用它决定要 60/90/120/144）
+            workMsAvg = avg
+            workMsP95 = p95
             AppLog.i("Plamemo", "frame: n=" + n + " avg=" + avg + "ms p95=" + p95 + "ms max=" + sorted.last() + "ms over32=" + over32)
             // EX472/473：**真实呈现帧率**（不是 1000/单帧耗时 —— 那是"工作量"，不是 fps）。
             // 每 300 个逻辑帧报一次，用墙钟差算：fps = 帧数 / 实际经过秒数。
@@ -712,6 +715,7 @@ class StageRenderer(
                 // EX474：**呈现帧率**要数"真画了多少帧"，不能用逻辑帧（逻辑帧恒 60）
                 val rdt = (wallNow - renderWall0).coerceAtLeast(1L)
                 val renderFps = if (renderWall0 == 0L) 0f else (renderCount - renderCount0) * 1000f / rdt
+                presentedFps = renderFps
                 AppLog.i("Plamemo", "fps: 呈现 " + String.format(java.util.Locale.US, "%.1f", renderFps) +
                     " / 逻辑 " + String.format(java.util.Locale.US, "%.1f", logicFps) +
                     "（单帧工作量 avg " + avg + "ms p95 " + p95 + "ms over32 " + over32 + "）")
@@ -14597,6 +14601,11 @@ class StageRenderer(
 
     private var texMiss = 0
     private var blitNanos = 0L
+    /** EX476：最近一次统计的"单帧工作量"（ms）—— 刷新率自适应用它挑目标档位 */
+    @Volatile var workMsAvg = 0L
+    @Volatile var workMsP95 = 0L
+    /** EX476：最近一次"呈现帧率"（真画的帧数/秒） */
+    @Volatile var presentedFps = 0f
     private var fpsWall0 = 0L
     private var fpsFrames0 = 0
     /** EX474：真正画了多少帧（onDrawFrame 次数）——和"逻辑帧"不是一回事 */

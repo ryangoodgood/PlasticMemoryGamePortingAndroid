@@ -169,6 +169,93 @@ class MainActivity : AppCompatActivity() {
     private var pvDownY = 0f
     private val PV_DRAG_DIFF = 5f
 
+    // ===== EX476：刷新率自适应（不同设备自动挑一个"撑得住"的最高档）=====
+    //
+    // 系统只接受"提示"，最终给不给高刷由 OEM 策略决定（vivo 的智能刷新率会按应用给 90）。
+    // 我们能做的是三件事：①把设备支持的档位列出来；②按**自己实测的单帧工作量**挑一个
+    // 真能稳住的目标（不是盲目要最高档，否则会抖）；③不合适就自动降/升档。
+    private data class HzMode(val id: Int, val hz: Float, val w: Int, val h: Int)
+    private var hzModes: List<HzMode> = emptyList()
+    private var hzTarget = 0f            // 当前目标刷新率（0 = 不干预）
+    private var hzApplied = 0f
+    private var hzLastChange = 0L
+    private var hzLowStreak = 0
+    /** EX476：本会话里"给了但撑不住"的档位，不再尝试（避免 144↔120 来回跳） */
+    private val hzFailed = HashSet<Float>()
+    /** EX476：是否让程序自动挑刷新率（--ei nohz 1 关） */
+    private var autoHz = true
+
+    /** 列出设备支持的模式（按当前分辨率过滤，刷新率降序） */
+    private fun loadHzModes() {
+        hzModes = try {
+            @Suppress("DEPRECATION")
+            val d = windowManager.defaultDisplay
+            val cur = d.mode
+            d.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .map { HzMode(it.modeId, it.refreshRate, it.physicalWidth, it.physicalHeight) }
+                .sortedByDescending { it.hz }
+        } catch (t: Throwable) { emptyList() }
+        log("hz: 可选模式 " + hzModes.joinToString(", ") { it.id.toString() + "@" + String.format(java.util.Locale.US, "%.0f", it.hz) })
+    }
+
+    /**
+     * 选一个"撑得住"的最高档：帧预算 = 1000/hz，要求 工作量 ≤ 预算 × 0.9（留 10% 余量）。
+     * 工作量还没测出来（<2ms 或 0）时先按 60 走。
+     */
+    private fun pickTargetHz(): Float {
+        if (hzModes.isEmpty()) return 0f
+        val work = renderer.workMsAvg.toFloat()
+        if (work <= 0.5f) return 60f
+        for (m in hzModes) {
+            if (hzFailed.contains(m.hz)) continue
+            val budget = 1000f / m.hz
+            if (work <= budget * 0.9f) return m.hz
+        }
+        return hzModes.last().hz
+    }
+
+    /** 真正去申请：preferredDisplayModeId + Surface.setFrameRate(FIXED_SOURCE) */
+    private fun applyHz(hz: Float) {
+        if (hz <= 0f || hz == hzApplied) return
+        val mode = hzModes.firstOrNull { kotlin.math.abs(it.hz - hz) < 0.5f } ?: return
+        try {
+            window.attributes = window.attributes.apply { preferredDisplayModeId = mode.id }
+        } catch (t: Throwable) {}
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                view.holder.surface.setFrameRate(mode.hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        }
+        hzApplied = hz; hzLastChange = android.os.SystemClock.uptimeMillis()
+        log("hz: 目标 " + String.format(java.util.Locale.US, "%.0f", hz) + "Hz（工作量 " +
+            renderer.workMsAvg + "ms，预算 " + String.format(java.util.Locale.US, "%.1f", 1000f / hz) + "ms）" )
+    }
+
+    /** 每 3 秒复核一次：呈现帧率明显低于目标 → 降一档；工作量大余量 → 升一档 */
+    private fun hzTick() {
+        val now = android.os.SystemClock.uptimeMillis()
+        val work = renderer.workMsAvg.toFloat()
+        val fps = renderer.presentedFps
+        if (hzApplied > 0f && fps > 5f && fps < hzApplied * 0.85f) hzLowStreak++ else hzLowStreak = 0
+        if (now - hzLastChange > 3000L) {
+            if (hzLowStreak >= 2) {
+                val cur = hzModes.indexOfFirst { kotlin.math.abs(it.hz - hzApplied) < 0.5f }
+                if (cur >= 0 && cur + 1 < hzModes.size) {
+                    hzFailed.add(hzApplied)      // 这个档位本会话不再尝试
+                    log("hz: 呈现 " + String.format(java.util.Locale.US, "%.1f", fps) +
+                        " < 目标 " + hzApplied + " 的 85% → 降档（该档位已拉黑）")
+                    applyHz(hzModes[cur + 1].hz)
+                    hzLowStreak = 0
+                    return
+                }
+            }
+            val want = pickTargetHz()
+            if (want != hzApplied && work > 0.5f) {
+                if (want > hzApplied || now - hzLastChange > 8000L) applyHz(want)
+            }
+        }
+    }
     // ===== EX467：vsync 驱动的呈现节拍 =====
     // 原来 71 处 RENDERMODE_CONTINUOUSLY 让 GL 线程尽可能快出图：画面没错，但会在呈现队列里堆帧、
     // 与合成器抢带宽（高刷手机上实测 90–105fps 抖动，面板 120）。改成 Choreographer 每个垂直同步
@@ -252,6 +339,8 @@ class MainActivity : AppCompatActivity() {
             android.os.Handler(mainLooper).postDelayed({ runCatching { cho.postFrameCallback(cb) } }, 6000L)
         }
         hzOverride = intent?.getIntExtra("hz", 0) ?: 0
+        // EX476：刷新率自适应。--ei nohz 1 关掉（对照用）；--ei hz N 固定档位
+        autoHz = (intent?.getIntExtra("nohz", 0) ?: 0) == 0
         val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
         val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
         // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
@@ -395,6 +484,20 @@ class MainActivity : AppCompatActivity() {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 holder.addCallback(object : android.view.SurfaceHolder.Callback {
                     override fun surfaceCreated(h: android.view.SurfaceHolder) {
+                        // EX476：先列出模式，再在"工作量测出来之后"挑档位
+                        loadHzModes()
+                        ui.postDelayed({
+                            if (!autoHz) return@postDelayed
+                            hzTarget = pickTargetHz()
+                            if (hzTarget > 0f) applyHz(hzTarget)
+                        }, 3500L)
+                        ui.postDelayed(object : Runnable {
+                            override fun run() {
+                                if (!autoHz) return
+                                hzTick()
+                                ui.postDelayed(this, 3000L)
+                            }
+                        }, 6500L)
                         val best = pickHz()
                         if (best > 0f) {
                             // API 30+：Surface.setFrameRate 才是"按这个刷新率出图"的开关
@@ -1193,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX475 fps-presented-logic-full")
+        log("build EX476 auto-hz-controller")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -7135,6 +7238,8 @@ class MainActivity : AppCompatActivity() {
         hideSystemBars()
         // EX467：回前台恢复 vsync 节拍（后台时停掉，避免空转耗电）
         pacerKick()
+        // EX476：回前台复核一次刷新率（系统可能在学习/省电策略里改过）
+        ui.postDelayed({ hzTick() }, 3000L)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
