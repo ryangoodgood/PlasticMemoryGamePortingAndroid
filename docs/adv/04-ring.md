@@ -751,20 +751,374 @@ S（CG/背景）
 
 ---
 
-## G. 未定清单（明确写"未定"）
+**更正声明（针对上一轮 F.1）**
+
+> **F.1「环看不见」那条按【证据不足，不予采信】处理**：单张抓帧受半透明叠加、压缩与抓帧时机影响，
+> 1–2/255 量级的东西不可据此下结论。F.1 只保留两条**可复用**的东西：
+> ① 该图与 960×544 舞台的标定（b≈+3…5、d≈+6…10，缩放 1.00）；
+> ② 面板网格衰减法（F.2）测出的"面板总覆盖率 0.70–0.72、`テキストwin` ≈ 1.0"。
+> 环**是否可见**不作为结论；环怎么被画出来，见下面的 G 节（纯代码/数据）。
+
+---
+
+## G. type=3 子层 / 模板代数 / 顺序与混合（纯代码与数据）
+
+> 本章只写 VA + 指令、文件:行号 + JSON 片段。凡静态到不了的，直接写"需要动态断点（地址 + 读什么）"。
+>
+> **PE 映射（本章所有 VA 换算都按它，别再用 `VA−IB−0xC00` 套 .rdata）**：
+> `Android/emotedriver.dll` ImageBase 0x10000000，节表：
+> `.text` VA 0x1000 / raw 0x400 / vsize 0x75B04｜`.rdata` **VA 0x77000 / raw 0x76000** / vsize 0x14E74｜
+> `.data` VA 0x8C000 / raw 0x8B000｜`.gfids` VA 0x98000 / raw 0x96400｜`.reloc` VA 0x99000 / raw 0x96600。
+> ⇒ `.text` 里 file = VA−0x100000C00；`.rdata` 里 file = VA−0x100001000。
+> （上一版把 0x1007CBC8 读成 (33,106) 就是套错公式；正确读数是 **(1, 2, 0xFFFFFFFF …)**，见 G.2。）
+
+### G.1 type=3（嵌套播放器）：创建 / 时钟 / 循环 / 坐标系 / 失效条件
+
+#### G.1.1 数据：这条 type=3 挂在哪、带什么
+
+`pm_main.json` → `object.MSGWIN.motion.normal`：
+
+```json
+1181: "layer": [{
+1182:   "children": [{                                   ← 两条 type=3 是 meswin 的 children
+1187:     "content": { "coord": [-229.0,-45.0,0.0], "icon": "mes_ring1",
+1190:                 "mask": 524290,                       ← 0x80002 = coord(0x2) + motion(0x80000)
+1191:                 "motion": { "mask": 0, "timeOffset": 0 },
+1195:                 "src": "MSGWIN" },
+1206:     "label": "mes_ring1",
+1210:     "motionIndependentLayerInherit": 0,
+1214:     "type": 3                                          ← 3 = 嵌套 MMotionPlayer
+1215:   },{
+1222:     "content": { ..., "icon": "mes_ring2", "mask": 524290,
+1228:                 "src": "MSGWIN" },
+1239:     "label": "mes_ring2",  1243: "motionIndependentLayerInherit": 0,
+1247:     "type": 3
+1248:   }],
+1251:   "frameList": [{ "content": { "coord": [0,206,0.0], "icon": "0015",
+1255:                  "mask": 1026, "opa": 128, "src": "tex" }, "time": 0, "type": 2 }],
+1268:   "label": "meswin",  1274: "stencilType": 1,  1276: "type": 0
+1277: },{
+```
+
+- 实例层自身**没有 `opa`、没有 `timeOffset` 以外的运动参数**（`mask` 只有 0x2|0x80000）。
+- `motionIndependentLayerInherit = 0` ⇒ 走"继承父层变换"的那一支（见 G.1.4）。
+- `stencilType=1` 只在 `meswin` 上（`:1274`）；两条环是 `stencilType=0`（`:1212`/`:1245`）。
+
+#### G.1.2 引擎怎么认这条层：`type==3` 专用递归分支
+
+`Android/third_party/eluna/crates/eluna/src/emote.rs`：
+
+| 行 | 内容（原文） |
+|---|---|
+| 2676-2679 | `fn native_nested_motion_layer_type(layer_type: i64) -> bool { /* sub_103390C0 has a dedicated recursion branch only for type 3 */ layer_type == 3 }` |
+| 2450-2477 | 静态展开时：`if native_nested_motion_layer_type(ctx.layer_type) { if let Some(rest) = src.strip_prefix("motion/") …}`（`src` 写成 `motion/<对象>/<状态>` 的写法） |
+| 2506-2525 | **本数据用的写法**：`else if native_nested_motion_layer_type(ctx.layer_type) && object_table.field(src).is_some() { recurse_motion(object_table, src, icon_name, …) }` ⇒ `src="MSGWIN"` 当**对象名**、`icon="mes_ring1"` 当**状态名** |
+| 2588-2638 | `recurse_motion`：取出 `object_table[obj].motion[state].layer`（2600-2610）；`ctx.native_draw_prefix = ctx.native_draw_key`（2618，**嵌套播放器在父的绘制槽位上展开**）；清 scope 路径（2619-2621）；按子状态自己的 `priority` 建 rank 表（2611-2613）；**逐个 child layer 递归 travel_layer**（2623-2637） |
+| 5056-5079 | 运行期同一分支：`visible = draw_ctx.ready_to_draw && draw_ctx.base_visible && draw_ctx.opacity_multiplier > 0.0`（5057-5059），随后 `pending_nested.push(PendingNestedMotion{…, parent_local_time: local_time, state, …})`（5068-5075） |
+| 6855-6930 | `resolve_pending_nested_motions`：把 pending 的嵌套 motion 真正跑一遍 |
+| 5356-5380 | `apply_motion_layer_inherit`：注释明确 "Nested type-3 layers own a full MMotionPlayer. **sub_1033ED90** reads `motionIndependentLayerInherit` with a zero default, stores it at **+756**, and **copies the enclosing layer's coordinate/transformOrder into layer 0**" ⇒ 嵌套播放器的"合成根"= 外层这一层的当前变换 |
+
+#### G.1.3 实例时钟与 `loopTime=0` 的循环
+
+**（a）子播放器的时间基准**（eluna `emote.rs:5349-5354`，注释点名原生 `sub_10355BF0`）：
+
+```rust
+fn nested_motion_local_time(parent_local_time: f32, state: &DynamicFrameState) -> f32 {
+    // sub_10355BF0: child_time = parent_time - currentFrame.time + motion.timeOffset.
+    // recurse_motion_at performs the child player's own loop wrapping afterwards.
+    // This is intentionally not global_time+offset.
+    finite_or(parent_local_time - state.frame_start_ticks + state.time_offset_ticks, 0.0)
+}
+```
+对 `normal` 的环实例：`frame_start_ticks = 0`（`:1197 time:0`）、`motion.timeOffset = 0`（`:1191`）
+⇒ **child_t = parent_t**（父层 `normal` 的本地时间），随后由子播放器自己做回绕。
+
+**（b）回绕：DLL 0x1003AEC0–0x1003AEFD**（`Plastic Memories.exe` 0x1387E0 的同构；见 `work/_rt3_host.md` §3.3 的 "回绕：t -= lastTime; t += loopTime; while (t >= lastTime)"）
+
+```
+1003aec0  f30f108e64010000  movss  xmm1,[esi+0x164]   ; lastTime
+1003aec8  f30f108600010000  movss  xmm0,[esi+0x100]   ; t
+1003aed0  0f2fc1            comiss xmm0,xmm1
+1003aed3  7228              jb     0x1003AEFD          ; t < lastTime → 不回绕
+1003aed5  f30f109660010000  movss  xmm2,[esi+0x160]   ; loopTime
+1003aee0  f30f108600010000  movss  xmm0,[esi+0x100]   ; ← 循环头
+1003aee8  f30f5cc1          subss  xmm0,xmm1           ;   t -= lastTime
+1003aeec  f30f58c2          addss  xmm0,xmm2           ;   t += loopTime
+1003aef0  0f2fc1            comiss xmm0,xmm1
+1003aef3  f30f118600010000  movss  [esi+0x100],xmm0    ;   写回 t
+1003aefb  73e3              jae    0x1003AEE0          ; while (t >= lastTime)
+1003aefd  8b8600010000      mov    eax,[esi+0x100]     ; t
+1003af05  898604010000      mov    [esi+0x104],eax     ; 采样时间 = t
+```
+
+⇒ 数学式：`while (t >= lastTime) t = t − lastTime + loopTime`。
+把 `mes_ring1`（`lastTime=696, loopTime=0`，`:921/:982`）代进去就是 **t mod 696**；
+`mes_ring2`（`lastTime=601, loopTime=0`，`:1008/:1081`）就是 **t mod 601**。
+eluna 的等价式在 `emote.rs:3591-3622`（`effective_motion_time`，注释点名原生 `sub_10350870`，
+字段 +280 累计时间 / +284 有效时间 / +380 loopTime / +384 lastTime）：
+
+```rust
+let span = last_time - loop_time;
+loop_time + (time_ticks - loop_time).rem_euclid(span)   // loopTime=0 ⇒ t mod lastTime
+```
+
+⇒ 两条环**只要父状态在播就一直转**，不需要任何脚本/事件（`loopTime=0` 不是"停在 0 帧"，
+是"从第 0 帧开始整段循环"）。
+
+#### G.1.4 绘制用哪个坐标系：父变换
+
+- **父变换**：`apply_motion_layer_inherit`（`emote.rs:5356-5380`）——`motionIndependentLayerInherit`（数据 `1210`/`1243` = **0**）
+  ⇒ 嵌套播放器的合成根 = 外层层（`meswin`）的当前变换（`coord=[0,206]`，`:1253`）。
+  所以环的中心 = `(480,272) + meswin.coord(0,206) + 实例coord`：
+  ring1 = `(480−229, 272+206−45) = (251,433)`；ring2 = `(480−41, 272+206+110) = (439,588)`。
+  这与 `motion_parts.js --recurse` 的实测矩形一致（`ring1 rect=36,245,430,376`；`ring2 rect=299,437,279,302`）。
+- **旋转中心**：环层的 icon 原点 = 矩形正中（0012 `originX/Y=215/188`、0013 `140/151`，`pm_main.json` → `source.tex.icon`），
+  即绕自身中心转。
+
+#### G.1.5 什么条件下这条 type=3 子层不会被创建 / 不更新 / 不绘制（逐条都有代码依据）
+
+| 条件 | 代码依据 | 本数据是否触发 |
+|---|---|---|
+| **槽位必须出现在 `priority.content` 里**，否则整个绘制循环不会轮到它 | `emote.rs:3638-3676`：`for (emit_rank, value) in priority_content.iter().rev().enumerate()` + 注释 3652-3655 "native: `layer = LayerInfo[priorityFrameList[N-i-1]+1]`" | 否：`[13..0]` 含 1/2（`:1630`） |
+| **`layerIndexMap` 不参与这条绘制路径**（只做名字↔下标查表） | `emote.rs:3656-3661` 原文："**layerIndexMap is *not* consulted by this draw path**; it is retained by the native player for name/index lookups elsewhere" | — |
+| `src` 必须能在对象表里找到（`src="MSGWIN"` → `object.MSGWIN` 必须存在），且 `icon` 必须是它 `motion` 下的状态名 | `emote.rs:2506-2513`（`object_table.field(src).is_some()`）、`2510`（`icon_name` 当 state） | 否：`object.MSGWIN.motion.mes_ring1/mes_ring2` 都在（`:914`/`:1001`） |
+| `src`/`icon` 任一为空 ⇒ 不递归 | `emote.rs:2528-2530`、`5056` | 否 |
+| **父/自身的累计不透明度必须 > 0** | `emote.rs:5057-5059` `visible = ready_to_draw && base_visible && opacity_multiplier > 0.0`；静态展开侧另有 `visible = base_visible && time <= 0 && opa_raw > 0.0`（`2447`） | 否：`meswin` opa=128 ⇒ 乘子 >0 |
+| 帧必须是"有效帧"（`serialized_frame_type != 0`；HOLD 帧不产生新几何） | `emote.rs:5842-5846` | 否：实例帧 `type=2`（`:1198`） |
+| ⚠️ eluna 自身有一处可疑闸门：`ready_to_draw` 在 `5860-5864` 要求 `stencil_type != 0`，却在 `5057` 被当作"可绘制"条件用 ⇒ 会让**所有 `stencilType=0` 的嵌套层**（含这两条环）在 eluna 里不被递归 | `emote.rs:5860-5864` vs `5057` | **是**（环 `stencilType=0`）——这条是 eluna 与原生语义的冲突点，**别拿它当原生行为**；原生见 G.2（stencil 只影响绘制区域，不影响是否递归） |
+
+### G.2 模板（stencil）的完整代数
+
+#### G.2.1 开始段的驱动 0x10057600：按 `[+0x270]` 分派（0=stencil / 1=离屏RT / 2=关）
+
+```
+10057610  8b8770020000    mov  eax,[edi+0x270]      ; ← 掩膜实现选择器
+10057616  83e800          sub  eax,0
+10057619  0f84d0010000    je   0x100577EF          ; ==0 → stencil 缓冲实现（下面的 Clear + 状态串）
+1005761f  83e801          sub  eax,1
+10057622  0f85a9020000    jne  0x100578D1          ; ==2（或其它）→ 0x100578D1 = 'pop edi; ret 4'（空操作）
+10057628  ffb704020000    push [edi+0x204]          ; ==1 → 离屏掩膜实现
+10057630  ffb700020000    push [edi+0x200]
+10057636  e885f2ffff      call 0x100568C0           ; 试图建/取离屏缓冲
+1005763b  84c0            test al,al
+1005763d  750c            jne  0x1005764B
+1005763f  c7877002000000000000  mov dword [edi+0x270],0   ; 建不出来 ⇒ 回落成 stencil 模式（回到 0x10057610）
+10057649  ebc5            jmp  0x10057610
+1005764b  8b4f04          mov  ecx,[edi+4]
+1005764e  8d876c020000    lea  eax,[edi+0x26C]
+10057656  66c787480200000101  mov word [edi+0x248],0x101
+10057664  ff9298000000    call [edx+0x98]           ; 切换/创建渲染目标（槽位语义见下方注）
+```
+
+⇒ `[+0x270]` 是**掩膜实现选择器**：`0` = stencil 缓冲、`1` = 离屏 RT（**失败自动回落 0**）、`2` = 关。
+**本游戏在 PC(win) 上到底取哪一支，静态没定**（该字段的写入点未定位）；需要动态读（G.4 #4）。
+
+> **vtable 槽位注**：`IEmoteDevice` 的槽位是**引擎自定义**的，只有 `0xE4`（SetRenderState）/`0xE8`（GetRenderState）/`0xAC`（Clear）
+> 能由参数形状证死（见下面的 push 序列）。`0x94`/`0x98`/`0x104` 的 API 语义**未证**，本章只按参数形状描述，不写成结论。
+
+#### G.2.2 stencil 模式下的开始段：0x100577EF–0x100578D2（`ret 4`，1 个入参）
+
+```
+100577ef  ff742408            push [esp+8]                 ; ← 入参（下面作为 Stencil 清屏值）
+100577f3  8b4704              mov  eax,[edi+4]             ; eax = device
+100577f6  8b08                mov  ecx,[eax]               ; ecx = vtable
+100577f8  51                  push ecx                     ; 压一个槽位（下一行覆盖）
+100577f9  c704240000803f      mov  dword [esp],0x3F800000  ; Z = 1.0f
+10057800  6a00                push 0                       ; Stencil
+10057802  6a04                push 4                       ; Flags = D3DCLEAR_STENCIL
+10057804  6a00                push 0                       ; Color
+10057806  6a00                push 0                       ; pRects = NULL
+10057808  50                  push eax                     ; this
+10057809  ff91ac000000        call [ecx+0xAC]              ; IDirect3DDevice9::Clear
+1005780f  8b4704              mov  eax,[edi+4]
+10057812  6a01 / 6a34         push 1 / push 0x34           ; D3DRS_STENCILENABLE(52) = 1
+10057819  ff91e4000000        call [ecx+0xE4]              ; SetRenderState
+10057822  6a01 / 6a35         push 1 / push 0x35           ; D3DRS_STENCILFAIL(53) = 1 (KEEP)
+10057832  68ff000000 / 6a3a   push 0xFF / push 0x3A        ; D3DRS_STENCILMASK(58) = 0xFF
+10057845  6a01 / 6a07         push 1 / push 7              ; D3DRS_ZENABLE(7) = 1
+10057855  6a01 / 6a17         push 1 / push 0x17           ; D3DRS_ZFUNC(23) = 1 (D3DCMP_NEVER)
+1005786b  6a0f + call [edx+0xE8]   ; GetRenderState(0x0F ALPHATESTENABLE → [edi+0x38C])
+10057881  6a19 + call [edx+0xE8]   ; GetRenderState(0x19 ALPHAFUNC      → [edi+0x390])
+10057896  6a18 + call [edx+0xE8]   ; GetRenderState(0x18 ALPHAREF       → [edi+0x394])
+100578a6  6a01 / 6a0f         push 1 / push 0x0F           ; ALPHATESTENABLE = 1
+100578b4  6a05 / 6a19         push 5 / push 0x19           ; ALPHAFUNC = 5 (D3DCMP_GREATER)
+100578c4  6a40 / 6a18         push 0x40 / push 0x18        ; ALPHAREF = 0x40 = 64
+100578d1  5f / c20400         pop edi / ret 4
+```
+
+**Clear 的解码**（D3D9 `Clear(Count, pRects, Flags, Color, Z, Stencil)`，按压栈顺序反推）：
+`Count=0`、`pRects=NULL`、`Flags=4 (D3DCLEAR_STENCIL)`、`Color=0`、`Z=1.0f`、**`Stencil=入参`**。
+⇒ **整块模板缓冲被清成"函数入参"**（本游戏里该入参的实值需要动态读，见 G.4）。
+**注意**：这个 Clear **只清 stencil**（Flags=4），不动颜色/深度；Z 传 1.0f 但 Flags 里没有 ZBUFFER。
+
+本段**没有**设置：`STENCILFUNC(0x38)`、`STENCILREF(0x39)`、`STENCILPASS(0x37)`、`STENCILZFAIL(0x36)`、`STENCILWRITEMASK(0x3B)`。
+`STENCILWRITEMASK` 在设备默认态初始化函数 **0x1008560** 里也没设（那里只设 ALPHAREF/ALPHATESTENABLE/ALPHAFUNC/SRCBLEND/DESTBLEND/ALPHABLENDENABLE/SEPARATEALPHABLENDENABLE）
+⇒ WRITEMASK 保持设备缺省 `0xFFFFFFFF`。
+
+#### G.2.3 三个"过一遍模板"的函数（都以 `[+0x270]` 分两支，都以 `push [esp+0xC]` = 自己的入参当 REF）
+
+| 函数入口 | case | STENCILFUNC(0x38) | STENCILREF(0x39) | STENCILPASS(0x37) | STENCILZFAIL(0x36) | 其它 |
+|---|---|---|---|---|---|---|
+| **0x100578E0** | `[+0x270]==0` → 0x10057A96 | **3 = EQUAL** | `[esp+0xC]` | **7 = INCR**（0x10057ABD） | **7 = INCR**（0x10057ACD） | — |
+| | `[+0x270]==1` → 0x100578FC | — | — | — | — | `SetTexture(1,NULL)`(`call [ecx+0x104]`) + 改混合 `(BLENDOP=1, SRCBLEND=1 ZERO, DESTBLEND=4 INVSRCALPHA)` |
+| **0x10057AE0** | `[+0x270]==0` → 0x10057BDE | **3 = EQUAL** | `[esp+0xC]` | **8 = DECR**（0x10057C05） | **8 = DECR**（0x10057C15） | — |
+| | `[+0x270]==1` → 0x10057AFC | — | — | — | — | `SetTexture(1,NULL)` + 还原 RT `[esi+0x230]` + 改混合 |
+| **0x10057C30** | `[+0x270]==0` → 0x10057CCD | **3 = EQUAL** | `[esp+0xC]` | **1 = KEEP**（0x10057CD2） | **1 = KEEP**（0x10057CE2） | `ZENABLE(7)=0`（0x10057D14） |
+| | `[+0x270]==1` → 0x10057C4C | — | — | — | — | `SetRenderTarget([esi+0x26C])` + `SetViewport` + `SetTexture(1,[esi+0x230])` + `call 0x10056F50([esi+0x278])`（= 用 bm 重新设混合） |
+
+⇒ `[esi+0x270]==1` 那一支会切到**离屏渲染目标**并把缓冲当纹理绑定（`SetRenderTarget`+`SetTexture`），
+即引擎有两条实现：**stencil 缓冲**（case 0）与**离屏 alpha 掩膜**（case 1）。哪一条生效取决于 `[esi+0x270]`，
+该字段的写入点未定位 ⇒ 需要动态读（G.4）。
+
+#### G.2.4 驱动逻辑：0x10004FF0–0x10005607（谁在什么顺序调用上面三个）
+
+```
+10004ff0  8b4168            mov  eax,[ecx+0x68]        ; 层的 stencilType
+10004ff3  2403              and  al,3                  ; ← phase = stencilType & 3
+10004ff5  3c02              cmp  al,2
+10004ff7  7409              je   0x10005002           ; 出现 phase==2 的掩膜层 → dl=1
+10004ff9  8b4978            mov  ecx,[ecx+0x78]        ; 沿链找下一个掩膜层
+10004ffe  75f0              jne  0x10004ff0
+10005002  b201              mov  dl,1 / mov [esp+0x16],dl
+10005008  8b4f48            mov  ecx,[edi+0x48]        ; player
+10005012  50                push eax                   ; 参数 = (dl!=0)
+10005017  e8e4250500        call 0x10057600            ; ← 开始段（按 [+0x270] 分派；stencil 模式 → 0x100577EF 的 Clear+状态串）
+1000501c  33d2              xor  edx,edx               ; edx = 趟号 0..1
+10005022  8b0495c8cb0710    mov  eax,[edx*4+0x1007CBC8]; ← 相位表 = {1, 2}
+10005034  83fa01            cmp  edx,1
+10005039  807c241600        cmp  byte [esp+0x16],0
+10005043  56                push esi                   ; REF = esi（见下）
+10005044  e8972a0500        call 0x10057AE0            ; edx==1 且存在 phase2 → DECR 趟
+10005060  8b4168            mov  eax,[ecx+0x68]
+10005063  83e003            and  eax,3
+10005066  3b842488000000    cmp  eax,[esp+0x88]        ; 层 phase == 表[edx] ?
+1000506d  0f8566050000      jne  0x100055D9
+10005073  85d2              test edx,edx
+10005075  7511              jne  0x10005088
+1000507a  56                push esi
+1000507b  e860280500        call 0x100578E0            ; edx==0 → INCR 趟（phase==1 的层）
+10005080  ff442434          inc  dword [esp+0x34]      ; ← REF 计数 ++
+10005088  8b4168            mov  eax,[ecx+0x68]
+1000508b  83e004            and  eax,4                 ; ← stencilType & 4 = 复合掩膜 owner
+1000508e  0f8477030000      je   0x1000540B
+...
+100055fe  8b4f48            mov  ecx,[edi+0x48]
+10005601  56                push esi
+10005602  e829260500        call 0x10057C30            ; ← 应用段（EQUAL,M / KEEP）
+```
+
+`.rdata` 相位表 **VA 0x1007CBC8 = {1, 2, 0xFFFFFFFF, …}**（正确文件偏移 0x7BBC8；上一版的 (33,106) 是 PE 映射算错）。
+
+**代数**（C = 清屏值，M = 应用段的 REF）：
+
+1. `Clear(Flags=STENCIL, Stencil=C)` ⇒ 全屏 = C。
+2. 对每个 `stencilType&3 == 1` 的掩膜层跑一次 **INCR 趟**（FUNC=EQUAL, REF=当前计数, PASS/ZFAIL=INCR）：
+   只在 `stencil == REF` 的像素上 +1。
+3. 对 `stencilType&3 == 2` 的层跑 **DECR 趟**（同 REF 规则，−1）。
+4. **应用段**：FUNC=EQUAL, REF=M, PASS/ZFAIL=KEEP ⇒ **只在 `stencil == M` 的像素上画**（这一段不写模板）。
+
+⇒ 模板不是"二值遮罩"，而是**覆盖计数**：像素值 = `C + (#phase1 覆盖) − (#phase2 覆盖)`。
+对本作数据（全库只有 phase 1 与 1+0x4，**0 处 phase 2**，见 B.1 统计）：
+- 面板内（`meswin` 的 alpha>64 像素）= `C + 1`；面板外 = `C`。
+- **画环时能不能通过，取决于 M**：`M = C+1` ⇒ 只在面板内画（这就是"贴着对话框边缘"）；
+  `M = C` ⇒ 只在面板外画（会满屏）；`M` 是别的值 ⇒ **永远不通过**。
+
+**静态到不了的地方**：`C`（0x10057600 的入参）与 `M`（0x10057C30 的入参 `esi`）都不是常量，
+来自 `[esp+0x34]` 的运行时计数。⇒ **需要动态断点**：
+- `0x10005017`（call 0x10057600 前）读 `eax`（= `dl!=0`，决定走哪条实现）；
+- `0x1000507A` / `0x10005043` / `0x10005601` 读 **`esi`** = 三个趟各自的 REF；
+- `0x100577EF` **函数入口**读栈上第 1 个参数 = **stencil 清屏值 C**；
+- `0x10057C30` 入口读 `[esp+0xC]` = **应用段 REF（M）**；
+- 另需在读 `D3DRS_STENCILREF(0x39)` 的 `SetRenderState` 处（`0x10057AB2 / 0x10057BFA / 0x10057D09`）抓 3 次实际下发值。
+
+### G.3 环的绘制顺序、混合、顶点色、父 opa
+
+#### G.3.1 顺序（数据 + 引擎的 rank 规则）
+
+`pm_main.json` → `MSGWIN/normal`：
+
+```json
+1609: "layerIndexMap": { "meswin": 0, "mes_ring1": 1, "mes_ring2": 2, "テキストwin": 3, … 共 14 键 }
+1629: "priority": [{ "content": [13,12,11,10,9,8,7,6,5,4,3,2,1,0], "time": 0, "type": 1 }, …]
+```
+
+rank 规则（`emote.rs:3666` 原文 `for (emit_rank, value) in priority_content.iter().rev().enumerate()`）：
+**`content` 的最后一个元素拿 emit_rank 0（最先画）**，第一个元素拿最大 rank（最后画）。
+⇒ 绘制顺序 = `0(meswin) → 1(mes_ring1) → 2(mes_ring2) → 3(テキストwin) → 4..13`。
+**两条环夹在 `meswin` 与 `テキストwin` 之间**，不是窗口最上层。
+（`layerIndexMap` 不参与这条路径，见 G.1.5 第 2 行。）
+
+#### G.3.2 `bm=21` 的两条通道（表项逐值）
+
+`.rdata` 混合表 **VA 0x1007DCF0**（正确文件偏移 0x7CCF0），6 行 × 6 dword，**行距 24 字节**。第 5 行实测 = `(3, 2, 5, 1, 2, 1)`：
+
+```
+row5: BLENDOP=3(REVSUBTRACT)  DESTBLEND=2(ONE)  SRCBLEND=5(SRCALPHA)
+      BLENDOPALPHA=1(ADD)     DESTBLENDALPHA=2(ONE)  SRCBLENDALPHA=1(ZERO)
+```
+
+- **颜色**：`C' = C_dst·ONE − C_src·SRCALPHA = C_dst − C_src·src.a`（减色）。
+- **alpha**：`A' = A_src·ZERO + A_dst·ONE = **A_dst**` ⇒ **环完全不改目标 alpha**，只压暗 RGB。
+  （**订正 F.1/F.3 里"alpha 行 = (ADD,ONE,ZERO)⇒dstA'=src.a"的写法**：SRCBLENDALPHA=**ZERO** ⇒ 源不参与，
+  目标 alpha 原样保留。设备开着 `SEPARATEALPHABLENDENABLE(0xCE)=1`，见 0x1008560 的 `push 1 / push 0xCE`。）
+- 顶点色：`bm & 0xF0 == 0x10` ⇒ MODULATE2X ⇒ 中性 `0x808080FF` = `2·0x80/255 ≈ 1.0×`
+  （`emote.rs:2980-3007` 的 `frame_content_colors` + `3271` 的 `neutral`），**不是 0.5×**。
+- 缺省值：`opa` 缺省 255（`emote.rs:2445`）；`color` 缺省见上（1.0×）。
+
+#### G.3.3 父层 opa 到底乘不乘（指令序列）
+
+1. `inheritMask` 的 bit10(0x400) 在引擎内部被重映射成 **0x200**（函数入口 **0x1006ABF0**）：
+```
+1006ac43  f7c200040000  test edx,0x400
+1006ac49  7406          je   0x1006AC51
+1006ac4b  81c900020000  or   ecx,0x200          ; ← 0x400 → 内部 0x200
+1006ac51  8bc1          mov  eax,ecx
+```
+（`inheritMask` 键名解析点：VA 0x1007D624，`push` 于 **0x10035C66 / 0x10035C7B**。）
+
+2. 不透明度的乘法点（**0x1004441C / 0x10044420**）：
+```
+100443ec  f30f5e0518e00710  divss xmm0,[0x1007E018]   ; = 255.0f（已按 .rdata 校验）
+100443fc  f30f100d18e00710  movss xmm1,[0x1007E018]   ; 255.0f
+1004441c  f30f59c1          mulss xmm0,xmm1
+10044420  f30f594214        mulss xmm0,[edx+0x14]     ; ← × 继承因子
+10044425  0f2fc8            comiss xmm1,xmm0          ; clamp 到 [0,255]
+```
+⇒ 最终不透明度 = **本层 opa × [inherit+0x14]**。
+
+3. `[+0x14]` 的**写入点没找到**（0x10044160–0x10044460 区间内没有对 `[reg+0x14]` 的 `movss`）。
+⇒ **父层自身 opa 是否计入继承值 = 仍未定**，且**这不是"看起来"的问题**：只能靠
+**对"父层对象基址 + 0x14"下内存写断点**，或对 0x10044420 下执行断点后回读 `[edx+0x14]` 并与父层 opa/255 比。
+（`edx` 在 0x10044408 处取自 `[esp+0x1C]`；同一函数里 `ecx` 是当前层对象。）
+
+### G.4 需要动态断点（静态到此为止）清单
+
+| # | 要定的事 | 断点地址（VA） | 读什么 |
+|---|---|---|---|
+| 1 | stencil 清屏值 C | 0x100577EF（入口） | 栈上第 1 个参数（`[esp+4]`） |
+| 2 | 三个趟的 REF | 0x1000507A / 0x10005043 / 0x10005601 | **`esi`** |
+| 3 | 实际下发的 STENCILREF | 0x10057AB2 / 0x10057BFA / 0x10057D09 | `SetRenderState` 的第 2 个参数 |
+| 4 | 走 stencil 还是离屏掩膜 | 0x10005012–0x10005017 | `eax`（= `[esp+0x16]!=0`），以及 `[esi+0x270]` 的值 |
+| 5 | 继承因子是否含父层自身 opa | 0x10044420（执行断点） | `[edx+0x14]`；另对"父层对象+0x14"下**写**断点 |
+| 6 | 子播放器时间 | 0x1003AEEC（`addss`，回绕体内） | `xmm0`(t) / `xmm2`(`[esi+0x160]`=loopTime) / `xmm1`(`[esi+0x164]`=lastTime) |
+| 7 | type=3 递归是否真发生 | 0x1003AEE0 之后、以及 G.1.2 的递归调用点 | 调用栈/被递归的对象名 |
+
+---
+
+## H. 未定清单（明确写"未定"）
 
 | # | 未定项 | 现状 | 需要什么证据 |
 |---|---|---|---|
 | 1 | 父层自身 `opa` 是否进入"继承不透明度" | eluna 说**不**；我们 `MotionDoc` 说**是**（环 = 0.5） | 原生 `sub_10331060` 反汇编；或 PC 侧改 `meswin.opa` 看环暗度 |
 | 2 | `stencilType` 的 phase **2 / 3** 语义 | 本作 4,069 层里 **0 处**使用（只有 1 和 5）⇒ 对 ADV 无影响 | 若将来接 `pm_skinship` 的 `stencilType=5`（复合遮罩）才需要 |
 | 3 | 引擎 `[this+0x270]` 的 0/1 开关是什么 | 反汇编里两对 begin/end 函数按它分派；值来源未追 | 追 `mov [reg+0x270],imm` 写点；怀疑与 `System.setMaskMode(1)`（`override.nut:8`）有关 |
-| 4 | ~~环在 PC 上的真实观感~~ | **已由 F.1 结掉一半**：PC 抓帧 `work/_pc_ring_ref.png` 上环的可见贡献 **≤2/255**，α_eff ≤ 0.034（0.5 / 1.0 两个假设各差 15×/30×）。剩下的问题是**环为什么没被画/被裁没**（F.6 的 H1/H2/H3） | 改包实验：①摘掉 `meswin.children` ②`stencilType` 改 0 ③把环挪到顶层，各截一张 |
+| 4 | 环在 PC 上的真实观感 | **F.1 的"≤2/255"按【证据不足，不予采信】作废**（单帧抓图不能判 1–2/255 级）。可见性重新变成未定；**代码侧已定的是模板代数**（G.2）：stencil 是覆盖计数 `C+k−j`，环能否通过取决于应用段 REF `M` 与清屏值 `C`（两者都需动态读，见 G.4） | 动态断点：0x100577EF 入口的 `[esp+4]`（C）、0x10005601 处的 `esi`（M）、0x10005012 处的 `eax`（走 stencil 还是离屏掩膜） |
 | 5 | ~~`テキストwin` 的 opa~~ | **已由 F.2 结掉**：网格衰减实测 0.70–0.72，排除"两份都 0.5"(0.553)，与 `meswin 0.5 + テキストwin 1.0`(0.775) 相容 ⇒ **`テキストwin` ≈ 1.0** | — |
 | 6 | 环是否也受 `System.setMaskMode` 影响（关闭时是否不裁） | 无证据 | 动态断点/改包实验 |
 
 ---
 
-## H. 复现命令（本轮实际跑过的）
+## I. 复现命令（本轮实际跑过的）
 
 ```powershell
 cd <工作区>

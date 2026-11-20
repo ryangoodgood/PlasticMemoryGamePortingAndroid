@@ -14613,7 +14613,8 @@ class StageRenderer(
         blendCur = bm
         GLES20.glEnable(GLES20.GL_BLEND)
         // 方程是全局状态：每个部件都要先复位，否则 REVSUBTRACT 会漏给后面的部件
-        GLES20.glBlendEquation(GLES20.GL_FUNC_ADD)
+        // EX488（子代理第三轮）：bm 的 alpha 通道单独设——REVSUBTRACT 只改颜色，目标 alpha 必须保持不动
+        GLES20.glBlendEquationSeparate(GLES20.GL_FUNC_ADD, GLES20.GL_FUNC_ADD)
         when (bm) {
             // EX423：`bm=21` 出现在 `pm_main` 的 `MSGWIN/mes_ring1|2`（消息窗上那两个长循环圆环，
             // 全库共 18 个部件）。按 `(bm & 0x0F)` 索引混合表：17→idx1=加法（已两次吻合），
@@ -14626,8 +14627,11 @@ class StageRenderer(
             // --ei bm21 0/1/2 可切：0=alpha、1=REVSUBTRACT、2=dst*(1-a)（默认）。
             21 -> when (bm21Mode) {
                 1 -> {
-                    GLES20.glBlendEquation(GLES20.GL_FUNC_REVERSE_SUBTRACT)
-                    GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+                    // 行 5 = (REVSUBTRACT, DESTBLEND=ONE, SRCBLEND=SRCALPHA | alpha: ADD, ONE, ZERO)
+                    // ⇒ 颜色 C' = C_dst − C_src·src.a，**alpha A' = A_dst（环不改目标 alpha）**。
+                    // 以前用 glBlendEquation/glBlendFunc 会把 alpha 也算进去，和引擎不一致。
+                    GLES20.glBlendEquationSeparate(GLES20.GL_FUNC_REVERSE_SUBTRACT, GLES20.GL_FUNC_ADD)
+                    GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE, GLES20.GL_ZERO, GLES20.GL_ONE)
                 }
                 2 -> GLES20.glBlendFunc(GLES20.GL_ZERO, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
