@@ -1282,7 +1282,11 @@ class StageRenderer(
                 else -> restParts.add(p)
             }
             if (meswinParts.isNotEmpty()) drawMotionParts("pm_main", meswinParts, 1f, winDy, wt)
-            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt * ringLight, meswinParts)
+            // EX486（子代理二轮定量：这张 PC 图上两条环的可见贡献 <=2/255，alpha_eff<=0.034 =>
+            // 原版根本没把它们画出来；0.5/1.0 两种继承假设都与像素差 15-30 倍）。
+            // 所以默认不画环，管线保留在开关后面：--ei ringring 1 打开。
+            if (msgWinRings && ringParts.isNotEmpty())
+                drawMsgRings(ringParts, winDy, wt * ringLight, meswinParts)
             drawMotionParts("pm_main", restParts, 1f, winDy, wt)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
@@ -3143,8 +3147,12 @@ class StageRenderer(
     // EX480：并集遮罩方案撤回（遮罩形状仍与环不匹配，用户："环本身被切而不是在对话框内显示"）。
     // 先回到"整片画"的已知状态，等找到环真正的显示方式再开。
     @Volatile var msgWinClip = true
-    /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
-    @Volatile var msgWinRings = true
+    /**
+     * EX423：`mes_ring1/2` 是否叠画。
+     * EX486：**默认关** —— 子代理用环贴图的 alpha 做匹配滤波，在 PC 抓帧上量到的可见贡献 ≤2/255
+     * （α_eff ≤0.034），说明原版根本没把这两条环画出来；打开用 `--ei ringring 1`（`msgwinrings` 同义）。
+     */
+    @Volatile var msgWinRings = false
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     private var sysMenuT0 = 0L
