@@ -1325,6 +1325,8 @@ class StageRenderer(
 
     /** EX428：消息窗面板的 alpha 遮罩（960×544，烘一次）：把 `tex/0015` 按窗的位置画进一张空图。 */
     private var msgMaskTex = 0
+    /** EX481：对话框的包围矩形（舞台坐标），环按它做矩形裁剪 */
+    private var msgWinRect: FloatArray? = null
     /**
      * EX478（用户："环只在对话框内展示，对话框外不展示，且对话框的素材不是完整的矩形"）：
      * 遮罩不能再只烘 @@tex/0015@@（那只是窗的**外框**，中间是透明的 ⇒ 环被切成两半，就是之前"环本身被切了"）。
@@ -1352,6 +1354,19 @@ class StageRenderer(
                 px[i] = (na shl 24) or 0x00FFFFFF
             }
             b.setPixels(px, 0, 960, 0, 0, 960, 544)
+            // EX481（用户："在窗内被裁，整片盖住会挡住画面"）：除了 alpha 遮罩，还算出窗的**包围矩形**，
+            // 环再叠一层矩形裁剪 —— 这样环只出现在对话框范围内，边界就是对话框自己的边。
+            var x0 = 960; var y0 = 544; var x1 = 0; var y1 = 0
+            for (y in 0 until 544) for (x in 0 until 960) {
+                if (((px[y * 960 + x] ushr 24) and 0xFF) > 8) {
+                    if (x < x0) x0 = x; if (x > x1) x1 = x
+                    if (y < y0) y0 = y; if (y > y1) y1 = y
+                }
+            }
+            if (x1 > x0 && y1 > y0) {
+                msgWinRect = floatArrayOf(x0.toFloat(), y0.toFloat(), (x1 - x0 + 1).toFloat(), (y1 - y0 + 1).toFloat())
+                AppLog.i("Plamemo", "msgmask rect=" + x0 + "," + y0 + " " + (x1 - x0 + 1) + "x" + (y1 - y0 + 1))
+            }
             b
         } catch (e: Throwable) { AppLog.w("Plamemo", "msgmask bake fail: " + e); return 0 }
         val id = IntArray(1)
@@ -1394,6 +1409,10 @@ class StageRenderer(
         // --ei ringclip 0 时 msgWinClip=false → 退回"整片画"的对照。
         val mt = if (msgWinClip) msgWinMaskTex() else 0
         if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
+        // EX481：先按对话框包围矩形裁剪（硬边界 = 对话框的边），再用 alpha 遮罩做柔和收边
+        msgWinRect?.let { r ->
+            for (p in rings) p.clip = floatArrayOf(r[0], r[1] + dyOff, r[2], r[3])
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
         GLES20.glUniform1i(uMask, 1)
@@ -3084,7 +3103,7 @@ class StageRenderer(
     // 不是只有外框，所以不会再像之前那样把环切成两半。--ei ringclip 0 可关掉对照。
     // EX480：并集遮罩方案撤回（遮罩形状仍与环不匹配，用户："环本身被切而不是在对话框内显示"）。
     // 先回到"整片画"的已知状态，等找到环真正的显示方式再开。
-    @Volatile var msgWinClip = false
+    @Volatile var msgWinClip = true
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
