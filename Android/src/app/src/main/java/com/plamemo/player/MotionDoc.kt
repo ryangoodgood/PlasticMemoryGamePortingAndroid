@@ -164,7 +164,9 @@ class MotionDoc(src: String) {
          */
         val particleSpread: Int = 0,
         /** `particleTriVolume`（引擎 +0x0E）：散布时第 3 分量要不要随机 */
-        val particleTriVolume: Boolean = false
+        val particleTriVolume: Boolean = false,
+        /** EX479：`joinTarget` —— 同一组的层共享一次变换（摩天轮 = 轮子 + 轿厢两层） */
+        val joinTarget: Int = 0
     )
     /**
      * 一个离散/连续参数（数据 `layer.parameter[i]`）。
@@ -220,6 +222,12 @@ class MotionDoc(src: String) {
         var sx = 1f; var sy = 1f
         var opa = 1f
         var angle = 0f
+        // EX479：层上的 joinTarget（同组图层共享一次变换；0 = 不参与）。见 applyJoin()
+        var join = 0
+        // 旋转轴覆盖（同组图层要用组锚点转，不能各转各的）
+        var hasPivot = false
+        var pivotX = 0f
+        var pivotY = 0f
         var bm = 0
         /** 本帧是否显式写了 `bm`（`mask` 位 0x20000）；false 时引擎不清零（逆向结论） */
         var bmExplicit = true
@@ -496,7 +504,8 @@ class MotionDoc(src: String) {
             o.optInt("particleDeleteOutsideScreen", 0) != 0,
             o.optInt("particleApplyZoomToVelocity", 0),
             o.optInt("particle", 0),
-            o.optInt("particleTriVolume", 0) != 0)
+            o.optInt("particleTriVolume", 0) != 0,
+            o.optInt("joinTarget", 0))
     }
 
     /** 某个状态的总时长（帧）。粒子寿命按粒子动作自己的 `lastTime` 取，不再硬编码。 */
@@ -1083,6 +1092,7 @@ class MotionDoc(src: String) {
                 p.sx = c.zx; p.sy = c.zy
                 p.opa = opaMul * (c.opa / 255f)
                 p.angle = c.angle
+                p.join = L.joinTarget ?: 0      // EX479：同组图层共享一次变换
                 p.bm = c.bm
                 p.bmExplicit = c.bmExplicit; p.hasColor = c.hasColor; p.color = c.color
                 p.ox = c.ox; p.oy = c.oy; p.hasOxy = c.hasOxy
@@ -1332,8 +1342,46 @@ class MotionDoc(src: String) {
             curNow = elapsed
             curRoot = if (instRoot.isEmpty()) obj + "/" + state else instRoot
             sample(obj, state, elapsed, elapsed, params, w / 2f, h / 2f, 1f, out, 0, selectFor)
+            applyJoin(out)
             out
         }
+
+    /**
+     * EX479（用户："卡片的摩天轮那个载人的车厢没有和摩天轮整体一起运动"）：
+     * PSB 的层可以带 joinTarget —— 同一组的层共享一次变换（E-mote 的 join）。
+     * 摩天轮就是两层：tex#006（轮子，angle 帧写在它身上）+ tex#007（轿厢，自己**没有** angle 帧），
+     * 两层的 joinTarget 都是 1。我们以前各画各的，所以轮子转、轿厢不动。
+     * 这里把同组里"有角度"的那一层的角度与锚点套到同组其它层（各层绕**组锚点**转，而不是绕自己）。
+     */
+    private fun applyJoin(list: MutableList<Part>) {
+        if (list.size < 2) return
+        var i = 0
+        val n = list.size
+        while (i < n) {
+            val j = list[i].join
+            if (j == 0) { i++; continue }
+            var end = i
+            while (end < n && list[end].join == j) end++
+            if (end - i >= 2) {
+                var src: Part? = null
+                for (k in i until end) if (list[k].angle != 0f) { src = list[k]; break }
+                if (src != null) {
+                    for (k in i until end) {
+                        val q = list[k]
+                        if (q === src) continue
+                        q.angle = src.angle
+                        q.hasPivot = true
+                        q.pivotX = src.cx
+                        q.pivotY = src.cy
+                    }
+                    src.hasPivot = true
+                    src.pivotX = src.cx
+                    src.pivotY = src.cy
+                }
+            }
+            i = end
+        }
+    }
 
     /**
      * 和 [parts] 一样，但支持**按层名绑变量** —— 对应引擎的 `setVariable("bt_03::comment", n)`

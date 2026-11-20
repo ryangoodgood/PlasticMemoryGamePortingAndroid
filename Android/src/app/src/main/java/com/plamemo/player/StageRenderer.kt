@@ -13771,8 +13771,11 @@ class StageRenderer(
                 // 旋转轴是**层锚点**（= 图标原点所在处），不是四边形中心。
                 // 证据：进度环的两个掩膜 0095/0094 的 origin 在圆心（1,21 / 21,21），按四边形中心转会
                 // 变成「绕圆外一点公转」，环是一跳一跳的（用户 2026-11-05 反馈「不是均匀转的」）。
-                rotPx = p.cx * k
-                rotPy = p.cy * k + dyOff + dy
+                // EX479：同组图层（摩天轮轮子+轿厢）要绕**组锚点**转，各转各的会让轿厢原地打转
+                val pxr = if (p.hasPivot) p.pivotX else p.cx
+                val pyr = if (p.hasPivot) p.pivotY else p.cy
+                rotPx = pxr * k
+                rotPy = pyr * k + dyOff + dy
             } else resetRot()
             setBlend(blendFor(p))
             // EX401（用户："continue 子层的细线粗细不一致"）：那根线是 `line` 层（icon 0019）的**位图**，
