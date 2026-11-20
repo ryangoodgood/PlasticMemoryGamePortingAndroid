@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-20**，对应 **EX491**（环的 exe 断点映射落盘 / 文档整理）；当前装机是 **release-lite 构建**，最近的全量包 `pm-player-full-EX477.apk`（1,609,915,863 B / `FE723AE6230730AD067360159B76BCF7`）。
+> 最后整理：**2026-11-20**，对应 **EX492**（未做目标总排期 v2 = [下一阶段施工计划.md](下一阶段施工计划.md) §六十一）；当前装机是 **release-lite 构建**（`base.apk` 426,431,165 B，banner 仍是 `build EX477`），最近的全量包 `pm-player-full-EX477.apk`（1,609,915,863 B / `FE723AE6230730AD067360159B76BCF7`）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,10 +9,10 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…323**；321 = EX477，322 = EX478–488 环收口，**323 = EX490–491 exe 断点映射**） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…324**；322 = EX478–488 环收口，323 = EX490–491 exe 断点映射，**324 = 未做目标总排期 v2（计划轮，含两条读码实锤）**） | **现行** |
 | [ADV语义对齐.md](ADV语义对齐.md) | **ADV 主线 × PC 语义对齐表**：一页结论（P0/P1/P2）+ 已对齐 19 条 + 待证 12 条；原始四份报告在 [adv/](adv/)（01 文本 / 02 推进 / 03 画面 / **04 装饰环**） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
-| [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板；**§二十 = 2026-11-18 未做目标总排期（B1–B7 + C1–C4 + 待拍板）** | **现行** |
+| [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板；**§六十一 = 2026-11-20 未做目标总排期 v2（起点核对 + D0–D10 + 九条待拍板）**；§二十 是 11-18 那一版（B1–B7 + C1–C4，状态已由 §六十一 更新） | **现行** |
 | [验收清单_EX269_2026-11-12.md](验收清单_EX269_2026-11-12.md) | EX269 那一轮的人眼验收项（6 P0 + 6 回归） | **归档**（EX270/271/272 的 6a/6b/6c 已并入正文；当前验收看 §2b 与 进度总览 末尾） |
 | [skinship-PC对照清单.md](skinship-PC对照清单.md) | skinship 整界面逐项 PC→Android 对照（P0/P1/P2） | **现行** |
 | [层序与引擎迁移.md](层序与引擎迁移.md) | 为什么 UI 要画在 overlay（GL 永远在 WebView 之下） | 现行（原理） |
@@ -24,17 +24,17 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **723** = EX490–491（exe 断点映射 + 文档整理）；上一条 722 = EX478–488 | **现行** |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **724** = 未做目标总排期 v2（计划轮）；上一条 723 = EX490–491（exe 断点映射 + 文档整理） | **现行** |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX477.apk`，1,609,915,863 B，MD5 `FE723AE6230730AD067360159B76BCF7`（= EX477：**小屋平移卡顿修复**（updateSkinPan 提前）/ 每次启动试最高刷新率 / 标题面板 60fps 对照开关）。上一版 `pm-player-full-EX476.apk`（1,609,914,698 B / `6EB3BABD280E947676CEF94DE631C184`） |
-| 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt` |
+| 全量包 | `pm-player-full-EX477.apk`，1,609,915,863 B，MD5 `FE723AE6230730AD067360159B76BCF7`（= EX477：**小屋平移卡顿修复**（updateSkinPan 提前）/ 每次启动试最高刷新率 / 标题面板 60fps 对照开关）。上一版 `pm-player-full-EX476.apk`（1,609,914,698 B / `6EB3BABD280E947676CEF94DE631C184`）。**EX478–EX492 只出过 lite/release 构建、没有全量包**（见 [下一阶段施工计划.md](下一阶段施工计划.md) §六十一 D0） |
+| 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt`。**EX462 起 release 包不可调试** ⇒ 对 release 包这条会报 `run-as: package not debuggable`，改用 `adb logcat -d -s Plamemo`（或装 debug 包） |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
-| 设备 | `设备A` BAH3-W59，2000×1200，Android 10 |
-| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX459/EX458/EX456` + 里程碑 `EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 5 个 ≈6.9 GB**（EX459 这轮删掉 EX455）；EX425 起每出一包按同一规则轮换。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（`git tag --list` 现在到 **EX459**，共 215 个），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
+| 设备 | 当前接线：`设备A` BAH3-W59，2000×1200，Android 10（验收脚本默认跑它）；手机 vivo V2548A 是 1260×2800 / 120Hz 的高刷样机（§49） |
+| 历史包 | **2026-11-17 起执行「只留最近 3 个 + 里程碑」**：现留 `pm-player-full-EX477/EX476/EX475/EX473` + 里程碑 `EX396`（全量体积口径拐点）、`pm-player-lite-EX395` **共 6 个 ≈7.9 GiB**；EX425 起每出一包按同一规则轮换（EX493 出包时删 EX473）。保留理由见 [下一阶段施工计划.md](下一阶段施工计划.md) §19.4；旧包可从 git tag 重建（`git tag --list` 现有 **243** 个，**EX318–EX440 缺 123 个** → 待补，见 §六十一 D0），但工具链变更后不保证字节一致。`.gitignore` 里 `**/*.apk` 不入库。装全量包前先看 `/data` 余量。 |
 
 ## 2. アイラの部屋：当前行为速查（skinship 侧最后一次改动 = EX279，之后未动）
 
@@ -150,6 +150,14 @@
 | `--ei bm21 0/1/2` | 装饰环混合 A/B：`0`=alpha、`1`=REVSUBTRACT（过黑）、`2`=`dst*(1-a)`（默认；EX438e） |
 | `--ei ringlight 0..100` | 装饰环暗度百分比（默认 **70**；只乘环的 alpha，不动正文/面板；EX438f） |
 | `--ei ringclip 0` | 关掉装饰环的"面板 alpha 遮罩"（EX428；A/B 用，默认开） |
+| `--ei ringring 0` | 关掉消息窗的两条装饰环（**默认开**，EX487；管线 = stencil 模板 + `bm=21` REVSUBTRACT） |
+| `--ei panel60 1` | 标题面板按 60fps 解释帧数（EX477 的对照开关）。**注意**：代码默认走 0.5 = 30fps，与 EX478 的结论不一致，见 [下一阶段施工计划.md](下一阶段施工计划.md) §六十一 61.1-a |
+| `--ei oldbacklog 1` | BACKLOG 退回原生 `ListView`（默认走 `pm_backlog` 面板；EX452） |
+| `--ei prof 1` | 逐帧耗时分解 `scene(bg/char/cg) / win / panel / post / total / blit / texMiss`（EX465） |
+| `--ei nodraw 1` | 只清屏不画（判「帧时间耗在绘制还是等垂直同步」；EX466） |
+| `--ei fbo 0` | 关掉 FBO→屏幕的专用着色器（A/B；EX465） |
+| `--ei ondemand 1` | 静止时跳过 `requestRender`（ADV 待机收益≈0；EX468） |
+| `--ei nohz 1` / `--ei hz N` | 关掉刷新率自适应控制器 / 固定档位（EX476–477） |
 | `--ei sysmenu 1` | 3 s 后自动打开系统菜单（验收入场动画 + 对话窗收起；EX425） |
 | `--ei sysfrz N` | 把系统菜单入场动画钉在第 N 帧（配 `sysmenu 1`；EX426，逐帧对位用） |
 | `--ei syswipe 1` | 打开 EX426 那版「左上角原点」的入场擦除（默认回退到 EX425 口径；EX427 A/B 用） |
