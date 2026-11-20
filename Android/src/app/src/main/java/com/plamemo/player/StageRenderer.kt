@@ -708,10 +708,15 @@ class StageRenderer(
             if (fpsWall0 == 0L) { fpsWall0 = wallNow; fpsFrames0 = frameCount }
             if (frameCount - fpsFrames0 >= 300) {
                 val dtMs = (wallNow - fpsWall0).coerceAtLeast(1L)
-                val fps = (frameCount - fpsFrames0) * 1000f / dtMs
-                AppLog.i("Plamemo", "fps: " + String.format(java.util.Locale.US, "%.1f", fps) +
-                    " (呈现帧率；单帧工作量 avg " + avg + "ms p95 " + p95 + "ms over32 " + over32 + ")")
+                val logicFps = (frameCount - fpsFrames0) * 1000f / dtMs
+                // EX474：**呈现帧率**要数"真画了多少帧"，不能用逻辑帧（逻辑帧恒 60）
+                val rdt = (wallNow - renderWall0).coerceAtLeast(1L)
+                val renderFps = if (renderWall0 == 0L) 0f else (renderCount - renderCount0) * 1000f / rdt
+                AppLog.i("Plamemo", "fps: 呈现 " + String.format(java.util.Locale.US, "%.1f", renderFps) +
+                    " / 逻辑 " + String.format(java.util.Locale.US, "%.1f", logicFps) +
+                    "（单帧工作量 avg " + avg + "ms p95 " + p95 + "ms over32 " + over32 + "）")
                 fpsWall0 = wallNow; fpsFrames0 = frameCount
+                renderWall0 = wallNow; renderCount0 = renderCount
             }
         }
     }
@@ -779,6 +784,7 @@ class StageRenderer(
     @Volatile var noDraw = false
 
     private fun drawFrameInner(gl: GL10?) {
+        renderCount++                       // EX474：真画了一帧
         if (noDraw) {
             val t = android.os.SystemClock.uptimeMillis()
             advanceFrameClock(t)                  // 时钟照走，否则 recordFrame 永远不出统计
@@ -14593,6 +14599,10 @@ class StageRenderer(
     private var blitNanos = 0L
     private var fpsWall0 = 0L
     private var fpsFrames0 = 0
+    /** EX474：真正画了多少帧（onDrawFrame 次数）——和"逻辑帧"不是一回事 */
+    @Volatile private var renderCount = 0L
+    private var renderWall0 = 0L
+    private var renderCount0 = 0L
     private var blitProgram = 0
     private var blitAPos = -1
     private var blitAUV = -1

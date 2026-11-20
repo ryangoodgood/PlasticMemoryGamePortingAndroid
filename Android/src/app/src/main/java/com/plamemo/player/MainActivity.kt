@@ -398,9 +398,11 @@ class MainActivity : AppCompatActivity() {
                         val best = pickHz()
                         if (best > 0f) {
                             // API 30+：Surface.setFrameRate 才是"按这个刷新率出图"的开关
+                            // EX475：用 FIXED_SOURCE —— 明确告诉系统"我要固定这个帧率的显示模式"，
+                            // DEFAULT 只是"期望"，很多机型会继续用"智能切换"给的 90Hz。
                             runCatching {
                                 h.surface.setFrameRate(
-                                    best, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                                    best, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
                             }
                             log("display: setFrameRate " + best)
                         }
@@ -1191,7 +1193,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX473 frame-clock-full-real-fps")
+        log("build EX475 fps-presented-logic-full")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
