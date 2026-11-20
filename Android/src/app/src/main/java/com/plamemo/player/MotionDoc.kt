@@ -1354,6 +1354,10 @@ class MotionDoc(src: String) {
      * 这里把同组里"有角度"的那一层的角度与锚点套到同组其它层（各层绕**组锚点**转，而不是绕自己）。
      */
     private fun applyJoin(list: MutableList<Part>) {
+        // EX480：**撤销**。全仓 218 个层的 joinTarget 全是 1（不是分组键），按它分组会把整张卡片的
+        // 所有层并成一组、用同一层的 angle 一起转 —— 用户实测"卡片一整个都在转"。
+        // 摩天轮的轿厢问题另有原因，见 docs §五十三后的说明。
+        if (true) return
         if (list.size < 2) return
         var i = 0
         val n = list.size

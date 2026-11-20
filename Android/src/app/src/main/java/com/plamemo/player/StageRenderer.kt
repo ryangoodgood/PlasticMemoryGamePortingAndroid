@@ -3082,7 +3082,9 @@ class StageRenderer(
     /** EX425/EX451：环是否按窗框裁剪（**默认关**：用户要求"完整的一个环"；`--ei ringclip 1` 可恢复裁剪） */
     // EX478（用户："环只在对话框内展示"）：遮罩**默认开**；遮罩图已改为"对话框部件并集"（见 msgWinMaskTex）,
     // 不是只有外框，所以不会再像之前那样把环切成两半。--ei ringclip 0 可关掉对照。
-    @Volatile var msgWinClip = true
+    // EX480：并集遮罩方案撤回（遮罩形状仍与环不匹配，用户："环本身被切而不是在对话框内显示"）。
+    // 先回到"整片画"的已知状态，等找到环真正的显示方式再开。
+    @Volatile var msgWinClip = false
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
