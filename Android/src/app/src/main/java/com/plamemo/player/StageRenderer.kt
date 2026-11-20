@@ -3152,7 +3152,10 @@ class StageRenderer(
      * EX486：**默认关** —— 子代理用环贴图的 alpha 做匹配滤波，在 PC 抓帧上量到的可见贡献 ≤2/255
      * （α_eff ≤0.034），说明原版根本没把这两条环画出来；打开用 `--ei ringring 1`（`msgwinrings` 同义）。
      */
-    @Volatile var msgWinRings = false
+    // EX487（用户纠正）：**恢复默认开启**。环是数据里 @meswin@ 的子层，原版就是画的；
+    // 上一轮因为子代理"在单张抓帧上看不见"就默认关掉是错的判断（单帧 + 半透明叠加 + 压缩都可能吃掉它）。
+    // 关闭仍可用 --ei ringring 0。
+    @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     private var sysMenuT0 = 0L

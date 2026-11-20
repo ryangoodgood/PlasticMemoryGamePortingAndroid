@@ -1776,7 +1776,8 @@ class MainActivity : AppCompatActivity() {
                     intent?.takeIf { it.hasExtra("bm21") }?.let { renderer.bm21Mode = it.getIntExtra("bm21", 2) }
                     // EX438f：环的明暗（0..100，默认 45）
                     intent?.takeIf { it.hasExtra("ringlight") }?.let { renderer.ringLight = it.getIntExtra("ringlight", 70) / 100f }
-        renderer.msgWinRings = (intent?.getIntExtra("ringring", 0) ?: 0) == 1
+        // EX487：默认**开**（数据里 meswin 的 children 就是这两条环）；--ei ringring 0 关掉
+        renderer.msgWinRings = (intent?.getIntExtra("ringring", 1) ?: 1) == 1
                     if (dbg) beginGame() else {
                         if (intent?.getIntExtra("noop", 0) == 1) opEnabled = false   // 截图用：禁掉自动 OP
                         (intent?.getStringExtra("mskip"))?.let { renderer.setMotionSkip(it) }
