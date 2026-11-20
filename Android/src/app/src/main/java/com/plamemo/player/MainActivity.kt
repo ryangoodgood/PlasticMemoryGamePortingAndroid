@@ -169,6 +169,32 @@ class MainActivity : AppCompatActivity() {
     private var pvDownY = 0f
     private val PV_DRAG_DIFF = 5f
 
+    // ===== EX467：vsync 驱动的呈现节拍 =====
+    // 原来 71 处 RENDERMODE_CONTINUOUSLY 让 GL 线程尽可能快出图：画面没错，但会在呈现队列里堆帧、
+    // 与合成器抢带宽（高刷手机上实测 90–105fps 抖动，面板 120）。改成 Choreographer 每个垂直同步
+    // 只 requestRender 一次 ⇒ 一帧一个 vsync，节拍稳定、功耗更低。
+    // 画面内容完全不变：所有动画都按墙钟推进，与渲染帧率无关。
+    private val pacer = android.view.Choreographer.getInstance()
+    private var pacing = false
+    private val pacerCb = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!pacing) return
+            view.requestRender()
+            pacer.postFrameCallback(this)
+        }
+    }
+
+    /** 需要继续出图时调用（原来是设 CONTINUOUS）；现在交给 vsync 节拍器 */
+    private fun pacerKick() {
+        if (!pacing) {
+            pacing = true
+            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            pacer.removeFrameCallback(pacerCb)
+            pacer.postFrameCallback(pacerCb)
+        }
+        view.requestRender()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // EX276：日志同时落盘到 cacheDir/app.log（偶发问题事后也能取，不用一直连着 adb）
@@ -277,7 +303,7 @@ class MainActivity : AppCompatActivity() {
                     // titleState=null ⇒ 被当成"游戏内"，于是不接回菜单 ⇒ 停在纯黑，BACK 才弹 YESNO_TITLE。
                     // 现在**必须真的有场景在跑**才走游戏内分支（sceneKey 非空且本行有文本）。
                     if (!titleMode && inGame && sceneKey.isNotBlank() && lines.length() > 0) {
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
                         view.requestRender()
                         log("title: panel closed (" + closedPanel + ") → 游戏内，回到游戏画面")
@@ -292,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         renderer.setTitle("menu", fromExtra = true, focusIndex = focus)
                         startTitleBgm()
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         view.requestRender()
                         log("title: panel closed (" + closedPanel + ") → title menu show, focus=" + focus)
                     }
@@ -382,7 +408,7 @@ class MainActivity : AppCompatActivity() {
                             // EX453：点面板**外面** = 关闭（与 SAVE 面板同一条处理方式）
                             if (renderer.backlogHitOutside(pd[0], pd[1])) {
                                 renderer.closeBacklog()
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 log("backlog close: 点面板外")
                             } else backlogTouchY = pd[1]
@@ -405,7 +431,7 @@ class MainActivity : AppCompatActivity() {
                             // 不再"点外面 = 关弹窗"——那会让确认框在没选过的情况下消失、回调还挂着。
                             if (r >= 0) renderer.dialogPick(r)
                             else AppLog.i("Plamemo", "dialog tap → 不是按钮，吞掉（不关闭弹窗）")
-                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            pacerKick()
                             view.requestRender()
                             return@setOnTouchListener true
                         }
@@ -417,7 +443,7 @@ class MainActivity : AppCompatActivity() {
                                 val rr = Runnable {
                                     cfgHoldFired = true
                                     renderer.configAskRestore()
-                                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                    pacerKick()
                                     view.requestRender()
                                     log("config 长按引导条 → YESNO_INIT 确认框")
                                 }
@@ -435,7 +461,7 @@ class MainActivity : AppCompatActivity() {
                             val pd = renderer.screenToStage(e.x, e.y)
                             if (renderer.configSliderDown(pd[0], pd[1])) {
                                 cfgDrag = true
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -558,7 +584,7 @@ class MainActivity : AppCompatActivity() {
                                     renderer.extraCgZoom(span / cgPinchSpan)
                                     cgPinchSpan = span
                                     cgPanned = true
-                                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                    pacerKick()
                                     view.requestRender()
                                 }
                                 return@setOnTouchListener true
@@ -581,7 +607,7 @@ class MainActivity : AppCompatActivity() {
                                 renderer.extraCgPan((e.x - cgPanX) / st, (e.y - cgPanY) / st)
                                 cgPanX = e.x; cgPanY = e.y
                                 cgPanned = true
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -851,7 +877,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 renderer.setSaveSlotSelect(i, v)
                             }
-                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            pacerKick()
                             view.requestRender()
                             val hold = holdFramesSince(downAt)
                             val d = renderer.saveLoadSwipe(a[0], a[1], b[0], b[1], hold)
@@ -926,12 +952,12 @@ class MainActivity : AppCompatActivity() {
                             // 横甩：图没超出屏幕时切变体（next/prev），超出屏幕时平移图片（见上面 ACTION_MOVE）。
                             if (renderer.extraCgZoomed()) {
                                 renderer.extraCgResetView()
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 log("extra: cg click → 复位缩放/平移（PC initialize()）")
                             } else {
                                 renderer.extraCgTapClose()
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 log("extra: cg click → 关闭（done(): fade_out + hide 31f）")
                             }
@@ -1221,7 +1247,7 @@ class MainActivity : AppCompatActivity() {
         if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
             ui.postDelayed({
                 renderer.openBacklog(listOf("香月" to "就算急着找我，也没有人和你组队了。", "" to "嗯，的确没有通知……但是那个“组队”是什么意思？", "水柿司" to "那个，请问“终端服务”是个啥部门？"))
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
             }, 1500L)
         }
@@ -1360,7 +1386,7 @@ class MainActivity : AppCompatActivity() {
             " swipetrig=" + intent?.getIntExtra("swipetrig", 0))
         // 调试：--ei bench 1 强制连续渲染，用来看帧耗时基线（否则 WHEN_DIRTY 帧数太少）
         if (intent?.getIntExtra("bench", 0) == 1) {
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             log("bench mode=" + view.renderMode)
         }
         // 调试：`--ei animdbg 1` 打开逐帧日志（实例时钟 / EXTRA animFrame / 标题菜单行坐标）。
@@ -1477,7 +1503,7 @@ class MainActivity : AppCompatActivity() {
                             intent?.getIntExtra("notitle", 0) == 1
                     // --ei dlg 1：只看启动弹窗的框（截图/对位用）
                     if (intent?.getIntExtra("dlg", 0) == 1) {
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         renderer.setDialog("NOTIFY_normal")
                         return@runOnUiThread
                     }
@@ -1503,7 +1529,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     // --ei helppanel 1：直接走"标题 → HELP"那条转场（截图/回归用，免去点菜单的命中测试）
                     if (intent?.getIntExtra("helppanel", 0) == 1) {
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         titleMode = true          // 与"从菜单点 HELP"同状态，关闭后才会回菜单
                         renderer.setTitle("menu")
                         ui.postDelayed({
@@ -1519,7 +1545,7 @@ class MainActivity : AppCompatActivity() {
                     // --ei cfgpanel 1：直接走"标题 → CONFIG"那条转场（EX305 取证用，
                     // 免去"点两下跳 boot 卡 + 点 CONFIG 行"两步；与从菜单点进去同一条 fade → openTitlePanel 路径）
                     if (intent?.getIntExtra("cfgpanel", 0) == 1) {
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         renderer.setTitle("menu")
                         ui.postDelayed({
                             renderer.startFade(hold = { renderer.titlePanelReady() }, downFrames = 31f, why = "config") {
@@ -1538,7 +1564,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     // --ei extra 1 [--ei extratab 1..4]：直接进**可交互**的 EXTRA（里程碑 3 的截图/命中测试入口）
                     if (intent?.getIntExtra("extra", 0) == 1) {
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         renderer.setTitle(null)
                         // --ei allseen 1：等价于脚本里的全局 `::allSeen`（override.nut L3612 等），
                         // 让 isCgOpen / isMusicOpen / isMovieOpen 一律通过（图鉴/回想全解锁）。
@@ -1586,7 +1612,7 @@ class MainActivity : AppCompatActivity() {
                         val mparam0 = intent.getIntExtra("mparam", 0)
                         log("mscreen=" + mscreen + " mstate=" + mstate0 + " mparam=" + (if (intent.hasExtra("mparam")) mparam0.toString() else "<none>") +
                                 " mparts=" + intent.getIntExtra("mparts", 0))
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         renderer.setTitle(null)
                         // 四个 EXTRA 面板的稳态都是 `normal`（`lastTime=1`，静态）；
                         // 存档页的 state 名是 save/load 而不是对象名，保持原来的 "save" 兜底。
@@ -1761,7 +1787,7 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({ if (!inSkinship) openSkinship() }, 2500)
             return
         }
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         // 原版启动顺序照 `savesystem.nut:2467 startup()`（PC 分支，spec != psp/x360）：
         //   dialog.show("DIALOG_SAVE_NOTICE")  → ::wait(60 * 2)   = **120 帧 / 2.0 秒**
         //   dialog.show("DIALOG_LOADING")      → 读档耗时（我们数据已加载好，只留可见时间）
@@ -1781,7 +1807,7 @@ class MainActivity : AppCompatActivity() {
                         // 而且要在视频**已经在播放**时才画，不然会先露几帧"）：
                         // 这里不再提前 setTitle(card)；卡片改在影片的 `onRenderedFirstFrame` 里画，
                         // 并且 `setTitleStatic(true)`（固定第 0 帧）。结束时解冻 → 正常动。
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         view.requestRender()
                         playBootMovie("PM_bootMV", skippable = false) {
                             // EX409：影片结束才加载卡片。`finishBootMovie` 会先 cb()、等渲染器真的画出
@@ -1799,7 +1825,7 @@ class MainActivity : AppCompatActivity() {
     private fun showTitleScreen() {
         titleMode = true
         opEnabled = true          // EX397：回到卡片 = 重新武装"待机 30 s 播 OP"（PC titleLoop 同口径）
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         renderer.setTitle("card")
         view.requestRender()
         // PC：titleLoop 在 titleMenu 之前就 playTitleBgm()，也就是 **Press START 卡片** 阶段就起
@@ -2208,7 +2234,7 @@ class MainActivity : AppCompatActivity() {
         // EX452：回想面板 —— BACK 直接关（PC 的 bt_back 也是 exitProc，override.nut:103）
         if (renderer.backlogOpen()) {
             renderer.closeBacklog()
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             view.requestRender()
             log("backlog close(panel)")
             return
@@ -2245,13 +2271,13 @@ class MainActivity : AppCompatActivity() {
                 renderer.configCollapsePanel("back")     // 内部只收回焦点，不动面板
                 log("config B：行上有蓝框 → 先收回焦点（面板不动）")
                 extraSe("cursor", "CONFIG 收回焦点（B）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender(); return
             }
             if (renderer.configCollapsePanel("back")) {
                 log("config B：面板开着 → 收起右面板回 level 1（不关面板）")
                 extraSe("cancel", "收起 CONFIG 右面板（B）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender(); return
             }
             val closingPanel = renderer.titlePanelName()
@@ -2270,7 +2296,7 @@ class MainActivity : AppCompatActivity() {
                 // EX310（用户："CONFIG 返回要和 EXTRA 一样"）：EXTRA 每条 back 分支都有一声 `cancel`
                 // （`extraSe("cancel", …)`），CONFIG 关面板这条路以前**没有音效** —— 补齐。
                 extraSe("cancel", "back → 关 " + closingPanel + " 面板（数据 hide 26f）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: back → " + closingPanel + " hide（PC 13/26f，菜单在下面）")
                 return
@@ -2282,14 +2308,14 @@ class MainActivity : AppCompatActivity() {
             // 关 CG = `done()` 的两拍（拍A 图淡到黑 32f + 拍B 黑淡出 31f），期间必须逐帧出图
             "cg" -> {
                 extraSe("cancel", "back → 关 CG（done() → cancel）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender(); return
             }
             // EX28-①：DIARY 正文页 → 播数据里的 `diary/hide`（31 帧：base/info 的 opa 在 t=16..30
             // 淡到 0、left_page 在 t=0..15 淡出），播完渲染器自己清 diaryIdx 回 MEMORY 的 21 格
             "diary-hide" -> {
                 extraSe("cancel", "back → 关 DIARY 正文页")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("extra: back → diary (hide 31f)")
                 return
@@ -2299,7 +2325,7 @@ class MainActivity : AppCompatActivity() {
             // 页面板 → 菜单：正在播数据里的 `hide`（31 帧），播完渲染器自己调 extraEnterMenu()
             "menu-hide" -> {
                 extraSe("cancel", "back → 收起页面（hide 31f）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("extra: back → page (hide 31f)")
                 return
@@ -2307,7 +2333,7 @@ class MainActivity : AppCompatActivity() {
             "exit" -> {
                 // PC：title_extra(cancel) 先 sysSave()，**存完再**回 main_menu。
                 // 所以这里不立刻 setTitle；先弹 DIALOG_SAVING、写 0000，700ms 后再切菜单。
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 sysSaveOnExtraExit { finishExtraExitToTitle() }
                 log("extra: exit → sysSave → 之后回 title menu")
                 return
@@ -2316,7 +2342,7 @@ class MainActivity : AppCompatActivity() {
             // 播完渲染器自己 setTitle("menu")，这里只保持渲染
             "exit-hide" -> {
                 extraSe("cancel", "back → 退出 EXTRA（BG/hide 31f）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("extra: back → 播 BG/hide（31f）后回标题")
                 return
@@ -2332,7 +2358,7 @@ class MainActivity : AppCompatActivity() {
             if (renderer.isSubOpen()) {
                 renderer.collapseSubMenu()
                 extraSe("cancel", "title back: collapse CONTINUE submenu (hide3 17f)")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: back -> collapse CONTINUE submenu")
                 return
@@ -2346,7 +2372,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.setTitle("card")
                     titleMode = true
                 }
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: back -> press START card")
                 return
@@ -2368,7 +2394,7 @@ class MainActivity : AppCompatActivity() {
                 if (r == 1) ui.post { backToTitleFromGame() }
                 else log("game: back → 取消（留在游戏）")
             }
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             view.requestRender()
             return
         }
@@ -2414,21 +2440,21 @@ class MainActivity : AppCompatActivity() {
                     val onTab = !renderer.configFocusStep(1)
                     if (onTab && renderer.configTabStep(1)) extraSe("cursor", "CONFIG 页签 ↓")
                     log("config ↓ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_DPAD_UP -> {
                     val onTab = !renderer.configFocusStep(-1)
                     if (onTab && renderer.configTabStep(-1)) extraSe("cursor", "CONFIG 页签 ↑")
                     log("config ↑ row=" + renderer.configFocus() + " tab=" + renderer.configTab())
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_DPAD_RIGHT, android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
                     val d = if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
                     renderer.configChange(renderer.configFocus(), d)
                     log("config ±(" + d + ") row=" + renderer.configFocus())
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender(); return true
                 }
                 // Y = 恢复默认（`setDefaultValue()` 2737-2760）：**先弹 `YESNO_INIT` 确认框**（EX19），
@@ -2436,7 +2462,7 @@ class MainActivity : AppCompatActivity() {
                 android.view.KeyEvent.KEYCODE_Y -> {
                     renderer.configAskRestore()
                     log("config Y → YESNO_INIT 确认框")
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender(); return true
                 }
                 android.view.KeyEvent.KEYCODE_PAGE_DOWN -> {
@@ -2468,7 +2494,7 @@ class MainActivity : AppCompatActivity() {
                 renderer.setTitleParam(f)
                 renderer.setHover(menuLabelOf(f))
                 extraSe("cursor", "title DPAD " + (if (d > 0) "DOWN" else "UP") + " -> " + menuLabelOf(f))
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: dpad focus=" + f + " (" + menuLabelOf(f) + ")")
                 return true
@@ -2914,7 +2940,7 @@ class MainActivity : AppCompatActivity() {
                         extraApplyPageBgm(i, "进 " + EXTRA_PAGE_LOG.getOrElse(i) { "tab=" + i } + " 页")
                     }
                 }
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
             }
             // EX31（用户第 5 条）：DIARY 正文页上点左侧 = 关闭。**原版没有这个入口**（pm_extra_diary 的
@@ -2940,7 +2966,7 @@ class MainActivity : AppCompatActivity() {
                     log("extra tap left strip → 收起页面 tab=" + closing)
                     extraSe("cancel", "点左列空白收起 " + EXTRA_PAGE_LOG.getOrElse(closing) { "tab=" + closing })
                     if (closing == 0 || closing == 3) extraResumeMenuBgm("收起 " + EXTRA_PAGE_LOG.getOrElse(closing) { "tab=" + closing } + " 回 EXTRA 菜单")
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender()
                 }
             }
@@ -2948,7 +2974,7 @@ class MainActivity : AppCompatActivity() {
             hit == "album-prev" || hit == "album-next" -> {
                 val r = renderer.extraNav(if (hit == "album-prev") "prev" else "next", "button")
                 extraSe("ok", "ALBUM " + hit)
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("extra album button " + hit + " → " + r)
             }
@@ -3043,7 +3069,7 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.extraMusicSel() == idx && AudioPlayer.isPlayingBgm()) {
                             extraSe("ok", "MUSIC 格 " + i + " → 再点停止（仍是一次按下）")
                             // press 的 13 帧由渲染器逐帧数 ⇒ 必须先切连续出图（同"开始播放"那条）
-                            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                            pacerKick()
                             renderer.extraPressCell(i) {
                                 ui.post {
                                     cancelExtraMusicTimer()
@@ -3060,7 +3086,7 @@ class MainActivity : AppCompatActivity() {
                         renderer.extraPressCell(i) {
                             // 闪的这 13 帧在 GL 线程计时 ⇒ 放音/重绘挪回主线程（原来就在主线程）
                             ui.post {
-                                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                pacerKick()
                                 view.requestRender()
                                 cancelExtraMusicTimer()
                                 poolBg("music play " + name) {
@@ -3099,7 +3125,7 @@ class MainActivity : AppCompatActivity() {
                                         // 影片结束/中断 → 回面板：脚本 `setMotion("show2")`（override.nut:5269），
                                         // 数据里 show2 的黑底 t=0..30 从 255 淡到 0 ⇒ 31 帧淡出黑罩。
                                         renderer.releaseFade("movie return → show2 面板淡入")
-                                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                                        pacerKick()
                                         view.requestRender()
                                         log("extra: movie 结束/中断 → 黑屏 31 帧 → 回 MOVIE 面板（show2）")
                                     }
@@ -3118,7 +3144,7 @@ class MainActivity : AppCompatActivity() {
                         if (idx < 0) return
                         renderer.extraCellGuardMark()
                         extraSe("ok", "MEMORY 格 " + i + " → 正文 " + idx)
-                        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                        pacerKick()
                         view.requestRender()
                         renderer.extraPressCell(i) {
                             ui.post {
@@ -3173,7 +3199,7 @@ class MainActivity : AppCompatActivity() {
         selSlot = if (hasData) slot else -1
         for (i in 0 until 6) renderer.setSaveSlotSelect(i, 0f)
         renderer.setSaveSlotSelect(slot, 4f)
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         ui.postDelayed({
             if (!renderer.saveLoadOpen()) return@postDelayed
@@ -3217,7 +3243,7 @@ class MainActivity : AppCompatActivity() {
         // PC 的 help 是"任意键/触摸 → hide(13f) → 回标题菜单"，我们复用返回键同一条路径。
         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "pm_help") {
             if (renderer.titlePanelBack(8f)) {
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("help tap → 关闭（hide 13f，同返回键）")
             }
@@ -3268,7 +3294,7 @@ class MainActivity : AppCompatActivity() {
                 val i = r.removePrefix("row:").toIntOrNull() ?: 0
                 renderer.configFocusStep(i - renderer.configFocus())
             }
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             view.requestRender()
             return
         }
@@ -3307,7 +3333,7 @@ class MainActivity : AppCompatActivity() {
             if (twoTapMode && idx != renderer.titleParamIndex()) {
                 renderer.setHover(hit); renderer.setTitleParam(idx)
                 extraSe("cursor", "title focus: " + name + " (two-tap 第一下)")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: two-tap focus -> " + name + " (idx=" + idx + ")")
                 return
@@ -3350,7 +3376,7 @@ class MainActivity : AppCompatActivity() {
                 // 若从别处回来时它已经被停掉，这里把它接回来，省得 ALBUM/DIARY 一进去是静音。
                 // EX48-①：进菜单 = 目标容器 paused=false ⇒ 走状态机的"恢复"分支（幂等）。
                 extraResumeMenuBgm("进 EXTRA 面板（脚本 6641-6677 不碰音乐）")
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: extra → pm_extra_panel/normal (GL，不再跳 GalleryActivity)")
             }
@@ -3377,7 +3403,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.titlePanelOverAdv = false   // EX448：标题这条路仍独占屏（压黑）
                     renderer.openTitlePanel("config")
                 }
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: config → motion/config CONFIG/show（GL）")
             }
@@ -3387,7 +3413,7 @@ class MainActivity : AppCompatActivity() {
                     renderer.setTitle(null)
                     renderer.openTitlePanel("pm_help")
                 }
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
                 log("title: help → help_title/show 16f（PC：直接叠菜单）")
             }
@@ -3400,7 +3426,7 @@ class MainActivity : AppCompatActivity() {
                     log("title: isla_room 已通关禁用（PC isIslaRouteEnd）→ 忽略")
                 } else if (renderer.startIslaPress()) {
                     extraSe("ok", "title: ISLA press(select=4) → 等 25f 进房间")
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender()
                     log("title: isla press -> 25f wait -> openSkinship")
                     ui.postDelayed({ if (!inSkinship) openSkinship() }, 420L)
@@ -3425,7 +3451,7 @@ class MainActivity : AppCompatActivity() {
         // EX418（用户拍板）：**进菜单不刷新 ISLA 解锁** —— 卡片→菜单、菜单子项返回这些路径都不该重算；
         // 刷新只发生在"真正读了系统数据"的时刻（见 applySystemMerged / NEW GAME / 游戏内回标题）。
         renderer.setTitle("menu")  // 内部会把 titleT0 重置，出场动画从第 0 帧算起
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         // 卡片阶段已 startTitleBgm()；这里再幂等补一次（从别的路径回菜单时也能保证）
         startTitleBgm()
@@ -3516,7 +3542,7 @@ class MainActivity : AppCompatActivity() {
                 else {
                     closeSysMenuNow()
                     renderer.openBacklog(history.map { it.first to it.second })
-                    view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    pacerKick()
                     view.requestRender()
                     log("backlog open(panel): " + history.size)
                 }
@@ -3588,7 +3614,7 @@ class MainActivity : AppCompatActivity() {
             renderer.setTitle(null)
             // EX423：进游戏后**保持连续渲染** —— 消息窗上的装饰环、羽毛/光效都是逐帧动的，
             // WHEN_DIRTY 会让它们看起来是静止的（用户：「一个环也看不到/不动」的根因之一）。
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             pendingScene = "pm00_01.txt|*start"; pendingLi = -1
             beginGame()
         }
@@ -3598,7 +3624,7 @@ class MainActivity : AppCompatActivity() {
         enterGameFromMenu {
             exitTitleForGame()
             renderer.setTitle(null)
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY   // EX423：进游戏保持连续渲染（同上）
+            pacerKick()   // EX423：进游戏保持连续渲染（同上）
             pendingScene = null
             pendingLi = -1
             beginGame()
@@ -3610,7 +3636,7 @@ class MainActivity : AppCompatActivity() {
         if (renderer.titleHiding()) { log("title: 入场动画中，忽略重复点击"); return }
         val ok = runCatching { renderer.startTitleHide { ui.post { block() } } }.getOrDefault(false)
         if (ok) {
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             view.requestRender()
             log("title: menu -> game（先播 TITLEMENU/hide 31f）")
         } else {
@@ -3711,7 +3737,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun show(i: Int) {
         // EX423：每一句都保证**连续渲染**（消息窗的装饰环/打字机效果要逐帧画；WHEN_DIRTY 会冻住）
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         val o = lines.getJSONObject(i)
         li = i
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
@@ -4239,7 +4265,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun sysSaveOnExtraExit(after: () -> Unit = {}) {
         val gen = ++sysSaveGen
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false), onTitle = true)
         view.requestRender()
         val ok = runCatching { writeSystemData() }.isSuccess
@@ -4266,7 +4292,7 @@ class MainActivity : AppCompatActivity() {
     private fun finishExtraExitToTitle() {
         renderer.setTitle("menu", fromExtra = true)
         startTitleBgm()
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("extra: exit → title menu（sysSave 完成后）")
     }
@@ -4711,7 +4737,7 @@ class MainActivity : AppCompatActivity() {
             if (r != 1) { AppLog.i("Plamemo", "sys QSAVE 取消"); return@setDialogYesNo }
             AppLog.i("Plamemo", "sys QSAVE 确认 → DIALOG_SAVING + doAutoSave")
             renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false))
-            view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            pacerKick()
             view.requestRender()
             ui.postDelayed({
                 // EX445：缩略图要**现截**（以前用 lastThumbRgb，可能是标题/启动画面留下的旧图）
@@ -4725,7 +4751,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }, 700L)
         }
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
     }
 
@@ -4859,7 +4885,7 @@ class MainActivity : AppCompatActivity() {
                 refreshSlotThumbs(loadPage)
             }
         }
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         // EX398（用户要确认的东西）：面板是**叠在标题上**的 —— 这里把当时保留的标题态打出来。
         // 从 CONTINUE 进来 = "menu"（黑幕下面是菜单）；只有调试口 `--ei loadpanel` 从卡片直接开时才是 "card"。
@@ -4901,7 +4927,7 @@ class MainActivity : AppCompatActivity() {
                 refreshSlotThumbs(10 + off)
             }
         }
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("load panel: pm_saveload/QUICKLOAD page=1/10（savedata_10..19）")
     }
@@ -4950,7 +4976,7 @@ class MainActivity : AppCompatActivity() {
                 refreshSlotThumbs(loadPage)
             }
         }
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("save panel: pm_saveload/SAVE page=" + (loadPage + 1) + "/10 bgTitle=" + renderer.titleStateName() +
             " overAdv=" + renderer.panelOverAdv + " titleMode=" + titleMode)
@@ -5208,7 +5234,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setSkinshipAffection(tier)
         skinSuit = "aa"
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         inSkinship = true
         // WebView 先建好、开始加载，但保持不可见；房间/UI 快照都等页面 ready 再上
@@ -6796,7 +6822,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setTitle("menu", fromExtra = true, focusIndex = 5)
         AudioPlayer.stopBgm(300)
         startTitleBgm()
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("skinship: back -> title menu (focus=5)")
     }
@@ -6817,7 +6843,7 @@ class MainActivity : AppCompatActivity() {
         titleMode = true
         renderer.setTitle("menu")
         startTitleBgm()
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("game: back → 已确认 → sysSave + 回标题菜单")
     }
@@ -6830,7 +6856,7 @@ class MainActivity : AppCompatActivity() {
         if (!titleMode && renderer.titleStateName() == null) {
             if (renderer.saveLoadOpen()) {
                 renderer.saveLoadClose()      // 播面板自己的 hide 16 帧 + 32 帧淡回游戏画面
-                view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                pacerKick()
                 view.requestRender()
             }
             log("load panel: back → 游戏内，回到游戏画面")
@@ -6843,7 +6869,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setTitle("menu", fromExtra = true, focusIndex = 1,
             subOpen = true, subSelIndex = if (wasQuick) 1 else 0)
         startTitleBgm()
-        view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        pacerKick()
         view.requestRender()
         log("load panel: back → title menu")
     }
@@ -7083,6 +7109,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        // EX467：回前台恢复 vsync 节拍（后台时停掉，避免空转耗电）
+        pacerKick()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -7095,6 +7123,9 @@ class MainActivity : AppCompatActivity() {
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()
         autoSavePc()      // PC 侧 onPause 等价：写自动存档页 + systemdata
+        // EX467：进后台就停节拍器（不再每帧 requestRender），PC 也是 suspend 冻结
+        pacing = false
+        pacer.removeFrameCallback(pacerCb)
         super.onPause()
     }
 
