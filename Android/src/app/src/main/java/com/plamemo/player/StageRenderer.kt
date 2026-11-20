@@ -5888,19 +5888,146 @@ class StageRenderer(
         }
     }
 
-    // ===== EX452：BACKLOG（回想）=====
+    // ===== EX493：BACKLOG（回想）—— 按 PC 源码重做（MyHistoryModeFunction，override.nut:475-1638）=====
+    //
+    // 用户 2026-11-20："你来做 backlog 面板，虽然之前做了，但数据大部分不对，你要翻找源码来做"。
+    // 旧的实现是自造的（固定 90 行高 + 862×90 灰底 + 12 字截断 + 手算折行），整块按源码重排：
+    //  · 面板：`pm_backlog/BACKLOG` 的 `show`(42f) → `normal`；`レイヤ1/backlogwin`(tex#0000) 是底板，
+    //    `レイヤ1/レイヤ2`(type=7) 是列表**裁剪窗**（`--areas` 实测 29.1,73.8,913.8,420.5），
+    //    `レイヤ1/slide` 是滚动条（`slide/slide` 的连续参数 `value` 0..1 ⇒ 帧 0..99）。
+    //  · 12 行：数据里 `scroll00..11` 各挂一个 `textNN` 实例（src=bt_win, icon=bt）。容器的数据坐标
+    //    全是 (0,0) —— **行距是运行时摆的**：`m_layout[num].setCoord(0, m_top[num])`
+    //    （override.nut:1081 / 1098 / 1321-1322），所以这里必须自己算落点。
+    //  · 行高（override.nut:1195）：`MSG_LINE_HEIGHT*lines + CURSOR_ADDHEIGHT` = **30*lines + 35**
+    //    （1 行 = 65 = `MSG_HEIGHT_DEFAULT`）。旧版固定 90 是错的。
+    //  · 行内容（`dispBuf`，override.nut:1067-1080）：`param = lines + (有名字?4:0) + (有语音?8:0)`、
+    //    `select = (是不是当前行)`。两个都是**帧号**：`bt_win/select` 的 `select`(0..4) 选 off/on/over/out/press，
+    //    其中 on 的 `Cursor` 再按 `param`(0..15) 选帧（帧里带着行高对应的游标形状、语音图标、名字底板）。
+    //  · 文字（`genTextBtn`，override.nut:1565-1594）：字号 **20**、行高 **30**、
+    //    `TEXT_DEFAULT_COLOR=0xFF646464` / 选中 `0xFFFFFFFF`；名字（`genNameBtn`）字号 **16**。
+    //    文字框由数据给：`bt_win/select` 的 `レイヤ1/text`(684×80) 与 `レイヤ1/name`(185.6×24)。
+    //  · 点一行（override.nut:647-662）：选中它 + `historyVoice()` 重播那一句；**PC 没有"跳回那一句"**。
+    //  · 行**没有背景条**：`bt_win/off` 的 `win`(tex#0005) 帧上 `opa=0`（旧版那条灰带是自造的）。
+
+    /** 一行回想：PC 的 `m_msgbuf`（名字 / 正文 / 这一句的语音名，空串 = 没语音） */
+    private class BlRow(val name: String, val text: String, val voiceName: String,
+                        val lines: Int, val h: Float) {
+        val voice: Boolean get() = voiceName.isNotEmpty()
+    }
+    /** 行高常量（override.nut:483-486） */
+    private val BL_LINE_H = 30f
+    private val BL_ROW_PAD = 35f
+    private val BL_FONT = 20f                  // MSG_FONT_SIZE
+    private val BL_NAME_FONT = 16f             // genNameBtn 的 fontSize
+    private val BL_MAX_LINES = 3               // 行高按 lines 增长，超过就截断加省略号（PC 允许更长，但版面只到这里）
+    /** 行实例在"容器 top=0"时的原点（舞台 px）：レイヤ1(-2,0) + textNN(9,-112) + 舞台中心(480,272) */
+    private val BL_ROW0_X = 487f
+    private val BL_ROW0_Y = 160f
+    /** 文字框/名字框相对行实例原点（由 `areaBoxes("bt_win","select")` 现算，见 [blRelBoxes]） */
+    private var blTextRel: FloatArray? = null
+    private var blNameRel: FloatArray? = null
+
     /** 面板打开时刻（uptime ms）；0 = 没开 */
     @Volatile private var backlogT0 = 0L
-    @Volatile private var backlogScroll = 0      // 从底部往上滚的行数
-    @Volatile private var backlogRows: List<Pair<String, String>> = emptyList()   // (名字, 正文)
+    /** 向上滚了多长（舞台 px；PC 的 `m_top` 累加） */
+    @Volatile private var backlogScroll = 0f
+    /** 选中的行（0 = 最新一句；对应 PC 的 `m_msgcursor`） */
+    @Volatile private var backlogSel = 0
+    @Volatile private var backlogRows2: List<BlRow> = emptyList()
     fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L && !backlogClosing
     fun backlogClosingNow(): Boolean = backlogClosing
 
-    fun openBacklog(rows: List<Pair<String, String>>) {
-        backlogRows = rows
-        backlogScroll = 0
+    /**
+     * 打开回想。`rows` = (名字, 正文, 语音名)；语音名空串 = 这一句没有语音（PC `historyGetVoice`）。
+     *
+     * PC 的初始状态（override.nut:1101-1110 `historyStart`）：选中**最新一句**、列表贴底、滚动 0。
+     */
+    fun openBacklog(rows: List<Triple<String, String, String>>) {
+        val doc = motion("pm_backlog")
+        if (doc != null) blRelBoxes(doc)
+        // 调用方给的是"旧 → 新"（MainActivity 的 history 是 append 出来的）；
+        // PC 的 `m_historynum` 0 = 最旧、`historyDispMax` = 最新，且最新那句**贴底**
+        // （`addMsgBuf(historyDispMax, "bottom", …, BUF_HEIGHT)`，override.nut:1340）。
+        // 这里把顺序倒过来存：下标 0 = 最新。
+        val list = ArrayList<BlRow>(rows.size)
+        for ((nm, tx, vo) in rows.asReversed()) {
+            val wrapped = blWrap(tx.replace("\n", " "))
+            val lines = wrapped.size.coerceAtLeast(1)
+            list.add(BlRow(nm, wrapped.joinToString("\n"), vo, lines, BL_LINE_H * lines + BL_ROW_PAD))
+        }
+        backlogRows2 = list
+        backlogSel = 0
+        backlogScroll = 0f
         backlogT0 = android.os.SystemClock.uptimeMillis()
         setScreen("pm_backlog", "show")
+    }
+
+    /** 文字框 / 名字框相对行实例原点的偏移（数据：`bt_win/select` 的 `レイヤ1/text`、`レイヤ1/name`） */
+    private fun blRelBoxes(doc: MotionDoc) {
+        if (blTextRel != null && blNameRel != null) return
+        val bs = runCatching { doc.areaBoxes("bt_win", "select", 0f) }.getOrNull() ?: return
+        for (b in bs) when (b.area) {
+            "text" -> blTextRel = floatArrayOf(b.x - doc.w / 2f, b.y - doc.h / 2f, b.w, b.h)
+            "name" -> blNameRel = floatArrayOf(b.x - doc.w / 2f, b.y - doc.h / 2f, b.w, b.h)
+        }
+        AppLog.i("Plamemo", "backlog boxes :: text=" + (blTextRel?.joinToString(",") ?: "?") +
+            " name=" + (blNameRel?.joinToString(",") ?: "?"))
+    }
+
+    /**
+     * 按**字符贪心**折行（PC 用引擎的文字渲染器折行，我们只有字距表 ⇒ 用同一张 20px 行进宽度）。
+     * 超过 [BL_MAX_LINES] 行时把末行截断加省略号：PC 的行高会继续长，但我们的版面只到 3 行。
+     */
+    private fun blWrap(s: String): List<String> {
+        val maxW = (blTextRel?.get(2) ?: 684f) - 8f
+        val sc = BL_FONT / 24f
+        fun w(t: String) = textWidth(fontCodes, t) * sc
+        if (w(s) <= maxW) return listOf(s)
+        val out = ArrayList<String>(3)
+        var rest = s
+        while (rest.isNotEmpty() && out.size < BL_MAX_LINES) {
+            var cut = 0
+            for (i in 1..rest.length) {
+                if (w(rest.substring(0, i)) <= maxW) cut = i else break
+            }
+            if (cut <= 0) cut = 1
+            if (out.size == BL_MAX_LINES - 1 && cut < rest.length) {
+                var k = cut
+                while (k > 1 && w(rest.substring(0, k) + "\u2026") > maxW) k--
+                out.add(rest.substring(0, k) + "\u2026")
+                rest = ""
+            } else {
+                out.add(rest.substring(0, cut))
+                rest = rest.substring(cut)
+            }
+        }
+        if (out.isEmpty()) out.add(s)
+        return out
+    }
+
+    /**
+     * 第 i 行（0 = 最新）**第一行文字的顶部**（舞台 px）。
+     *
+     * 口径同 PC：行高 `30*lines+35` 从列表窗**底部**往上累加（`addMsgBuf(…, "bottom", …, BUF_HEIGHT)`
+     * + `m_top`，override.nut:1190-1236），再整体减去滚动量。PC 的 `BUF_HEIGHT=380` 是它内部的
+     * 对数坐标，落屏仍要贴住窗底，所以这里直接锚在**裁剪窗的底边**上（数据给的 420.5 高）。
+     */
+    private fun blRowTop(i: Int): Float {
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val winBot = win[1] + win[3]
+        if (backlogRows2.isEmpty()) return winBot - 26f
+        // 最新一行：蓝胶囊底边离窗底 8px（胶囊半高 = 14×(lines/1)，数据里
+        // 0002/0003/0004 就是 28/58/86 高 ⇒ 1/2/3 行）
+        var y = winBot - 8f - 14f * backlogRows2[0].lines
+        var k = 0
+        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
+        return y + backlogScroll
+    }
+
+    /** 列表裁剪窗（数据 `レイヤ1/レイヤ2`，type=7，1 单位 = 32px） */
+    private fun blWinRect(): FloatArray? {
+        val doc = motion("pm_backlog") ?: return null
+        return runCatching { doc.maskRect("BACKLOG", "normal", 0f) }.getOrNull()
     }
 
     /** EX455（用户："backlog 的关闭效果没做，类似 save 面板"）：先播 BACKLOG/hide，播完才清屏 */
@@ -5936,10 +6063,39 @@ class StageRenderer(
         return sx < left || sx > right || sy < top || sy > bottom
     }
 
-    fun backlogScrollBy(n: Int) {
-        val maxScroll = (backlogRows.size * 3).coerceAtLeast(0)
-        backlogScroll = (backlogScroll - n).coerceIn(0, maxScroll)
+    /** 滚动（舞台 px；PC 直接把手指位移喂给 `m_top`，见 `getScroll`/override.nut:730-788） */
+    fun backlogScrollBy(px: Float) {
+        if (backlogRows2.isEmpty()) return
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        // 可滚范围 = 全部行高 − 窗口高（贴底时不能再往上、贴顶时不能再往下）
+        val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
+        val maxScroll = (total - win[3]).coerceAtLeast(0f)
+        // 手指向下（px>0）= 列表跟着往下、露出更早的行；向上拖回最新（钳到 0）。
+        backlogScroll = (backlogScroll + px).coerceIn(0f, maxScroll)
     }
+
+    /**
+     * 点列表里的一行（PC `chkInput` 的释放分支，override.nut:647-662）：
+     * 落在窗内 ⇒ 选中该行 + 播那一句的语音；**PC 不跳回那一句**。
+     * 返回被点的行（0 = 最新）；-1 = 没点到行。
+     */
+    fun backlogTapAt(sx: Float, sy: Float): Int {
+        // 注意：`maskRect` 对 BACKLOG/normal 可能返回 null（它的 type=7 在**实例里**，不在顶层）；
+        // 那就用数据实测的窗矩形兜底，别直接 return -1（否则"点哪都没反应"）。
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        if (sx < win[0] || sx > win[0] + win[2] || sy < win[1] || sy > win[1] + win[3]) return -1
+        // 行带 = 行中心 ± 行高/2（PC 的命中就是 [m_top, m_bottom]，高度 30*lines+35）
+        for (i in backlogRows2.indices) {
+            val c = blRowTop(i)
+            val half = backlogRows2[i].h / 2f
+            if (sy >= c - half && sy <= c + half) { backlogSel = i; return i }
+        }
+        return -1
+    }
+
+    /** 第 i 行的语音名（空 = 没语音；PC `historyGetVoice`） */
+    fun backlogVoiceAt(i: Int): String = if (i in backlogRows2.indices) backlogRows2[i].voiceName else ""
+    fun backlogSelIndex(): Int = backlogSel
 
     /** 面板本体：BACKLOG 的 show→normal + 我们自己的文本行（PC 的行是运行时生成的，见 override.nut:1144-1300） */
     private fun drawBacklog(mdoc: MotionDoc?) {
@@ -5963,7 +6119,14 @@ class StageRenderer(
         val t = if (st == "show") el else 0f
         resetRot(); setBlend(0)
         drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
-        val parts = doc.parts("BACKLOG", st, t, emptyMap(), emptyMap())
+        // EX493：滚动条滑块位置由脚本给 —— PC `setSliderPos()`（override.nut:955-975）：
+        //   `pos = m_historynum[m_msgcursor] / historyDispMax`（0 = 最老、1 = 最新），喂给 `slide` 的 `value`；
+        //   `slide/slide` 的 `value` 是**连续参数**（0..1、division 99）⇒ 帧 = value*99，滑块 y 从 -177 到 +177。
+        val totalRows = backlogRows2.size
+        val sliderPos = if (totalRows <= 1) 1f
+            else ((totalRows - 1 - backlogSel).toFloat() / (totalRows - 1).toFloat())
+        val parts = doc.partsWithVars("BACKLOG", st, t, emptyMap(), emptyMap(), emptyMap(), t,
+            "", emptyMap(), mapOf("slide" to mapOf("value" to sliderPos)))
         if (screenPanelDbg) AppLog.i("Plamemo", "backlog parts=" + parts.size + " :: " +
             parts.joinToString(",") { it.label + "/" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) })
         drawMotionParts("pm_backlog", parts, 1f, 0f, 1f)
@@ -5971,57 +6134,88 @@ class StageRenderer(
     }
 
     /**
-     * EX452：回想面板的文本行。
-     * PC 的行是运行时生成的（`genTextBtn` / `genNameBtn`，override.nut:1144-1300），数据里 12 个
-     * `win/0005` 都在同一坐标 ⇒ 版面得自己排：取 `backlogwin`（底板）的矩形，内缩后均分 12 行。
+     * 画行（EX493 重做）。每行三件事，全部按源码：
+     *  ① 行实例：`bt_win` 的 `select` 状态，`select` = 0/1（off/on 帧），`param` = lines+4*名字+8*语音
+     *     （`dispBuf`，override.nut:1067-1080）——帧里自带该行高对应的游标形状、语音图标、名字底板；
+     *  ② 正文：**20px、行高 30**、颜色 `0xFF646464`，选中 `0xFFFFFFFF`（override.nut:483-494、1582）；
+     *  ③ 名字：**16px**（`genNameBtn`），画在数据给的 `レイヤ1/name` 框里。
+     * 整个列表按 PC 的对象裁剪（`setObjectClip(LOG_OFFSET_X, LOG_OFFSET_Y, LOG_W, LOG_H)`，
+     * override.nut:571）裁在列表窗内。
      */
     private fun drawBacklogRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
-        // EX455（用户："依旧没看到 backlog 里的素材"）：行底不是只有一块 `win/0005` ——
-        // 图集里有 4 种高度的行底：0002(862×28, 1 行) / 0003(862×58, 2 行) / 0004(862×86, 3 行) /
-        // 0005(862×90, 4 行以上)。PC 是按这条消息占几行来挑行底的（genTextBtn 里按 m_msgtotal.height）。
-        // 现在：先按宽度折行、算出占几行、挑对应行底，再画名字 + 正文。
-        val bw = parts.firstOrNull { it.label == "backlogwin" } ?: return
-        val ic = doc.icon(bw.tex, bw.icon) ?: return
-        val pageTop = bw.cy - ic.oy * bw.sy
-        val pageBot = pageTop + ic.h * bw.sy
-        val pageLeft = bw.cx - ic.ox * bw.sx
-        val tpl = parts.firstOrNull { it.label == "win" } ?: return
-        val textX = pageLeft + 156f
-        val maxW = (pageLeft + ic.w * bw.sx - 60f) - textX
-        val maxChars = (maxW / (16f * 1.06f)).toInt().coerceAtLeast(8)
-        val total = backlogRows.size
-        var y = pageTop + 82f
-        var i = 0
-        while (i < total) {
-            val idx = total - 1 - backlogScroll - i
-            if (idx < 0) break
-            val row = backlogRows[idx]
-            val text = row.second.replace("\n", " ")
-            val lines = ((text.length + maxChars - 1) / maxChars).coerceIn(1, 3)
-            // 0002/0003/0004 是**蓝色选中胶囊**（不是行底）；行底只有 0005（862×90 的浅灰带）。
-            // 行高固定 90，一条消息占 1-3 行文字都画在这块带子里。
-            val icon = "0005"
-            // 0005 那张图上**烘了示例日文**（探针在 x+40/y+10 采到 108 的深色像素），
-            // 直接当行底会把示例文字一起画上来 ⇒ 行底自己画：一条 862×90 的浅灰带。
-            val bh = 90f
-            if (y + bh > pageBot + 2f) break
-            val bl = pageLeft + 40f
-            val bwid = 862f * tpl.sx
-            setBlend(0)
-            drawSolid(bl, y, bwid, bh - 2f, 0.93f, 0.93f, 0.93f, 1f)
-            if (row.first.isNotEmpty()) {
-                var nm = row.first
-                if (nm.length > 6) nm = nm.substring(0, 6)
-                drawTextRun(fontCodes16, "textfont16", nm, bl + 16f, y + 20f, 0.30f, 0.46f, 0.66f, 1f, 1f)
+        if (backlogRows2.isEmpty()) return
+        blRelBoxes(doc)
+        val rel = blTextRel ?: floatArrayOf(-273f, -40f, 684f, 80f)
+        val nrel = blNameRel ?: floatArrayOf(-408.8f, -64f, 185.6f, 24f)
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        // 部件是**单独采样** `bt_win` 得到的 ⇒ 原点在舞台中心 (480,272)。
+        // 行的锚点取**蓝胶囊中心**：`cursor3` 的 coord 是 (0,-45)（数据），它就是"选中行背景"，
+        // 高度 28/58/86 = 1/2/3 行（tex 0002/0003/0004）⇒ 行的视觉中心 = 控件局部 y=-45。
+        // 所以把 `blRowTop(i)`（行中心）对到 272-45=227 上。
+        val baseCenterY = 272f - 45f
+        val dxFix = BL_ROW0_X - 480f
+        val textX = BL_ROW0_X + rel[0]                 // = 214（数据框左缘）
+        val nameX = BL_ROW0_X + nrel[0]
+        val sc = BL_FONT / 24f
+        val winBot = win[1] + win[3]
+        // 颜色：TEXT_DEFAULT_COLOR=0xFF646464 / TEXT_SELECT_COLOR=0xFFFFFFFF
+        val cr = 100f / 255f; val cg = 100f / 255f; val cb = 100f / 255f
+        // 先画最老的一行（下标大），最新的压在上面（PC 也是从 m_buftop 往 m_bufend 画）
+        for (i in backlogRows2.size - 1 downTo 0) {
+            val row = backlogRows2[i]
+            val top = blRowTop(i)
+            val blockH = row.lines * BL_LINE_H
+            if (top > winBot + 40f || top + blockH < win[1] - 40f) continue
+            val isSel = i == backlogSel
+            val k = row.lines +
+                (if (row.name.isNotEmpty()) 4 else 0) +
+                (if (row.voice) 8 else 0)
+            val params = mapOf("select" to (if (isSel) 1f else 0f), "param" to k.toFloat())
+            val rp = runCatching {
+                doc.partsWithVars("bt_win", "select", 0f, params)
+            }.getOrNull()
+            if (!rp.isNullOrEmpty()) {
+                // 行部件自己也吃列表窗裁剪（drawMotionParts 会按 p.clip 上 scissor）
+                for (p in rp) { if (p.clip == null) p.clip = win; p.cx += dxFix }
+                drawMotionParts("pm_backlog", rp, 1f, 0f, 1f, top - baseCenterY)
             }
-            for (k in 0 until lines) {
-                val s0 = k * maxChars
-                if (s0 >= text.length) break
-                val seg = text.substring(s0, minOf(text.length, s0 + maxChars))
-                drawTextRun(fontCodes16, "textfont16", seg, textX, y + 20f + k * 22f, 0.18f, 0.18f, 0.20f, 1f, 1f)
+            // 文字（scissor 被上一条 drawMotionParts 关掉了，重开）
+            applyClip(win, 1f, 0f)
+            resetRot(); setBlend(0)
+            val c = if (isSel) 1f else cr
+            val cg2 = if (isSel) 1f else cg
+            val cb2 = if (isSel) 1f else cb
+            // 名字框（数据 -64..-40，中心 -52）⇒ 相对行中心 -7；名字 16px 画在框内
+            if (row.name.isNotEmpty()) {
+                drawTextRun(fontCodes16, "textfont16", row.name, nameX, top - 7f - 8f + 1f, c, cg2, cb2, 1f, 1f)
             }
-            y += bh
-            i++
+            // 正文：**以行中心为中线**排 lines 行（文字块高 = lines*30），行距 30、字号 20
+            val rowsText = row.text.split("\n")
+            val textTop0 = top - row.lines * BL_LINE_H / 2f + 3f
+            for (li in rowsText.indices) {
+                if (li >= row.lines) break
+                drawTextRun(fontCodes, "textfont24", rowsText[li], textX, textTop0 + li * BL_LINE_H,
+                    c, cg2, cb2, 1f, sc)
+            }
+            applyClip(null, 1f, 0f)
+        }
+        if (screenPanelDbg) {
+            AppLog.i("Plamemo", "backlog rows n=" + backlogRows2.size + " sel=" + backlogSel +
+                " scroll=" + f1(backlogScroll) + " win=" + win.joinToString(",") { f1(it) } +
+                " text=" + f1(textX) + "," + f1(blRowTop(0)))
+            for (i in backlogRows2.indices.reversed()) {
+                val r2 = backlogRows2[i]
+                AppLog.i("Plamemo", "  row" + i + " top=" + f1(blRowTop(i)) + " h=" + f1(r2.h) +
+                    " lines=" + r2.lines + " name=" + r2.name + " voice=" + r2.voice)
+            }
+            val selRow = backlogRows2.getOrNull(backlogSel)
+            if (selRow != null) {
+                val kk = selRow.lines + (if (selRow.name.isNotEmpty()) 4 else 0) + (if (selRow.voice) 8 else 0)
+                val pp = runCatching { doc.partsWithVars("bt_win", "select", 0f,
+                    mapOf("select" to 1f, "param" to kk.toFloat())) }.getOrNull() ?: emptyList()
+                AppLog.i("Plamemo", "  sel parts par=" + kk + " n=" + pp.size + " :: " +
+                    pp.joinToString(",") { it.label + "/" + it.tex + "#" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) + " o=" + f1(it.opa) })
+            }
         }
     }
 

@@ -536,7 +536,11 @@ class MainActivity : AppCompatActivity() {
                                 pacerKick()
                                 view.requestRender()
                                 log("backlog close: 点面板外")
-                            } else backlogTouchY = pd[1]
+                            } else {
+                                backlogTouchY = pd[1]
+                                backlogY0 = pd[1]
+                                backlogDragged = false
+                            }
                             return@setOnTouchListener true
                         }
                         // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）。
@@ -682,10 +686,13 @@ class MainActivity : AppCompatActivity() {
                         // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
                         if (renderer.backlogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
+                            // EX493：PC 把**手指位移**直接累加到 m_top（override.nut:625-671 `m_swipescr`），
+                            // 所以这里按舞台 px 滚动，不再"每 24px 滚一行"（旧版的整数行滚动是自造的）。
                             val dy = backlogTouchY - pd[1]
-                            if (Math.abs(dy) >= 24f) {
-                                renderer.backlogScrollBy(if (dy > 0) 1 else -1)
+                            if (Math.abs(dy) >= 1f) {
+                                renderer.backlogScrollBy(dy)
                                 backlogTouchY = pd[1]
+                                if (Math.abs(pd[1] - backlogY0) > 6f) backlogDragged = true
                                 view.requestRender()
                             }
                             return@setOnTouchListener true
@@ -889,6 +896,25 @@ class MainActivity : AppCompatActivity() {
                             return@setOnTouchListener true
                         }
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
+                        // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
+                        // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
+                        if (renderer.backlogOpen()) {
+                            val pb = renderer.screenToStage(e.x, e.y)
+                            if (!backlogDragged) {
+                                val idx = renderer.backlogTapAt(pb[0], pb[1])
+                                if (idx >= 0) {
+                                    val vo = renderer.backlogVoiceAt(idx)
+                                    if (vo.isNotEmpty()) replayVoice(vo)
+                                    log("backlog tap: row=" + idx + " stage=" + pb[0].toInt() + "," + pb[1].toInt() +
+                                        " voice=" + (if (vo.isEmpty()) "-" else vo))
+                                    pacerKick()
+                                    view.requestRender()
+                                } else {
+                                    log("backlog tap miss: stage=" + pb[0].toInt() + "," + pb[1].toInt())
+                                }
+                            }
+                            return@setOnTouchListener true
+                        }
                         // EX278：这次手势松开前做过 CG 缩放/平移 ⇒ 不当点击（不关闭、不翻变体）
                         if (cgPanned) {
                             cgPanned = false; cgPinchSpan = 0f
@@ -1305,7 +1331,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX477 pan-order-hz-try-panel-base")
+        log("build EX493 bl-panel-src-panel60")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1367,7 +1393,14 @@ class MainActivity : AppCompatActivity() {
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
         // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
-        renderer.panelFpsScale = if ((intent?.getIntExtra("panel60", 0) ?: 0) == 1) 1.0f else 0.5f
+        // EX493（用户 2026-11-20 "标题面板其实还按 30fps 跑 → 改"）：默认按 **60fps** 解释帧数。
+        // 背景：EX477 加了 --ei panel60 这个"对照开关"，默认 0.5（30fps）；EX478 用用户实测确认 60fps 才对，
+        // 但只改了 StageRenderer.kt:682 的成员默认值，本行按 intent 覆盖回 0.5 —— 所以运行时一直是 30fps
+        // （CONFIG/show 46 帧被当成 1533ms，应为 767ms）。现在默认 1.0，保留两个对照开关：
+        //   --ei panel30 1 → 退回 30fps（复现旧观感）   --ei panel60 1 → 显式 60fps（同默认）
+        val panel30 = (intent?.getIntExtra("panel30", 0) ?: 0) == 1
+        val panel60 = (intent?.getIntExtra("panel60", 0) ?: 0) == 1
+        renderer.panelFpsScale = if (panel30 && !panel60) 0.5f else 1.0f
         renderer.noDraw = (intent?.getIntExtra("nodraw", 0) ?: 0) == 1
         onDemand = (intent?.getIntExtra("ondemand", 0) ?: 0) == 1
         if (onDemand) {
@@ -1383,7 +1416,22 @@ class MainActivity : AppCompatActivity() {
         // EX452 诊断：--ei blpanel 1 直接开回想面板（不推进剧情）
         if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
             ui.postDelayed({
-                renderer.openBacklog(listOf("香月" to "就算急着找我，也没有人和你组队了。", "" to "嗯，的确没有通知……但是那个“组队”是什么意思？", "水柿司" to "那个，请问“终端服务”是个啥部门？"))
+                // EX493：诊断数据按 PC 的真实形态给 —— 名字/无名字、有语音/无语音、1~3 行混排，
+                // 这样一眼能看出"param = lines+4*名字+8*语音"到底选中了哪一族帧。
+                renderer.openBacklog(listOf(
+                    Triple("香月", "就算急着找我，也没有人和你组队了。", ""),
+                    Triple("", "嗯，的确没有通知……但是那个“组队”是什么意思？", "PMV_A005"),
+                    Triple("水柿司", "那个，请问“终端服务”是个啥部门？我第一天上班，什么都不懂，请你多关照。", ""),
+                    Triple("アイラ", "……はい。", ""),
+                    Triple("香月", "先跟我来，我带你去见部长。", "PMV_A006"),
+                    Triple("", "（会议室里已经坐了三个人，桌上摊着厚厚一叠文件，谁都没有抬头。）", ""),
+                    Triple("部長", "君が新しい端末サービス課の担当か。座りたまえ。", ""),
+                    Triple("水柿司", "あ、はい。よろしくお願いします。", "PMV_A007"),
+                    Triple("アイラ", "私たちは、これからパートナーだね。", ""),
+                    Triple("香月", "その紹介は後でいい。まず書類を全部読め。", ""),
+                    Triple("", "（窓の外では、雨がまだ降り続いていた。）", ""),
+                    Triple("水柿司", "……わかりました。", "")
+                ))
                 pacerKick()
                 view.requestRender()
             }, 1500L)
@@ -3680,7 +3728,7 @@ class MainActivity : AppCompatActivity() {
                 if ((intent?.getIntExtra("oldbacklog", 0) ?: 0) == 1) showBacklog()
                 else {
                     closeSysMenuNow()
-                    renderer.openBacklog(history.map { it.first to it.second })
+                    renderer.openBacklog(history.toList())
                     pacerKick()
                     view.requestRender()
                     log("backlog open(panel): " + history.size)
@@ -5036,6 +5084,9 @@ class MainActivity : AppCompatActivity() {
     private var lastQuickPageOffset = 0
     /** EX452：回想面板里手指按下的舞台 y（拖动翻页用） */
     private var backlogTouchY = 0f
+    /** EX493：这一下手势里手指离按下的位置走了多远（>6 舞台 px = 拖动，松手不当点击） */
+    private var backlogY0 = 0f
+    private var backlogDragged = false
     /** EX460：hz 参数指定的目标刷新率（0 = 自动取设备最高档） */
     private var hzOverride = 0
 
