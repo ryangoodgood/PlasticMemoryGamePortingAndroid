@@ -1370,13 +1370,19 @@ class MotionDoc(src: String) {
                 var src: Part? = null
                 for (k in i until end) if (list[k].angle != 0f) { src = list[k]; break }
                 if (src != null) {
+                    // EX483（用户："厢体应该不旋转的，目前有轻微旋转，要去掉"）：
+                    // 真实摩天轮的轿厢**保持竖直**，只沿圆周平移。所以同组里非"角度所有者"的层：
+                    // **只把中心点绕组锚点转过去，自己的 angle 保持 0**（不跟着自转）。
+                    val rad = Math.toRadians(src.angle.toDouble())
+                    val cs = Math.cos(rad); val sn = Math.sin(rad)
                     for (k in i until end) {
                         val q = list[k]
                         if (q === src) continue
-                        q.angle = src.angle
-                        q.hasPivot = true
-                        q.pivotX = src.cx
-                        q.pivotY = src.cy
+                        val dx = (q.cx - src.cx).toDouble()
+                        val dy = (q.cy - src.cy).toDouble()
+                        q.cx = (src.cx + (dx * cs - dy * sn)).toFloat()
+                        q.cy = (src.cy + (dx * sn + dy * cs)).toFloat()
+                        // angle 保持数据里的值（轿厢 = 0 ⇒ 不旋转）
                     }
                     src.hasPivot = true
                     src.pivotX = src.cx

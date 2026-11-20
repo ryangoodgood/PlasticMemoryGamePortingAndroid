@@ -1327,6 +1327,8 @@ class StageRenderer(
     private var msgMaskTex = 0
     /** EX481：对话框的包围矩形（舞台坐标），环按它做矩形裁剪 */
     private var msgWinRect: FloatArray? = null
+    /** EX483：窗口部件缓存（写 stencil 用），首次取 MSGWIN/normal 的非环部件 */
+    private var msgWinMaskParts: List<MotionDoc.Part> = emptyList()
     /**
      * EX478（用户："环只在对话框内展示，对话框外不展示，且对话框的素材不是完整的矩形"）：
      * 遮罩不能再只烘 @@tex/0015@@（那只是窗的**外框**，中间是透明的 ⇒ 环被切成两半，就是之前"环本身被切了"）。
@@ -1343,6 +1345,7 @@ class StageRenderer(
             val parts = doc.parts("MSGWIN", "normal", 0f, emptyMap(), emptyMap())
                 .filter { it.label != "ring1" && it.label != "ring2" }
             if (parts.isEmpty()) return 0
+            msgWinMaskParts = parts       // EX483：stencil 写模板用同一批部件
             drawMotionPartsCanvas(c, "pm_main", parts, 1f, 0f, 1f)
             // alpha 归一化：面板半透明（0.5）不该让环也跟着半暗
             val px = IntArray(960 * 544)
@@ -1407,20 +1410,28 @@ class StageRenderer(
         // 所以这里遮罩与矩形 clip 一律不用，只按数据顺序（meswin → ring1 → ring2 → テキストwin）之后整片画。
         // EX478：遮罩图 = 对话框全部部件并集（msgWinMaskTex 烘一次），默认开；
         // --ei ringclip 0 时 msgWinClip=false → 退回"整片画"的对照。
-        val mt = if (msgWinClip) msgWinMaskTex() else 0
-        if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
-        // EX481：先按对话框包围矩形裁剪（硬边界 = 对话框的边），再用 alpha 遮罩做柔和收边
-        msgWinRect?.let { r ->
-            for (p in rings) p.clip = floatArrayOf(r[0], r[1] + dyOff, r[2], r[3])
-        }
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
-        GLES20.glUniform1i(uMask, 1)
-        maskMulOn = true
+        if (!msgWinClip) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
+        // EX483（用户："用 stencil 做"）：**模板缓冲**裁剪，替掉 alpha 遮罩。
+        // 步骤：①清模板 ②关颜色写、用窗口部件写模板=1 ③开颜色写、GL_EQUAL 下画环 ④关 stencil。
+        // stencil 是二值的 ⇒ 环在内完整、在外完全不画，不会被"啃掉一块"。
+        // 首次从数据里取窗口部件（msgWinMaskTex 顺带把它们缓存进 msgWinMaskParts）
+        if (msgWinMaskParts.isEmpty()) msgWinMaskTex()
+        val parts = msgWinMaskParts
+        if (parts.isEmpty()) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
+        GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+        GLES20.glStencilMask(0xFF)
+        GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
+        GLES20.glColorMask(false, false, false, false)
+        GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        drawMotionParts("pm_main", parts, 1f, dyOff, 1f)
+        GLES20.glColorMask(true, true, true, true)
+        GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
+        GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_KEEP)
         drawMotionParts("pm_main", rings, 1f, dyOff, alpha)
-        maskMulOn = false
-        GLES20.glUniform1f(uMaskMul, 0f)     // 不能让后面的正文/字形继承遮罩乘算
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+        GLES20.glStencilMask(0xFF)
     }
 
     /**
