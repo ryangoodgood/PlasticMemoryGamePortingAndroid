@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    EX463（用户："到网上查一下原因"）：Android 12+ 的"游戏模式"声明。
+    系统（GameManagerService）除了看 OEM 的干预清单，还会读应用自己声明的这份 XML：
+      <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
+    只有声明了 supportsPerformanceGameMode，cmd game list-modes 才会列出 performance/battery；
+    否则永远只有 [standard,custom]（这正是我们之前看到的现象）。
+-->
+<game-mode-config
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsBatteryGameMode="true"
+    android:supportsPerformanceGameMode="true" />

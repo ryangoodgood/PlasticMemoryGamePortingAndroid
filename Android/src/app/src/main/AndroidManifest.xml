@@ -23,6 +23,10 @@
         android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
+        <!-- EX463：声明本应用支持"性能/省电"两种游戏模式（Android 12+ 的 GameMode API） -->
+        <meta-data
+            android:name="android.game_mode_config"
+            android:resource="@xml/game_mode_config" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
