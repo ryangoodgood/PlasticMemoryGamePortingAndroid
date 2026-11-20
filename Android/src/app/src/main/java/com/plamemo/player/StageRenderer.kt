@@ -670,7 +670,9 @@ class StageRenderer(
     private fun framesSince30(t0: Long): Float = framesSince(t0) * panelFpsScale
 
     /** EX477：标题面板的时间基（0.5 = 按 30fps 解释 lastTime，1.0 = 按 60fps）。--ei panel60 1 对照用 */
-    @Volatile var panelFpsScale = 0.5f
+    // EX478（用户："60对"）：标题面板的口径按 **60fps** 定死（CONFIG/show 46 帧 = 767ms）。
+    // 之前按 30fps 是错觉：当时把它当 30fps 的动线，实际引擎 tick 是 60（envplayer.nut:2404）。
+    @Volatile var panelFpsScale = 1.0f
     private fun advanceFrameClock(now: Long) {
         if (lastDrawAt == 0L) {                 // 首帧：没有上一帧可比，按 1 帧起算
             lastDrawAt = now
@@ -1323,20 +1325,33 @@ class StageRenderer(
 
     /** EX428：消息窗面板的 alpha 遮罩（960×544，烘一次）：把 `tex/0015` 按窗的位置画进一张空图。 */
     private var msgMaskTex = 0
+    /**
+     * EX478（用户："环只在对话框内展示，对话框外不展示，且对话框的素材不是完整的矩形"）：
+     * 遮罩不能再只烘 @@tex/0015@@（那只是窗的**外框**，中间是透明的 ⇒ 环被切成两半，就是之前"环本身被切了"）。
+     * 现在把 @@MSGWIN/normal@@ 的**全部非环部件**（meswin + テキストwin + fuchi …）按同一套几何烘进一张 960×544，
+     * 取并集的 alpha 当遮罩 —— 这样遮罩形状 = 玩家看到的对话框形状。
+     * 烘完把 alpha 归一化（a→min(255, a×2.5)），因为面板本身 opa=0.5，不归一化会把环压暗一半。
+     */
     private fun msgWinMaskTex(): Int {
         if (msgMaskTex != 0) return msgMaskTex
-        val md = motion("pm_main") ?: return 0
-        val ic = md.icon("tex", "0015") ?: return 0
-        val page = motionPageBitmap("pm_main", "tex") ?: return 0
         val out = try {
             val b = android.graphics.Bitmap.createBitmap(960, 544, android.graphics.Bitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(b)
-            c.drawBitmap(
-                page,
-                android.graphics.Rect(ic.left.toInt(), ic.top.toInt(), (ic.left + ic.w).toInt(), (ic.top + ic.h).toInt()),
-                android.graphics.RectF(32f, 412f, 32f + ic.w, 412f + ic.h),
-                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-            )
+            val doc = motion("pm_main") ?: return 0
+            val parts = doc.parts("MSGWIN", "normal", 0f, emptyMap(), emptyMap())
+                .filter { it.label != "ring1" && it.label != "ring2" }
+            if (parts.isEmpty()) return 0
+            drawMotionPartsCanvas(c, "pm_main", parts, 1f, 0f, 1f)
+            // alpha 归一化：面板半透明（0.5）不该让环也跟着半暗
+            val px = IntArray(960 * 544)
+            b.getPixels(px, 0, 960, 0, 0, 960, 544)
+            for (i in px.indices) {
+                val a = (px[i] ushr 24) and 0xFF
+                if (a == 0) continue
+                val na = if (a >= 102) 255 else (a * 5).coerceAtMost(255)
+                px[i] = (na shl 24) or 0x00FFFFFF
+            }
+            b.setPixels(px, 0, 960, 0, 0, 960, 544)
             b
         } catch (e: Throwable) { AppLog.w("Plamemo", "msgmask bake fail: " + e); return 0 }
         val id = IntArray(1)
@@ -1351,8 +1366,8 @@ class StageRenderer(
         val pa2 = android.graphics.Color.alpha(out.getPixel(480, 300))
         out.recycle()
         msgMaskTex = id[0]
-        AppLog.i("Plamemo", "msgmask bake 960x544 panel=" + ic.w.toInt() + "x" + ic.h.toInt() +
-            " a(480,478)=" + pa + " a(480,300)=" + pa2 + " uMaskMulLoc=" + uMaskMul + " uMaskLoc=" + uMask)
+        AppLog.i("Plamemo", "msgmask bake 960x544 (union of dialog parts) a(480,478)=" + pa +
+            " a(480,300)=" + pa2 + " uMaskMulLoc=" + uMaskMul + " uMaskLoc=" + uMask)
         return msgMaskTex
     }
 
@@ -1375,8 +1390,9 @@ class StageRenderer(
         // PC 参照图（_shots/ex423/ring9_cmp.png 上半）里两个刻度环**整片盖在场景上、伸到窗外**，
         // 说明原版根本不做窗内裁剪；被切掉的形状就是遮罩造的。
         // 所以这里遮罩与矩形 clip 一律不用，只按数据顺序（meswin → ring1 → ring2 → テキストwin）之后整片画。
-        val md = motion("pm_main")
-        val mt = 0
+        // EX478：遮罩图 = 对话框全部部件并集（msgWinMaskTex 烘一次），默认开；
+        // --ei ringclip 0 时 msgWinClip=false → 退回"整片画"的对照。
+        val mt = if (msgWinClip) msgWinMaskTex() else 0
         if (mt == 0) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mt)
@@ -3064,7 +3080,9 @@ class StageRenderer(
     /** EX425：装饰环自己的时钟起点（与 `winStart` 分开，见 drawMsgWin 的精度说明） */
     @Volatile private var msgRingT0 = 0L
     /** EX425/EX451：环是否按窗框裁剪（**默认关**：用户要求"完整的一个环"；`--ei ringclip 1` 可恢复裁剪） */
-    @Volatile var msgWinClip = false
+    // EX478（用户："环只在对话框内展示"）：遮罩**默认开**；遮罩图已改为"对话框部件并集"（见 msgWinMaskTex）,
+    // 不是只有外框，所以不会再像之前那样把环切成两半。--ei ringclip 0 可关掉对照。
+    @Volatile var msgWinClip = true
     /** EX423：`mes_ring1/2` 是否叠画（默认关，`--ei msgwinrings 1` 打开取证） */
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
