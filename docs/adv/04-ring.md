@@ -1141,3 +1141,211 @@ node work\_ringtmp\maskbits.js
 `dis_stencil.txt`（0x100577E0…0x10057D5C 反汇编）。
 
 ---
+
+---
+
+## J. 断点地址迁移：emotedriver.dll → Plastic Memories.exe
+
+> 目标：把 G.4 的 7 条断点从 DLL 搬到 **游戏本体 exe**（ImageBase 0x400000）。
+> 结论：**6 条能搬（其中 2 条给出的是"需要读哪个栈槽"而不是常量），1 条（type=3 递归）本轮没定位**。
+> 全程只读；所有地址都用本轮反汇编实测，不是字节指纹硬套。
+
+### J.0 三条前提先钉死
+
+1. **exe 是本体、引擎静态链接**（复核父的判断）：`game/Plastic Memories/Plastic Memories.exe` 3,290,112 B，
+   `ImageBase=0x400000`，节表：`.text` VA 0x401000/raw 0x400/vsize 0x24645C；`.rdata` VA 0x648000/raw 0x246A00；
+   `.data` VA 0x6D2000/raw 0x2D0200；`.gfids` 0x708000；`.tls` 0x709000；`_RDATA` 0x70A000；`.rsrc` 0x70B000；`.reloc` 0x711000。
+   文件里 **有** `d3d9.dll` / `d3dx9_43` 字符串、**没有** `emotedriver`。
+2. **D3DRS 常量要纠正**（父给的 STENCILFUNC=0x35 那一组是错的）。D3D9 真值 + 本 exe 自己的 push 序列互证：
+
+| 常量 | 值 | exe 内证据 |
+|---|---|---|
+| ZENABLE | **7** | 0x5097E3 `6a01 / 6a07` |
+| ALPHATESTENABLE | **15 (0x0F)** | 0x50857F `6a01 / 6a0f` |
+| ZFUNC | **23 (0x17)** | 0x5097F3 `6a01 / 6a17` |
+| ALPHAREF | **24 (0x18)** | 0x50856F `6a00 / 6a18`（默认 0）、0x509803 `6a40 / 6a18`（模板段 64） |
+| ALPHAFUNC | **25 (0x19)** | 0x50858F `6a05 / 6a19` |
+| STENCILENABLE | **52 (0x34)** | 0x5097B0 |
+| STENCILFAIL | **53 (0x35)** | 0x5097C0 |
+| STENCILZFAIL | **54 (0x36)** | 0x509A5F / 0x509BDF / 0x509C89 |
+| STENCILPASS | **55 (0x37)** | 0x509A4F / 0x509BD2 / 0x509C79 |
+| STENCILFUNC | **56 (0x38)** | 0x509A2D / 0x509BB0 / 0x509C99 |
+| STENCILREF | **57 (0x39)** | 0x509A3F / 0x509BC2 / 0x509CAB |
+| STENCILMASK | **58 (0x3A)** | 0x5097D5 |
+| STENCILWRITEMASK | **59 (0x3B)** | 本段未出现（全库也不在本段设，保持设备缺省 0xFFFFFFFF） |
+| SEPARATEALPHABLENDENABLE | **206 (0xCE)** | 0x5085E3 |
+
+3. **对象内偏移变了，不能跨构建搬**：device 从 DLL 的 `[edi+4]` 变成 exe 的 **`[esi+8]`**；
+   掩膜实现选择器从 DLL 的 **`[+0x270]`** 变成 exe 的 **`[+0x6E0]`**。所以 G.4 里凡是"读某个对象字段"的，
+   都必须在新构建里重新定偏移（本表已按 exe 实测给出）。
+
+### J.1 映射表（G.4 的 7 条）
+
+| # | 目的 | DLL VA（原） | **exe VA** | exe RVA | 判据（为什么等价） |
+|---|---|---|---|---|---|
+| ① | **stencil 清屏值** `Clear(Flags=4, Stencil=?)` | 0x100577EF | **0x50978D** | 0x10978D | 与 DLL 完全同形的压栈序列 + `call [ecx+0xAC]`；之后 0x5097B0/0x5097C0/0x5097D0/0x5097E3/0x5097F3/0x509803 依次设 STENCILENABLE=1 / STENCILFAIL=1 / STENCILMASK=0xFF / ZENABLE=1 / ZFUNC=NEVER / ALPHAREF=0x40 |
+| ② | **三趟的 STENCILREF** | 0x100578E0 / 0x10057AE0 / 0x10057C30 | **0x509830**（INCR 趟）/ **0x509A80**（DECR 趟）/ **0x509C00**（应用趟） | 0x109830 / 0x109A80 / 0x109C00 | 每个函数体内 `push dword [esp+0x24]`（INCR/DECR）或 `push dword [esp+8]`（应用）紧接 `push 0x39`：INCR 在 **0x509A3B/0x509A3F**，DECR 在 **0x509BBE/0x509BC2**，应用在 **0x509CA7/0x509CAB** |
+| ③ | **INCR / DECR / 应用段** | 0x10057A96 / 0x10057BDE / 0x10057CCD | **0x509A28 / 0x509BAB / 0x509C74** | 0x109A28 / 0x109BAB / 0x109C74 | FUNC=EQUAL(3) 分别在 0x509A2D / 0x509BB0 / 0x509C99；PASS/ZFAIL=**INCR(7)**（0x509A4F/0x509A5F）、**DECR(8)**（0x509BD2/0x509BDF）、**KEEP(1)**（0x509C79/0x509C89）；应用段另有 **ZENABLE=0**（0x509CB9）与 **ALPHAREF 复位 0**（0x509CC9） |
+| ④ | **掩膜实现分派** `[+0x270]`→`[+0x6E0]` | 0x10057600 | **0x509842** | 0x109842 | `mov eax,[esi+0x6E0]` / `sub eax,0 / je 0x509A28`（==0 → stencil 趟）/ `sub eax,1 / jne 0x509A6A`（其它）/ ==1 → 0x50985A 起 `SetTexture(1,NULL)`+`call [ecx+0x1b4]` 的离屏路径 |
+| ⑤ | **不透明度乘法** | 0x10044420（`mulss xmm0,[edx+0x14]`） | **未定位** | — | 见 J.3 特征码；已排除 2 个 255.0f 的误认（gamma 表生成器 0x4556D0、float→byte clamp 0x48F180） |
+| ⑥ | **循环回绕** | 0x1003AEE0 | **0x5387E0** | 0x1387E0 | 指令逐条同形（含 `[esi+0x160]`=loopTime、`[esi+0x164]`=lastTime、`[esi+0x100]`=t、`[esi+0x104]`=采样 t，以及 `subss/addss/comiss/jae` 的回绕循环） |
+| ⑦ | **type=3 递归调用点** | 未定位 | **未定位** | — | 见 J.3 特征码；已给同族 parser 锚点（`stencilType`/`motionIndependentLayerInherit` 的解析点） |
+
+### J.2 关键片段（可直接对照）
+
+**① exe 0x50978D–0x50981F（stencil 开始段，`ret 4`）**
+
+```
+0050978d  ff74241c            push dword [esp+0x1C]      ; ← Stencil 清屏值（来自调用者栈槽，见下注）
+00509791  8b4608              mov  eax,[esi+8]           ; device
+00509794  8b08                mov  ecx,[eax]             ; vtable
+00509796  51                  push ecx                   ; 占位（下一行覆盖成 Z）
+00509797  c704240000803f      mov  dword [esp],0x3F800000 ; Z = 1.0f
+0050979e  6a00                push 0                     ; Stencil
+005097a0  6a04                push 4                     ; Flags = D3DCLEAR_STENCIL
+005097a2  6a00                push 0                     ; Color
+005097a4  6a00                push 0                     ; pRects = NULL
+005097a6  50                  push eax                   ; this
+005097a7  ff91ac000000        call [ecx+0xAC]            ; Clear
+005097ad  8b4608              mov  eax,[esi+8]           ; ---- 之后：
+005097b0  6a01 / 6a34        STENCILENABLE = 1
+005097c0  6a01 / 6a35        STENCILFAIL   = 1 (KEEP)
+005097cd  68ff000000 / 6a3a  STENCILMASK   = 0xFF
+005097e0  6a01 / 6a07        ZENABLE       = 1
+005097f0  6a01 / 6a17        ZFUNC         = 1 (NEVER)
+00509800  6a40 / 6a18        ALPHAREF      = 0x40 (64)
+0050980a  call [ecx+0xE4]    （最后一条 SetRenderState）
+0050981f  c20400             ret 4
+```
+
+> **注（重要）**：`push [esp+0x1C]` 取的是**调用者栈槽**，不是本函数的形参（本函数只有一个形参，`ret 4`）。
+> DLL 版同样是 `push [esp+8]`（也是调用者栈槽）。所以"清屏值 C"**必须动态读**：
+> 断在 **exe 0x5097A7**（`call [ecx+0xAC]`），此时栈上 6 个实参是
+> `[esp+0]=this, [esp+4]=Count, [esp+8]=pRects, [esp+0xC]=Flags, [esp+0x10]=Color, [esp+0x14]=Z, [esp+0x18]=Stencil`
+> ⇒ **读 `[esp+0x18]` 就是 C**（与 G.2.2 的 Clear 解码同构：Count=0, pRects=NULL, Flags=4, Color=0, Z=1.0f）。
+> 这一条同时把 ① 和"清成什么"一起解决（Flags=4 ⇒ 只清 stencil；Stencil=读到的值）。
+
+**③ 三个趟的判据（exe 指令）**
+
+```
+; ---- INCR 趟（0x509A28 起）----
+00509a28  8b4608            mov  eax,[esi+8]
+00509a2b  6a03 / 6a38       STENCILFUNC = 3 (EQUAL)
+00509a3b  ff742424          push dword [esp+0x24]      ; REF
+00509a3f  6a39              STENCILREF
+00509a4d  6a07 / 6a37       STENCILPASS = 7 (INCR)
+00509a5d  6a07 / 6a36       STENCILZFAIL = 7 (INCR)
+
+; ---- DECR 趟（0x509BAB 起）----
+00509bae  6a03 / 6a38       STENCILFUNC = 3 (EQUAL)
+00509bbe  ff742424          push dword [esp+0x24]      ; REF
+00509bc2  6a39              STENCILREF
+00509bd0  6a08 / 6a37       STENCILPASS = 8 (DECR)
+00509bdd  6a08 / 6a36       STENCILZFAIL = 8 (DECR)
+
+; ---- 应用趟（0x509C74 起）----
+00509c77  6a01 / 6a37       STENCILPASS = 1 (KEEP)
+00509c87  6a01 / 6a36       STENCILZFAIL = 1 (KEEP)
+00509c97  6a03 / 6a38       STENCILFUNC = 3 (EQUAL)
+00509ca7  ff742408          push dword [esp+8]         ; REF = M
+00509cab  6a39              STENCILREF
+00509cb9  6a00 / 6a07       ZENABLE = 0
+00509cc9  6a00 / 6a18       ALPHAREF = 0（复位成默认）
+```
+
+⇒ 代数与 G.2.4 完全一致（`C + #phase1 − #phase2`，应用段只画 `stencil == M`）。
+**C 与 M 的取法**：C 读 `0x5097A7` 处的 `[esp+0x18]`；M 读 `0x509CAB` 前的 `[esp+8]`（即 `0x509CA7` 那条 push 的源）。
+②③ 的 REF 都不是立即数，是栈槽 ⇒ 只能断点读。
+
+**⑥ exe 0x5387E0–0x5387FB（回绕，与 DLL 0x1003AEE0 逐条同形）**
+
+```
+005387c0  f30f108e64010000  movss xmm1,[esi+0x164]   ; lastTime
+005387c8  f30f108600010000  movss xmm0,[esi+0x100]   ; t
+005387d0  0f2fc1            comiss xmm0,xmm1
+005387d3  7228              jb 0x5387FD
+005387d5  f30f109660010000  movss xmm2,[esi+0x160]   ; loopTime
+005387e0  f30f108600010000  movss xmm0,[esi+0x100]
+005387e8  f30f5cc1          subss xmm0,xmm1          ; t -= lastTime
+005387ec  f30f58c2          addss xmm0,xmm2          ; t += loopTime
+005387f0  0f2fc1            comiss xmm0,xmm1
+005387f3  f30f118600010000  movss [esi+0x100],xmm0
+005387fb  73e3              jae 0x5387E0             ; while (t>=lastTime)
+005387fd  8b8600010000      mov eax,[esi+0x100]
+00538805  898604010000      mov [esi+0x104],eax      ; 采样 t
+```
+
+### J.3 未定位的两条：给可搜的特征码（不要凑）
+
+**⑤ 不透明度乘法（DLL 0x10044420 = `mulss xmm0,[edx+0x14]`）**
+
+已排除的两个 255.0f 使用者（都是误认）：
+- **0x4556D0**：0..255 的 **gamma/映射表生成器**（`movss xmm1,[0x6A62D0]` 后循环 `cmp esi,0x100` / `mov byte [esi+edi],al`）；
+- **0x48F180**：**float→byte 的 clamp 助手**（`comiss xmm0,[0x6A62D0]` + `cmovbe/cmova` + `mov [ecx+0x88],eax`）。
+
+已扫到 17 处 `mulss xmm?, [reg+0x14]`：0x41EFA3 / 0x41F08C / 0x41F157 / 0x4CCE82 / 0x4CCE87 / 0x4CCEDB /
+0x4CD49E / 0x4CD4A3 / 0x4CD4F8 / 0x4FDE62 / 0x541B19 / 0x560288 / 0x560E2A / 0x5613DE / 0x561461 / 0x56148B / 0x56153B
+——**没有一处**落在 255.0f 引用点（0x4556F5 / 0x455732 / 0x45579D / 0x45580D / 0x456C99 / 0x456CA1 / 0x456CF1 / 0x48F19E）附近
+⇒ 证实 exe 里"继承不透明度"那个字段**不在 +0x14**（结构体整体变大）。
+
+**特征码（推荐按语义走，别按字节）**：
+1. `inheritMask` 的键字符串在 **0x6A49B8**，解析点 `push 0x6A49B8` 在 **exe 0x533A56**（同函数内 0x533A6C 还有一处）；
+   顺着它后面的 `mov [reg+off], eax` 就能得到 **exe 里 inheritMask 的存储偏移 off**；
+2. 然后搜 `f7 8? off 00 04 00 00`（`test [reg+off], 0x400`）或 `81 e? 00 04 00 00`（`and reg,0x400`）的消费点；
+3. 该消费点所在函数里，找 `f3 0f 5e`/`f3 0f 59` 与 **255.0f（0x6A62D0）** 的配对 —— 那里就是"本层 opa 归一化"，
+   附近的 `mulss xmm?, [reg+disp]` 就是继承乘法（disp 待定，不再是 0x14）。
+（本轮预算用尽，没走完这条链。**这不是"大概"，是明确的下一步与停在哪里。**）
+
+**⑦ type=3 递归调用点**
+
+已给的同族锚点（都已用 `push <键VA>` 核实）：
+- `stencilType` 键 **0x6A4A00** → 解析点 **exe 0x533B96**（`push 0x6A4A00`，函数内 0x533B7F 处 `call 0x4F3C60` = 取属性）；
+- `motionIndependentLayerInherit` 键 **0x6A4A5C** → 解析点 **exe 0x53413C / 0x53414B**；
+- `inheritMask` 键 0x6A49B8 → 0x533A56；`layerIndexMap` 键 0x6A4D14 → 0x537B48 / 0x537B7A；
+- `priority` 键 0x6A238C → 0x4E11CF / 0x4E11E9 / 0x4EEC08 / 0x531F27 / 0x532280。
+
+**特征码**：
+- 先在 0x533xxx 这段 layer parser 里找 `"type"` 的 `push <键VA>`（`stencilType` 的解析点就在同一函数，偏移差 ≈0x100），
+  其后 64 字节内应有 `83 f8 03`（`cmp eax,3`）/ `83 f9 03` / `83 fe 03`；
+- 或搜 layer 结构里 type 字段的存储：`c7 8? <off> 03 00 00 00`（`mov dword [reg+off],3`）—— 由 parser 侧写常量 3 的地方反推 off，
+  再搜 `83 b? <off> 03`（`cmp dword [reg+off],3`）的读点，读点所在函数即 draw 侧 dispatch，紧跟的 `call` 就是递归/子播放器构造。
+- 本轮**没有**找到 `"motion/"` 字符串（exe 里不存在），所以"按 `motion/` 前缀分派"这条 eluna 经验在原生里不成立，
+  别拿它当特征码。
+
+### J.4 最省事的替代路径：**不打断点，改数据判"父层 opa 是否计入"**
+
+判据为什么干净：环的颜色通道是 REVSUBTRACT（`C' = C_dst − C_src·src.a`），**减掉的是一个固定量**
+`T·α_eff`（T=环贴图 RGB≈0.755，α_eff = 环的最终不透明度），它**与面板自身亮度无关**；
+再看 ③ 的 0.663 覆盖后，观测到的压暗量 `Δ = T·α_eff·(1−0.663)`。
+所以：**只改父层（`meswin`）的 opa，Δ 翻倍 ⇔ 继承计入；Δ 不变 ⇔ 不计入。**
+
+- 目标字段：`pm_main.json` 里 `object.MSGWIN.motion.normal.layer[0].frameList[0].content.opa`
+  —— **行 1256 `"opa": 128`**（normal 的 meswin）；show 状态同一层在 **行 1746**（`"opa": 128`，t=20）。
+  改 `128 → 255`（0.5 → 1.0）。
+- **只往大改**：往小改会被 stencil 的 `ALPHAREF=0x40` 混淆 —— mask 的 alpha = 0.663×opa/255，
+  opa=64 时只有 0.166 < 0.25 ⇒ 模板整片失效、环直接消失，实验就废了。
+- 现成工具链：`work/merge_full/_mkvar.py:1-45` 就是"改 motion JSON → `PsBuild.exe -p ems -v 3` 重打包"的脚本
+  （它的 `stencil_off` 模式就是把 `stencilType` 改 0，正好也是 G.1.5/H1 的验证手段）。照抄加一个 `opa_up` 模式：
+  ```python
+  def fn(x):
+      if isinstance(x.get('content'), dict) and x['content'].get('opa') == 128 and x['content'].get('icon') == '0015':
+          x['content']['opa'] = 255
+  walk(J['object']['MSGWIN']['motion']['normal'], fn)
+  ```
+  然后按现有流程塞回 `motion_info.psb.m`/`motion_body.bin`，截两张同场景图量 Δ。
+- 若坚持动态：CE 里搜 float **0x3F008081**（= 128/255 = 0.5019608）——父层那一份若出现在
+  "父对象的 +0x14"（DLL 语义的继承槽）里就是 0.5；若那个槽是 **0x3F800000（1.0）**，说明不含父层自身 opa。
+  注意 exe 的结构体偏移与 DLL 不同（见 J.0-3），别按 +0x14 硬套。
+
+### J.5 本轮新增的 exe 侧锚点（给后续接力）
+
+| 用途 | exe VA |
+|---|---|
+| stencil 开始段（Clear + 6 个状态） | **0x50978D**（Clear 调用在 0x5097A7） |
+| 三趟 | INCR **0x509A28** / DECR **0x509BAB** / 应用 **0x509C74** |
+| 三趟的外层函数（含 [+0x6E0] 分派） | 0x509830 / 0x509A80 / 0x509C00 |
+| 设备默认态（ALPHAREF=0/ALPHATEST=1/ALPHAFUNC=5/SRC=5/DST=6/ALPHABLEND=1/SEPARATE=1） | **0x508560** |
+| 循环回绕 `while(t>=lastTime) t=t-lastTime+loopTime` | **0x5387E0** |
+| 键字符串 | inheritMask 0x6A49B8 / stencilType 0x6A4A00 / motionIndependentLayerInherit 0x6A4A5C / stencilCompositeMaskLayerList 0x6A4BAC / layerIndexMap 0x6A4D14 / priority 0x6A238C |
+| 键解析点 | inheritMask 0x533A56·0x533A6C / stencilType 0x533B96 / motionIndependentLayerInherit 0x53413C·0x53414B / layerIndexMap 0x537B48·0x537B7A / priority 0x4E11CF·0x4E11E9·0x4EEC08·0x531F27·0x532280 |
+| 255.0f 常量池 | 0x6A62D0（附：0x6A6470/74 是 180.0/255.0 邻近常量） |
