@@ -702,6 +702,17 @@ class StageRenderer(
             val p95 = sorted[(n * 95 / 100).coerceAtMost(n - 1)]
             val over32 = sorted.count { it > 32 }
             AppLog.i("Plamemo", "frame: n=" + n + " avg=" + avg + "ms p95=" + p95 + "ms max=" + sorted.last() + "ms over32=" + over32)
+            // EX472/473：**真实呈现帧率**（不是 1000/单帧耗时 —— 那是"工作量"，不是 fps）。
+            // 每 300 个逻辑帧报一次，用墙钟差算：fps = 帧数 / 实际经过秒数。
+            val wallNow = android.os.SystemClock.uptimeMillis()
+            if (fpsWall0 == 0L) { fpsWall0 = wallNow; fpsFrames0 = frameCount }
+            if (frameCount - fpsFrames0 >= 300) {
+                val dtMs = (wallNow - fpsWall0).coerceAtLeast(1L)
+                val fps = (frameCount - fpsFrames0) * 1000f / dtMs
+                AppLog.i("Plamemo", "fps: " + String.format(java.util.Locale.US, "%.1f", fps) +
+                    " (呈现帧率；单帧工作量 avg " + avg + "ms p95 " + p95 + "ms over32 " + over32 + ")")
+                fpsWall0 = wallNow; fpsFrames0 = frameCount
+            }
         }
     }
 
@@ -14580,6 +14591,8 @@ class StageRenderer(
 
     private var texMiss = 0
     private var blitNanos = 0L
+    private var fpsWall0 = 0L
+    private var fpsFrames0 = 0
     private var blitProgram = 0
     private var blitAPos = -1
     private var blitAUV = -1
