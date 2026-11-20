@@ -1154,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX460 display-hz-probe")
+        log("build EX465 frame-profiler")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1214,6 +1214,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
         renderer.setHelpFadeOn((intent?.getIntExtra("helpfade", 1) ?: 1) != 0)
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
+        // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
+        renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
         // EX452 诊断：--ei blpanel 1 直接开回想面板（不推进剧情）
         if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
             ui.postDelayed({

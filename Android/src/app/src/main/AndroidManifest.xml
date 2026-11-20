@@ -22,6 +22,9 @@
         android:isGame="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:resizeableActivity="false"
         android:theme="@style/Theme.AppCompat.NoActionBar">
         <!-- EX463：声明本应用支持"性能/省电"两种游戏模式（Android 12+ 的 GameMode API） -->
         <meta-data
@@ -30,7 +33,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="landscape"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

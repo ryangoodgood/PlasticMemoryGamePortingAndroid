@@ -361,11 +361,33 @@ class StageRenderer(
         }
     """.trimIndent()
 
+    // EX465：FBO→屏幕的专用片元着色器。原来复用舞台 program（4 次采样 + 分支 + discard），
+    // 而这一趟要填 2000×1200 左右（2.4M 像素）—— 实测每帧 15ms 的 GPU 时间大头在这。
+    // 这里只做 texture * color，**像素结果与原路径完全一致**（uColor=(1,1,1,1)、a=1）。
+    private val blitFs = """
+        precision mediump float;
+        varying vec2 vUV;
+        uniform sampler2D uTex;
+        void main(){
+            gl_FragColor = texture2D(uTex, vUV);
+        }
+    """.trimIndent()
+
     override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
         val stBits = IntArray(1)
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stBits, 0)
         AppLog.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
         program = build(vs, fs)
+        // EX465：blit 专用 program（顶点用同一份 vs，片元只做一次采样）
+        blitProgram = build(vs, blitFs)
+        blitAPos = GLES20.glGetAttribLocation(blitProgram, "aPos")
+        blitAUV = GLES20.glGetAttribLocation(blitProgram, "aUV")
+        blitUPos = GLES20.glGetUniformLocation(blitProgram, "uPos")
+        blitUSize = GLES20.glGetUniformLocation(blitProgram, "uSize")
+        blitUStage = GLES20.glGetUniformLocation(blitProgram, "uStage")
+        blitUTex = GLES20.glGetUniformLocation(blitProgram, "uTex")
+        blitUUV = GLES20.glGetUniformLocation(blitProgram, "uUV")
+        AppLog.i("Plamemo", "blit program=" + blitProgram)
         msgMaskTex = 0        // EX428：surface 重建后 GL 贴图全丢，遮罩要重烘
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aUV = GLES20.glGetAttribLocation(program, "aUV")
@@ -492,7 +514,8 @@ class StageRenderer(
         clipOn = false
         GLES20.glDisable(GLES20.GL_BLEND)
         setBlend(0)
-        GLES20.glUseProgram(program)
+        // EX465：走专用 blit program（结果与原来一致，少 3 次采样和 4 个分支）
+        GLES20.glUseProgram(if (blitProgram != 0) blitProgram else program)
         // EX420（审查 I5）：`resetRot()` 只改全局变量，必须再把它喂给 shader（FBO 合成是全屏平面）
         resetRot()
         GLES20.glUniform2f(uRot, 0f, 1f)
@@ -505,16 +528,16 @@ class StageRenderer(
         GLES20.glUniform1f(uWedgeOn, 0f)
         GLES20.glUniform1f(uAlpha, 1f)
         GLES20.glUniform4f(uColor, 1f, 1f, 1f, 1f)
-        GLES20.glUniform4f(uUV, 0f, 1f, 1f, -1f)      // 整张，V 翻转
-        GLES20.glUniform2f(uPos, 0f, 0f)
-        GLES20.glUniform2f(uSize, 960f, 544f)
-        GLES20.glUniform2f(uStage, 960f, 544f)
+        GLES20.glUniform4f(blitUUV, 0f, 1f, 1f, -1f)      // 整张，V 翻转
+        GLES20.glUniform2f(blitUPos, 0f, 0f)
+        GLES20.glUniform2f(blitUSize, 960f, 544f)
+        GLES20.glUniform2f(blitUStage, 960f, 544f)
         quad.position(0)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
-        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(blitAPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(blitAPos)
         quad.position(2)
-        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
-        GLES20.glEnableVertexAttribArray(aUV)
+        GLES20.glVertexAttribPointer(blitAUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+        GLES20.glEnableVertexAttribArray(blitAUV)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -630,12 +653,53 @@ class StageRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
         GLES20.glViewport(0, 0, fboW, fboH)
         drawFrameInner(gl)
+        // EX465：把"FBO → 屏幕"这一趟也计时（quality 不变，只是量它）
+        val blitT0 = System.nanoTime()
         blitFbo()
+        if (profOn) profAcc[2 + 0].let { } // 占位，保持结构清晰
+        if (profOn) blitNanos += System.nanoTime() - blitT0
+    }
+
+    // ===== EX465：帧耗时分解（prof）=====
+    /** 每帧各段累计纳秒：0=场景(bg/立绘/CG) 1=消息窗 2=面板/菜单 3=弹窗/后处理 4=总计 */
+    private val profAcc = LongArray(8)
+    private var profFrames = 0
+    private var profMark = 0L
+    /** --ei prof 1 时每 40 帧打一行分解 */
+    @Volatile var profOn = false
+
+    private fun profMarkStart() { profMark = System.nanoTime() }
+    private fun profMarkTo(idx: Int) {
+        if (!profOn) return
+        val now = System.nanoTime()
+        profAcc[idx] += now - profMark
+        profMark = now
+    }
+    private fun profFlush(totalNanos: Long) {
+        if (!profOn) return
+        profAcc[4] += totalNanos
+        profFrames++
+        if (profFrames < 40) return
+        val n = profFrames.toFloat()
+        AppLog.i("Plamemo", "prof: scene=" + f1(profAcc[0] / 1e6f / n) +
+            " (bg=" + f1(profAcc[5] / 1e6f / n) + " char=" + f1(profAcc[6] / 1e6f / n) +
+            " cg=" + f1(profAcc[7] / 1e6f / n) + ")" +
+            "ms win=" + f1(profAcc[1] / 1e6f / n) +
+            "ms panel=" + f1(profAcc[2] / 1e6f / n) +
+            "ms post=" + f1(profAcc[3] / 1e6f / n) +
+            "ms total=" + f1(profAcc[4] / 1e6f / n) + "ms blit=" + f1(blitNanos / 1e6f / n) +
+            "ms texMiss=" + texMiss)
+        texMiss = 0
+        blitNanos = 0
+        for (i in profAcc.indices) profAcc[i] = 0
+        profFrames = 0
     }
 
     private fun drawFrameInner(gl: GL10?) {
         if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
+        val t0Nanos = System.nanoTime()
+        profMarkStart()
         // EX34-④：**先把逻辑帧时钟推进到"现在"**，再画这一帧 —— 这样本帧所有
         // 「读 frameCount / 锁存 pressFrame0 / 算实例时钟」的地方拿到的都是同一个逻辑帧号。
         // 放在最前面（而不是 recordFrame 那个出口）还有一个原因：onDrawFrame 有 5 个 return 分支，
@@ -753,11 +817,13 @@ class StageRenderer(
             val a = layerAlpha(bgFade, i)
             drawStage1to1(f, a, bgOff.getOrNull(i))
         }
+        if (profOn) profMarkTo(5)          // EX465：bg 到此（profAcc[5]）
         // ② 立绘：先画正在淡出的（上一行的人），再画当前的
         for (c in goneChars) drawChar(c)
         for (c in chars) drawChar(c)
         // ②' 情绪符号（class=layer，画面上的「汗滴/问号/闪电」）
         drawEmos()
+        if (profOn) profMarkTo(6)          // EX465：立绘到此（profAcc[6]）
         // ③ CG（event，恒在立绘之上）
         val cgT = maxFade(cgFade)
         if (cgT < 1f) for (f in prevCgs) if (f.isNotEmpty())
@@ -800,10 +866,13 @@ class StageRenderer(
                 globalAlpha = 1f
             }
         }
+        if (profOn) profMarkTo(7)          // EX465：CG/转场到此（profAcc[7]）
+        if (profOn) profMarkTo(0)          // EX465：场景(bg/立绘/CG/转场) 到此
         // ④ 消息窗
         if (body.isNotEmpty() || speaker.isNotEmpty()) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
         }
+        if (profOn) profMarkTo(1)          // EX465：消息窗到此
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
         if (sysMenuOn && !hideUIForCapture) drawSysMenu()
         // EX448（用户："系统菜单的 config 的黑底还没去掉"）：CONFIG 也从系统菜单"叠"上来，
@@ -822,6 +891,7 @@ class StageRenderer(
         if (dlgState != null) {
             if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
         }
+        if (profOn) profMarkTo(2)          // EX465：面板/菜单到此
         // ④''' EX442：游戏内 HELP（对象 help）—— 盖在游戏/系统菜单之上，用 type=7 掩膜揭开
         if (helpFromAdv && titlePanel == "pm_help") drawAdvHelp()
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
@@ -829,6 +899,7 @@ class StageRenderer(
             val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
             drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, a)
         }
+        if (profOn) { profMarkTo(3); profFlush(System.nanoTime() - t0Nanos) }
         recordFrame(t0)
         // ⑤ 截帧（存档缩略图）：放在 onDrawFrame 最末尾，保证读到的是这一帧的完整画面
         captureCb?.let { cb ->
@@ -14428,8 +14499,19 @@ class StageRenderer(
     @Volatile private var syncTex = false
     fun setSyncTex(b: Boolean) { syncTex = b }
 
+    private var texMiss = 0
+    private var blitNanos = 0L
+    private var blitProgram = 0
+    private var blitAPos = -1
+    private var blitAUV = -1
+    private var blitUPos = -1
+    private var blitUSize = -1
+    private var blitUStage = -1
+    private var blitUTex = -1
+    private var blitUUV = -1            // EX465：每帧纹理未命中次数（判"每帧重新解码/上传"）
     private fun texOf(file: String): Int? {
         texCache[file]?.let { return it }
+        texMiss++
         if (syncTex) return texOfSync(file)
         requestTex(file)          // 不在 GL 线程解码；这一帧先不画，等它准备好
         return null

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- EX464：只备份存档（files/save/），不要把日志/临时文件也送进云备份 -->
+<full-backup-content>
+    <include domain="file" path="save/" />
+</full-backup-content>

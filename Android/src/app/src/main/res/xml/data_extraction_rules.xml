@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- EX464（API 31+ 的替代写法）：云备份与换机迁移都只带存档 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="save/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="save/" />
+    </device-transfer>
+</data-extraction-rules>
