@@ -627,6 +627,47 @@ class StageRenderer(
      * 卡顿保护：单帧最多补 8 帧（>133 ms 的一帧只算 8 帧，多余的余量丢掉）——
      * 否则切后台回来 / 一次性解码大图之后，动画会"一瞬间跳完"，比慢更难看。
      */
+    // ===== EX470：帧时钟（把"墙钟毫秒换算成帧"改成"逻辑帧"）=====
+    //
+    // 以前所有动画都写成 framesSince(t0) —— 本质是"用毫秒推出帧数"。
+    // 这样做的两个问题：
+    //   ① 卡顿/切后台后动画会**一次性跳完**（因为墙钟走了那么多毫秒）；
+    //   ② 全工程 31 处各写一遍，改 fps 常量就得全改（EX456 把标题面板改成 30fps 就踩过）。
+    // 现在统一走 [framesSince]：按**逻辑帧时钟**（advanceFrameClock 推进的 frameCount）算，
+    // 卡顿保护与 PC 的 suspend() 一致（掉帧不补足，动画从原处继续）。
+    private val clockRing = LongArray(512)      // 每帧记一条：pack(wallMs, frameCount)
+    private var clockRingIdx = 0
+    private var clockRingN = 0
+
+    private fun clockPush(wall: Long, frame: Int) {
+        clockRing[clockRingIdx] = (wall shl 20) or (frame.toLong() and 0xFFFFF)
+        clockRingIdx = (clockRingIdx + 1) and 511
+        if (clockRingN < 512) clockRingN++
+    }
+
+    /** 某个墙钟时刻对应的逻辑帧号（找不到就按 16.67ms/帧线性外推） */
+    private fun frameAtWall(wall: Long): Float {
+        var i = (clockRingIdx - 1) and 511
+        var n = clockRingN
+        while (n > 0) {
+            val v = clockRing[i]
+            val w = v ushr 20
+            val f = (v and 0xFFFFF).toInt()
+            if (w <= wall) return f + ((wall - w) / FRAME_MS).toFloat()
+            i = (i - 1) and 511
+            n--
+        }
+        return frameCount - ((android.os.SystemClock.uptimeMillis() - wall) / FRAME_MS).toFloat()
+    }
+
+    /** 从墙钟时刻 t0 到现在的**逻辑帧差**（t0<=0 视作"很久以前"） */
+    private fun framesSince(t0: Long): Float {
+        if (t0 <= 0L) return 1e9f
+        return frameCount.toFloat() - frameAtWall(t0)
+    }
+
+    /** 30fps 基的动线（标题面板）：帧差 × 0.5 */
+    private fun framesSince30(t0: Long): Float = framesSince(t0) * 0.5f
     private fun advanceFrameClock(now: Long) {
         if (lastDrawAt == 0L) {                 // 首帧：没有上一帧可比，按 1 帧起算
             lastDrawAt = now
@@ -641,6 +682,7 @@ class StageRenderer(
         if (n >= 9) { n = 8; frameAcc = 0.0 } else if (n > 0) frameAcc -= n
         frameStep = n
         frameCount += n
+        clockPush(now, frameCount)      // EX470：记进帧时钟环形缓冲
     }
 
     /** 逻辑帧号（= 60/s 的墙钟帧数；渲染帧率无关）。见 [advanceFrameClock]。 */
@@ -1124,7 +1166,7 @@ class StageRenderer(
             // 菜单关完后由 `drawSysMenu` 清掉 `msgWinHideT0` 并重播 `show`。
             if (msgWinHideT0 != 0L) {
                 val hl = md!!.stateLastTime("MSGWIN", "hide").let { if (it > 0f) it else 11f }
-                val he = (nowMs - msgWinHideT0) / 1000f * 60f
+                val he = framesSince(msgWinHideT0)
                 if (he >= hl) return
                 drawMotionParts("pm_main", md.parts("MSGWIN", "hide", he, emptyMap(), emptyMap()), 1f, 0f, 1f)
                 return
@@ -1136,7 +1178,7 @@ class StageRenderer(
             // 此时以前给 `el = 0` ⇒ `st` 被判成 `show` 且 `t = 0`（show 的第 0 帧是透明/缩小的），
             // 于是每帧都画"刚出现的样子"，窗口就一闪一闪/干脆看不见，日志里正是 `msgwin show t=0` 刷屏。
             // 正确做法：`winStart == 0` 时直接当 `normal`（用一个大于 showLen 的值让它走 else 分支）。
-            val el = if (winStart == 0L) Float.MAX_VALUE else (nowMs - winStart) / 1000f * 60f
+            val el = if (winStart == 0L) Float.MAX_VALUE else framesSince(winStart)
             val st = if (showLen > 0f && el < showLen) "show" else "normal"
             val t = if (st == "show") el else 0f
             val parts = ArrayList<MotionDoc.Part>(32)
@@ -1354,7 +1396,7 @@ class StageRenderer(
         // EX441：相位基准 = **窗出现那一刻**（waitEpoch），20 行里的 setLine 只在新窗时写它。
         // 这里不再"每句清零"，也不再在不可见时清零 —— 灯灭灯亮不该把动画拨回第 0 帧。
         if (waitEpoch == 0L) waitEpoch = now
-        val wf = ((now - waitEpoch) / 1000f * 60f) % wl
+        val wf = (framesSince(waitEpoch)) % wl
         val parts = d.parts("MSGWIN", "key_wait", wf, emptyMap(), emptyMap())
         if (msgWinDbgLeft > 0) AppLog.i("Plamemo", "msgwait wf=" + wf.toInt() + " n=" + parts.size +
             " :: " + parts.joinToString(" | ") { it.label + "/" + it.icon + "@" + it.cx.toInt() + "," + it.cy.toInt() +
@@ -2134,7 +2176,7 @@ class StageRenderer(
     @Volatile private var subPin = -1f
     fun setSubFrame(f: Int) { subPin = f.toFloat(); subMode = 1 }
 
-    private fun menuFrames(): Float = (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f * 60f
+    private fun menuFrames(): Float = framesSince(titleT0)
 
     /** 展开子层：默认选中 LOAD（原版 10.167 s 粉条落到 LOAD 那一行） */
     fun expandSubMenu() {
@@ -2671,7 +2713,7 @@ class StageRenderer(
         var dstate2 = dstate
         var dt = 0f
         if (dlgHideAt > 0L) {
-            dt = (now - dlgHideAt) / 1000f * 60f
+            dt = framesSince(dlgHideAt)
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
             if (dt > 30f) {
@@ -2681,7 +2723,7 @@ class StageRenderer(
                 return
             }
         } else {
-            dt = (now - dlgT0) / 1000f * 60f
+            dt = framesSince(dlgT0)
             val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
@@ -3037,7 +3079,7 @@ class StageRenderer(
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
         val now = android.os.SystemClock.uptimeMillis()
-        val el = (now - sysMenuT0) / 1000f * 60f
+        val el = framesSince(sysMenuT0)
         var st = "normal"; var t = 0f
         if (sysMenuClosing) {
             val len = doc.stateLastTime("SystemMenu", "out")
@@ -3160,9 +3202,7 @@ class StageRenderer(
     @Volatile private var fadeReleaseFlag = false   // 外部线程显式放行（影片首帧 / 加载失败）
     private var fadeLv = 0f
 
-    /** 经过毫秒 → 帧号（引擎 60fps，与 [frameNo] 同一套） */
-    private fun framesSince(t0: Long): Float =
-        (android.os.SystemClock.uptimeMillis() - t0) / 1000f * 60f
+    // EX470：旧的墙钟版 framesSince 已删（统一走上面的逻辑帧版）
 
     /**
      * 开始一段"淡出到黑 → 执行 [then] → 等新内容就绪 → 撤黑"的转场（转场进行中重复调用会被忽略）。
@@ -3931,7 +3971,7 @@ class StageRenderer(
         if (cfgPanelT0 == 0L) return
         val target = if (cfgPanelOpen) 1f else 0f
         val elapsedF = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat()
-                       else (now - cfgPanelT0).toFloat() / 1000f * 60f
+                       else framesSince(cfgPanelT0)
         // EX318（用户："面板收回的速度与 extra 不符"）：收起时**可见运动只有 15 帧**。
         // 依据：EXTRA 的页面 hide 里 list_lay 是 t=0..15 从 108 滑到 880（15 帧就把容器推出屏，
         // 之后 16 帧是空尾）；我们以前把 260 舞台 px 的位移铺满 31 帧、还带 smoothstep ⇒
@@ -4593,7 +4633,7 @@ class StageRenderer(
         val doc = motion("pm_help") ?: run { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
         if (!doc.hasObject("help")) { titlePanel = null; tpClosing = false; helpFromAdv = false; return }
         val now = android.os.SystemClock.uptimeMillis()
-        fun frames(t0: Long): Float = (now - t0) / 1000f * 60f
+        fun frames(t0: Long): Float = framesSince(t0)
         var st = "normal"
         var t = 0f
         if (tpClosing) {
@@ -4653,7 +4693,8 @@ class StageRenderer(
         // 30fps 计**（PSV 就是这个帧率）。我们一直按 60fps 换算 ⇒ config 的 show(46f)/hide(26f)
         // 只用了 767/433ms，PC 是 1533/867ms —— 看起来就是"唰一下就没了"。
         // 这里把标题面板（config / help_title）的时间基改成 30fps。
-        fun frames(t0: Long): Float = (now - t0) / 1000f * 30f
+        // EX470：标题面板按 30fps 基（config show 46 帧 = 1.53s）—— 逻辑帧差 × 0.5
+        fun frames(t0: Long): Float = framesSince30(t0)
         var st = "normal"
         var t = 0f
         if (tpClosing) {
@@ -5795,7 +5836,7 @@ class StageRenderer(
         // EX455：关闭时先播 hide（与 SAVE 面板同一条收尾思路）
         if (backlogClosing) {
             val hideLen = doc.stateLastTime("BACKLOG", "hide").let { if (it > 0f) it else 16f }
-            val cel = (now - backlogCloseT0) / 1000f * 60f
+            val cel = framesSince(backlogCloseT0)
             if (cel >= hideLen) { finishBacklogClose(); return }
             val hp = doc.parts("BACKLOG", "hide", cel, emptyMap(), emptyMap())
             resetRot(); setBlend(0)
@@ -5803,7 +5844,7 @@ class StageRenderer(
             drawMotionParts("pm_backlog", hp, 1f, 0f, 1f)
             return
         }
-        val el = (now - backlogT0) / 1000f * 60f
+        val el = framesSince(backlogT0)
         val showLen = doc.stateLastTime("BACKLOG", "show").let { if (it > 0f) it else 16f }
         val st = if (el < showLen) "show" else "normal"
         val t = if (st == "show") el else 0f
@@ -6485,7 +6526,7 @@ class StageRenderer(
         if (st == "normal") return "normal" to 0f
         val doc = motion("pm_extra_panel")
         val len = doc?.stateLastTime("BG", st) ?: 0f
-        val t = (android.os.SystemClock.uptimeMillis() - bgT0) / 1000f * 60f
+        val t = framesSince(bgT0)
         if (len > 0f && t >= len) {
             bgState = "normal"
             if (st == "hide" && bgExitAfterHide) {
@@ -7570,7 +7611,7 @@ class StageRenderer(
     private fun extraHideFrame(span: Float): Float {
         if (!hideTransOn) return -1f
         val len = if (span > 0f) span else 1f
-        val f = (android.os.SystemClock.uptimeMillis() - hideT0) / 1000f * 60f
+        val f = framesSince(hideT0)
         if (f >= len) { hideTransOn = false; hideDone = true; return -1f }
         return f
     }
@@ -7578,7 +7619,7 @@ class StageRenderer(
     private fun extraTransFrame(span: Float): Float {
         if (!transOn) return -1f
         val len = if (span > 0f) span else 1f
-        val f = (android.os.SystemClock.uptimeMillis() - transT0) / 1000f * 60f
+        val f = framesSince(transT0)
         if (f >= len) {
             transOn = false
             finishOpenProbe("EXTRA 页面 show 播完")   // EX309 耗时探针
@@ -9147,7 +9188,7 @@ class StageRenderer(
     private fun saveLoadPhase(): Pair<String, Float> {
         val now = android.os.SystemClock.uptimeMillis()
         if (slCloseT0 > 0L) {
-            val t = (now - slCloseT0) / 1000f * 60f
+            val t = framesSince(slCloseT0)
             // EX359（用户答"类型1：满亮菜单一闪"）：**这里原来直接 `clearScreen()`** —— 收起播完那一帧
             // 面板就撤了，而 MainActivity 那边的延时兜底（340 ms）还没到 ⇒ 中间约 4 帧是**满亮菜单**
             // （黑幕为 0）。改成在同一帧里"起淡出(alpha=1) + 撤面板"，黑幕层一直压着，32 帧淡回。
@@ -9160,7 +9201,7 @@ class StageRenderer(
             return "hide" to t
         }
         if (slOpenT0 > 0L) {
-            val t = (now - slOpenT0) / 1000f * 60f
+            val t = framesSince(slOpenT0)
             if (t >= 16f) { slOpenT0 = 0L; return "normal" to 0f }
             return "show" to t
         }
@@ -12579,7 +12620,7 @@ class StageRenderer(
             val f = (frameCount - diaryHideF0).toFloat()
             diaryHideDoneFrames = f.toInt()
             // 兜底：只在"帧不推进/数据取不到"时放行（31 帧 @60fps 用不到它），绝不留在黑屏/卡住
-            val wallF = (android.os.SystemClock.uptimeMillis() - diaryHideT0) / 1000f * 60f
+            val wallF = framesSince(diaryHideT0)
             if (!names.contains("hide") || hideLen <= 0f || f >= hideLen || wallF > 300f) {
                 finishDiaryHide(if (wallF > 300f) "墙钟兜底 300 帧" else "数据 31 帧播完")
                 return                       // 这一帧起不再画正文页 ⇒ MEMORY 的 21 格露出来
@@ -12593,7 +12634,7 @@ class StageRenderer(
             val nav = diaryNavState!!
             val navLen = d.stateLastTime("diary", nav)
             val f = (frameCount - diaryNavF0).toFloat()
-            val wallF = (android.os.SystemClock.uptimeMillis() - diaryNavT0) / 1000f * 60f
+            val wallF = framesSince(diaryNavT0)
             if (!names.contains(nav) || navLen <= 0f || f >= navLen || wallF > 200f) {
                 AppLog.i("Plamemo", "diary: 翻篇 " + nav + " 播完（" + diaryNavFrame() + "/" +
                         f1(navLen) + " 帧" + (if (wallF > 200f) "，墙钟兜底" else "") + "）→ normal idx=" +
@@ -12609,7 +12650,7 @@ class StageRenderer(
             }
         } else if (diaryShowT0 > 0L) {
             val showLen = d.stateLastTime("diary", "show")
-            stT = (android.os.SystemClock.uptimeMillis() - diaryShowT0) / 1000f * 60f
+            stT = framesSince(diaryShowT0)
             if (showLen > 0f && stT < showLen && names.contains("show")) {
                 stt = "show"
             } else {
@@ -12891,7 +12932,7 @@ class StageRenderer(
             cgAlpha = (cgSwapF / CG_FADE_OUT).coerceIn(0f, 1f)       // 拍B：fade_in 32 帧
         } else if (cgFadeT0 > 0L) {
             // EX23：新图就绪后按 8/255 每帧升 alpha（≈32 帧）= 脚本 Init2() 的 fade_in
-            val ft = (android.os.SystemClock.uptimeMillis() - cgFadeT0) / 1000f * 60f
+            val ft = framesSince(cgFadeT0)
             cgAlpha = (ft * 8f / 255f).coerceIn(0f, 1f)
             if (cgAlpha >= 1f) cgFadeT0 = 0L
         }
@@ -14101,7 +14142,7 @@ class StageRenderer(
         val doc = motion() ?: return false
         // EX370：入场（菜单 → 游戏/卡片）先播数据里的 `TITLEMENU/hide`（31 帧黑 wipe），播完再切。
         if (titleHideT0 > 0L) {
-            val hf = (android.os.SystemClock.uptimeMillis() - titleHideT0) / 1000f * 60f
+            val hf = framesSince(titleHideT0)
             val hl = doc.stateLastTime("TITLEMENU", "hide").let { if (it > 0f) it else 31f }
             if (hf >= hl) {
                 titleHideT0 = 0L
@@ -14135,7 +14176,7 @@ class StageRenderer(
         // EX408：静态卡片（boot 期间当视频背景）⇒ 固定在第 0 帧，摩天轮/START 闪烁都不动
         val elapsed = if (titleStatic) 0f
                       else if (titleFreeze >= 0f) titleFreeze
-                      else (android.os.SystemClock.uptimeMillis() - titleT0) / 1000f * 60f
+                      else framesSince(titleT0)
         // 三个离散参数必须给默认值：
         //  · param   = 菜单项（TITLE_MENU_BASE/normal 的 parameter，0..5，拖动光标）
         //  · select  = 按钮四态（bt_*/select 的 parameter，0..4 → off/on/over/out/press）
@@ -14170,7 +14211,7 @@ class StageRenderer(
                     // 帧数直接取数据（pm_title.json 的 TITLEMENU/show3.lastTime = 31）。
                     val rt = menuReturnT0
                     if (rt > 0L) {
-                        val rf = (android.os.SystemClock.uptimeMillis() - rt) / 1000f * 60f
+                        val rf = framesSince(rt)
                         val rl = doc.stateLastTime("TITLEMENU", "show3").let { if (it > 0f) it else 31f }
                         if (rf < rl) { passes.add(Triple("TITLEMENU", "show3", rf)); return }
                         menuReturnT0 = 0L
