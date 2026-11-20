@@ -533,9 +533,15 @@ class MainActivity : AppCompatActivity() {
                             // EX453：点面板**外面** = 关闭（与 SAVE 面板同一条处理方式）
                             if (renderer.backlogHitOutside(pd[0], pd[1])) {
                                 renderer.closeBacklog()
+                                if (waitingChoice) choices.visibility = View.VISIBLE
                                 pacerKick()
                                 view.requestRender()
                                 log("backlog close: 点面板外")
+                            } else if (renderer.backlogSliderHit(pd[0], pd[1])) {
+                                // EX493：滑条（PC `setHistoryPosition` → `setSliderJump`）
+                                backlogSliderDrag = true
+                                renderer.backlogSliderTo(pd[1])
+                                pacerKick(); view.requestRender()
                             } else {
                                 backlogTouchY = pd[1]
                                 backlogY0 = pd[1]
@@ -686,9 +692,15 @@ class MainActivity : AppCompatActivity() {
                         // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
                         if (renderer.backlogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
+                            if (backlogSliderDrag) {
+                                renderer.backlogSliderTo(pd[1])
+                                pacerKick(); view.requestRender()
+                                return@setOnTouchListener true
+                            }
                             // EX493：PC 把**手指位移**直接累加到 m_top（override.nut:625-671 `m_swipescr`），
                             // 所以这里按舞台 px 滚动，不再"每 24px 滚一行"（旧版的整数行滚动是自造的）。
-                            val dy = backlogTouchY - pd[1]
+                            // 手指**向下**（pd[1] 变大）为正 ⇒ 列表跟着手指走（PC m_swipescr 同口径）
+                            val dy = pd[1] - backlogTouchY
                             if (Math.abs(dy) >= 1f) {
                                 renderer.backlogScrollBy(dy)
                                 backlogTouchY = pd[1]
@@ -899,6 +911,11 @@ class MainActivity : AppCompatActivity() {
                         // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
                         // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
                         if (renderer.backlogOpen()) {
+                            if (backlogSliderDrag) {
+                                backlogSliderDrag = false
+                                pacerKick(); view.requestRender()
+                                return@setOnTouchListener true
+                            }
                             val pb = renderer.screenToStage(e.x, e.y)
                             if (!backlogDragged) {
                                 val idx = renderer.backlogTapAt(pb[0], pb[1])
@@ -1331,7 +1348,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX493 bl-panel-src-panel60")
+        log("build EX494 bl-align-slider-ring30")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1823,7 +1840,8 @@ class MainActivity : AppCompatActivity() {
                     intent?.takeIf { it.hasExtra("bm19") }?.let { renderer.setBm19(it.getIntExtra("bm19", 1) == 1) }
                     intent?.takeIf { it.hasExtra("bm21") }?.let { renderer.bm21Mode = it.getIntExtra("bm21", 2) }
                     // EX438f：环的明暗（0..100，默认 45）
-                    intent?.takeIf { it.hasExtra("ringlight") }?.let { renderer.ringLight = it.getIntExtra("ringlight", 70) / 100f }
+                    // EX494：默认 70 → 30（实测 70 时环把亮像素压掉 123/255，PC 参照 ≤2/255；见 StageRenderer.ringLight 注释）
+        intent?.takeIf { it.hasExtra("ringlight") }?.let { renderer.ringLight = it.getIntExtra("ringlight", 30) / 100f }
         // EX487：默认**开**（数据里 meswin 的 children 就是这两条环）；--ei ringring 0 关掉
         renderer.msgWinRings = (intent?.getIntExtra("ringring", 1) ?: 1) == 1
                     if (dbg) beginGame() else {
@@ -2421,6 +2439,7 @@ class MainActivity : AppCompatActivity() {
         // EX452：回想面板 —— BACK 直接关（PC 的 bt_back 也是 exitProc，override.nut:103）
         if (renderer.backlogOpen()) {
             renderer.closeBacklog()
+            if (waitingChoice) choices.visibility = View.VISIBLE
             pacerKick()
             view.requestRender()
             log("backlog close(panel)")
@@ -3727,6 +3746,8 @@ class MainActivity : AppCompatActivity() {
             "BACKLOG" -> {
                 if ((intent?.getIntExtra("oldbacklog", 0) ?: 0) == 1) showBacklog()
                 else {
+                    // EX494（用户）：选项按钮是 Android View，会盖在回想面板上面 ⇒ 开面板时先收起
+                    choices.visibility = View.GONE
                     closeSysMenuNow()
                     renderer.openBacklog(history.toList())
                     pacerKick()
@@ -5087,6 +5108,8 @@ class MainActivity : AppCompatActivity() {
     /** EX493：这一下手势里手指离按下的位置走了多远（>6 舞台 px = 拖动，松手不当点击） */
     private var backlogY0 = 0f
     private var backlogDragged = false
+    /** EX493：这一下手势按在回想面板的滑条上（拖动滑条 = 改视角位置） */
+    private var backlogSliderDrag = false
     /** EX460：hz 参数指定的目标刷新率（0 = 自动取设备最高档） */
     private var hzOverride = 0
 

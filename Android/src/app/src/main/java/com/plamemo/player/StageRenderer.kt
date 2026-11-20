@@ -6015,10 +6015,11 @@ class StageRenderer(
     private fun blRowTop(i: Int): Float {
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
         val winBot = win[1] + win[3]
-        if (backlogRows2.isEmpty()) return winBot - 26f
-        // 最新一行：蓝胶囊底边离窗底 8px（胶囊半高 = 14×(lines/1)，数据里
-        // 0002/0003/0004 就是 28/58/86 高 ⇒ 1/2/3 行）
-        var y = winBot - 8f - 14f * backlogRows2[0].lines
+        if (backlogRows2.isEmpty()) return winBot - 8f - BL_LINE_H
+        // 返回的是**蓝胶囊的顶边**（数据 `bt_win/on/cursor3` 的 coord y=-45，而该图标的 originY=0
+        // ⇒ 那个 coord 就是顶边；0002/0003/0004 的高度 28/58/86 = 1/2/3 行 ×30）。
+        // 最新一行：胶囊底边离窗底 8px，其余按行高往上叠。
+        var y = winBot - 8f - BL_LINE_H * backlogRows2[0].lines
         var k = 0
         while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
         return y + backlogScroll
@@ -6066,12 +6067,77 @@ class StageRenderer(
     /** 滚动（舞台 px；PC 直接把手指位移喂给 `m_top`，见 `getScroll`/override.nut:730-788） */
     fun backlogScrollBy(px: Float) {
         if (backlogRows2.isEmpty()) return
+        // 入参 px = **手指向下为正**（MainActivity 传 pd[1]-backlogTouchY）；列表跟着手指走。
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
         // 可滚范围 = 全部行高 − 窗口高（贴底时不能再往上、贴顶时不能再往下）
         val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
         val maxScroll = (total - win[3]).coerceAtLeast(0f)
         // 手指向下（px>0）= 列表跟着往下、露出更早的行；向上拖回最新（钳到 0）。
         backlogScroll = (backlogScroll + px).coerceIn(0f, maxScroll)
+        // PC 滚动时 `updateBuf` 会把选中更新成**窗中心那一行**（override.nut:841-849）——
+        // 所以"选中"始终跟着视角走，滑条也就跟着视角走。
+        backlogSel = blRowAtWindowCenter()
+    }
+
+
+    /** 滑条命中区（数据 `slide/slide/bar`：x 934 附近、y 80..488；给 12px 宽的手感余量） */
+    fun backlogSliderHit(sx: Float, sy: Float): Boolean {
+        val win = blWinRect() ?: return false
+        if (sy < win[1] || sy > win[1] + win[3]) return false
+        return sx >= win[0] + win[2] - 40f && sx <= win[0] + win[2] + 20f
+    }
+
+    /**
+     * 拖滑条（PC `setHistoryPosition(value)` → `setSliderJump`，override.nut:1298-1309 / 1365-1510）：
+     * 位置比例 → 行下标（0 = 最老、1 = 最新），选中它并把它**居中**；其余行按行高往上/下重新叠。
+     */
+    fun backlogSliderTo(sy: Float) {
+        val win = blWinRect() ?: return
+        if (backlogRows2.isEmpty()) return
+        // 滑条位置 → 滚动量（0 = 最老、1 = 最新，与 PC 的 pos 同口径）
+        val frac = ((sy - win[1]) / win[3]).coerceIn(0f, 1f)
+        backlogScroll = (1f - frac) * blMaxScroll()
+        // 视角动完，选中跟着窗中心那一行（PC `updateBuf` 的 pagejump 分支）
+        backlogSel = blRowAtWindowCenter()
+    }
+
+    /** 可滚上限 = 全部行高 − 窗高 */
+    private fun blMaxScroll(): Float {
+        if (backlogRows2.isEmpty()) return 0f
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
+        return (total - win[3]).coerceAtLeast(0f)
+    }
+
+    /** 滑条值：1 = 贴底（最新）、0 = 顶（最老） */
+    private fun blSliderValue(): Float {
+        val max = blMaxScroll()
+        if (max <= 0.01f) return 1f
+        return (1f - (backlogScroll / max)).coerceIn(0f, 1f)
+    }
+
+    /** 窗中心那一行（滚到哪就选哪，PC 的 m_linecursor = BUF_HEIGHT/2） */
+    private fun blRowAtWindowCenter(): Int {
+        val win = blWinRect() ?: return 0
+        val mid = win[1] + win[3] / 2f
+        var best = 0; var bestD = Float.MAX_VALUE
+        for (i in backlogRows2.indices) {
+            val c = blRowTop(i) + backlogRows2[i].lines * BL_LINE_H / 2f
+            val d = kotlin.math.abs(c - mid)
+            if (d < bestD) { bestD = d; best = i }
+        }
+        return best
+    }
+
+    /** 只看布局、不含滚动的行顶（滑条跳转要用） */
+    private fun blRowTopNoScroll(i: Int): Float {
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val winBot = win[1] + win[3]
+        if (backlogRows2.isEmpty()) return winBot - 8f - BL_LINE_H
+        var y = winBot - 8f - BL_LINE_H * backlogRows2[0].lines
+        var k = 0
+        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
+        return y
     }
 
     /**
@@ -6080,6 +6146,8 @@ class StageRenderer(
      * 返回被点的行（0 = 最新）；-1 = 没点到行。
      */
     fun backlogTapAt(sx: Float, sy: Float): Int {
+        // 打开面板的那一次松手（同一个手势）不要当成"点行"：面板刚开 <6 帧时忽略。
+        if (framesSince(backlogT0) < 6f) return -1
         // 注意：`maskRect` 对 BACKLOG/normal 可能返回 null（它的 type=7 在**实例里**，不在顶层）；
         // 那就用数据实测的窗矩形兜底，别直接 return -1（否则"点哪都没反应"）。
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
@@ -6123,8 +6191,12 @@ class StageRenderer(
         //   `pos = m_historynum[m_msgcursor] / historyDispMax`（0 = 最老、1 = 最新），喂给 `slide` 的 `value`；
         //   `slide/slide` 的 `value` 是**连续参数**（0..1、division 99）⇒ 帧 = value*99，滑块 y 从 -177 到 +177。
         val totalRows = backlogRows2.size
-        val sliderPos = if (totalRows <= 1) 1f
-            else ((totalRows - 1 - backlogSel).toFloat() / (totalRows - 1).toFloat())
+        // 滑条位置 = **视角位置**（用户 2026-11-23："滑条不该跟着 backlog 视角在哪走吗"）：
+        // PC 的 `pos = m_historynum[m_msgcursor]/historyDispMax` 之所以等价，是因为它滚动后
+        // `updateBuf` 会把 `m_msgcursor` 更新成**窗中心那一行**（override.nut:831-849）——
+        // 也就是 PC 的"选中"始终跟着视角。这里直接用滚动量算，语义更直：
+        //   scroll=0（贴底、最新）⇒ 1.0；滚到最上面 ⇒ 0.0。
+        val sliderPos = if (totalRows <= 1) 1f else blSliderValue()
         val parts = doc.partsWithVars("BACKLOG", st, t, emptyMap(), emptyMap(), emptyMap(), t,
             "", emptyMap(), mapOf("slide" to mapOf("value" to sliderPos)))
         if (screenPanelDbg) AppLog.i("Plamemo", "backlog parts=" + parts.size + " :: " +
@@ -6152,6 +6224,7 @@ class StageRenderer(
         // 行的锚点取**蓝胶囊中心**：`cursor3` 的 coord 是 (0,-45)（数据），它就是"选中行背景"，
         // 高度 28/58/86 = 1/2/3 行（tex 0002/0003/0004）⇒ 行的视觉中心 = 控件局部 y=-45。
         // 所以把 `blRowTop(i)`（行中心）对到 272-45=227 上。
+        // 部件按**胶囊顶**对齐：单独采样时胶囊顶在 272-45=227。
         val baseCenterY = 272f - 45f
         val dxFix = BL_ROW0_X - 480f
         val textX = BL_ROW0_X + rel[0]                 // = 214（数据框左缘）
@@ -6185,13 +6258,13 @@ class StageRenderer(
             val c = if (isSel) 1f else cr
             val cg2 = if (isSel) 1f else cg
             val cb2 = if (isSel) 1f else cb
-            // 名字框（数据 -64..-40，中心 -52）⇒ 相对行中心 -7；名字 16px 画在框内
+            // 名字框（数据 -64..-40）⇒ 相对胶囊顶 -19..+5；16px 字画在框内偏上
             if (row.name.isNotEmpty()) {
-                drawTextRun(fontCodes16, "textfont16", row.name, nameX, top - 7f - 8f + 1f, c, cg2, cb2, 1f, 1f)
+                drawTextRun(fontCodes16, "textfont16", row.name, nameX, top - 15f, c, cg2, cb2, 1f, 1f)
             }
-            // 正文：**以行中心为中线**排 lines 行（文字块高 = lines*30），行距 30、字号 20
+            // 正文：文字框顶 = 胶囊顶 +5（数据里 text 框 -40、cursor3 顶 -45），行距 30、字号 20
             val rowsText = row.text.split("\n")
-            val textTop0 = top - row.lines * BL_LINE_H / 2f + 3f
+            val textTop0 = top + 5f
             for (li in rowsText.indices) {
                 if (li >= row.lines) break
                 drawTextRun(fontCodes, "textfont24", rowsText[li], textX, textTop0 + li * BL_LINE_H,
@@ -14796,8 +14869,19 @@ class StageRenderer(
     // （exe @0x2A3AC8 / emotedriver.dll @0x1007DCF0：BLENDOP=3, DESTBLEND=1(ONE), SRCBLEND=5(SRCALPHA)）。
     // 默认改成 1（REVSUBTRACT + SRC_ALPHA/ONE）；0=alpha、2=dst*(1-a) 保留做 A/B。
     @Volatile var bm21Mode = 1
-    /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
-    @Volatile var ringLight = 1.0f
+    /**
+     * 环的明暗系数（直接乘进最终的 alpha）。`--ei ringlight 0..100`。
+     *
+     * EX494（用户 2026-11-23："环的颜色确实深了"）：实测（`_shots/ex493/r0|r1|r2.png` 三张同一句的
+     * 逐像素差）—— `ringlight 70` 时环能把一个 **252 的亮像素压到 127**（Δ=123/255；两环重叠处更深），
+     * `35` 时最大 Δ≈20。而 PC 参照（EX486 匹配滤波）的等效贡献 **≤2/255**。
+     *
+     * 链条：减法量 = tex.rgb × src.a，而 src.a = `Part.opa`(0.502 = 父层 meswin 的 opa 计入)
+     * × `wt`(窗 alpha) × 本系数；着色器只把 uColor.a 乘进 alpha、**RGB 不乘**（`StageRenderer` 的
+     * 片元 `vec4(c.rgb*uColor.rgb, c.a*uColor.a*a)`）⇒ 视觉重量 ≈ 0.5 × 本系数。
+     * 所以"全强度 1.0"约等于把窗内亮点压掉一半，偏狠；默认收到 **0.30**。
+     */
+    @Volatile var ringLight = 0.30f
     fun setBm19(b: Boolean) { bm19Multiply = b }
     /**
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
