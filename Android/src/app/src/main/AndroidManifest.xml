@@ -6,11 +6,18 @@
         没有这条属性时系统会直接连数据一起删。这是 Android 侧的附加属性，
         **不影响** save/0000、save/0001 的 PC 二进制格式（PC 版照旧逐字节读）。
     -->
+    <!--
+        EX461（用户："把应用属性改成游戏，我用游戏模式跑一遍"）：告诉系统这是个游戏 ——
+        android:appCategory="game"（API 26+；Android 10 起厂商的游戏模式/高刷白名单认的就是它）
+        + android:isGame="true"（老的兼容位）。两个都写，vivo/华为的游戏助手才认。
+    -->
     <application
         android:allowBackup="true"
         android:hasFragileUserData="true"
         android:label="Plamemo Player"
         android:supportsRtl="true"
+        android:appCategory="game"
+        android:isGame="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
         <activity
             android:name=".MainActivity"
