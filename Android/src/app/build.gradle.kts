@@ -21,6 +21,21 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
+    // EX462：release 构建（不可调试）——有些 ROM 的游戏模式会跳过 debuggable 应用。
+    // 用 debug 签名，包名不变，可直接覆盖安装。
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+            // 离线构建没有 lint-gradle 缓存，跳过 lintVital（不影响产物）
+            lint { checkReleaseBuilds = false; abortOnError = false }
+        }
+        getByName("debug") {
+            isMinifyEnabled = false
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
