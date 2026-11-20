@@ -1216,6 +1216,7 @@ class MainActivity : AppCompatActivity() {
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
         // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
+        renderer.noDraw = (intent?.getIntExtra("nodraw", 0) ?: 0) == 1
         // EX452 诊断：--ei blpanel 1 直接开回想面板（不推进剧情）
         if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
             ui.postDelayed({

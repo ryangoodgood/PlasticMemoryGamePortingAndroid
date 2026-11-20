@@ -377,6 +377,10 @@ class StageRenderer(
         val stBits = IntArray(1)
         GLES20.glGetIntegerv(GLES20.GL_STENCIL_BITS, stBits, 0)
         AppLog.i("Plamemo", "onSurfaceCreated stencilBits=" + stBits[0])
+        // EX466：GPU 身份（判是不是掉到软件渲染/弱 GPU 上）
+        AppLog.i("Plamemo", "GPU renderer=" + GLES20.glGetString(GLES20.GL_RENDERER) +
+            " vendor=" + GLES20.glGetString(GLES20.GL_VENDOR) +
+            " version=" + GLES20.glGetString(GLES20.GL_VERSION))
         program = build(vs, fs)
         // EX465：blit 专用 program（顶点用同一份 vs，片元只做一次采样）
         blitProgram = build(vs, blitFs)
@@ -695,7 +699,18 @@ class StageRenderer(
         profFrames = 0
     }
 
+    /** EX466 诊断：--ei nodraw 1 时只清屏，用来判"帧时间到底耗在绘制上还是耗在等垂直同步" */
+    @Volatile var noDraw = false
+
     private fun drawFrameInner(gl: GL10?) {
+        if (noDraw) {
+            val t = android.os.SystemClock.uptimeMillis()
+            advanceFrameClock(t)                  // 时钟照走，否则 recordFrame 永远不出统计
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            recordFrame(t)
+            return
+        }
         if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
         val t0 = android.os.SystemClock.uptimeMillis()
         val t0Nanos = System.nanoTime()
