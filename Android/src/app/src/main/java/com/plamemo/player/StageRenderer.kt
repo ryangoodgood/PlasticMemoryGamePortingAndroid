@@ -1345,7 +1345,10 @@ class StageRenderer(
             val parts = doc.parts("MSGWIN", "normal", 0f, emptyMap(), emptyMap())
                 .filter { it.label != "ring1" && it.label != "ring2" }
             if (parts.isEmpty()) return 0
-            msgWinMaskParts = parts       // EX483：stencil 写模板用同一批部件
+            // EX484：数据里**只有 meswin 带 stencilType=1**（环自己的 stencilType=0），
+            // 所以写模板只该用 meswin 这一层（= 窗框的矩形），
+            // 而不是 fuchi/triangle/key_wait 的并集 —— 那会把裁剪区撑大、边缘对不上。
+            msgWinMaskParts = parts.filter { it.label == "meswin" }.ifEmpty { parts }
             drawMotionPartsCanvas(c, "pm_main", parts, 1f, 0f, 1f)
             // alpha 归一化：面板半透明（0.5）不该让环也跟着半暗
             val px = IntArray(960 * 544)
