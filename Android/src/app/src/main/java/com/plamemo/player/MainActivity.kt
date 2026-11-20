@@ -176,16 +176,27 @@ class MainActivity : AppCompatActivity() {
     // 画面内容完全不变：所有动画都按墙钟推进，与渲染帧率无关。
     private val pacer = android.view.Choreographer.getInstance()
     private var pacing = false
+    /** EX468：--ei ondemand 1 时静止不再出图（默认关，验证后再开） */
+    @Volatile private var onDemand = false
+    private var pacerDirty = true
+    private var pacerSkipped = 0
+    private var pacerRendered = 0
     private val pacerCb = object : android.view.Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!pacing) return
-            view.requestRender()
+            val need = !onDemand || pacerDirty || renderer.isAnimating()
+            if (need) {
+                pacerDirty = false
+                pacerRendered++
+                view.requestRender()
+            } else pacerSkipped++
             pacer.postFrameCallback(this)
         }
     }
 
     /** 需要继续出图时调用（原来是设 CONTINUOUS）；现在交给 vsync 节拍器 */
     private fun pacerKick() {
+        pacerDirty = true
         if (!pacing) {
             pacing = true
             view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
@@ -1243,6 +1254,17 @@ class MainActivity : AppCompatActivity() {
         // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
         renderer.noDraw = (intent?.getIntExtra("nodraw", 0) ?: 0) == 1
+        onDemand = (intent?.getIntExtra("ondemand", 0) ?: 0) == 1
+        if (onDemand) {
+            // 每 5 秒报一次"画了多少/跳过多少"，用来判按需渲染到底省不省
+            ui.postDelayed(object : Runnable {
+                override fun run() {
+                    log("ondemand: rendered=" + pacerRendered + " skipped=" + pacerSkipped)
+                    pacerRendered = 0; pacerSkipped = 0
+                    ui.postDelayed(this, 5000L)
+                }
+            }, 5000L)
+        }
         // EX452 诊断：--ei blpanel 1 直接开回想面板（不推进剧情）
         if ((intent?.getIntExtra("blpanel", 0) ?: 0) == 1) {
             ui.postDelayed({

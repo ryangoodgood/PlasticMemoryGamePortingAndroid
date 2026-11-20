@@ -226,6 +226,29 @@ class StageRenderer(
         lipStart = android.os.SystemClock.uptimeMillis()
     }
 
+    // ===== EX468：按需渲染的判据 =====
+    /**
+     * 这一帧"有没有东西在动"。判据**偏保守**：只要不确定就返回 true（宁可多画一帧，也不让动画停住）。
+     * 只有明确静止（面板/对话框/标题都没开、没有转场、没有打字、message 窗不在等待）时返回 false。
+     */
+    fun isAnimating(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!revealed()) return true                        // 打字机在走
+        if (btMs > 0 || transMs > 0) return true            // blacktrans / 整帧转场
+        if (bgFade.any { it > 0 } || cgFade.any { it > 0 }) return true   // 背景/CG 淡入淡出
+        if (goneChars.isNotEmpty()) return true             // 立绘退场淡出
+        if (titleState != null || titlePanel != null) return true         // 标题 / CONFIG / HELP
+        if (screenStateName != null) return true            // EXTRA/SAVE/LOAD/系统面板
+        if (sysMenuOn || sysMenuOpening || sysMenuClosing) return true
+        if (dlgState != null) return true                   // 确认框（带 show/hide 动画）
+        if (backlogT0 > 0L) return true                     // 回想面板
+        if (skinshipOpen()) return true
+        if (fadePhase != FADE_IDLE) return true                 // 淡入淡出（黑幕/转场）
+        if (exFadeT0 != 0L && exFadeFrames > 0f) return true    // 渲染器自持的"从全黑淡出"
+        // ADV 待机：等待三角/沙漏和两个刻度环一直在转 —— 只要消息窗在显示，就当成"在动"
+        if (body.isNotEmpty() || speaker.isNotEmpty()) return true
+        return false
+    }
     private fun lipFrame(): Int {
         val v = lipVols ?: return -1
         if (v.isEmpty()) return -1
