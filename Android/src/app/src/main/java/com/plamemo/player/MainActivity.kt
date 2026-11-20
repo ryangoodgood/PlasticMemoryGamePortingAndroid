@@ -176,6 +176,45 @@ class MainActivity : AppCompatActivity() {
             AppLog.init(cacheDir)
             AppLog.i("PMEmote", "AppLog 就绪: " + (AppLog.path ?: "?"))
         } catch (t: Throwable) {}
+        // EX460（用户："不同设备，有支持 120 的能不能换 120 帧"）：把设备的显示能力打出来，
+        // 并允许 `--ei maxhz 1` 请求最高刷新率模式。手机/平板各跑一次就知道支不支持 120。
+        try {
+            @Suppress("DEPRECATION")
+            val d = windowManager.defaultDisplay
+            val modes = d.supportedModes
+            log("display: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL +
+                " sdk=" + android.os.Build.VERSION.SDK_INT + " current=" + d.mode.modeId +
+                "@" + String.format(java.util.Locale.US, "%.2f", d.refreshRate))
+            log("display modes: " + modes.joinToString(", ") { m ->
+                "id=" + m.modeId + " " + m.physicalWidth + "x" + m.physicalHeight +
+                    "@" + String.format(java.util.Locale.US, "%.2f", m.refreshRate) })
+            if ((intent?.getIntExtra("maxhz", 0) ?: 0) == 1 && modes.isNotEmpty()) {
+                val best = modes.maxByOrNull { it.refreshRate }
+                if (best != null) {
+                    window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+                    log("display: 请求最高刷新率模式 id=" + best.modeId +
+                        " @" + String.format(java.util.Locale.US, "%.2f", best.refreshRate))
+                }
+            }
+        } catch (t: Throwable) { log("display probe fail: " + t) }
+        // 实测垂直同步频率：数 3 秒的 Choreographer 回调（"屏幕真的给你多少帧"）
+        runCatching {
+            val cho = android.view.Choreographer.getInstance()
+            var n = 0
+            var t0 = 0L
+            val cb = object : android.view.Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    if (t0 == 0L) t0 = frameTimeNanos
+                    n++
+                    if (frameTimeNanos - t0 < 3_000_000_000L) cho.postFrameCallback(this)
+                    else log("vsync fps: " + String.format(java.util.Locale.US, "%.1f",
+                        n * 1e9 / (frameTimeNanos - t0)) + " (回调 " + n + " 次/3s)")
+                }
+            }
+            // 等 6 秒再测（避开启动/首次解码，测稳态）
+            android.os.Handler(mainLooper).postDelayed({ runCatching { cho.postFrameCallback(cb) } }, 6000L)
+        }
+        hzOverride = intent?.getIntExtra("hz", 0) ?: 0
         val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
         val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
         // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
@@ -314,6 +353,25 @@ class MainActivity : AppCompatActivity() {
             setEGLConfigChooser(8, 8, 8, 8, 16, 8)
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            // EX460：表面建好后告诉合成器"我们想按这个刷新率出图"（API 30+）。
+            // 光设 preferredDisplayModeId 只改显示模式，不改这个应用的出图节奏。
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                    override fun surfaceCreated(h: android.view.SurfaceHolder) {
+                        val best = pickHz()
+                        if (best > 0f) {
+                            // API 30+：Surface.setFrameRate 才是"按这个刷新率出图"的开关
+                            runCatching {
+                                h.surface.setFrameRate(
+                                    best, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                            }
+                            log("display: setFrameRate " + best)
+                        }
+                    }
+                    override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {}
+                    override fun surfaceDestroyed(h: android.view.SurfaceHolder) {}
+                })
+            }
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
                 when (e.action) {
@@ -1096,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX459 p0-cg1to1-pan-skipfast-seloop-stop")
+        log("build EX460 display-hz-probe")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3823,6 +3881,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 取与图层数组等长的转场时长数组（缺席填 0） */
+    /** EX460：这台设备能给的最高刷新率（0 = 取不到） */
+    private fun pickHz(): Float {
+        // --ei hz 120 可以指定要多少帧；不给就取设备支持的最高档
+        val want = intent?.getIntExtra("hz", 0) ?: 0
+        log("display: pickHz want=" + want + " (extras=" + intent?.extras?.keySet()?.joinToString(",") + ")")
+        if (want > 0) return want.toFloat()
+        return try {
+            @Suppress("DEPRECATION")
+            val modes = windowManager.defaultDisplay.supportedModes
+            modes.maxOfOrNull { it.refreshRate } ?: 0f
+        } catch (t: Throwable) { 0f }
+    }
+
     /** EX459：读 [[x,y],…] 平移表；缺席 = 全 0（返回空表，渲染侧按 0 处理） */
     private fun readXY(o: JSONObject, key: String, n: Int): List<FloatArray> {
         val a = o.optJSONArray(key) ?: return emptyList()
@@ -4797,6 +4868,8 @@ class MainActivity : AppCompatActivity() {
     private var lastQuickPageOffset = 0
     /** EX452：回想面板里手指按下的舞台 y（拖动翻页用） */
     private var backlogTouchY = 0f
+    /** EX460：hz 参数指定的目标刷新率（0 = 自动取设备最高档） */
+    private var hzOverride = 0
 
     /** EX383：调试入口用 —— 直接开 QUICKLOAD 的某一页（page 0..9） */
     private fun openQuickLoadPanelAt(page: Int) {
