@@ -667,7 +667,10 @@ class StageRenderer(
     }
 
     /** 30fps 基的动线（标题面板）：帧差 × 0.5 */
-    private fun framesSince30(t0: Long): Float = framesSince(t0) * 0.5f
+    private fun framesSince30(t0: Long): Float = framesSince(t0) * panelFpsScale
+
+    /** EX477：标题面板的时间基（0.5 = 按 30fps 解释 lastTime，1.0 = 按 60fps）。--ei panel60 1 对照用 */
+    @Volatile var panelFpsScale = 0.5f
     private fun advanceFrameClock(now: Long) {
         if (lastDrawAt == 0L) {                 // 首帧：没有上一帧可比，按 1 帧起算
             lastDrawAt = now
@@ -11803,6 +11806,12 @@ class StageRenderer(
     }
 
     private fun drawSkinship() {
+        // EX477（用户："小屋打开和关闭的平移感觉一卡一卡的"）：
+        // 以前 updateSkinPan() 在**画完背景和角色之后**才算（在 drawSkinship 末尾），
+        // 于是同一帧里背景用的是"上一帧的平移量"、角色用的是"这一帧的" ⇒ 两层差一帧，
+        // 相对位置每帧来回错一点，看起来就是一卡一卡。
+        // 挪到最前面：背景、角色、UI 全部用同一个 skinPanP。
+        updateSkinPan()
         uploadSkinshipCharacterIfNeeded()
         uploadSkinshipBackgroundIfNeeded()
         if (skinBgTex > 0) {
@@ -11912,7 +11921,6 @@ class StageRenderer(
         // 这正是用户要的「帘子别挡换装界面和 L 按钮」。
         // 换装面板的开合：数据自带 show（26 帧，selectwindow 668→292 滑入）与 hide（21 帧，滑回 668）。
         // PC 的时序：按 R → setVariable(state,4) 开面板 → wait 16 帧 → kickEmtMove 平移人物（override.nut:10664）。
-        updateSkinPan()
         val animT = ((android.os.SystemClock.uptimeMillis() - skinCostumeT0) / 16.7f)
         when (skinCostumeAnim) {
             0 -> {      // 正在打开

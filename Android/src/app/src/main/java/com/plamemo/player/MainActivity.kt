@@ -181,7 +181,8 @@ class MainActivity : AppCompatActivity() {
     private var hzLastChange = 0L
     private var hzLowStreak = 0
     /** EX476：本会话里"给了但撑不住"的档位，不再尝试（避免 144↔120 来回跳） */
-    private val hzFailed = HashSet<Float>()
+    // 档位 → 拉黑时刻（60 秒后允许重试：设备可能在高负载/省电时给不了，缓过来就能给）
+    private val hzFailed = HashMap<Float, Long>()
     /** EX476：是否让程序自动挑刷新率（--ei nohz 1 关） */
     private var autoHz = true
 
@@ -203,12 +204,20 @@ class MainActivity : AppCompatActivity() {
      * 选一个"撑得住"的最高档：帧预算 = 1000/hz，要求 工作量 ≤ 预算 × 0.9（留 10% 余量）。
      * 工作量还没测出来（<2ms 或 0）时先按 60 走。
      */
-    private fun pickTargetHz(): Float {
+    private fun pickTargetHz(optimistic: Boolean = false): Float {
         if (hzModes.isEmpty()) return 0f
+        val now = android.os.SystemClock.uptimeMillis()
+        // 拉黑过期（60 秒）后重新允许尝试
+        hzFailed.entries.removeIf { now - it.value > 60_000L }
+        if (optimistic) {
+            // EX477：**每次启动先试最高档**（"看看这台机器到底能不能给更高"），
+            // 给不了再按下面的工作量规则退回去（降档逻辑还在，不会一直抖）。
+            hzModes.firstOrNull { !hzFailed.containsKey(it.hz) }?.let { return it.hz }
+        }
         val work = renderer.workMsAvg.toFloat()
         if (work <= 0.5f) return 60f
         for (m in hzModes) {
-            if (hzFailed.contains(m.hz)) continue
+            if (hzFailed.containsKey(m.hz)) continue
             val budget = 1000f / m.hz
             if (work <= budget * 0.9f) return m.hz
         }
@@ -242,7 +251,7 @@ class MainActivity : AppCompatActivity() {
             if (hzLowStreak >= 2) {
                 val cur = hzModes.indexOfFirst { kotlin.math.abs(it.hz - hzApplied) < 0.5f }
                 if (cur >= 0 && cur + 1 < hzModes.size) {
-                    hzFailed.add(hzApplied)      // 这个档位本会话不再尝试
+                    hzFailed[hzApplied] = android.os.SystemClock.uptimeMillis()   // 60 秒内不再试
                     log("hz: 呈现 " + String.format(java.util.Locale.US, "%.1f", fps) +
                         " < 目标 " + hzApplied + " 的 85% → 降档（该档位已拉黑）")
                     applyHz(hzModes[cur + 1].hz)
@@ -488,7 +497,7 @@ class MainActivity : AppCompatActivity() {
                         loadHzModes()
                         ui.postDelayed({
                             if (!autoHz) return@postDelayed
-                            hzTarget = pickTargetHz()
+                            hzTarget = pickTargetHz(optimistic = true)
                             if (hzTarget > 0f) applyHz(hzTarget)
                         }, 3500L)
                         ui.postDelayed(object : Runnable {
@@ -1296,7 +1305,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX476 auto-hz-controller")
+        log("build EX477 pan-order-hz-try-panel-base")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1358,6 +1367,7 @@ class MainActivity : AppCompatActivity() {
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
         // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
+        renderer.panelFpsScale = if ((intent?.getIntExtra("panel60", 0) ?: 0) == 1) 1.0f else 0.5f
         renderer.noDraw = (intent?.getIntExtra("nodraw", 0) ?: 0) == 1
         onDemand = (intent?.getIntExtra("ondemand", 0) ?: 0) == 1
         if (onDemand) {
