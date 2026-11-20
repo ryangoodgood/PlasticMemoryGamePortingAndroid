@@ -1354,18 +1354,18 @@ class MotionDoc(src: String) {
      * 这里把同组里"有角度"的那一层的角度与锚点套到同组其它层（各层绕**组锚点**转，而不是绕自己）。
      */
     private fun applyJoin(list: MutableList<Part>) {
-        // EX480：**撤销**。全仓 218 个层的 joinTarget 全是 1（不是分组键），按它分组会把整张卡片的
-        // 所有层并成一组、用同一层的 angle 一起转 —— 用户实测"卡片一整个都在转"。
-        // 摩天轮的轿厢问题另有原因，见 docs §五十三后的说明。
-        if (true) return
+        // EX482（用户："摩天轮厢体继续做"）：joinTarget 是默认值（全仓都是 1），不是分组键；
+        // 真正的分组是**层名 label** —— 摩天轮的两层都叫 icon1（tex#006 轮子 / tex#007 轿厢），
+        // PC 里同名的层是"一个逻辑图层的两张贴图"，共享同一次变换。
+        // 所以按 label 分组：同组里谁有 angle，其余同组层就用它的角度、绕**它的锚点**转。
         if (list.size < 2) return
         var i = 0
         val n = list.size
         while (i < n) {
-            val j = list[i].join
-            if (j == 0) { i++; continue }
+            val j = list[i].label
+            if (j.isEmpty()) { i++; continue }
             var end = i
-            while (end < n && list[end].join == j) end++
+            while (end < n && list[end].label == j) end++
             if (end - i >= 2) {
                 var src: Part? = null
                 for (k in i until end) if (list[k].angle != 0f) { src = list[k]; break }
