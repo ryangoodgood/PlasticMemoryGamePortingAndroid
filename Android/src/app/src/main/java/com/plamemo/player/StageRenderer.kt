@@ -284,6 +284,11 @@ class StageRenderer(
     private var uRot = 0; private var uPivot = 0
     private var uMask = 0; private var uUseMask = 0; private var uProgress = 0; private var uVague = 0
     private var uCut = 0
+    private var uCutRef = 0
+    /** EX485：写模板时的 alpha 阈值（引擎 ALPHAREF=64/255）；普通绘制用 0.02 */
+    @Volatile var cutRefWrite = 0.251f
+    /** EX485：写模板那一趟强制开 alpha discard（引擎 ALPHAREF=64/255），其余绘制不受影响 */
+    @Volatile private var forceCut = 0f
     private var uMaskMul = 0
     /** EX428：正在按遮罩 alpha 画（只对消息窗装饰环生效） */
     private var maskMulOn = false
@@ -349,7 +354,8 @@ class StageRenderer(
         uniform float uUseMask;    // 1 = 这张贴图按 uMask 做逐像素淡出
         uniform float uProgress;   // 0..1
         uniform float uVague;      // 引擎 trans.vague，默认 64
-        uniform float uCut;        // 1 = stencil 遮罩通道：alpha<0.02 的碎片直接丢弃（不写 stencil）
+        uniform float uCut;        // 1 = 丢弃 alpha < uCutRef 的碎片（写 stencil 用）
+        uniform float uCutRef;     // EX485：引擎的 ALPHAREF = 0x40/255 = 0.251（写模板时用）
         uniform float uMaskMul;    // 1 = 逐像素乘遮罩图的 alpha（消息窗里装饰环"只在窗内显示"）
         uniform vec2 uWedgeC;      // 进度环的圆心（舞台 px）
         uniform float uWedgeP;     // 0..1 顺时针进度（0 = 正上方）
@@ -357,7 +363,7 @@ class StageRenderer(
         uniform highp vec2 uStage; // 与顶点着色器同名：精度必须一致（否则 link FAIL: precision mismatch）
         void main(){
             vec4 c = texture2D(uTex, vUV);
-            if (uCut > 0.5 && c.a < 0.02) discard;
+            if (uCut > 0.5 && c.a < uCutRef) discard;
             if (uWedgeOn > 0.5) {
                 // 素材细线环 + 角度裁切：PC 的两个掩膜层按数据角度转，观感是两段速度不一的；
                 // 这里改成匀速（103 帧一圈），环仍是资源里的那两条细线弧（0096/0093）。
@@ -432,6 +438,7 @@ class StageRenderer(
         uProgress = GLES20.glGetUniformLocation(program, "uProgress")
         uVague = GLES20.glGetUniformLocation(program, "uVague")
         uCut = GLES20.glGetUniformLocation(program, "uCut")
+        uCutRef = GLES20.glGetUniformLocation(program, "uCutRef")
         uMaskMul = GLES20.glGetUniformLocation(program, "uMaskMul")
         uWedgeC = GLES20.glGetUniformLocation(program, "uWedgeC")
         uWedgeP = GLES20.glGetUniformLocation(program, "uWedgeP")
@@ -1264,10 +1271,19 @@ class StageRenderer(
             // EX423：环形动画改为「就地旋转 normal 自带的 ring1/ring2」（见上方），这里不再额外叠加/另画。
             // EX438b（用户：「这个环感觉是偏黑的」）：环要**在面板之上**、且按**加法**画才是原版的浅色发光环。
             // 之前试过"就地画（夹在面板与正文之间）"，结果环被正文面板压成近黑 —— 撤回。
-            for (p in baseParts) if (p.label != "ring1" && p.label != "ring2") parts.add(p)
-            drawMotionParts("pm_main", parts, 1f, winDy, wt)
-            // EX438f（用户：「环再浅一点」）：环的暗度单独一个系数，`--ei ringlight 0..100`（默认 45）。
-            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt * ringLight)
+            // EX485（子代理报告 work/_ring_report.md）：环是 `meswin` 的**子层**，绘制顺序必须
+            // meswin → ring1/ring2 → テキストwin（= priority 0..13），以前"摘出来最后补画"是错的：
+            // 环没被正文面板压回去 ⇒ 要么发白、要么过黑，怎么调混合都不对。
+            val meswinParts = ArrayList<MotionDoc.Part>(2)
+            val restParts = ArrayList<MotionDoc.Part>(baseParts.size)
+            for (p in baseParts) when (p.label) {
+                "meswin" -> meswinParts.add(p)
+                "ring1", "ring2" -> {}                 // 环单独一趟（要开模板）
+                else -> restParts.add(p)
+            }
+            if (meswinParts.isNotEmpty()) drawMotionParts("pm_main", meswinParts, 1f, winDy, wt)
+            if (ringParts.isNotEmpty()) drawMsgRings(ringParts, winDy, wt * ringLight, meswinParts)
+            drawMotionParts("pm_main", restParts, 1f, winDy, wt)
             // EX424：等待三角（`MSGWIN/key_wait`）挪到**正文画完之后**再画 —— 它的位置要跟着
             // 当前已显示文字的末尾走（PC `updateWaitState()`：`setCoord(msgAreaLeft + render.getRenderCurX(), …)`），
             // 而文字度量在下面才算得出，所以改在函数末尾调 `drawMsgWait()`。
@@ -1398,7 +1414,8 @@ class StageRenderer(
      * 边缘跟着面板的柔和渐变，不会像 scissor 那样出现一条直线。
      * `--ei ringclip 0` 关掉遮罩（退回"直接画在窗上"的对照）。
      */
-    private fun drawMsgRings(rings: List<MotionDoc.Part>, dyOff: Float, alpha: Float) {
+    private fun drawMsgRings(rings: List<MotionDoc.Part>, dyOff: Float, alpha: Float,
+                             meswinParts: List<MotionDoc.Part> = emptyList()) {
         // 兜底：**再叠一层窗框 scissor**（硬边界），这样即使遮罩采样出意外，环也不可能画到窗外；
         // 窗框边缘处面板 alpha≈0，遮罩已经让环先淡掉，所以 scissor 那条线看不见。
         // EX451（用户："装饰环现在断口，应该是完整的一个环"）：以前这里**同时**上了两道裁剪 ——
@@ -1414,12 +1431,15 @@ class StageRenderer(
         // EX478：遮罩图 = 对话框全部部件并集（msgWinMaskTex 烘一次），默认开；
         // --ei ringclip 0 时 msgWinClip=false → 退回"整片画"的对照。
         if (!msgWinClip) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
+        // 用调用方给的 meswin 部件写模板（EX485：它们刚按顺序画过，这里只再画一遍到模板）
         // EX483（用户："用 stencil 做"）：**模板缓冲**裁剪，替掉 alpha 遮罩。
         // 步骤：①清模板 ②关颜色写、用窗口部件写模板=1 ③开颜色写、GL_EQUAL 下画环 ④关 stencil。
         // stencil 是二值的 ⇒ 环在内完整、在外完全不画，不会被"啃掉一块"。
         // 首次从数据里取窗口部件（msgWinMaskTex 顺带把它们缓存进 msgWinMaskParts）
-        if (msgWinMaskParts.isEmpty()) msgWinMaskTex()
-        val parts = msgWinMaskParts
+        val parts = if (meswinParts.isNotEmpty()) meswinParts else {
+            if (msgWinMaskParts.isEmpty()) msgWinMaskTex()
+            msgWinMaskParts
+        }
         if (parts.isEmpty()) { drawMotionParts("pm_main", rings, 1f, dyOff, alpha); return }
         GLES20.glEnable(GLES20.GL_STENCIL_TEST)
         GLES20.glStencilMask(0xFF)
@@ -1428,7 +1448,10 @@ class StageRenderer(
         GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
         GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
         GLES20.glDisable(GLES20.GL_BLEND)
+        // EX485：只把 alpha>64/255 的像素写进模板（= 0015 的**逐像素剪影**，不是整个矩形）
+        forceCut = 1f
         drawMotionParts("pm_main", parts, 1f, dyOff, 1f)
+        forceCut = 0f
         GLES20.glColorMask(true, true, true, true)
         GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
         GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_KEEP)
@@ -1827,7 +1850,9 @@ class StageRenderer(
         GLES20.glUniform4f(uUV, sx / texW, sy / texH, sw / texW, sh / texH)
         GLES20.glUniform2f(uPos, x, y)
         GLES20.glUniform2f(uSize, w, h)
-        GLES20.glUniform1f(uCut, cut)
+        val cutEff = if (forceCut > 0.5f) 1f else cut
+        GLES20.glUniform1f(uCut, cutEff)
+        GLES20.glUniform1f(uCutRef, if (cutEff > 0.5f) cutRefWrite else 0.02f)
         if (wedgeP >= 0f) {
             GLES20.glUniform1f(uWedgeOn, 1f)
             GLES20.glUniform2f(uWedgeC, wcX, wcY)
@@ -14562,7 +14587,10 @@ class StageRenderer(
      * 所以只要**普通 alpha** 盖在面板上就已经是"偏黑"的淡环 —— 不需要再去减色。
      * 0 = alpha（默认，最接近 PC）；1 = REVSUBTRACT（减色，会过黑）；2 = dst*(1-a)（按 alpha 压暗）。
      */
-    @Volatile var bm21Mode = 2
+    // EX485：子代理反汇编 + 本机核对混合表后确认：bm=21 = **row5 = REVSUBTRACT(dst − src·src.a)**
+    // （exe @0x2A3AC8 / emotedriver.dll @0x1007DCF0：BLENDOP=3, DESTBLEND=1(ONE), SRCBLEND=5(SRCALPHA)）。
+    // 默认改成 1（REVSUBTRACT + SRC_ALPHA/ONE）；0=alpha、2=dst*(1-a) 保留做 A/B。
+    @Volatile var bm21Mode = 1
     /** EX438f：环的明暗系数（1.0 = 原强度；默认 0.45，用户嫌暗）。`--ei ringlight 0..100` */
     @Volatile var ringLight = 1.0f
     fun setBm19(b: Boolean) { bm19Multiply = b }
