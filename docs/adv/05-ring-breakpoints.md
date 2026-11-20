@@ -1,61 +1,60 @@
-# 装饰环：动态断点操作步骤（x32dbg / Cheat Engine）
+# 装饰环：动态断点操作步骤（x32dbg，直接断在游戏 exe 上）
 
-> 目的：把 `docs/adv/04-ring.md` G.4 的 7 条断点变成可执行的步骤。**只解决一件事**：
-> 子层的"继承不透明度"里，**父层 `meswin` 自己的 `opa=128` 有没有被乘进去**（环最终是 1.0 还是 0.5）。
-> 其余几条是附带取证，能顺手做就做。
-
+> 目的：定环的最终不透明度是 1.0 还是 0.5（父层 meswin 的 opa=128 有没有乘进子层继承）。
+> 地址都是 Plastic Memories.exe 的（ImageBase 0x400000）——引擎静态链进 exe，
+> 游戏目录里没有 emotedriver.dll（那是 SDK 参考副本，地址不能搬）。
 ## 0. 准备
 
-| 项 | 说明 |
-|---|---|
-| 调试器 | **x32dbg**（游戏是 32 位 D3D9；x64dbg 的 64 位版打不开） |
-| 目标 | `Plastic Memories.exe`（它会加载 `emotedriver.dll`——**断点全部下在这个 DLL 里**） |
-| 地址基准 | 报告里的 VA 都是 `emotedriver.dll` 的**首选基址 0x10000000** 下的绝对地址。x32dbg 里请用 **模块+偏移**写法，避免 ASLR：`emotedriver.dll+0x577EF` 这种 |
-| 先决条件 | 进到**有对话框的对话场景**（窗在 normal、环在转），否则相关代码不会被调用 |
+- 调试器：x32dbg（32 位 D3D9 游戏）
+- 目标：Plastic Memories.exe（game/Plastic Memories/）
+- 地址写法：模块+偏移，避免 ASLR，例如 Plastic Memories.exe+0x1097A7
+- 前提：先进到有对话框的对话场景（窗在 normal、环在转），否则代码不执行
 
-> 偏移换算：`偏移 = VA − 0x10000000`。例：VA `0x10044420` ⇒ `emotedriver.dll+0x44420`。
+## 1. 没有断点的那一条（父层 opa）
 
-## 1. 最重要的一条：父层 opa 是否计入继承
+exe 里没定位到不透明度乘法点：DLL 的 0x10044420 在 exe 里对应位置未找到，
+17 处 mulss xmm?,[reg+0x14] 都排查过、不在 255.0f 引用点附近，说明 exe 里继承字段不在 +0x14。
+这条改用改数据（见第 3 节）。
+## 2. 可以打的断点（模板代数取证）
 
-**做法 A（推荐，直接看结果）**
+| # | 目的 | exe 地址（模块+偏移） | 读什么 |
+|---|---|---|---|
+| 1 | Clear 的清屏值 C | +0x1097A7（Clear 调用点） | [esp+0x18]=Stencil，[esp+0xC]=Flags 应为 4 |
+| 2 | 三趟 STENCILREF | +0x109830 / +0x109A80 / +0x109C00 | REF 压栈点 +0x109A3B / +0x109BBE / +0x109CA7 |
+| 3 | FUNC 与 PASS | +0x109A28 / +0x109BAB / +0x109C74 | FUNC=3 EQUAL；PASS/ZFAIL = 7 INCR / 8 DECR / 1 KEEP |
+| 4 | stencil 还是离屏掩膜 | +0x109842（mov eax,[esi+0x6E0]） | eax：0=stencil，1=离屏 |
 
-1. 断点：`bp emotedriver.dll+0x44420`（不透明度乘法点：`mulss xmm0,[edx+0x14]`）
-2. 命中后看两样：
-   - `edx`：被处理层的对象指针；看 `[edx+0x14]`（浮点，**这是继承因子**）
-   - 当前处理的是哪一层：顺着 `[edx]` 或 `[edx+…]` 的字符串/ID 判断（也可对比调用栈是不是来自环那一层）
-3. **判读规则**（数据侧已知：环自己的 `opa=255` ⇒ 1.0；父层 `meswin.opa=128` ⇒ 0.5）：
-   - `[edx+0x14] ≈ **1.0** ⇒ 父层自身 opa **不计入** ⇒ 环 = 1.0
-   - `[edx+0x14] ≈ **0.5** ⇒ **计入** ⇒ 环 = 0.5
-   - 若是别的值（比如 0.5×某系数），记录下来即可
+三处与 SDK 版不同，不能照搬 DLL 的偏移与常量：
 
-**做法 B（交叉验证，更慢但更硬）**
+- device 从 [edi+4] 变成 [esi+8]
+- 掩膜选择器从 +0x270 变成 +0x6E0
+- D3DRS：STENCILPASS=0x37、STENCILZFAIL=0x36、STENCILFUNC=0x38、STENCILREF=0x39
+- 那个 Stencil 值不是形参，是调用者的栈槽（函数只有 1 个形参，ret 4）
+## 3. 定父层 opa 计不计入：改数据（推荐）
 
-1. 先停在一个"窗在 normal"的帧，找到父层 `meswin` 的对象基址（可从做法 A 的 `edx` 上溯，或在内存里搜它的 label 字符串）
-2. 对该基址 `+0x14` 下**硬件写入断点**（x32dbg：右键内存窗口 → Breakpoint → Hardware, Write, Dword）
-3. 每次命中记录"谁写的、写入值是多少"：如果写入值里出现过 `0.5`（或 `0.5 × 父层系数`），说明父层 opa 参与了继承
+判据干净的原因：bm=21 是 REVSUBTRACT，减的是固定量 T 乘 alpha_eff，与面板自身亮度无关。
 
-## 2. 附带取证（顺手做，能进一步确认模板/顺序）
+做法：把 pm_main.json 里 MSGWIN/normal 的 meswin 层 opa 从 128 改成 255（show 状态里同一层也改）。
 
-| # | 目的 | 断点（模块+偏移） | 读什么 | 判读 |
-|---|---|---|---|---|
-| 1 | stencil 清屏值 `C` | `+0x577EF`（入口） | 栈上第 1 个参数 `[esp+4]` | 记下 `C`（整数） |
-| 2 | 三趟的 REF 计数 | `+0x507A` / `+0x5043` / `+0x5601` | `esi` | 记三个值；应用段的那个就是 `M` |
-| 3 | 实际下发的 STENCILREF | `+0x57AB2` / `+0x57BFA` / `+0x57D09` | `SetRenderState` 第 2 个参数 | 应为 `C` / `C` / `C+1` 之类 |
-| 4 | 走 stencil 还是离屏掩膜 | `+0x5012` | `eax`（= `[esp+0x16]!=0`）、`[esi+0x270]` | `[esi+0x270]==0` ⇒ 走 stencil；`==1` ⇒ 走离屏 RT |
-| 6 | 子播放器时间 | `+0x3AEEC`（`addss` 回绕体内） | `xmm0`（t）、`xmm2`（`[esi+0x160]`=loopTime）、`xmm1`（`[esi+0x164]`=lastTime） | 验证 ring1 是 `t mod 696`、ring2 是 `t mod 601` |
+判读：环的变暗量翻倍，说明父层 opa 计入（环=0.5）；不变，说明不计入（环=1.0）。
 
-## 3. 判读完怎么用
+只往大改：128 改 64 会让 mask alpha 掉到 0.663*64/255=0.166，小于 0.25，模板 ALPHAREF=0x40 失效、环整片消失。
 
-| 结论 | 我们要改什么 |
-|---|---|
-| `[edx+0x14] ≈ 1.0`（父层 opa 不计入） | `MotionDoc` 里子层的 opa 继承**去掉父层自身 opa**；环的有效 alpha = 1.0，`ringLight` 这个手调系数可以删掉 |
-| `[edx+0x14] ≈ 0.5`（计入） | 保持现在的实现，环 = 0.5；`ringLight` 仍应删掉（改用数据值） |
-| 断点命不中 | 说明这条路径没跑（可能走了离屏掩膜分支）⇒ 先按 #4 确认 `[esi+0x270]` 的值，再回来 |
+重打包用现成的 work/merge_full/_mkvar.py（改 JSON 再 PsBuild -p ems -v 3）。
 
-> 提醒：`0x10044420` 是**通用**的不透明度乘法点，所有层都会经过它。命中后要先确认"这是环那一层"（看对象/状态名），
-> 否则读到的是别的层的继承因子。
+这条必须用引擎跑才有意义（游戏里或 FreeMoteViewer 里）；改我们自己的 Android 渲染器只能验证我们自己的实现。
 
-## 4. 参考：报告里的原始清单
+## 4. FreeMoteViewer 路线（引擎真值，不需要游戏框架）
 
-`docs/adv/04-ring.md` 的 **G.4** 节（含每条的 VA 与寄存器），本文件是它的操作化版本。
+环是纯动线数据（MSGWIN/normal 加两个 children），只要有宿主把这一状态播起来就能看引擎怎么画：
 
+- 查看器：<工作区>/pack/FreeMoteViewer.exe
+- 数据：<工作区>/work/_e0/info/motion/pm_main.psb.m（4,263,216 B）
+
+注意 pm_main.psb 在同目录是个文件夹（PsbDecompile 的输出），二进制是 .psb.m。
+本机试启动过一次没起来（进程不存在），需确认是否缺 .NET Framework 或参数格式。
+
+## 5. 参考
+
+- [04-ring.md](04-ring.md)：A–J 全部原始证据（反汇编、特征码、未定位项）
+- docs/下一阶段施工计划.md 第五十八到六十节：已落地与已撤回的改动
