@@ -1376,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX500 bl-nowin-flash")
+        log("build EX501 totitle-fade")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3823,8 +3823,17 @@ class MainActivity : AppCompatActivity() {
             // EX441（用户："点击 title 后会弹出弹窗"）：与游戏内 BACK 同一条确认路径
             // （PC `cmdToTitle` → `confirm(YESNO_TITLE, "no")`，envplayer.nut:7188-7199）
             "TITLE" -> {
+                // EX501（用户 2026-11-22：「点击 title 关闭后，应该显示弹窗，然后渐变黑屏，然后菜单显示」）：
+                // 弹窗 → 确认 → **32 帧淡到黑** → 黑里切标题菜单（TITLEMENU/show 62f）→ 撤黑。
+                // 以前确认后直接 backToTitleFromGame()，画面啪一下换掉，没有渐变。
                 renderer.setDialogYesNo("YESNO_TITLE", focusNo = true) { r ->
-                    if (r == 1) ui.post { backToTitleFromGame() }
+                    if (r == 1) ui.post {
+                        pacerKick()
+                        renderer.startFade(hold = { renderer.contentReady() }, downFrames = 32f, upFrames = 20f,
+                            why = "totitle") { backToTitleFromGame() }
+                        view.requestRender()
+                        log("sysmenu: TITLE → 确认 → 32f 淡黑 → 标题菜单")
+                    }
                 }
                 view.requestRender()
                 log("sysmenu: TITLE → YESNO_TITLE 确认框")
