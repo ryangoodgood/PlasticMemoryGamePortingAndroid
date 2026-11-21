@@ -443,7 +443,10 @@ class MainActivity : AppCompatActivity() {
                     // 回到 PC 顺序 —— 面板关掉之后立刻 sysSave：PC 的 ConfirmDialog 是独立一层、自带黑底
                     // （savesystem.nut:1426-1444 的 dialog.show(DIALOG_SAVING)），观感就是"黑底 + 保存框"；
                     // 存完（700ms）再 setTitle(menu) 把菜单接回来。
-                    sysSaveOnExtraExit { ui.post { finish() } }
+                    // EX502（用户："把 config 的退出闪一下消除"）：以前这里是 ui.post { finish() } ——
+                    // 面板已经 hide 完、finish 却要等下一个 UI 循环，中间那 1 帧既没面板也没菜单 = 闪一下。
+                    // 改成**同一帧**先弹保存框、立刻把菜单接回来（菜单在下面，弹窗压在上面，和 PC 顺序一致）。
+                    sysSaveOnExtraExit { finish() }
                 } else {
                     finish()
                 }
@@ -1376,7 +1379,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX501 totitle-fade")
+        log("build EX502 choices-drawlog-clean")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1438,6 +1441,9 @@ class MainActivity : AppCompatActivity() {
         renderer.screenPanelDbg = (intent?.getIntExtra("paneldbg", 0) ?: 0) == 1
         // EX465：--ei prof 1 → 每 40 帧打一行帧耗时分解（scene/win/panel/post/total）
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
+        // EX502（用户："加一个绘制输出模式，默认关闭，开启后输出每帧画了什么"）：独立日志 cache/draw.log
+        renderer.drawLogOn = (intent?.getIntExtra("drawlog", 0) ?: 0) == 1
+        if (renderer.drawLogOn) AppLog.setDrawLog(true)
         // EX493（用户 2026-11-20 "标题面板其实还按 30fps 跑 → 改"）：默认按 **60fps** 解释帧数。
         // 背景：EX477 加了 --ei panel60 这个"对照开关"，默认 0.5（30fps）；EX478 用用户实测确认 60fps 才对，
         // 但只改了 StageRenderer.kt:682 的成员默认值，本行按 intent 覆盖回 0.5 —— 所以运行时一直是 30fps
@@ -2364,37 +2370,29 @@ class MainActivity : AppCompatActivity() {
     private fun showChoices(sel: JSONArray) {
         waitingChoice = true
         choices.removeAllViews()
-        val w = min((resources.displayMetrics.widthPixels * 0.72f).toInt(), 1100)
+        choices.visibility = View.GONE
+        // EX502（用户："做游戏的选项选择框，游戏有素材"）：不再用 Android Button —— 换成数据驱动面板
+        // （pm_envselect 的 SELECT1..10 行 + textfont16 文字；命中走 choiceHitAt，确认后 autoSavePc + loadScene）。
+        val items = ArrayList<Triple<String, String, String>>()
         for (i in 0 until sel.length()) {
             val c = sel.getJSONObject(i)
-            val b = Button(this).apply {
-                text = c.optString("t", "…")
-                textSize = 18f
-                isAllCaps = false
-                setTextColor(0xFFF5E7C9.toInt())
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(0xD8141C2A.toInt())
-                    cornerRadius = 18f
-                    setStroke(2, 0x66C8B583.toInt())
-                }
-                minHeight = resources.displayMetrics.density.toInt() * 52
-                setPadding(48, 26, 48, 26)
-                layoutParams = LinearLayout.LayoutParams(w, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = 28
-                }
-                setOnClickListener {
-                    waitingChoice = false
-                    choices.visibility = View.GONE
-                    // [G] autoSaveMode bit0（选择支自动存档），savesystem.nut:5164-5166
-                    autoSavePc()
-                    loadScene(Flow.keyOf(c.optString("s"), c.optString("g")))
-                }
-            }
-            choices.addView(b)
+            items.add(Triple(c.optString("t", "…"), c.optString("s", ""), c.optString("g", "")))
         }
-        choices.setBackgroundColor(0x99000000.toInt())
-        // EX498：回想面板开着时，选项按钮不能让它在面板之上（截图里它盖住了列表）
-        choices.visibility = if (renderer.backlogOpen()) View.GONE else View.VISIBLE
+        renderer.openChoices(items)
+        pacerKick()
+        view.requestRender()
+        log("choices: panel open n=" + items.size)
+    }
+
+    /** EX502：点中选项面板的某一行 → 存档 bit0 + 跳转（与旧 Button 版同一语义） */
+    private fun pickChoice(idx: Int) {
+        val row = renderer.choiceOf(idx) ?: return
+        renderer.closeChoices()
+        waitingChoice = false
+        autoSavePc()
+        loadScene(Flow.keyOf(row.s, row.g))
+        pacerKick(); view.requestRender()
+        log("choices: pick " + idx + " " + row.s + "/" + row.g)
     }
 
     /** EX441：自动模式"整句停留"的起算时刻（= 文字打完那一拍）。0 = 还没打完 */
@@ -3897,6 +3895,14 @@ class MainActivity : AppCompatActivity() {
         pokeUi()
         if (exo != null) { skipMovie(); return }
         if (waitingChoice) return
+        // EX502：选项面板开着时，点击只用来选行（不推进剧情）
+        if (renderer.choicesOpen()) {
+            val pc2 = renderer.screenToStage(downX, downY)
+            val ci = renderer.choiceHitAt(pc2[0], pc2[1])
+            if (ci >= 0) pickChoice(ci)
+            pacerKick(); view.requestRender()
+            return
+        }
         if (!renderer.revealed()) { renderer.revealNow(); animateFor(120); return }
         next()
     }

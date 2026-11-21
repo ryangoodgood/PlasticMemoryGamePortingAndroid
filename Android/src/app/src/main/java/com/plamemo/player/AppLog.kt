@@ -64,6 +64,77 @@ object AppLog {
         }
     }
 
+
+    // ===== EX502：**绘制输出模式**（独立日志；默认关）=====
+    /**
+     * 用户 2026-11-22："加一个绘制输出模式，默认关闭，开启后输出每帧画了什么、哪些部件、在什么位置"。
+     *
+     * 落**独立文件** `cache/draw.log`（不写 app.log、不进 logcat、不进 recent.log），
+     * 上限 16 MB 滚一份 `draw.log.1`。开关：`--ei drawlog 1`（StageRenderer.drawLogOn）。
+     */
+    private var drawOut: BufferedWriter? = null
+    private var drawFile: File? = null
+    private var drawSize = 0L
+    private const val DRAW_MAX = 16L * 1024 * 1024
+    @Volatile
+    var drawPath: String? = null
+        private set
+
+    /** 打开/关闭绘制日志（`--ei drawlog 1`）。开着才建文件，关掉立刻 flush。 */
+    fun setDrawLog(on: Boolean) {
+        synchronized(lock) {
+            try {
+                if (on) {
+                    if (drawOut != null) return
+                    val f0 = file?.parentFile ?: return
+                    val f = File(f0, "draw.log")
+                    drawFile = f
+                    drawSize = if (f.exists()) f.length() else 0L
+                    val w = BufferedWriter(FileWriter(f, true), 32 * 1024)
+                    drawOut = w
+                    drawPath = f.absolutePath
+                    w.write("\n===== draw log start " + fmt.format(Date()) + " =====\n")
+                    w.flush()
+                } else {
+                    drawOut?.flush()
+                    drawOut?.close()
+                    drawOut = null
+                    drawPath = null
+                }
+            } catch (t: Throwable) {
+                drawOut = null
+                Log.w("AppLog", "draw log 开关失败: " + t)
+            }
+        }
+    }
+
+    /** 绘制模式专用：只写 `cache/draw.log`（不做时间戳/线程名，省体积） */
+    fun draw(line: String) {
+        synchronized(lock) {
+            val w = drawOut ?: return
+            try {
+                w.write(line + "\n")
+                w.flush()
+                drawSize += line.length + 1
+                if (drawSize > DRAW_MAX) {
+                    w.close()
+                    drawOut = null
+                    val f = drawFile
+                    if (f != null) {
+                        val bak = File(f.parentFile, "draw.log.1")
+                        if (bak.exists()) bak.delete()
+                        f.renameTo(bak)
+                    }
+                }
+            } catch (t: Throwable) {
+                drawOut = null
+            }
+        }
+    }
+
+    /** 绘制日志是否开着（省掉调用侧的字符串拼接） */
+    val drawOn: Boolean get() = drawOut != null
+
     /** 当前日志文件绝对路径（给日志/界面显示用） */
     @Volatile
     var path: String? = null

@@ -768,6 +768,8 @@ class StageRenderer(
     private var profMark = 0L
     /** --ei prof 1 时每 40 帧打一行分解 */
     @Volatile var profOn = false
+    /** EX502：绘制输出模式（`--ei drawlog 1`）—— 每帧把画了哪些部件、落点、混合写进 cache/draw.log */
+    @Volatile var drawLogOn = false
 
     private fun profMarkStart() { profMark = System.nanoTime() }
     private fun profMarkTo(idx: Int) {
@@ -813,6 +815,8 @@ class StageRenderer(
             return
         }
         if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
+        if (drawLogOn) AppLog.draw("===== f=" + frameCount + " motion=" + screenMotion + " st=" + (screenStateName ?: "-") +
+            " title=" + (titleState ?: "-") + " sysMenu=" + sysMenuOn + " bg=" + bgFiles.size + " chars=" + chars.size + " =====")
         val t0 = android.os.SystemClock.uptimeMillis()
         val t0Nanos = System.nanoTime()
         profMarkStart()
@@ -6474,6 +6478,97 @@ class StageRenderer(
         backlogScroll = s
     }
 
+    // ===== EX502：ADV 选项面板（pm_envselect）=====
+    //
+    // 数据（`GUI/资源/motion/pm_envselect.psb.m.json` → `assets/motion/pm_envselect.json`）：
+    //   · 选项个数 = 对象名 `SELECT1..SELECT10`；每个对象里 `select1..selectN` 是 `choice_off/on` 行实例；
+    //   · 行底 = `choice_off/on` 的 `select_base`（**960×40**）+ 上下各 1 条 2px 线 + 4 个 4×4 圆点；
+    //   · 进场 `show`（SELECT2 是 30 帧、SELECT4+ 是 10 帧），退场 `hide` 15–16 帧；
+    //   · 行的竖向间距由各 `selectN` 的 coord 给（首行 -75 起步）。文字数据里没有，脚本运行时画 ⇒ 这里用 textfont16 居中。
+    /** EX502：选项行（MainActivity 要读 s/g 做跳转，所以**不能** private） */
+    class ChoiceRow(val text: String, val s: String, val g: String)
+    @Volatile private var choiceRows: List<ChoiceRow> = emptyList()
+    @Volatile private var choiceRects: List<FloatArray> = emptyList()
+    @Volatile private var choiceT0 = 0L
+    @Volatile private var choiceClosing = false
+    @Volatile private var choiceCloseT0 = 0L
+    @Volatile private var choiceHover = -1
+
+    fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
+
+    /** 打开选项面板（items = 文本 / 跳转场景 / 跳转标签） */
+    fun openChoices(items: List<Triple<String, String, String>>) {
+        val doc = motion("pm_envselect")
+        if (doc == null) { AppLog.w("Plamemo", "choices: pm_envselect 未加载"); return }
+        choiceRows = items.map { ChoiceRow(it.first, it.second, it.third) }
+        choiceRects = emptyList()
+        choiceHover = -1
+        choiceClosing = false
+        choiceT0 = android.os.SystemClock.uptimeMillis()
+        // 选项面板叠在 ADV 画面上（PC 的 EnvSelectDialog 就是浮在游戏画面上的）
+        panelOverAdv = true
+        setScreen("pm_envselect", "show")
+        AppLog.i("Plamemo", "choices open: n=" + items.size)
+    }
+
+    fun closeChoices() {
+        if (choiceT0 == 0L || choiceClosing) return
+        choiceClosing = true
+        choiceCloseT0 = android.os.SystemClock.uptimeMillis()
+    }
+
+    /** 命中：选项下标（0 基），-1 = 没点到 */
+    fun choiceHitAt(x: Float, y: Float): Int {
+        for ((i, r) in choiceRects.withIndex()) {
+            if (x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]) return i
+        }
+        return -1
+    }
+    fun choiceHoverAt(x: Float, y: Float) { choiceHover = choiceHitAt(x, y) }
+    fun choiceOf(i: Int): ChoiceRow? = choiceRows.getOrNull(i)
+
+    /** 画选项面板（drawScreen 调用） */
+    private fun drawChoices(mdoc: MotionDoc?) {
+        val doc = mdoc ?: motion("pm_envselect") ?: return
+        val n = choiceRows.size.coerceIn(1, 10)
+        val obj = "SELECT" + n
+        if (!doc.hasObject(obj)) return
+        val showLen = doc.stateLastTime(obj, "show").let { if (it > 0f) it else 30f }
+        val hideLen = doc.stateLastTime(obj, "hide").let { if (it > 0f) it else 16f }
+        var st = "normal"
+        var t = 0f
+        if (choiceClosing) {
+            val cel = framesSince(choiceCloseT0)
+            if (cel >= hideLen) { choiceClosing = false; choiceT0 = 0L; panelOverAdv = false; clearScreen(); return }
+            st = "hide"; t = cel
+        } else {
+            val el = framesSince(choiceT0)
+            st = if (el < showLen) "show" else "normal"
+            t = if (st == "show") el else 0f
+        }
+        val parts = doc.parts(obj, st, t, emptyMap(), emptyMap())
+        resetRot(); setBlend(0)
+        drawMotionParts("pm_envselect", parts, 1f, 0f, 1f)
+        // 行矩形：取 `select_base`（960×40）；拿不到就按探针实测退回「首行 -75、行距 75」
+        val rows = ArrayList<FloatArray>()
+        for (p in parts) {
+            if (p.label != "select_base") continue
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            rows.add(floatArrayOf(p.cx - ic.ox * p.sx, p.cy - ic.oy * p.sy, ic.w * p.sx, ic.h * p.sy))
+        }
+        if (rows.isEmpty()) {
+            for (i in 0 until n) rows.add(floatArrayOf(0f, 272f - 75f + i * 75f - 20f, 960f, 40f))
+        }
+        choiceRects = rows
+        for ((i, r) in rows.withIndex()) {
+            val row = choiceRows.getOrNull(i) ?: break
+            val tw = textWidth16(row.text)
+            drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 11f,
+                if (i == choiceHover) 1f else 0.96f, 1f, 1f, 1f, 1f)
+        }
+        if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
+    }
+
     private fun drawScreen() {
         val st = screenStateName ?: return
         val mdoc = motion(screenMotion)
@@ -6514,6 +6609,7 @@ class StageRenderer(
         // （panelOverAdv）必须**不画**，这样面板四周露出游戏画面 + 系统菜单，和 CONFIG 的观感一致。
         // EX452：BACKLOG（回想）面板 —— PC 的 command panel（pm_backlog 的 BACKLOG/normal 底板）
         if (screenMotion == "pm_backlog") { drawBacklog(mdoc); return }
+        if (screenMotion == "pm_envselect") { drawChoices(mdoc); return }
         if (screenMotion == "pm_saveload" && !panelOverAdv) {
             val kk = 960f / (mdoc?.w ?: 960f)
             val dy0 = (544f - (mdoc?.h ?: 544f) * kk) / 2f
@@ -14150,6 +14246,50 @@ class StageRenderer(
             64f / 255f, 160f / 255f, 224f / 255f, a)
     }
 
+/**
+     * EX502（用户："杂色像素级清理"）：`pm_backlog` 的 `tex#000` 里三张选中胶囊
+     * 0002(862×28) / 0003(862×58) / 0004(862×86) 的**外沿**有一圈抗锯齿/更亮的描边，
+     * 2.08× 线性放大后被采成一条浅色带（就是"人名下面那点杂色"）。
+     *
+     * 处理：①矩形内 alpha<64 的像素清成全透明；②再把矩形**最外 1 px** 也清掉
+     * （RL 边界的抗锯齿就是它）；③顺带把上/下边各 1 px 清掉 —— 胶囊是圆角矩形，
+     * 直边像素整列清掉不会伤到实体（实体在中间 6 px 以上）。
+     */
+    private fun cleanBacklogCapsules(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val bmp = src.copy(android.graphics.Bitmap.Config.ARGB_8888, true) ?: return src
+        runCatching {
+            val rects = intArrayOf(
+                1, 719, 862, 28,     // 0002
+                1, 659, 862, 58,     // 0003
+                1, 571, 862, 86      // 0004
+            )
+            var cleared = 0
+            var k = 0
+            while (k < rects.size) {
+                val x0 = rects[k].coerceIn(0, bmp.width - 1)
+                val y0 = rects[k + 1].coerceIn(0, bmp.height - 1)
+                val w = rects[k + 2].coerceAtMost(bmp.width - x0)
+                val h = rects[k + 3].coerceAtMost(bmp.height - y0)
+                if (w > 2 && h > 2) {
+                    val px = IntArray(w * h)
+                    bmp.getPixels(px, 0, w, x0, y0, w, h)
+                    for (yy in 0 until h) {
+                        for (xx in 0 until w) {
+                            val i = yy * w + xx
+                            val a = px[i] ushr 24
+                            val edge = xx == 0 || yy == 0 || xx == w - 1 || yy == h - 1
+                            if (a < 64 || (edge && a < 250)) { px[i] = 0; cleared++ }
+                        }
+                    }
+                    bmp.setPixels(px, 0, w, x0, y0, w, h)
+                }
+                k += 4
+            }
+            AppLog.i("Plamemo", "backlog capsule fringe cleaned: " + cleared + " px")
+        }.onFailure { AppLog.i("Plamemo", "backlog capsule clean fail: " + it) }
+        return bmp
+    }
+
     /** EX325：把 `config`/`tex#000` 里胶囊（0071/0072）矩形内 alpha < 64 的"毛边"像素清成完全透明 */
     private fun cleanCapsuleFringe(src: android.graphics.Bitmap): android.graphics.Bitmap {
         // BitmapFactory 解出来的是**不可变**的（setPixels 会抛 IllegalStateException）⇒ 先拷一份可变位图
@@ -14204,7 +14344,13 @@ class StageRenderer(
             // 2.08 倍线性放大后按采样网格**时有时无** ⇒ 在蓝色选中条上显成一串深色小点（白底时看不出来）。
             // 这里只对 `config` 的 `tex#000` 页、且只在 0071/0072（胶囊帧）的矩形内，把 alpha < 64 的像素清零，
             // 边缘因此变成"硬边"（放大会是整齐的台阶，不再是断续的点），其它图标/页面一律不动。
-            val texBmp = if (pkg == "config" && name == "tex#000") cleanCapsuleFringe(bmp) else bmp
+            val texBmp = when {
+                pkg == "config" && name == "tex#000" -> cleanCapsuleFringe(bmp)
+                // EX502（用户："杂色像素级清理"）：回想面板的 0002/0003/0004 蓝胶囊边缘有一圈
+                // 抗锯齿/更亮描边，2.08× 线性放大后成一条浅色带 ⇒ 逐像素清掉
+                pkg == "pm_backlog" && name == "tex#000" -> cleanBacklogCapsules(bmp)
+                else -> bmp
+            }
             motionPageSize[key] = texBmp.width to texBmp.height
             val id = IntArray(1)
             GLES20.glGenTextures(1, id, 0)
@@ -14301,6 +14447,14 @@ class StageRenderer(
             // 那张括号位图的 1px 线两侧是**抗锯齿灰**，NEAREST 只取一个像素就能把灰边丢成纯白（看着发亮）。
             // 所以回退到 LINEAR；细线的粗细不均匀问题见下方"细长条像素对齐"（只对齐几何、不改采样）。
             val nearestTex = false
+            if (drawLogOn && AppLog.drawOn) {
+                // EX502 绘制输出：帧号 / 包 / 部件 / 图标 / 矩形 / 不透明度 / 混合 / 旋转
+                AppLog.draw("f=" + frameCount + " " + pkg + " " + p.label + " " + p.tex + "#" + p.icon +
+                    " x=" + f1(x) + " y=" + f1(y) + " w=" + f1(w) + " h=" + f1(h) +
+                    " opa=" + f2(p.opa * alpha) + " bm=" + p.bm +
+                    (if (p.angle != 0f) " ang=" + f1(p.angle) else "") +
+                    (if (p.clip != null) " clip=" + p.clip!!.joinToString(",") { f1(it) } else ""))
+            }
             applyClip(p.clip, k, dyOff + dy)
             // EX38：带 mesh 的部件不走整块四边形 —— 按 4×4 网格细分三角形（纸张卷页）
             var meshDrawn = false
