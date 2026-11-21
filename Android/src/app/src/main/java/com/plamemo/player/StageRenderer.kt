@@ -6020,7 +6020,7 @@ class StageRenderer(
      * 对数坐标，落屏仍要贴住窗底，所以这里直接锚在**裁剪窗的底边**上（数据给的 420.5 高）。
      */
     private fun blRowTop(i: Int): Float {
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         val winBot = win[1] + win[3]
         if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
         // 返回的是**蓝胶囊的顶边**（数据 `bt_win/on/cursor3` 的 coord y=-45，而该图标的 originY=0
@@ -6041,7 +6041,7 @@ class StageRenderer(
      * 两者求交后才是"面板里面"；以前只裁掩膜窗，行画到 y≈494 时还压在面板下缘的黑底上。
      */
     private fun blClipRect(): FloatArray {
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         val doc = motion("pm_backlog") ?: return win
         val bw = runCatching { doc.parts("BACKLOG", "normal", 0f, emptyMap(), emptyMap()) }
             .getOrNull()?.firstOrNull { it.label == "backlogwin" } ?: return win
@@ -6050,18 +6050,24 @@ class StageRenderer(
         val topRect = bw.cy - ic.oy * bw.sy + 6f
         val right = left + ic.w * bw.sx - 12f
         val bottom = topRect + ic.h * bw.sy - 8f
-        val l = maxOf(win[0], left)
-        val t = maxOf(win[1], topRect)
-        val r = minOf(win[0] + win[2], right)
-        val b = minOf(win[1] + win[3], bottom)
+        // EX496（用户："选中条需要被面板裁，现在盖住面板上面"）：在掩膜窗基础上再**往里收** ——
+        // 上面躲开面板头部（BACKLOG 那一条）、下面躲开圆角底边，左右各留 10px。
+        val l = maxOf(win[0], left) + 10f
+        val t = maxOf(win[1], topRect) + 22f
+        val r = minOf(win[0] + win[2], right) - 8f
+        val b = minOf(win[1] + win[3], bottom) - 10f
         return floatArrayOf(l, t, (r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f))
     }
 
     /** 列表裁剪窗（数据 `レイヤ1/レイヤ2`，type=7，1 单位 = 32px） */
-    private fun blWinRect(): FloatArray? {
-        val doc = motion("pm_backlog") ?: return null
-        return runCatching { doc.maskRect("BACKLOG", "normal", 0f) }.getOrNull()
-    }
+    /**
+     * 列表窗矩形（舞台 px）。`maskRect` 对 BACKLOG/normal **可能返回 null**（它的 type=7 挂在实例里），
+     * 所以这里**永远返回兜底值** —— 以前返回 null，凡是 `?: return` 的地方（滑条命中、选中跟随）全失效：
+     * 表现就是"滑条拖不动、选中条永远停在第 0 行"。兜底值来自 `--areas` 实测：29.1,73.8,913.8,420.5。
+     */
+    private fun blWinRect(): FloatArray =
+        runCatching { motion("pm_backlog")?.let { it.maskRect("BACKLOG", "normal", 0f) } }.getOrNull()
+            ?: floatArrayOf(29f, 74f, 914f, 420f)
 
     /** EX455（用户："backlog 的关闭效果没做，类似 save 面板"）：先播 BACKLOG/hide，播完才清屏 */
     @Volatile private var backlogClosing = false
@@ -6100,7 +6106,7 @@ class StageRenderer(
     fun backlogScrollBy(px: Float) {
         if (backlogRows2.isEmpty()) return
         // 入参 px = **手指向下为正**（MainActivity 传 pd[1]-backlogTouchY）；列表跟着手指走。
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         // 可滚范围 = 全部行高 − 窗口高（贴底时不能再往上、贴顶时不能再往下）
         val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
         val maxScroll = (total - win[3]).coerceAtLeast(0f)
@@ -6114,7 +6120,7 @@ class StageRenderer(
 
     /** 滑条命中区（数据 `slide/slide/bar`：x 934 附近、y 80..488；给 12px 宽的手感余量） */
     fun backlogSliderHit(sx: Float, sy: Float): Boolean {
-        val win = blWinRect() ?: return false
+        val win = blWinRect()
         if (sy < win[1] || sy > win[1] + win[3]) return false
         return sx >= win[0] + win[2] - 40f && sx <= win[0] + win[2] + 20f
     }
@@ -6124,7 +6130,7 @@ class StageRenderer(
      * 位置比例 → 行下标（0 = 最老、1 = 最新），选中它并把它**居中**；其余行按行高往上/下重新叠。
      */
     fun backlogSliderTo(sy: Float) {
-        val win = blWinRect() ?: return
+        val win = blWinRect()
         if (backlogRows2.isEmpty()) return
         // 滑条位置 → 滚动量（0 = 最老、1 = 最新，与 PC 的 pos 同口径）
         val frac = ((sy - win[1]) / win[3]).coerceIn(0f, 1f)
@@ -6136,7 +6142,7 @@ class StageRenderer(
     /** 可滚上限 = 全部行高 − 窗高 */
     private fun blMaxScroll(): Float {
         if (backlogRows2.isEmpty()) return 0f
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
         return (total - win[3]).coerceAtLeast(0f)
     }
@@ -6150,7 +6156,7 @@ class StageRenderer(
 
     /** 窗中心那一行（滚到哪就选哪，PC 的 m_linecursor = BUF_HEIGHT/2） */
     private fun blRowAtWindowCenter(): Int {
-        val win = blWinRect() ?: return 0
+        val win = blWinRect()
         val mid = win[1] + win[3] / 2f
         var best = 0; var bestD = Float.MAX_VALUE
         for (i in backlogRows2.indices) {
@@ -6163,7 +6169,7 @@ class StageRenderer(
 
     /** 只看布局、不含滚动的行顶（滑条跳转要用） */
     private fun blRowTopNoScroll(i: Int): Float {
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         val winBot = win[1] + win[3]
         if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
         // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
@@ -6183,7 +6189,7 @@ class StageRenderer(
         if (framesSince(backlogT0) < 6f) return -1
         // 注意：`maskRect` 对 BACKLOG/normal 可能返回 null（它的 type=7 在**实例里**，不在顶层）；
         // 那就用数据实测的窗矩形兜底，别直接 return -1（否则"点哪都没反应"）。
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         if (sx < win[0] || sx > win[0] + win[2] || sy < win[1] || sy > win[1] + win[3]) return -1
         // 行带 = 行中心 ± 行高/2（PC 的命中就是 [m_top, m_bottom]，高度 30*lines+35）
         for (i in backlogRows2.indices) {
@@ -6253,7 +6259,7 @@ class StageRenderer(
         blRelBoxes(doc)
         val rel = blTextRel ?: floatArrayOf(-273f, -40f, 684f, 80f)
         val nrel = blNameRel ?: floatArrayOf(-408.8f, -64f, 185.6f, 24f)
-        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val win = blWinRect()
         // EX495：行的裁剪用**面板内框**（掩膜窗 ∩ 底板），否则行/选中条会压到面板下缘的黑底上。
         val clip = blClipRect()
         // 部件是**单独采样** \`bt_win\` 得到的 ⇒ 原点在舞台中心 (480,272)。
@@ -6265,8 +6271,9 @@ class StageRenderer(
         val nameX = BL_ROW0_X + nrel[0]
         val sc = BL_FONT / 24f
         val winBot = win[1] + win[3]
-        // EX495（用户："拖动时选中条不消失"）：拖动/惯性期间**不画选中条**（也不把文字提白）
-        val hideSel = backlogDragging || backlogFlicking
+        // EX496（用户 2026-11-21：「滑动时选中条也要保持不消失」）：拖动/惯性期间**照常画**选中条。
+        // EX495 那版把高亮藏了 —— 方向相反，撤回。
+        val hideSel = false
         val cr = 100f / 255f; val cg = 100f / 255f; val cb = 100f / 255f
         backlogVoiceBtn = FloatArray(0)
         // 先画最老的一行（下标大），最新的压在上面（PC 也是从 m_buftop 往 m_bufend 画）
@@ -6341,26 +6348,25 @@ class StageRenderer(
      * 落点：贴着该行的名字板左侧（名字板中心 = BL_ROW0_X + nrel[0]）。
      */
     private fun drawBlVoiceButton(doc: MotionDoc, rowIndex: Int) {
+        // EX496（用户 2026-11-21：「死字的话先用死字，且字的位置不对」）：
+        // **先用贴图上的死字**（日文「再生」）—— 底衬 0011 + 再生ガイド 0010 一起按原样画，不缩不放；
+        // 位置从「行最右端」改到**名字板右上**（以前贴在面板右缘、底衬还压在胶囊上，所以看着「位置不对」）。
         val gp = runCatching { doc.parts("bt_voice", "on", 0f) }.getOrNull() ?: return
-        val plate = gp.firstOrNull { it.label == "再生ガイド下敷き" } ?: return
+        if (gp.isEmpty()) return
+        val plate = gp.firstOrNull { it.label == "再生ガイド下敷き" } ?: gp.first()
         val ic = doc.icon(plate.tex, plate.icon)
-        // 底衬缩到 2/3（原图是配 32px 高度的，行只有 28px，整张画会溢出胶囊）
-        plate.sx *= 0.66f; plate.sy *= 0.66f
         val pw = (ic?.let { it.w } ?: 90f) * plate.sx
         val ph = (ic?.let { it.h } ?: 36f) * plate.sy
-        // 落点：行的**右端**（名字板左边放不下 —— 名字板中心在 stage x≈78，再往左就出面板被裁掉了）
-        val clipR = blClipRect().let { it[0] + it[2] }
-        val cx = clipR - pw / 2f - 14f
-        val cy = blRowTop(rowIndex) - 3f
-        plate.cx = cx; plate.cy = cy
-        plate.clip = blClipRect()
-        drawMotionParts("pm_backlog", listOf(plate), 1f, 0f, 1f)
-        val s = "播放"
-        val tw = textWidthOf(fontCodes12, s)
-        applyClip(blClipRect(), 1f, 0f)
-        resetRot(); setBlend(0)
-        drawTextRun(fontCodes12, "textfont12", s, cx - tw / 2f + 0.5f, cy - 6f, 0.13f, 0.16f, 0.22f, 1f, 1f)
-        applyClip(null, 1f, 0f)
+        val nameLeftAbs = BL_ROW0_X + (blNameRel?.get(0) ?: -408.8f)
+        val nameW = blNameRel?.get(2) ?: 185.6f
+        val cx = nameLeftAbs + nameW + pw / 2f + 8f
+        val cy = blRowTop(rowIndex) - 8f
+        // 整组按同一位移搬过去（0011 底衬 + 0010 再生ガイド 的相对位置保持不变）
+        val dx = cx - plate.cx
+        val dy = cy - plate.cy
+        val clip = blClipRect()
+        for (p in gp) { p.cx += dx; p.cy += dy; p.clip = clip }
+        drawMotionParts("pm_backlog", gp, 1f, 0f, 1f)
         backlogVoiceBtn = floatArrayOf(cx - pw / 2f, cy - ph / 2f, pw, ph)
     }
 
