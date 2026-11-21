@@ -695,6 +695,12 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
+                        // EX503（用户：「系统菜单的选项选中态做一下」）：手指在菜单上滑动 = 改选中行（select=2）
+                        if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() && !renderer.saveLoadOpen()) {
+                            val pdm = renderer.screenToStage(e.x, e.y)
+                            val si = renderer.sysMenuSelIndex(pdm[0], pdm[1])
+                            if (si >= 0) { renderer.setSysMenuSel(si); pacerKick(); view.requestRender() }
+                        }
                         // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
                         if (renderer.backlogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
@@ -1379,7 +1385,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX502 choices-drawlog-clean")
+        log("build EX503 cover-font-menuflash")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {

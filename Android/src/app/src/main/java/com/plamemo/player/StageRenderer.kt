@@ -3219,6 +3219,10 @@ class StageRenderer(
             // 里面是 `レイヤ1/2` 两个 type=7 遮罩把面板从 32×32 揭开到整屏），播完才进 `normal`。
             val len = doc.stateLastTime("SystemMenu", "on").let { if (it > 0f) it else 38f }
             if (sysMenuFrz >= 0) { st = "on"; t = sysMenuFrz.toFloat() }
+            // EX503（用户：config/backlog 关闭时会闪一下）：`SystemMenu/on` 的第 0 帧是 32×32 掩膜 ⇒
+            // 屏幕上几乎什么都没有，如果上一帧（面板/对话框）已经撤掉，就黑闪 1 帧。
+            // 现在：回到菜单的**第一帧直接画 normal**，从第 1 帧起再播揭幕。
+            else if (el < 0.5f) { st = "normal"; t = 0f }
             else if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
         }
         val sel = HashMap<String, Float>()
@@ -5951,6 +5955,8 @@ class StageRenderer(
     @Volatile private var backlogFlicking = false
     /** EX497：正在拖滑条（此时不画选中条） */
     @Volatile private var backlogSliderDragging = false
+    /** EX503：选中行先盖一层同色实心块（`--ei blcover 0` 关，A/B 用） */
+    @Volatile var blCoverOn = true
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
     /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：
@@ -6338,6 +6344,17 @@ class StageRenderer(
             val rp = runCatching {
                 doc.partsWithVars("bt_win", "select", 0f, params)
             }.getOrNull()
+            // EX503（用户：「杂色依旧不对，回退，看看直接盖在上面可以消除杂色吗」）：
+            // 不再改贴图；选中行先在胶囊矩形上**盖一层不透明实心块**（颜色取胶囊贴图中心色），
+            // 把半透明底 + 背景透出来的那种杂色压平，再把行部件画上去。
+            if (isSel && blCoverOn) {
+                val capTop = top + 1f
+                val capH = 28f * row.lines
+                applyClip(clip, 1f, 0f)
+                resetRot(); setBlend(0)
+                drawSolid(56f + blPanelDx, capTop, 862f, capH, 81f / 255f, 175f / 255f, 242f / 255f, 1f)
+                applyClip(null, 1f, 0f)
+            }
             if (!rp.isNullOrEmpty()) {
                 // 行部件自己也吃内框裁剪（drawMotionParts 会按 p.clip 上 scissor）
                 for (p in rp) {
@@ -6562,9 +6579,12 @@ class StageRenderer(
         choiceRects = rows
         for ((i, r) in rows.withIndex()) {
             val row = choiceRows.getOrNull(i) ?: break
-            val tw = textWidth16(row.text)
-            drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 11f,
-                if (i == choiceHover) 1f else 0.96f, 1f, 1f, 1f, 1f)
+            // EX503（用户：「adv 主线选项的字体目前还与 pc 不一致」）：PC 的选项就是正文那套 **20px**
+            // （`MSG_FONT_SIZE=20`），不是 16 ⇒ 用 textfont24 图集按 20/24 缩放，竖直居中。
+            val sc2 = 20f / 24f
+            val tw = textWidth(fontCodes, row.text) * sc2
+            drawTextRun(fontCodes, "textfont24", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 9f,
+                if (i == choiceHover) 1f else 0.96f, 1f, 1f, 1f, sc2)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
     }
@@ -14346,9 +14366,6 @@ class StageRenderer(
             // 边缘因此变成"硬边"（放大会是整齐的台阶，不再是断续的点），其它图标/页面一律不动。
             val texBmp = when {
                 pkg == "config" && name == "tex#000" -> cleanCapsuleFringe(bmp)
-                // EX502（用户："杂色像素级清理"）：回想面板的 0002/0003/0004 蓝胶囊边缘有一圈
-                // 抗锯齿/更亮描边，2.08× 线性放大后成一条浅色带 ⇒ 逐像素清掉
-                pkg == "pm_backlog" && name == "tex#000" -> cleanBacklogCapsules(bmp)
                 else -> bmp
             }
             motionPageSize[key] = texBmp.width to texBmp.height
