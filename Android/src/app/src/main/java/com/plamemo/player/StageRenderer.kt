@@ -5934,6 +5934,13 @@ class StageRenderer(
     /** 选中的行（0 = 最新一句；对应 PC 的 `m_msgcursor`） */
     @Volatile private var backlogSel = 0
     @Volatile private var backlogRows2: List<BlRow> = emptyList()
+    /** EX495：拖动中（拖动时**不画**选中条；用户："拖动时选中条不消失"） */
+    @Volatile private var backlogDragging = false
+    /** EX495：松手后的惯性速度（舞台 px / 帧），>0 表示正在惯性滚动 */
+    @Volatile private var backlogVel = 0f
+    @Volatile private var backlogFlicking = false
+    /** EX495：选中行的「播放」按钮矩形（舞台 px，左上角+宽高）；空 = 这一行没有语音按钮 */
+    @Volatile private var backlogVoiceBtn = FloatArray(0)
     fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L && !backlogClosing
     fun backlogClosingNow(): Boolean = backlogClosing
 
@@ -6015,14 +6022,39 @@ class StageRenderer(
     private fun blRowTop(i: Int): Float {
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
         val winBot = win[1] + win[3]
-        if (backlogRows2.isEmpty()) return winBot - 8f - BL_LINE_H
+        if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
         // 返回的是**蓝胶囊的顶边**（数据 `bt_win/on/cursor3` 的 coord y=-45，而该图标的 originY=0
         // ⇒ 那个 coord 就是顶边；0002/0003/0004 的高度 28/58/86 = 1/2/3 行 ×30）。
         // 最新一行：胶囊底边离窗底 8px，其余按行高往上叠。
-        var y = winBot - 8f - BL_LINE_H * backlogRows2[0].lines
+        // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
+        var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
         var k = 0
         while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
         return y + backlogScroll
+    }
+
+    /**
+     * EX495（用户："选中条在移出 backlog 面板时覆盖在面板和黑屏上面，要改为被面板遮住"）：
+     * 列表的**可见区域** = 数据掩膜窗（レイヤ2）× 面板底板（`backlogwin`）的内框。
+     *
+     * 为什么不能只用掩膜窗：掩膜窗是 913.8×420.5，而底板是 915×476 且四周有圆角/白边，
+     * 两者求交后才是"面板里面"；以前只裁掩膜窗，行画到 y≈494 时还压在面板下缘的黑底上。
+     */
+    private fun blClipRect(): FloatArray {
+        val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
+        val doc = motion("pm_backlog") ?: return win
+        val bw = runCatching { doc.parts("BACKLOG", "normal", 0f, emptyMap(), emptyMap()) }
+            .getOrNull()?.firstOrNull { it.label == "backlogwin" } ?: return win
+        val ic = doc.icon(bw.tex, bw.icon) ?: return win
+        val left = bw.cx - ic.ox * bw.sx + 6f
+        val topRect = bw.cy - ic.oy * bw.sy + 6f
+        val right = left + ic.w * bw.sx - 12f
+        val bottom = topRect + ic.h * bw.sy - 8f
+        val l = maxOf(win[0], left)
+        val t = maxOf(win[1], topRect)
+        val r = minOf(win[0] + win[2], right)
+        val b = minOf(win[1] + win[3], bottom)
+        return floatArrayOf(l, t, (r - l).coerceAtLeast(1f), (b - t).coerceAtLeast(1f))
     }
 
     /** 列表裁剪窗（数据 `レイヤ1/レイヤ2`，type=7，1 单位 = 32px） */
@@ -6133,8 +6165,9 @@ class StageRenderer(
     private fun blRowTopNoScroll(i: Int): Float {
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
         val winBot = win[1] + win[3]
-        if (backlogRows2.isEmpty()) return winBot - 8f - BL_LINE_H
-        var y = winBot - 8f - BL_LINE_H * backlogRows2[0].lines
+        if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
+        // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
+        var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
         var k = 0
         while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
         return y
@@ -6181,6 +6214,7 @@ class StageRenderer(
             drawMotionParts("pm_backlog", hp, 1f, 0f, 1f)
             return
         }
+        blTickFlick()
         val el = framesSince(backlogT0)
         val showLen = doc.stateLastTime("BACKLOG", "show").let { if (it > 0f) it else 16f }
         val st = if (el < showLen) "show" else "normal"
@@ -6220,26 +6254,28 @@ class StageRenderer(
         val rel = blTextRel ?: floatArrayOf(-273f, -40f, 684f, 80f)
         val nrel = blNameRel ?: floatArrayOf(-408.8f, -64f, 185.6f, 24f)
         val win = blWinRect() ?: floatArrayOf(29f, 74f, 914f, 420f)
-        // 部件是**单独采样** `bt_win` 得到的 ⇒ 原点在舞台中心 (480,272)。
-        // 行的锚点取**蓝胶囊中心**：`cursor3` 的 coord 是 (0,-45)（数据），它就是"选中行背景"，
-        // 高度 28/58/86 = 1/2/3 行（tex 0002/0003/0004）⇒ 行的视觉中心 = 控件局部 y=-45。
-        // 所以把 `blRowTop(i)`（行中心）对到 272-45=227 上。
-        // 部件按**胶囊顶**对齐：单独采样时胶囊顶在 272-45=227。
+        // EX495：行的裁剪用**面板内框**（掩膜窗 ∩ 底板），否则行/选中条会压到面板下缘的黑底上。
+        val clip = blClipRect()
+        // 部件是**单独采样** \`bt_win\` 得到的 ⇒ 原点在舞台中心 (480,272)。
+        // 行的锚点取**蓝胶囊中心**：\`cursor3\` 的 coord 是 (0,-45)（数据），高度 28/58/86 = 1/2/3 行
+        // （tex 0002/0003/0004）⇒ 行的视觉中心 = 控件局部 y=-45；单独采样时它在 272-45=227。
         val baseCenterY = 272f - 45f
         val dxFix = BL_ROW0_X - 480f
         val textX = BL_ROW0_X + rel[0]                 // = 214（数据框左缘）
         val nameX = BL_ROW0_X + nrel[0]
         val sc = BL_FONT / 24f
         val winBot = win[1] + win[3]
-        // 颜色：TEXT_DEFAULT_COLOR=0xFF646464 / TEXT_SELECT_COLOR=0xFFFFFFFF
+        // EX495（用户："拖动时选中条不消失"）：拖动/惯性期间**不画选中条**（也不把文字提白）
+        val hideSel = backlogDragging || backlogFlicking
         val cr = 100f / 255f; val cg = 100f / 255f; val cb = 100f / 255f
+        backlogVoiceBtn = FloatArray(0)
         // 先画最老的一行（下标大），最新的压在上面（PC 也是从 m_buftop 往 m_bufend 画）
         for (i in backlogRows2.size - 1 downTo 0) {
             val row = backlogRows2[i]
             val top = blRowTop(i)
             val blockH = row.lines * BL_LINE_H
             if (top > winBot + 40f || top + blockH < win[1] - 40f) continue
-            val isSel = i == backlogSel
+            val isSel = i == backlogSel && !hideSel
             val k = row.lines +
                 (if (row.name.isNotEmpty()) 4 else 0) +
                 (if (row.voice) 8 else 0)
@@ -6248,12 +6284,12 @@ class StageRenderer(
                 doc.partsWithVars("bt_win", "select", 0f, params)
             }.getOrNull()
             if (!rp.isNullOrEmpty()) {
-                // 行部件自己也吃列表窗裁剪（drawMotionParts 会按 p.clip 上 scissor）
-                for (p in rp) { if (p.clip == null) p.clip = win; p.cx += dxFix }
+                // 行部件自己也吃内框裁剪（drawMotionParts 会按 p.clip 上 scissor）
+                for (p in rp) { if (p.clip == null) p.clip = clip; p.cx += dxFix }
                 drawMotionParts("pm_backlog", rp, 1f, 0f, 1f, top - baseCenterY)
             }
             // 文字（scissor 被上一条 drawMotionParts 关掉了，重开）
-            applyClip(win, 1f, 0f)
+            applyClip(clip, 1f, 0f)
             resetRot(); setBlend(0)
             val c = if (isSel) 1f else cr
             val cg2 = if (isSel) 1f else cg
@@ -6270,6 +6306,9 @@ class StageRenderer(
                 drawTextRun(fontCodes, "textfont24", rowsText[li], textX, textTop0 + li * BL_LINE_H,
                     c, cg2, cb2, 1f, sc)
             }
+            // EX495：「播放」按钮（用户："做一下再生按钮，并把再生这个日文改成播放"）
+            // 只画在**选中且有语音**的行上（PC 的 再生ガイド 也只在焦点行出现）。
+            if (isSel && row.voice) drawBlVoiceButton(doc, i)
             applyClip(null, 1f, 0f)
         }
         if (screenPanelDbg) {
@@ -6290,6 +6329,79 @@ class StageRenderer(
                     pp.joinToString(",") { it.label + "/" + it.tex + "#" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) + " o=" + f1(it.opa) })
             }
         }
+    }
+
+    /**
+     * EX495：选中行的「播放」按钮。
+     *
+     * 数据里 `bt_voice/on` 是 **再生ガイド下敷き**(tex#0011 底衬) + **再生ガイド**(tex#0010，字烘在图上)。
+     * 用户要求「把再生这个日文改成播放」⇒ 只画底衬 `0011`，文字用我们的字体写 **播放**
+     * （与 EX400 弹窗按钮同思路：贴图上的死字不用）。
+     *
+     * 落点：贴着该行的名字板左侧（名字板中心 = BL_ROW0_X + nrel[0]）。
+     */
+    private fun drawBlVoiceButton(doc: MotionDoc, rowIndex: Int) {
+        val gp = runCatching { doc.parts("bt_voice", "on", 0f) }.getOrNull() ?: return
+        val plate = gp.firstOrNull { it.label == "再生ガイド下敷き" } ?: return
+        val ic = doc.icon(plate.tex, plate.icon)
+        // 底衬缩到 2/3（原图是配 32px 高度的，行只有 28px，整张画会溢出胶囊）
+        plate.sx *= 0.66f; plate.sy *= 0.66f
+        val pw = (ic?.let { it.w } ?: 90f) * plate.sx
+        val ph = (ic?.let { it.h } ?: 36f) * plate.sy
+        // 落点：行的**右端**（名字板左边放不下 —— 名字板中心在 stage x≈78，再往左就出面板被裁掉了）
+        val clipR = blClipRect().let { it[0] + it[2] }
+        val cx = clipR - pw / 2f - 14f
+        val cy = blRowTop(rowIndex) - 3f
+        plate.cx = cx; plate.cy = cy
+        plate.clip = blClipRect()
+        drawMotionParts("pm_backlog", listOf(plate), 1f, 0f, 1f)
+        val s = "播放"
+        val tw = textWidthOf(fontCodes12, s)
+        applyClip(blClipRect(), 1f, 0f)
+        resetRot(); setBlend(0)
+        drawTextRun(fontCodes12, "textfont12", s, cx - tw / 2f + 0.5f, cy - 6f, 0.13f, 0.16f, 0.22f, 1f, 1f)
+        applyClip(null, 1f, 0f)
+        backlogVoiceBtn = floatArrayOf(cx - pw / 2f, cy - ph / 2f, pw, ph)
+    }
+
+    /** 「播放」按钮是否被点到（没有按钮时返回 false） */
+    fun backlogVoiceHit(sx: Float, sy: Float): Boolean {
+        val r = backlogVoiceBtn
+        if (r.size < 4) return false
+        return sx >= r[0] && sx <= r[0] + r[2] && sy >= r[1] && sy <= r[1] + r[3]
+    }
+
+    /** EX495：拖动开始 / 结束（拖动时隐藏选中条，松手后按速度做惯性） */
+    fun backlogDragBegin() { backlogDragging = true; backlogFlicking = false; backlogVel = 0f }
+    fun backlogDragEnd(velPxPerFrame: Float) {
+        backlogDragging = false
+        if (kotlin.math.abs(velPxPerFrame) >= 2.5f) {
+            backlogVel = velPxPerFrame.coerceIn(-60f, 60f)
+            backlogFlicking = true
+        } else {
+            backlogVel = 0f; backlogFlicking = false
+        }
+    }
+
+    /**
+     * EX495：惯性（PC `getScroll` 的 flick 分支，override.nut:781-785）：
+     * `m_flickscr *= FLICK_RELEASE_DECAY(0.95)`、每帧位移 = `m_flickscr * passedFrame`。
+     * 这里按**每帧**推进（渲染器 60fps 节拍），衰减到 |v|<0.4 或撞到两端就停。
+     */
+    private fun blTickFlick() {
+        if (!backlogFlicking) return
+        val maxScroll = blMaxScroll()
+        var s = backlogScroll + backlogVel
+        if (s <= 0f || s >= maxScroll) {
+            s = s.coerceIn(0f, maxScroll)
+            backlogFlicking = false
+            backlogVel = 0f
+        } else {
+            backlogVel *= 0.95f
+            if (kotlin.math.abs(backlogVel) < 0.4f) { backlogFlicking = false; backlogVel = 0f }
+        }
+        backlogScroll = s
+        backlogSel = blRowAtWindowCenter()
     }
 
     private fun drawScreen() {

@@ -546,6 +546,8 @@ class MainActivity : AppCompatActivity() {
                                 backlogTouchY = pd[1]
                                 backlogY0 = pd[1]
                                 backlogDragged = false
+                                backlogVel = 0f
+                                backlogMoveMs = SystemClock.uptimeMillis()
                             }
                             return@setOnTouchListener true
                         }
@@ -704,7 +706,15 @@ class MainActivity : AppCompatActivity() {
                             if (Math.abs(dy) >= 1f) {
                                 renderer.backlogScrollBy(dy)
                                 backlogTouchY = pd[1]
-                                if (Math.abs(pd[1] - backlogY0) > 6f) backlogDragged = true
+                                // EX495：速度 = 位移 / 真实经过帧数（手指快速甩时用于惯性）
+                                val now2 = SystemClock.uptimeMillis()
+                                val dfr = ((now2 - backlogMoveMs) / 16.667f).coerceIn(1f, 6f)
+                                backlogVel = dy / dfr
+                                backlogMoveMs = now2
+                                if (Math.abs(pd[1] - backlogY0) > 6f) {
+                                    if (!backlogDragged) renderer.backlogDragBegin()
+                                    backlogDragged = true
+                                }
                                 view.requestRender()
                             }
                             return@setOnTouchListener true
@@ -916,7 +926,23 @@ class MainActivity : AppCompatActivity() {
                                 pacerKick(); view.requestRender()
                                 return@setOnTouchListener true
                             }
+                            // EX495：松手 —— 拖动过就交给惯性（PC FLICK_RELEASE_DECAY 0.95）
+                            if (backlogDragged) {
+                                backlogDragged = false
+                                renderer.backlogDragEnd(backlogVel)
+                                pacerKick(); view.requestRender()
+                                return@setOnTouchListener true
+                            }
                             val pb = renderer.screenToStage(e.x, e.y)
+                            // EX495：「播放」按钮优先（PC 的 bt_voice 是独立按钮）
+                            if (renderer.backlogVoiceHit(pb[0], pb[1])) {
+                                val vi = renderer.backlogSelIndex()
+                                val vo2 = renderer.backlogVoiceAt(vi)
+                                if (vo2.isNotEmpty()) replayVoice(vo2)
+                                log("backlog voice btn: row=" + vi + " voice=" + vo2)
+                                pacerKick(); view.requestRender()
+                                return@setOnTouchListener true
+                            }
                             if (!backlogDragged) {
                                 val idx = renderer.backlogTapAt(pb[0], pb[1])
                                 if (idx >= 0) {
@@ -1348,7 +1374,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX494 bl-align-slider-ring30")
+        log("build EX495 bl-play-flick-slider")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -5110,6 +5136,9 @@ class MainActivity : AppCompatActivity() {
     private var backlogDragged = false
     /** EX493：这一下手势按在回想面板的滑条上（拖动滑条 = 改视角位置） */
     private var backlogSliderDrag = false
+    /** EX495：最近一次拖动事件的时间（算速度做惯性） */
+    private var backlogMoveMs = 0L
+    private var backlogVel = 0f
     /** EX460：hz 参数指定的目标刷新率（0 = 自动取设备最高档） */
     private var hzOverride = 0
 
