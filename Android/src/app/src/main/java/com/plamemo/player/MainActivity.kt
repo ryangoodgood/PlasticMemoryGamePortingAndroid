@@ -540,6 +540,7 @@ class MainActivity : AppCompatActivity() {
                             } else if (renderer.backlogSliderHit(pd[0], pd[1])) {
                                 // EX493：滑条（PC `setHistoryPosition` → `setSliderJump`）
                                 backlogSliderDrag = true
+                                renderer.backlogSliderDragBegin()
                                 renderer.backlogSliderTo(pd[1])
                                 pacerKick(); view.requestRender()
                             } else {
@@ -923,6 +924,7 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.backlogOpen()) {
                             if (backlogSliderDrag) {
                                 backlogSliderDrag = false
+                                renderer.backlogSliderDragEnd()
                                 pacerKick(); view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -1374,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX496 bl-winrect-fix-clip")
+        log("build EX497 bl-play-src-sliderhide")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {

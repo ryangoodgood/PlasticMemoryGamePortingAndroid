@@ -5939,6 +5939,9 @@ class StageRenderer(
     /** EX495：松手后的惯性速度（舞台 px / 帧），>0 表示正在惯性滚动 */
     @Volatile private var backlogVel = 0f
     @Volatile private var backlogFlicking = false
+    /** EX497：正在拖滑条（此时不画选中条） */
+    @Volatile private var backlogSliderDragging = false
+    /** EX497：正在拖滑条（此时不画选中条） */
     /** EX495：选中行的「播放」按钮矩形（舞台 px，左上角+宽高）；空 = 这一行没有语音按钮 */
     @Volatile private var backlogVoiceBtn = FloatArray(0)
     fun backlogOpen(): Boolean = screenMotion == "pm_backlog" && backlogT0 > 0L && !backlogClosing
@@ -6117,7 +6120,6 @@ class StageRenderer(
         backlogSel = blRowAtWindowCenter()
     }
 
-
     /** 滑条命中区（数据 `slide/slide/bar`：x 934 附近、y 80..488；给 12px 宽的手感余量） */
     fun backlogSliderHit(sx: Float, sy: Float): Boolean {
         val win = blWinRect()
@@ -6273,7 +6275,8 @@ class StageRenderer(
         val winBot = win[1] + win[3]
         // EX496（用户 2026-11-21：「滑动时选中条也要保持不消失」）：拖动/惯性期间**照常画**选中条。
         // EX495 那版把高亮藏了 —— 方向相反，撤回。
-        val hideSel = false
+        // EX497：拖**滑条**时藏选中条；拖动列表时照常显示（上一轮的要求）
+        val hideSel = backlogSliderDragging
         val cr = 100f / 255f; val cg = 100f / 255f; val cb = 100f / 255f
         backlogVoiceBtn = FloatArray(0)
         // 先画最老的一行（下标大），最新的压在上面（PC 也是从 m_buftop 往 m_bufend 画）
@@ -6315,7 +6318,12 @@ class StageRenderer(
             }
             // EX495：「播放」按钮（用户："做一下再生按钮，并把再生这个日文改成播放"）
             // 只画在**选中且有语音**的行上（PC 的 再生ガイド 也只在焦点行出现）。
-            if (isSel && row.voice) drawBlVoiceButton(doc, i)
+            if (isSel && row.voice) {
+                val vic = rp?.firstOrNull { it.label == "voiceicon" || it.label == "voice" }
+                val vx = (vic?.cx ?: (BL_ROW0_X - 99f)) + dxFix
+                val vy = (vic?.cy ?: 227f) + (top - baseCenterY)
+                drawBlVoiceButton(doc, i, vx, vy)
+            }
             applyClip(null, 1f, 0f)
         }
         if (screenPanelDbg) {
@@ -6347,26 +6355,27 @@ class StageRenderer(
      *
      * 落点：贴着该行的名字板左侧（名字板中心 = BL_ROW0_X + nrel[0]）。
      */
-    private fun drawBlVoiceButton(doc: MotionDoc, rowIndex: Int) {
-        // EX496（用户 2026-11-21：「死字的话先用死字，且字的位置不对」）：
-        // **先用贴图上的死字**（日文「再生」）—— 底衬 0011 + 再生ガイド 0010 一起按原样画，不缩不放；
-        // 位置从「行最右端」改到**名字板右上**（以前贴在面板右缘、底衬还压在胶囊上，所以看着「位置不对」）。
-        val gp = runCatching { doc.parts("bt_voice", "on", 0f) }.getOrNull() ?: return
-        if (gp.isEmpty()) return
-        val plate = gp.firstOrNull { it.label == "再生ガイド下敷き" } ?: gp.first()
-        val ic = doc.icon(plate.tex, plate.icon)
-        val pw = (ic?.let { it.w } ?: 90f) * plate.sx
-        val ph = (ic?.let { it.h } ?: 36f) * plate.sy
-        val nameLeftAbs = BL_ROW0_X + (blNameRel?.get(0) ?: -408.8f)
-        val nameW = blNameRel?.get(2) ?: 185.6f
-        val cx = nameLeftAbs + nameW + pw / 2f + 8f
-        val cy = blRowTop(rowIndex) - 8f
-        // 整组按同一位移搬过去（0011 底衬 + 0010 再生ガイド 的相对位置保持不变）
-        val dx = cx - plate.cx
-        val dy = cy - plate.cy
+    private fun drawBlVoiceButton(doc: MotionDoc, rowIndex: Int, originX: Float, originY: Float) {
+        // EX497（用户 2026-11-21：「死字位置不对，且画出来的是蓝块不是字，找源码」）——
+        // **源码结论：这套贴图根本不该由我们摆**。
+        //   · 全仓 41 个 .nut 里 grep `bt_voice` / `voiceicon` / `LOGWIN` / `genVoice` **命中 0 处** ⇒
+        //     回想面板的语音按钮不是脚本摆的，是 `bt_win/on` 自带的 `voice` 子实例（= `LOGWIN/voice`）；
+        //   · `LOGWIN/voice` 的帧把子状态设成 `bt_voice#bt`，而 `bt_voice/bt` 第 1 帧就是 `opa=0` ——
+        //     也就是说**原版这一路本来就不显示**那两块 0011/0010（0011=94×42 底板、0010=61×27 字模）。
+        //   我们以前照着 `bt_voice/on` 直接摆，摆出来的就是一块蓝板（字被板盖住/被裁掉）。
+        // 现在改成：**自己画一个小胶囊 + 我们的字**（中文「播放」），位置贴住该行的喇叭图标右侧。
+        val s = "播放"
+        val tw = textWidthOf(fontCodes12, s)
+        val pw = tw + 14f
+        val ph = 20f
+        val cx = originX + 16f
+        val cy = originY
         val clip = blClipRect()
-        for (p in gp) { p.cx += dx; p.cy += dy; p.clip = clip }
-        drawMotionParts("pm_backlog", gp, 1f, 0f, 1f)
+        applyClip(clip, 1f, 0f)
+        resetRot(); setBlend(0)
+        drawSolid(cx - pw / 2f, cy - ph / 2f, pw, ph, 0.12f, 0.16f, 0.24f, 0.92f)
+        drawTextRun(fontCodes12, "textfont12", s, cx - tw / 2f, cy - 6f, 1f, 1f, 1f, 1f, 1f)
+        applyClip(null, 1f, 0f)
         backlogVoiceBtn = floatArrayOf(cx - pw / 2f, cy - ph / 2f, pw, ph)
     }
 
@@ -6379,6 +6388,10 @@ class StageRenderer(
 
     /** EX495：拖动开始 / 结束（拖动时隐藏选中条，松手后按速度做惯性） */
     fun backlogDragBegin() { backlogDragging = true; backlogFlicking = false; backlogVel = 0f }
+    /** EX497（用户：「滑块拖动时选中条不变化，且不消失」）：拖滑条期间**不画**选中条，松手后按新位置画。 */
+    fun backlogSliderDragBegin() { backlogSliderDragging = true }
+    fun backlogSliderDragEnd() { backlogSliderDragging = false }
+    /** EX497（用户：「滑块拖动时选中条不变化，且不消失」）：拖滑条期间**不画**选中条，松手后按新位置画。 */
     fun backlogDragEnd(velPxPerFrame: Float) {
         backlogDragging = false
         if (kotlin.math.abs(velPxPerFrame) >= 2.5f) {
@@ -6955,7 +6968,6 @@ class StageRenderer(
             .sortedBy { it.label.removePrefix("bt_").toIntOrNull() ?: 999 }
             .map { SlotBox(it.label, it.x + it.w / 2f, it.y + it.h / 2f, it.w, it.h) }
 
-
     /** 调试：把 EXTRA 左侧四行标签板（`pm_extra_panel`）一起画在页面板**下面**（`--ei mbase 1`） */
     @Volatile private var screenBase = false
     fun setScreenBase(b: Boolean) { screenBase = b }
@@ -7219,7 +7231,6 @@ class StageRenderer(
             drawMotionParts("pm_extra_panel", parts, bk, bd, 1f)
         }
     }
-
 
     // ===== 游戏自己的内容配置包（`assets/config/`，FreeMote 解包 config 包得到）=====
     /**
@@ -9833,7 +9844,6 @@ class StageRenderer(
                 " center=" + SKIN_CLOSE_X.toInt() + "," + SKIN_CLOSE_Y.toInt() + " p=" + progress)
         }
     }
-
 
     /** 可见 X 的屏幕中心（实测 stage 86,381）；part 原点会偏到文字上，不能直接用。 */
     fun skinshipCloseButtonCenter(): FloatArray = floatArrayOf(86f, 452f)
@@ -13756,7 +13766,6 @@ class StageRenderer(
             0
         }
     }
-
 
     /**
      * 主菜单的粉色光标。位置用 `TITLE_MENU_BASE/normal` 里 cursor 层的 6 个关键帧，
