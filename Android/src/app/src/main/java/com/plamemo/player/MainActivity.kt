@@ -531,6 +531,8 @@ class MainActivity : AppCompatActivity() {
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
+                        ui.removeCallbacks(longPressSkip)
+                        ui.postDelayed(longPressSkip, 420L)
                         if (renderer.backlogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
                             // EX453：点面板**外面** = 关闭（与 SAVE 面板同一条处理方式）
@@ -907,6 +909,8 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     android.view.MotionEvent.ACTION_CANCEL -> {
+                        ui.removeCallbacks(longPressSkip)
+                        if (skipHeld) { skipHeld = false; skipMode = false }
                         // 手势被系统取消：清状态、停发射，不抽台词/不播反应
                         cgPinchSpan = 0f; cgPanned = false
                         skinDragging = false
@@ -927,6 +931,8 @@ class MainActivity : AppCompatActivity() {
                             view.requestRender()
                             return@setOnTouchListener true
                         }
+                        ui.removeCallbacks(longPressSkip)
+                        if (skipHeld) { skipHeld = false; skipMode = false; pacerKick(); view.requestRender(); log("longpress → skip off") }
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
                         // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
                         // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
@@ -1385,7 +1391,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX503 cover-font-menuflash")
+        log("build EX504 close-rows-longpress-backkey")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3833,7 +3839,10 @@ class MainActivity : AppCompatActivity() {
                 renderer.setDialogYesNo("YESNO_TITLE", focusNo = true) { r ->
                     if (r == 1) ui.post {
                         pacerKick()
-                        renderer.startFade(hold = { renderer.contentReady() }, downFrames = 32f, upFrames = 20f,
+                        // EX504（用户："title 的退出回到菜单的黑屏视角过长，与 pc 不同"）：
+                        // 32f 淡黑 + 62f 菜单 show + 20f 淡回 ≈ 1.9s 黑屏；PC 是短淡黑后直接出菜单。
+                        // 现在 16f 淡黑、菜单一就绪立刻撤黑（upFrames = 0），黑屏 ≈ 0.27s + 菜单自身 1.03s。
+                        renderer.startFade(hold = { renderer.contentReady() }, downFrames = 16f, upFrames = 0f,
                             why = "totitle") { backToTitleFromGame() }
                         view.requestRender()
                         log("sysmenu: TITLE → 确认 → 32f 淡黑 → 标题菜单")
@@ -3849,7 +3858,8 @@ class MainActivity : AppCompatActivity() {
         if (!renderer.sysMenuOpen()) return false
         val i = renderer.sysMenuSelIndex(x, y)
         if (i >= 0) { sysMenuAction(i); return true }
-        closeSysMenuNow(); return true
+        // EX504（用户："系统菜单设为只能用返回键取消"）：点空白**不再关菜单**，只是吞掉这次点击。
+        return true
     }
 
     private fun startGameNew() {
@@ -5162,6 +5172,19 @@ class MainActivity : AppCompatActivity() {
     private var backlogDragged = false
     /** EX493：这一下手势按在回想面板的滑条上（拖动滑条 = 改视角位置） */
     private var backlogSliderDrag = false
+    // EX504（用户："长按设为快进，快进具体模式由设置的已读或强制决定"）：
+    // 长按 420ms 进入 skip；松手退出。**是否跳过未读**由既有的 `skipAll = cfg.skipMode!=0` 决定，
+    // 这里只负责"长按 = 开快进"这一件事。
+    private var skipHeld = false
+    private val longPressSkip = Runnable {
+        if (renderer.skinshipOpen() || renderer.backlogOpen() || renderer.choicesOpen()) return@Runnable
+        if (renderer.titleStateName() != null) return@Runnable
+        skipMode = true
+        skipHeld = true
+        pacerKick()
+        view.requestRender()
+        log("longpress → skip on（skipAll=" + skipAll + "）")
+    }
     /** EX495：最近一次拖动事件的时间（算速度做惯性） */
     private var backlogMoveMs = 0L
     private var backlogVel = 0f
@@ -7108,6 +7131,16 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(300)
         renderer.clearScreen()
         curBgm = ""
+        // EX504（用户："返回后常出现游戏触碰失灵"）：回标题把输入相关状态全部复位 ——
+        // 面板/对话框/选项/菜单/快进/拖动都清掉，否则残留的 waitingChoice、skipMode、
+        // swallowUp 会让标题界面吃掉第一下点击。
+        runCatching { renderer.closeSysMenuNow() }
+        runCatching { renderer.closeBacklog() }
+        choices.visibility = View.GONE
+        waitingChoice = false
+        skipMode = false; skipHeld = false; autoMode = false
+        swallowUp = false; backlogDragged = false; backlogSliderDrag = false
+        ui.removeCallbacks(longPressSkip)
         titleMode = true
         renderer.setTitle("menu")
         startTitleBgm()

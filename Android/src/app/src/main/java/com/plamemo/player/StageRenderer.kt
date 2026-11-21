@@ -3184,6 +3184,8 @@ class StageRenderer(
     }
     /** EX499：系统菜单**立刻消失**（不播 `SystemMenu/out`），用于进回想面板时。 */
     fun hideSysMenuNow() { sysMenuOn = false; sysMenuClosing = false }
+    /** EX504：整段清掉（含揭幕/收尾标志），回标题时用 */
+    fun closeSysMenuNow() { sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1 }
 
     fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
     fun sysMenuSelIndex(sx: Float, sy: Float): Int {
@@ -6257,6 +6259,9 @@ class StageRenderer(
             blPanelDx = blPanelDxOf(doc, hp)
             resetRot(); setBlend(0)
             drawMotionParts("pm_backlog", hp, 1f, 0f, 1f)
+            // EX504（用户："backlog 关闭时字直接消失了，没有随着面板一起收回"）：
+            // 关闭这一段以前直接 return，行不画 ⇒ 面板滑走、字瞬间消失。现在同样画行（吃 blPanelDx）。
+            drawBacklogRows(doc, hp)
             return
         }
         blTickFlick()
