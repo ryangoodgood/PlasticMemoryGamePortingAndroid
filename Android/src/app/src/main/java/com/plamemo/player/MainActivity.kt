@@ -705,6 +705,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
                         if (renderer.backlogOpen()) {
+                            if (renderer.backlogInputLocked()) return@setOnTouchListener true
                             val pd = renderer.screenToStage(e.x, e.y)
                             if (backlogSliderDrag) {
                                 renderer.backlogSliderTo(pd[1])
@@ -937,9 +938,10 @@ class MainActivity : AppCompatActivity() {
                         // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
                         // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
                         if (renderer.backlogOpen()) {
-                            if (backlogSliderDrag) {
-                                backlogSliderDrag = false
-                                renderer.backlogSliderDragEnd()
+                            if (renderer.backlogInputLocked()) { backlogDragged = false; renderer.backlogDragEnd(0f); return@setOnTouchListener true }
+                                if (backlogSliderDrag) {
+                                    backlogSliderDrag = false
+                                    renderer.backlogSliderDragEnd()
                                 pacerKick(); view.requestRender()
                                 return@setOnTouchListener true
                             }
@@ -1391,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX504 close-rows-longpress-backkey")
+        log("build EX506 rowstack-sysbg")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1455,6 +1457,8 @@ class MainActivity : AppCompatActivity() {
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
         // EX502（用户："加一个绘制输出模式，默认关闭，开启后输出每帧画了什么"）：独立日志 cache/draw.log
         renderer.drawLogOn = (intent?.getIntExtra("drawlog", 0) ?: 0) == 1
+        // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
+        (intent?.getIntExtra("sysbg", -1) ?: -1).let { if (it >= 0) renderer.sysBgAlpha = it / 100f }
         if (renderer.drawLogOn) AppLog.setDrawLog(true)
         // EX493（用户 2026-11-20 "标题面板其实还按 30fps 跑 → 改"）：默认按 **60fps** 解释帧数。
         // 背景：EX477 加了 --ei panel60 这个"对照开关"，默认 0.5（30fps）；EX478 用用户实测确认 60fps 才对，
@@ -3761,6 +3765,8 @@ class MainActivity : AppCompatActivity() {
     private fun toggleSysMenu() {
         if (renderer.sysMenuOpen()) { closeSysMenuNow(); return }
         renderer.openSysMenu()
+
+        sysBtn?.visibility = View.GONE   // EX505：菜单开着不显示右上角按钮（PC 没有这颗）
         renderer.onSysMenuClosed = { sysBtn?.alpha = 0.35f }
         sysBtn?.alpha = 0.9f
         view.requestRender()

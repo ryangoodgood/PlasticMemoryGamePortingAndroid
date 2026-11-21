@@ -3200,6 +3200,14 @@ class StageRenderer(
     }
     fun setSysMenuSel(i: Int) { sysMenuSel = i }
 
+    /**
+     * EX506（用户："系统菜单透明度也做一下"）：
+     * 菜单底板是 `config_bg` = tex#0004（**960×544 整屏、近白、alpha 均值 212/255 ≈ 0.83**，实测）。
+     * 数据里没有再叠一层黑罩，所以"看得见多少背景"完全由这张贴图的 alpha 决定。
+     * `sysBgAlpha < 0` = 用数据原值；`--ei sysbg 0..100` 可强制覆盖（A/B 用）。
+     */
+    @Volatile var sysBgAlpha = -1f
+
     private fun drawSysMenu() {
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
@@ -3244,6 +3252,9 @@ class StageRenderer(
                 "@" + f1(it.cx) + "," + f1(it.cy) })
         // EX448/EX450（用户："把所有选项的最左侧像素对齐"）：按 open 时缓存好的 icon→dx 平移
         alignSysMenuRows(doc, parts)
+        if (sysBgAlpha >= 0f) {
+            for (p in parts) if (p.label == "config_bg") p.opa = sysBgAlpha
+        }
         drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
     }
 
@@ -6063,9 +6074,12 @@ class StageRenderer(
         // ⇒ 那个 coord 就是顶边；0002/0003/0004 的高度 28/58/86 = 1/2/3 行 ×30）。
         // 最新一行：胶囊底边离窗底 8px，其余按行高往上叠。
         // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
+        // EX506（用户截图）：两行话和下面一行贴住了。根因：行高按**下面那行**的高度累加，
+        // 而 PC 是 m_top[num] = m_top[next] - height[num]（**自己**的行高决定自己的顶）。
+        // 以前两行的句子只往上占 1 行的高度 ⇒ 第二行压到下一句上。
         var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
         var k = 0
-        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
+        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k + 1].h; k++ }
         return y + backlogScroll
     }
 
@@ -6214,9 +6228,12 @@ class StageRenderer(
         val winBot = win[1] + win[3]
         if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
         // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
+        // EX506（用户截图）：两行话和下面一行贴住了。根因：行高按**下面那行**的高度累加，
+        // 而 PC 是 m_top[num] = m_top[next] - height[num]（**自己**的行高决定自己的顶）。
+        // 以前两行的句子只往上占 1 行的高度 ⇒ 第二行压到下一句上。
         var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
         var k = 0
-        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k].h; k++ }
+        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k + 1].h; k++ }
         return y
     }
 
@@ -6225,6 +6242,9 @@ class StageRenderer(
      * 落在窗内 ⇒ 选中该行 + 播那一句的语音；**PC 不跳回那一句**。
      * 返回被点的行（0 = 最新）；-1 = 没点到行。
      */
+    /** EX505：面板打开后 <N 帧内的触摸一律无视（点 BACKLOG 的那一次手势会拖出 MOVE） */
+    fun backlogInputLocked(): Boolean = backlogT0 > 0L && framesSince(backlogT0) < 8f
+
     fun backlogTapAt(sx: Float, sy: Float): Int {
         // 打开面板的那一次松手（同一个手势）不要当成"点行"：面板刚开 <6 帧时忽略。
         if (framesSince(backlogT0) < 6f) return -1
@@ -6588,8 +6608,13 @@ class StageRenderer(
             // （`MSG_FONT_SIZE=20`），不是 16 ⇒ 用 textfont24 图集按 20/24 缩放，竖直居中。
             val sc2 = 20f / 24f
             val tw = textWidth(fontCodes, row.text) * sc2
-            drawTextRun(fontCodes, "textfont24", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 9f,
-                if (i == choiceHover) 1f else 0.96f, 1f, 1f, 1f, sc2)
+            val cx0 = r[0] + (r[2] - tw) / 2f
+            val cy0 = r[1] + 9f
+            val ccol = if (i == choiceHover) 1f else 0.96f
+            // EX505（用户："选项字体还是不对，感觉 pc 是不是加粗了"）：PC 的选项字**比正文粗一档**。
+            // 我们没有粗体字模 ⇒ 用小位移双描（x/y 各 +0.6 舞台 px）模拟加粗；2.08× 放大后约 1.2 设备 px。
+            drawTextRun(fontCodes, "textfont24", row.text, cx0 + 0.6f, cy0 + 0.6f, ccol, ccol, ccol, 1f, sc2)
+            drawTextRun(fontCodes, "textfont24", row.text, cx0, cy0, ccol, ccol, ccol, 1f, sc2)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
     }
