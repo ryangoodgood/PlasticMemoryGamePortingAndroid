@@ -6356,26 +6356,29 @@ class StageRenderer(
      * 落点：贴着该行的名字板左侧（名字板中心 = BL_ROW0_X + nrel[0]）。
      */
     private fun drawBlVoiceButton(doc: MotionDoc, rowIndex: Int, originX: Float, originY: Float) {
-        // EX497（用户 2026-11-21：「死字位置不对，且画出来的是蓝块不是字，找源码」）——
-        // **源码结论：这套贴图根本不该由我们摆**。
-        //   · 全仓 41 个 .nut 里 grep `bt_voice` / `voiceicon` / `LOGWIN` / `genVoice` **命中 0 处** ⇒
-        //     回想面板的语音按钮不是脚本摆的，是 `bt_win/on` 自带的 `voice` 子实例（= `LOGWIN/voice`）；
-        //   · `LOGWIN/voice` 的帧把子状态设成 `bt_voice#bt`，而 `bt_voice/bt` 第 1 帧就是 `opa=0` ——
-        //     也就是说**原版这一路本来就不显示**那两块 0011/0010（0011=94×42 底板、0010=61×27 字模）。
-        //   我们以前照着 `bt_voice/on` 直接摆，摆出来的就是一块蓝板（字被板盖住/被裁掉）。
-        // 现在改成：**自己画一个小胶囊 + 我们的字**（中文「播放」），位置贴住该行的喇叭图标右侧。
-        val s = "播放"
-        val tw = textWidthOf(fontCodes12, s)
-        val pw = tw + 14f
-        val ph = 20f
-        val cx = originX + 16f
-        val cy = originY
+        // EX498（用户 2026-11-21：「原版就显示再生按钮…长得像手柄上的圆形确认键」）：
+        // **图集里就是这么画的** —— 我把 pm_backlog 的 tex#000 裁出来看过（`_shots/ex493/icons_sheet.png`）：
+        //   · tex#0011 = 94×42 的蓝色底板
+        //   · tex#0010 = 61×27，图上是「**再生 ⬤**」——那个 ⬤ 就是手柄的圆形确认键
+        // 所以按钮本体就是 0010，压在 0011 上面。
+        // 之前只看到蓝块的真因：`bt_voice/on` 里 `再生ガイド` 在第 0 帧是 **opa=0**，t=12 才淡入到 255 ——
+        // 我们按 t=0 采样，字还没出来，只剩底板。现在按 **t=12** 采样，并保证「板在前、字在后」。
+        val gp0 = runCatching { doc.parts("bt_voice", "on", 12f) }.getOrNull() ?: return
+        if (gp0.isEmpty()) return
+        val gp = gp0.sortedBy { if (it.label == "再生ガイド下敷き") 0 else 1 }
+        val plate = gp.firstOrNull { it.label == "再生ガイド下敷き" } ?: gp.first()
+        val ic = doc.icon(plate.tex, plate.icon)
+        val pw = (ic?.let { it.w } ?: 94f) * plate.sx
+        val ph = (ic?.let { it.h } ?: 42f) * plate.sy
+        // 落点：数据里板在对象局部 (385,32)，对象挂在行的 `voice` 子层（局部 (0,-64) 那半拍）
+        // ⇒ 行内位置 = 原点的右侧、竖直方向压在行中心；这里取**行右端、行中心**。
+        val cx = BL_ROW0_X + 385f
+        val cy = blRowTop(rowIndex) + 12f
+        val dx = cx - plate.cx
+        val dy = cy - plate.cy
         val clip = blClipRect()
-        applyClip(clip, 1f, 0f)
-        resetRot(); setBlend(0)
-        drawSolid(cx - pw / 2f, cy - ph / 2f, pw, ph, 0.12f, 0.16f, 0.24f, 0.92f)
-        drawTextRun(fontCodes12, "textfont12", s, cx - tw / 2f, cy - 6f, 1f, 1f, 1f, 1f, 1f)
-        applyClip(null, 1f, 0f)
+        for (p in gp) { p.cx += dx; p.cy += dy; p.clip = clip }
+        drawMotionParts("pm_backlog", gp, 1f, 0f, 1f)
         backlogVoiceBtn = floatArrayOf(cx - pw / 2f, cy - ph / 2f, pw, ph)
     }
 

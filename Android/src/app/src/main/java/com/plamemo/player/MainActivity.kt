@@ -1376,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX497 bl-play-src-sliderhide")
+        log("build EX498 bl-rengui-center")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2392,8 +2392,9 @@ class MainActivity : AppCompatActivity() {
             }
             choices.addView(b)
         }
-        choices.setBackgroundColor(0x99000000.toInt())     // 压暗底图，突出选项
-        choices.visibility = View.VISIBLE
+        choices.setBackgroundColor(0x99000000.toInt())
+        // EX498：回想面板开着时，选项按钮不能让它在面板之上（截图里它盖住了列表）
+        choices.visibility = if (renderer.backlogOpen()) View.GONE else View.VISIBLE
     }
 
     /** EX441：自动模式"整句停留"的起算时刻（= 文字打完那一拍）。0 = 还没打完 */
