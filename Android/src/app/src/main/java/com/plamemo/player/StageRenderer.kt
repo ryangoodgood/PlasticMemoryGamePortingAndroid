@@ -3183,18 +3183,31 @@ class StageRenderer(
         msgWinHideT0 = sysMenuT0        // EX425：菜单一开，对话窗先播 hide 收起（用户要求）
     }
     /** EX499：系统菜单**立刻消失**（不播 `SystemMenu/out`），用于进回想面板时。 */
-    fun hideSysMenuNow() { sysMenuOn = false; sysMenuClosing = false }
+    fun hideSysMenuNow() {
+        sysMenuOn = false; sysMenuClosing = false
+        // EX507（子代理审计 P1）：菜单被"立即隐藏"时不清 msgWinHideT0 ⇒ drawMsgWin 会认为"窗还在隐藏"
+        // 提前 return，菜单→TITLE→回标题→NEW GAME 之后对话窗整局不出现。这里补清。
+        msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()
+    }
     /** EX504：整段清掉（含揭幕/收尾标志），回标题时用 */
-    fun closeSysMenuNow() { sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1 }
+    fun closeSysMenuNow() {
+        sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1
+        msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()   // EX507：同 hideSysMenuNow
+    }
 
     fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
+    /**
+     * EX507（子代理审计 P0-2）：行命中框以前是 x∈[46,246]、y=±20，比**数据**窄 114 舞台 px ——
+     * `bt_*` 的 `area` 层实测 **448×48**、中心 = 行原点 +(80,0)，而 8 行文字的左缘在 x=56、
+     * 中心 y = 98 / 145 / 192 / 239 / 285 / 332 / 379 / 426（第 5 行间距 46，不是 47）。
+     * ⇒ 真实可点区 x∈[-88, 360]、y = 行中心 ±24。右边那 114px 以前整段点不动。
+     */
     fun sysMenuSelIndex(sx: Float, sy: Float): Int {
         if (!sysMenuOn || sysMenuClosing) return -1
-        val cx = 480f; val cy = 272f
+        val cy = 272f
         for (i in SYS_ROWS.indices) {
-            val ry = cy + (-174f + i * 47f)
-            val rx = cx - 424f
-            if (sx >= rx - 10f && sx <= rx + 190f && sy >= ry - 20f && sy <= ry + 20f) return i
+            val ry = cy + (-174f + i * 47f) - (if (i >= 4) 1f * (i - 3) else 0f)
+            if (sx >= -88f && sx <= 360f && sy >= ry - 24f && sy <= ry + 24f) return i
         }
         return -1
     }

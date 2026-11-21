@@ -413,7 +413,11 @@ class MainActivity : AppCompatActivity() {
                     // 现在**必须真的有场景在跑**才走游戏内分支（sceneKey 非空且本行有文本）。
                     if (!titleMode && inGame && sceneKey.isNotBlank() && lines.length() > 0) {
                         pacerKick()
-                        sysBtn?.visibility = View.VISIBLE      // EX441：关面板回游戏，右上角按钮放回来
+                        // EX507（审计 P1）：面板关闭必须复位这两个"叠在 ADV 上"的标志，
+                        // 否则下一次 setScreen() 会跳过整屏分支 ⇒ EXTRA/标题 HELP 背后露出上一局舞台。
+                        renderer.titlePanelOverAdv = false
+                        renderer.panelOverAdv = false
+                        updateSysBtn()
                         view.requestRender()
                         log("title: panel closed (" + closedPanel + ") → 游戏内，回到游戏画面")
                     } else if (renderer.titlePanelName() == null &&
@@ -539,6 +543,7 @@ class MainActivity : AppCompatActivity() {
                             if (renderer.backlogHitOutside(pd[0], pd[1])) {
                                 renderer.closeBacklog()
                                 if (waitingChoice) choices.visibility = View.VISIBLE
+                                updateSysBtn()
                                 pacerKick()
                                 view.requestRender()
                                 log("backlog close: 点面板外")
@@ -1393,7 +1398,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX506 rowstack-sysbg")
+        log("build EX507 sysmenu-audit-fixes")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3767,14 +3772,29 @@ class MainActivity : AppCompatActivity() {
         renderer.openSysMenu()
 
         sysBtn?.visibility = View.GONE   // EX505：菜单开着不显示右上角按钮（PC 没有这颗）
-        renderer.onSysMenuClosed = { sysBtn?.alpha = 0.35f }
+        // EX507：这个回调是 GL 线程调进来的（drawSysMenu 尾部）⇒ **碰 View 必须 post 回 UI 线程**，
+            // 否则 updateSysBtn 在 GL 线程改 visibility 会直接崩（2026-11-22 实测：toggleSysMenu→drawSysMenu 栈）。
+            renderer.onSysMenuClosed = { ui.post { sysBtn?.alpha = 0.35f; updateSysBtn() } }
         sysBtn?.alpha = 0.9f
         view.requestRender()
         log("sysmenu: open")
     }
 
+    /**
+     * EX507（子代理审计 P0-1）：≡ 是系统菜单的**唯一入口**（BACK 只关不开）。
+     * EX505 在打开菜单时把它 GONE 了，关闭路径没人复原 ⇒ 关一次菜单后 ≡ 永久消失、菜单再也打不开。
+     * 统一到这一个函数：只在「游戏内 + 没有任何面板/菜单/选项/弹窗」时显示。
+     */
+    private fun updateSysBtn() {
+        val btn = sysBtn ?: return
+        val show = !titleMode && renderer.titleStateName() == null &&
+            !renderer.sysMenuOpen() && !renderer.titlePanelOpen() &&
+            !renderer.saveLoadOpen() && !renderer.backlogOpen() && !renderer.choicesOpen()
+        btn.visibility = if (show) View.VISIBLE else View.GONE
+    }
     private fun closeSysMenuNow() {
         renderer.closeSysMenu()
+        updateSysBtn()
         view.requestRender()
         log("sysmenu: close")
     }
@@ -3794,9 +3814,11 @@ class MainActivity : AppCompatActivity() {
                     // EX494（用户）：选项按钮是 Android View，会盖在回想面板上面 ⇒ 开面板时先收起
                     choices.visibility = View.GONE
                     closeSysMenuNow()
+                    updateSysBtn()
                     // EX499：从系统菜单进 —— 菜单立刻消失、面板叠在 ADV 背景上滑入
 
                     renderer.openBacklog(history.toList(), fromMenu = true)
+                updateSysBtn()
                     pacerKick()
                     view.requestRender()
                     log("backlog open(panel): " + history.size)
@@ -5183,7 +5205,8 @@ class MainActivity : AppCompatActivity() {
     // 这里只负责"长按 = 开快进"这一件事。
     private var skipHeld = false
     private val longPressSkip = Runnable {
-        if (renderer.skinshipOpen() || renderer.backlogOpen() || renderer.choicesOpen()) return@Runnable
+        if (renderer.skinshipOpen() || renderer.backlogOpen() || renderer.choicesOpen() ||
+            renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen()) return@Runnable
         if (renderer.titleStateName() != null) return@Runnable
         skipMode = true
         skipHeld = true
