@@ -1398,7 +1398,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX507 sysmenu-audit-fixes")
+        log("build EX508 back-menu-choice16")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2642,12 +2642,12 @@ class MainActivity : AppCompatActivity() {
             renderer.dialogPick(0)
             return
         }
+        // EX508（用户 2026-11-22：「adv 主线按返回开的是 title 的弹窗，不是要打开系统菜单的吗」）：
+        // ADV 里 BACK = **打开系统菜单**（PC 的 Del 屏）；回标题的确认框只在菜单里点 TITLE 那一行才弹。
         if (!titleMode) {
-            log("game: back → YESNO_TITLE 确认框（PC cmdToTitle）")
-            renderer.setDialogYesNo("YESNO_TITLE", focusNo = true) { r ->
-                if (r == 1) ui.post { backToTitleFromGame() }
-                else log("game: back → 取消（留在游戏）")
-            }
+            log("game: back → 系统菜单")
+            renderer.openSysMenu(); updateSysBtn()
+            extraSe("ok", "BACK 打开系统菜单")
             pacerKick()
             view.requestRender()
             return

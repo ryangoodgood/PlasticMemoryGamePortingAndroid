@@ -6619,15 +6619,15 @@ class StageRenderer(
             val row = choiceRows.getOrNull(i) ?: break
             // EX503（用户：「adv 主线选项的字体目前还与 pc 不一致」）：PC 的选项就是正文那套 **20px**
             // （`MSG_FONT_SIZE=20`），不是 16 ⇒ 用 textfont24 图集按 20/24 缩放，竖直居中。
-            val sc2 = 20f / 24f
-            val tw = textWidth(fontCodes, row.text) * sc2
+            // EX508（用户：「这个选项的字还是不一样，你找一下 pc 怎么画的」）—— 查源码（envplayer.nut:2541-2551）：
+            //   SELECT_TEXT_FONTSIZE = **16**（不是 20）、rubySize 8、**shadow = false**、
+            //   textDefault = {align=0, valign=0}、未读白 0xFFFFFFFF、**已读** 0xFFFFC788（橙）。
+            // 所以我们 EX505 的「20px + 双描加粗」是错的，按数据回到 16px 单描、白色（hover 全白）。
+            val tw = textWidth16(row.text)
             val cx0 = r[0] + (r[2] - tw) / 2f
-            val cy0 = r[1] + 9f
+            val cy0 = r[1] + 10f
             val ccol = if (i == choiceHover) 1f else 0.96f
-            // EX505（用户："选项字体还是不对，感觉 pc 是不是加粗了"）：PC 的选项字**比正文粗一档**。
-            // 我们没有粗体字模 ⇒ 用小位移双描（x/y 各 +0.6 舞台 px）模拟加粗；2.08× 放大后约 1.2 设备 px。
-            drawTextRun(fontCodes, "textfont24", row.text, cx0 + 0.6f, cy0 + 0.6f, ccol, ccol, ccol, 1f, sc2)
-            drawTextRun(fontCodes, "textfont24", row.text, cx0, cy0, ccol, ccol, ccol, 1f, sc2)
+            drawTextRun(fontCodes16, "textfont16", row.text, cx0, cy0, ccol, ccol, ccol, 1f, 1f)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
     }
