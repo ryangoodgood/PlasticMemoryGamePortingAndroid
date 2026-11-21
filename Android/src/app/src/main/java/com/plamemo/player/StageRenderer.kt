@@ -800,6 +800,9 @@ class StageRenderer(
     @Volatile var noDraw = false
 
     private fun drawFrameInner(gl: GL10?) {
+        if (suppressMsgWin && suppressMsgUntil > 0L && android.os.SystemClock.uptimeMillis() >= suppressMsgUntil) {
+            suppressMsgWin = false; suppressMsgUntil = 0L
+        }
         renderCount++                       // EX474：真画了一帧
         if (noDraw) {
             val t = android.os.SystemClock.uptimeMillis()
@@ -982,7 +985,7 @@ class StageRenderer(
         if (profOn) profMarkTo(7)          // EX465：CG/转场到此（profAcc[7]）
         if (profOn) profMarkTo(0)          // EX465：场景(bg/立绘/CG/转场) 到此
         // ④ 消息窗
-        if (body.isNotEmpty() || speaker.isNotEmpty()) {
+        if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
         }
         if (profOn) profMarkTo(1)          // EX465：消息窗到此
@@ -5946,6 +5949,10 @@ class StageRenderer(
     @Volatile private var backlogSliderDragging = false
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
+    /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：
+     *  收回面板→系统菜单重新揭幕这段里**不画对话框**，避免菜单出现前闪一下对话窗口。 */
+    @Volatile private var suppressMsgWin = false
+    private var suppressMsgUntil = 0L
     /** EX499：面板在 normal 状态下的 backlogwin.cx（行随面板滑入用） */
     private var blPanelBaseX = Float.NaN
     /** EX499：这一帧面板的横向滑入位移（show/hide 状态） */
@@ -6005,6 +6012,7 @@ class StageRenderer(
         val maxW = (blTextRel?.get(2) ?: 684f) - 8f
         val sc = BL_FONT / 24f
         fun w(t: String) = textWidth(fontCodes, t) * sc
+        if (screenPanelDbg) AppLog.i("Plamemo", "blwrap len=" + s.length + " w=" + f1(w(s)) + " max=" + f1(maxW))
         if (w(s) <= maxW) return listOf(s)
         val out = ArrayList<String>(3)
         var rest = s
@@ -6098,7 +6106,13 @@ class StageRenderer(
     private fun finishBacklogClose() {
         // EX499（用户："backlog 收回后，系统面板重新从左上角绘制"）：
         // 面板收完再把系统菜单拉起来（`SystemMenu/on` 就是左上角揭幕那 38 帧）。
-        if (blogFromMenu) { blogFromMenu = false; openSysMenu() }
+        if (blogFromMenu) {
+            blogFromMenu = false
+            // EX500：收回期间把对话框关掉，等系统菜单揭幕（SystemMenu/on 38 帧）播完再放出来
+            suppressMsgWin = true
+            suppressMsgUntil = android.os.SystemClock.uptimeMillis() + 700L
+            openSysMenu()
+        }
         panelOverAdv = false
         backlogClosing = false
         backlogCloseT0 = 0L
@@ -6322,7 +6336,15 @@ class StageRenderer(
             }.getOrNull()
             if (!rp.isNullOrEmpty()) {
                 // 行部件自己也吃内框裁剪（drawMotionParts 会按 p.clip 上 scissor）
-                for (p in rp) { if (p.clip == null) p.clip = clip; p.cx += dxFix }
+                for (p in rp) {
+                    if (p.clip == null) p.clip = clip
+                    p.cx += dxFix
+                    // EX500（用户：「包含人名的选中框中人名下面蓝色部分有杂色」）：
+                    // 名字底板（tex#0007，225×34）和蓝胶囊（0002/0003/0004）**都是半透明**，两层叠在
+                    // 一起时 alpha 复合出来的蓝和胶囊本体不一样 —— 就是那块「杂色」。PC 的底板是压在
+                    // 胶囊上面的实心块，所以这里把底板的 opa 钉成 1.0。
+                    if (p.label.contains("下敷き")) p.opa = 1f
+                }
                 drawMotionParts("pm_backlog", rp, 1f, 0f, 1f, top - baseCenterY)
             }
             // 文字（scissor 被上一条 drawMotionParts 关掉了，重开）
