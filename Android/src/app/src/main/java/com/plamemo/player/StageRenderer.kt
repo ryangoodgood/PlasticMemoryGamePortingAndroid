@@ -3175,6 +3175,9 @@ class StageRenderer(
         motion("pm_systemmenu")?.let { computeSysRowDx(it) }
         msgWinHideT0 = sysMenuT0        // EX425：菜单一开，对话窗先播 hide 收起（用户要求）
     }
+    /** EX499：系统菜单**立刻消失**（不播 `SystemMenu/out`），用于进回想面板时。 */
+    fun hideSysMenuNow() { sysMenuOn = false; sysMenuClosing = false }
+
     fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
     fun sysMenuSelIndex(sx: Float, sy: Float): Int {
         if (!sysMenuOn || sysMenuClosing) return -1
@@ -5941,6 +5944,12 @@ class StageRenderer(
     @Volatile private var backlogFlicking = false
     /** EX497：正在拖滑条（此时不画选中条） */
     @Volatile private var backlogSliderDragging = false
+    /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
+    private var blogFromMenu = false
+    /** EX499：面板在 normal 状态下的 backlogwin.cx（行随面板滑入用） */
+    private var blPanelBaseX = Float.NaN
+    /** EX499：这一帧面板的横向滑入位移（show/hide 状态） */
+    private var blPanelDx = 0f
     /** EX497：正在拖滑条（此时不画选中条） */
     /** EX495：选中行的「播放」按钮矩形（舞台 px，左上角+宽高）；空 = 这一行没有语音按钮 */
     @Volatile private var backlogVoiceBtn = FloatArray(0)
@@ -5952,7 +5961,11 @@ class StageRenderer(
      *
      * PC 的初始状态（override.nut:1101-1110 `historyStart`）：选中**最新一句**、列表贴底、滚动 0。
      */
-    fun openBacklog(rows: List<Triple<String, String, String>>) {
+    fun openBacklog(rows: List<Triple<String, String, String>>, fromMenu: Boolean = false) {
+        blogFromMenu = fromMenu
+        // EX499（用户："backlog 的背景是 adv 的背景，进入 backlog 时系统面板直接消失、显示背景"）：
+        // 设 panelOverAdv ⇒ onDrawFrame 走 ADV 分支（先画背景/立绘），再把本面板叠上去。
+        if (fromMenu) { panelOverAdv = true; hideSysMenuNow() }
         val doc = motion("pm_backlog")
         if (doc != null) blRelBoxes(doc)
         // 调用方给的是"旧 → 新"（MainActivity 的 history 是 append 出来的）；
@@ -5966,7 +5979,7 @@ class StageRenderer(
             list.add(BlRow(nm, wrapped.joinToString("\n"), vo, lines, BL_LINE_H * lines + BL_ROW_PAD))
         }
         backlogRows2 = list
-        backlogSel = 0
+        backlogSel = -1
         backlogScroll = 0f
         backlogT0 = android.os.SystemClock.uptimeMillis()
         setScreen("pm_backlog", "show")
@@ -6083,6 +6096,10 @@ class StageRenderer(
     }
 
     private fun finishBacklogClose() {
+        // EX499（用户："backlog 收回后，系统面板重新从左上角绘制"）：
+        // 面板收完再把系统菜单拉起来（`SystemMenu/on` 就是左上角揭幕那 38 帧）。
+        if (blogFromMenu) { blogFromMenu = false; openSysMenu() }
+        panelOverAdv = false
         backlogClosing = false
         backlogCloseT0 = 0L
         backlogT0 = 0L
@@ -6115,9 +6132,6 @@ class StageRenderer(
         val maxScroll = (total - win[3]).coerceAtLeast(0f)
         // 手指向下（px>0）= 列表跟着往下、露出更早的行；向上拖回最新（钳到 0）。
         backlogScroll = (backlogScroll + px).coerceIn(0f, maxScroll)
-        // PC 滚动时 `updateBuf` 会把选中更新成**窗中心那一行**（override.nut:841-849）——
-        // 所以"选中"始终跟着视角走，滑条也就跟着视角走。
-        backlogSel = blRowAtWindowCenter()
     }
 
     /** 滑条命中区（数据 `slide/slide/bar`：x 934 附近、y 80..488；给 12px 宽的手感余量） */
@@ -6138,7 +6152,6 @@ class StageRenderer(
         val frac = ((sy - win[1]) / win[3]).coerceIn(0f, 1f)
         backlogScroll = (1f - frac) * blMaxScroll()
         // 视角动完，选中跟着窗中心那一行（PC `updateBuf` 的 pagejump 分支）
-        backlogSel = blRowAtWindowCenter()
     }
 
     /** 可滚上限 = 全部行高 − 窗高 */
@@ -6217,8 +6230,8 @@ class StageRenderer(
             val cel = framesSince(backlogCloseT0)
             if (cel >= hideLen) { finishBacklogClose(); return }
             val hp = doc.parts("BACKLOG", "hide", cel, emptyMap(), emptyMap())
+            blPanelDx = blPanelDxOf(doc, hp)
             resetRot(); setBlend(0)
-            drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
             drawMotionParts("pm_backlog", hp, 1f, 0f, 1f)
             return
         }
@@ -6228,7 +6241,7 @@ class StageRenderer(
         val st = if (el < showLen) "show" else "normal"
         val t = if (st == "show") el else 0f
         resetRot(); setBlend(0)
-        drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
+        // EX499：**不铺黑底** —— 背景由 onDrawFrame 的 ADV 分支画（panelOverAdv）
         // EX493：滚动条滑块位置由脚本给 —— PC `setSliderPos()`（override.nut:955-975）：
         //   `pos = m_historynum[m_msgcursor] / historyDispMax`（0 = 最老、1 = 最新），喂给 `slide` 的 `value`；
         //   `slide/slide` 的 `value` 是**连续参数**（0..1、division 99）⇒ 帧 = value*99，滑块 y 从 -177 到 +177。
@@ -6244,6 +6257,7 @@ class StageRenderer(
         if (screenPanelDbg) AppLog.i("Plamemo", "backlog parts=" + parts.size + " :: " +
             parts.joinToString(",") { it.label + "/" + it.icon + "@" + f1(it.cx) + "," + f1(it.cy) })
         drawMotionParts("pm_backlog", parts, 1f, 0f, 1f)
+        blPanelDx = blPanelDxOf(doc, parts)
         drawBacklogRows(doc, parts)
     }
 
@@ -6256,6 +6270,18 @@ class StageRenderer(
      * 整个列表按 PC 的对象裁剪（`setObjectClip(LOG_OFFSET_X, LOG_OFFSET_Y, LOG_W, LOG_H)`，
      * override.nut:571）裁在列表窗内。
      */
+    /** EX499（用户：「backlog 弹出时，语句没有跟随 backlog 一起弹出」）：面板 show/hide 是**横向滑入/滑出**
+     *  （`BACKLOG/show` 的 coord 从 920 → 0），行是我们自己画的，必须跟着同一个位移走。
+     *  基准 = normal 状态下 `backlogwin` 的 cx（第一次采样时缓存）。 */
+    private fun blPanelDxOf(doc: MotionDoc, parts: List<MotionDoc.Part>): Float {
+        val cur = parts.firstOrNull { it.label == "backlogwin" }?.cx ?: return 0f
+        if (blPanelBaseX.isNaN()) {
+            val n = runCatching { doc.parts("BACKLOG", "normal", 0f, emptyMap(), emptyMap()) }.getOrNull()
+            blPanelBaseX = n?.firstOrNull { it.label == "backlogwin" }?.cx ?: cur
+        }
+        return cur - blPanelBaseX
+    }
+
     private fun drawBacklogRows(doc: MotionDoc, parts: List<MotionDoc.Part>) {
         if (backlogRows2.isEmpty()) return
         blRelBoxes(doc)
@@ -6263,14 +6289,15 @@ class StageRenderer(
         val nrel = blNameRel ?: floatArrayOf(-408.8f, -64f, 185.6f, 24f)
         val win = blWinRect()
         // EX495：行的裁剪用**面板内框**（掩膜窗 ∩ 底板），否则行/选中条会压到面板下缘的黑底上。
-        val clip = blClipRect()
+        val clipBase = blClipRect()
+        val clip = floatArrayOf(clipBase[0] + blPanelDx, clipBase[1], clipBase[2], clipBase[3])
         // 部件是**单独采样** \`bt_win\` 得到的 ⇒ 原点在舞台中心 (480,272)。
         // 行的锚点取**蓝胶囊中心**：\`cursor3\` 的 coord 是 (0,-45)（数据），高度 28/58/86 = 1/2/3 行
         // （tex 0002/0003/0004）⇒ 行的视觉中心 = 控件局部 y=-45；单独采样时它在 272-45=227。
         val baseCenterY = 272f - 45f
-        val dxFix = BL_ROW0_X - 480f
-        val textX = BL_ROW0_X + rel[0]                 // = 214（数据框左缘）
-        val nameX = BL_ROW0_X + nrel[0]
+        val dxFix = BL_ROW0_X - 480f + blPanelDx     // EX499：跟着面板横向滑入/滑出
+        val textX = BL_ROW0_X + rel[0] + blPanelDx     // = 214（数据框左缘）+ 面板滑入位移
+        val nameX = BL_ROW0_X + nrel[0] + blPanelDx
         val sc = BL_FONT / 24f
         val winBot = win[1] + win[3]
         // EX496（用户 2026-11-21：「滑动时选中条也要保持不消失」）：拖动/惯性期间**照常画**选中条。
@@ -6423,7 +6450,6 @@ class StageRenderer(
             if (kotlin.math.abs(backlogVel) < 0.4f) { backlogFlicking = false; backlogVel = 0f }
         }
         backlogScroll = s
-        backlogSel = blRowAtWindowCenter()
     }
 
     private fun drawScreen() {

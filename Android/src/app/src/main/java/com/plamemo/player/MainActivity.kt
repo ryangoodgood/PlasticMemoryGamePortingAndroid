@@ -1376,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX498 bl-rengui-center")
+        log("build EX499 bl-advbg-slide")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3778,7 +3778,9 @@ class MainActivity : AppCompatActivity() {
                     // EX494（用户）：选项按钮是 Android View，会盖在回想面板上面 ⇒ 开面板时先收起
                     choices.visibility = View.GONE
                     closeSysMenuNow()
-                    renderer.openBacklog(history.toList())
+                    // EX499：从系统菜单进 —— 菜单立刻消失、面板叠在 ADV 背景上滑入
+
+                    renderer.openBacklog(history.toList(), fromMenu = true)
                     pacerKick()
                     view.requestRender()
                     log("backlog open(panel): " + history.size)
