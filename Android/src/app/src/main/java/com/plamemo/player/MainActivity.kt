@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX517 blclose-noreplay")
+        log("build EX518 choice-read-orange")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2403,6 +2403,7 @@ class MainActivity : AppCompatActivity() {
             val c = sel.getJSONObject(i)
             items.add(Triple(c.optString("t", "…"), c.optString("s", ""), c.optString("g", "")))
         }
+        renderer.choiceReadKeys = choiceReadSet
         renderer.openChoices(items)
         pacerKick()
         view.requestRender()
@@ -2414,6 +2415,11 @@ class MainActivity : AppCompatActivity() {
         val row = renderer.choiceOf(idx) ?: return
         renderer.closeChoices()
         waitingChoice = false
+        // EX518：登记"这个选项选过" → 下次显示为已读橙
+        runCatching {
+            choiceReadSet.add("c:" + row.s + "|" + row.g)
+            getSharedPreferences("save", 0).edit().putStringSet("readchoice", choiceReadSet.toHashSet()).apply()
+        }
         autoSavePc()
         loadScene(Flow.keyOf(row.s, row.g))
         pacerKick(); view.requestRender()
@@ -5222,6 +5228,10 @@ class MainActivity : AppCompatActivity() {
     // 长按 420ms 进入 skip；松手退出。**是否跳过未读**由既有的 `skipAll = cfg.skipMode!=0` 决定，
     // 这里只负责"长按 = 开快进"这一件事。
     private var skipHeld = false
+    /** EX518：已选过的选项键（`s|g`）—— PC 用 `getSelectReaded` 判断，已读的选项文字画成橙色 `0xFFFFC788` */
+    private val choiceReadSet: MutableSet<String> by lazy {
+        getSharedPreferences("save", 0).getStringSet("readchoice", emptySet())!!.toMutableSet()
+    }
     private val longPressSkip = Runnable {
         if (renderer.skinshipOpen() || renderer.backlogOpen() || renderer.choicesOpen() ||
             renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen()) return@Runnable

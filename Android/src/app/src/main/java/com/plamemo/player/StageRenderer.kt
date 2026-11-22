@@ -6602,6 +6602,12 @@ class StageRenderer(
     @Volatile private var choiceHover = -1
     @Volatile private var choicePressed = -1
     @Volatile private var choiceSel = -1
+    /**
+     * EX518（用户：「选项面板…已读橙」）：PC 的选项文字有两色 —— 未读白 `0xFFFFFFFF`、
+     * **已读橙 `0xFFFFC788`**（`envplayer.nut:2548/2550`，读状态来自 `getSelectReaded(curSceneId, selidx)`）。
+     * 这里由 MainActivity 传入"已选过的选项键集合"，绘制时按 `s|g` 查表染色。
+     */
+    @Volatile var choiceReadKeys: Set<String> = emptySet()
 
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
 
@@ -6705,8 +6711,12 @@ class StageRenderer(
         for ((i, r) in rows.withIndex()) {
             val row = choiceRows.getOrNull(i) ?: break
             val tw = textWidth16(row.text)
-            val c = 1f
-            drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 10f, c, c, c, 1f, 1f)
+            // EX518：未读白 (1,1,1)；已读橙 0xFFFFC788 = (1.0, 199/255, 136/255)
+            val read = choiceReadKeys.contains("c:" + row.s + "|" + row.g)
+            val cr = 1f
+            val cgc = if (read) 199f / 255f else 1f
+            val cbc = if (read) 136f / 255f else 1f
+            drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 10f, cr, cgc, cbc, 1f, 1f)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
     }
