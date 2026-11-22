@@ -942,7 +942,7 @@ class MainActivity : AppCompatActivity() {
                             return@setOnTouchListener true
                         }
                         ui.removeCallbacks(longPressSkip)
-                        if (skipHeld) { skipHeld = false; skipMode = false; pacerKick(); view.requestRender(); log("longpress → skip off") }
+                        if (skipHeld) { skipHeld = false; skipMode = false; syncBadges(); pacerKick(); view.requestRender(); log("longpress → skip off") }
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
                         // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
                         // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
@@ -1402,7 +1402,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX539 skip-per-frame")
+        log("build EX540 autoskip-badge")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1470,6 +1470,8 @@ class MainActivity : AppCompatActivity() {
         renderer.cfghideClipOn = (intent?.getIntExtra("cfghideclip", 1) ?: 1) != 0
         // EX538：`--ei snapold 1` 回到系统菜单模糊底板的旧口径（gamma 压暗 + level 拉对比）
         renderer.menuSnapOld = (intent?.getIntExtra("snapold", 0) ?: 0) == 1
+        // EX540：`--ei badges 1|2` 强制显示 AUTO / SKIP 角标（截图与回归用）
+        renderer.badgeForce = intent?.getIntExtra("badges", 0) ?: 0
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
         renderer.choiceHlOn = (intent?.getIntExtra("chhl", 0) ?: 0) == 1
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
@@ -1675,6 +1677,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { sp.getFloat("cfg.skipMode", 0f) >= 0.5f }.getOrDefault(false)
         if (intent?.getIntExtra("skip", 0) == 1 || skipAll) {
             skipMode = true; skipCount = 0; skipBtn.alpha = 1f
+            renderer.setAutoSkipBadges(false, true)
             log("skip debug on")
         }
         // 调试：--ei saveslot N / --ei loadslot N（存档槽位，截图与回归用）
@@ -2456,6 +2459,7 @@ class MainActivity : AppCompatActivity() {
             // 「跳过」只跳已读：碰到没读过的台词就停下（引擎的 skipMode 就是这个语义）
             if (skipMode && !autoMode && !curIsRead && !skipAll) {
                 skipMode = false
+                syncBadges()
                 skipBtn.alpha = 0.5f
                 autoRevT0 = 0L
                 log("skip stop: unread at " + sceneKey + " #" + li)
@@ -2487,7 +2491,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** EX540：把 AUTO / SKIP 状态同步给渲染器的角标（pm_autoskip） */
+    private fun syncBadges() { runCatching { renderer.setAutoSkipBadges(autoMode, skipMode) } }
     private fun scheduleAuto() {
+        syncBadges()
         ui.removeCallbacks(autoRunnable)
         // EX441：换行只负责"重新上膛"，真正计时在 autoRunnable 里从 revealed() 那一刻起算。
         autoRevT0 = 0L

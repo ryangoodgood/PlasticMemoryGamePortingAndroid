@@ -998,6 +998,8 @@ class StageRenderer(
         // ④ 消息窗
         if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
+            // EX540: AUTO / SKIP 角标（PC 的 pm_autoskip / AUTOSKIP 三态：auto 2f / class 3f / skip 2f）
+            if (!sysMenuOn && !panelOverAdv) drawAutoSkipBadge()
         }
         if (profOn) profMarkTo(1)          // EX465：消息窗到此
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
@@ -1196,6 +1198,54 @@ class StageRenderer(
         resetRot()
     }
 
+    // ===== EX540：AUTO / SKIP 角标（pm_autoskip / AUTOSKIP）=====
+    //
+    // 数据（pm_autoskip.json，1280×720）：AUTOSKIP/auto 只有一个 type=3 层 → bt_auto/on（auto土台 icon 0001，71f）；
+    // AUTOSKIP/skip 同理 → bt_skip/on（多一层 skip回転/rotate icon 0008，31f 循环 ⇒ 快进时图标在转）。
+    // 数据没给角标在屏幕上的落点（layout 只在 class 态），这里按「消息窗右上角外侧」落位：不压正文、不挡等待沙漏。
+    @Volatile private var autoBadgeOn = false
+    @Volatile private var skipBadgeOn = false
+    private var badgeT0 = 0L
+    /** 调试：--ei badges 1 = 强制 AUTO，2 = 强制 SKIP（截图/QA 用） */
+    @Volatile var badgeForce = 0
+    fun setAutoSkipBadges(auto: Boolean, skip: Boolean) {
+        if (auto != autoBadgeOn || skip != skipBadgeOn) {
+            autoBadgeOn = auto; skipBadgeOn = skip
+            badgeT0 = android.os.SystemClock.uptimeMillis()
+        }
+    }
+    private fun drawAutoSkipBadge() {
+        val force = badgeForce
+        val auto = force == 1 || (force == 0 && autoBadgeOn && !skipBadgeOn)
+        val skip = force == 2 || (force == 0 && skipBadgeOn)
+        if (!auto && !skip) return
+        val doc = motion("pm_autoskip") ?: return
+        if (!doc.hasObject("AUTOSKIP")) return
+        val st = if (skip) "skip" else "auto"
+        val now = android.os.SystemClock.uptimeMillis()
+        if (badgeT0 == 0L) badgeT0 = now
+        val t = ((now - badgeT0).toDouble() / 1000.0 * 60.0).toFloat()
+        val parts = runCatching { doc.parts("AUTOSKIP", st, t, emptyMap(), emptyMap()) }.getOrNull() ?: return
+        if (parts.isEmpty()) return
+        val k = 0.75f
+        // 先算包围盒（舞台坐标），再把整块挪到消息窗右上角外侧：右下角 = (922, 388)
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (p in parts) {
+            val ic = runCatching { doc.icon(p.tex, p.icon) }.getOrNull() ?: continue
+            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
+            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
+            val x = (p.cx - iox * p.sx) * k
+            val y = (p.cy - ioy * p.sy) * k
+            minX = minOf(minX, x); minY = minOf(minY, y)
+            maxX = maxOf(maxX, x + ic.w * p.sx * k); maxY = maxOf(maxY, y + ic.h * p.sy * k)
+        }
+        if (minX > maxX) return
+        val dx = (922f - maxX) / k
+        val dy = (388f - maxY) / k
+        for (p in parts) { p.cx += dx; p.cy += dy }
+        drawMotionParts("pm_autoskip", parts, k, 0f, 1f)
+    }
     private fun drawMsgWin() {
         val wt = winT()
         val winDy = (1f - wt) * 10f            // 从下往上浮 10px
