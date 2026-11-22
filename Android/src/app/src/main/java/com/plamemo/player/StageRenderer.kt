@@ -6627,7 +6627,16 @@ class StageRenderer(
         }
         resetRot(); setBlend(0)
         // ① 面板本体（框/线/入场）
-        runCatching { drawMotionParts("pm_envselect", doc.parts(obj, st, t, emptyMap(), emptyMap()), 1f, 0f, 1f) }
+        // EX513：面板本体只画「框/线/入场遮罩」，**行部件剔掉** —— 行由下面每行的 `select` 单独画。
+        // （以前面板自带一套行、我另画一套，两套叠在不同 y 上，看着像行底错位 40px。）
+        runCatching {
+            val frame = doc.parts(obj, st, t, emptyMap(), emptyMap()).filter {
+                val l = it.label
+                !(l == "select_base" || l.startsWith("select_line") || l.startsWith("select_white") ||
+                    l.startsWith("select_base") || l.contains("choice"))
+            }
+            drawMotionParts("pm_envselect", frame, 1f, 0f, 1f)
+        }
         // ② 行中心：用**数据实测**的行底 `select_base`（960×40）中心 —— 它已经含容器偏移，
         // 比自己按 coord 推算准（实测两行的真实中心是 187/254，不是 -45/+45 推出的 227/317）。
         val showParts = runCatching { doc.parts(obj, "show", showLen, emptyMap(), emptyMap()) }.getOrDefault(emptyList())
@@ -6647,7 +6656,13 @@ class StageRenderer(
             }
             runCatching {
                 val rp = doc.parts("select", rowState, 0f, emptyMap(), emptyMap())
-                drawMotionParts("pm_envselect", rp, 1f, 0f, 1f, y - 272f)
+                // EX513：`select` 对象里条底自己的中心不是舞台中心（实测 232，不是 272）——
+                // 用**它自己的** select_base 中心算 dy，才能让行底落在数据给的 y 上。
+                val baseCy = rp.firstOrNull { it.label == "select_base" }?.cy ?: 272f
+                val dyRow = y - baseCy
+                drawMotionParts("pm_envselect", rp, 1f, 0f, 1f, dyRow)
+                if (screenPanelDbg) AppLog.i("Plamemo", "choice row " + i + " state=" + rowState +
+                    " y=" + f1(y) + " baseCy=" + f1(baseCy) + " dy=" + f1(dyRow))
             }
         }
         choiceRects = rows

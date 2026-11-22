@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX512 choice-rows")
+        log("build EX513 choice-rows-dy")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3948,7 +3948,10 @@ class MainActivity : AppCompatActivity() {
             val pc2 = renderer.screenToStage(downX, downY)
             val up = renderer.choiceHitAt(pc2[0], pc2[1])
             val pressedRow = renderer.choicePressEnd()
-            if (up >= 0 && up == pressedRow) pickChoice(up)
+            log("choices tap: stage=" + pc2[0].toInt() + "," + pc2[1].toInt() + " up=" + up + " pressed=" + pressedRow)
+            // pressed=-1 表示这条输入通路没记过按下（合成事件/别的入口），此时只看抬起命中；
+            // 记过按下就要求「按下行 == 抬起行」（PC 的 press→on）。
+            if (up >= 0 && (pressedRow < 0 || up == pressedRow)) pickChoice(up)
             else renderer.choiceHoverAt(pc2[0], pc2[1])
             pacerKick(); view.requestRender()
             return
