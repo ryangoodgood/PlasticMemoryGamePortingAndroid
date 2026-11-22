@@ -3195,6 +3195,15 @@ class StageRenderer(
         msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()
     }
     /** EX504：整段清掉（含揭幕/收尾标志），回标题时用 */
+    /**
+     * EX517：把系统菜单**立刻**显示成 normal（不播 `SystemMenu/on` 揭幕）。
+     * 回想面板收回时用它 —— 菜单本来就在面板下面，再播一次揭幕会被看成"又弹了一下"。
+     */
+    fun revealSysMenuNow() {
+        sysMenuOn = true; sysMenuOpening = false; sysMenuClosing = false
+        sysMenuSel = -1; sysMenuT0 = android.os.SystemClock.uptimeMillis()
+    }
+
     fun closeSysMenuNow() {
         sysMenuOn = false; sysMenuClosing = false; sysMenuOpening = false; sysMenuSel = -1
         msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()   // EX507：同 hideSysMenuNow
@@ -6181,6 +6190,8 @@ class StageRenderer(
         // 面板收完再把系统菜单拉起来（`SystemMenu/on` 就是左上角揭幕那 38 帧）。
         if (blogFromMenu) {
             blogFromMenu = false
+            // EX517：菜单本来就在下面 ⇒ 直接以 normal 显示，不重播 SystemMenu/on（否则看着像“又弹一下”）
+            revealSysMenuNow()
             // EX500：收回期间把对话框关掉，等系统菜单揭幕（SystemMenu/on 38 帧）播完再放出来
             suppressMsgWin = true
             suppressMsgUntil = android.os.SystemClock.uptimeMillis() + 700L
