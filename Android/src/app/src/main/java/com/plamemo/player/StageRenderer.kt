@@ -3244,6 +3244,10 @@ class StageRenderer(
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
     fun openSysMenu() {
+        // EX530（用户：「目前看不到系统菜单的选中态」）：PC 打开菜单时 `sysMenuFcsCur = 0`、
+        // `focus = arg == null ? 0 : arg`（override.nut:206-238）⇒ **默认聚焦第 0 行**。
+        // 我们原来是 -1（无聚焦）⇒ `param` 全喂 2，第一行也就没有粉色高亮，看起来“选中态不存在”。
+        if (sysMenuSel < 0) sysMenuSel = 0
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
