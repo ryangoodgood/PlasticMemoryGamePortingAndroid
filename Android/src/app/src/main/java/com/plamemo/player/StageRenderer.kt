@@ -5994,7 +5994,7 @@ class StageRenderer(
     /** EX497：正在拖滑条（此时不画选中条） */
     @Volatile private var backlogSliderDragging = false
     /** EX503：选中行先盖一层同色实心块（`--ei blcover 0` 关，A/B 用） */
-    @Volatile var blCoverOn = true
+    @Volatile var blCoverOn = false
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
     /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：
@@ -6416,7 +6416,14 @@ class StageRenderer(
                     // 胶囊上面的实心块，所以这里把底板的 opa 钉成 1.0。
                     if (p.label.contains("下敷き")) p.opa = 1f
                 }
-                drawMotionParts("pm_backlog", rp, 1f, 0f, 1f, top - baseCenterY)
+                // EX511（用户：「包含人名的选中框中人名下面蓝色部分有杂色」）—— **实测到根因**：
+                // 名字底板 0007（225×34）的最后 3 行不是纯蓝，而是更暗的边：
+                //   row31 (101,169,223) / row32 (105,168,217) / row33 (110,167,211)，
+                // 而胶囊本体是 (81,175,242)。底板压在胶囊**之上**时，名字下面那条暗带就是「杂色」。
+                // 数据里底板属于 `Name` 层、胶囊属于 `cursor3`，PC 是**底板先画、胶囊后画**（胶囊把暗边盖掉）。
+                // 所以这里按「底板优先」重排，而不是再动贴图/再盖实心块。
+                val rpOrdered = rp.sortedBy { if (it.label.contains("下敷き") || it.label.contains("Name")) 0 else 1 }
+                drawMotionParts("pm_backlog", rpOrdered, 1f, 0f, 1f, top - baseCenterY)
             }
             // 文字（scissor 被上一条 drawMotionParts 关掉了，重开）
             applyClip(clip, 1f, 0f)
