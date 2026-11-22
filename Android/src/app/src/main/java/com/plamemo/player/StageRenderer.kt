@@ -3296,15 +3296,29 @@ class StageRenderer(
         // EX523：上一版的「按 GUIDE_LBL 过滤部件」是**无效代码**（绘制日志里 label 是 `backlog_text` /
         // `ガイド帯` 这种子层名，一个都匹配不到），已删。引导条换图/选中态要按“实例层可见性”或
         // 自己画 `gui_<行名>` 的 `*_text` 部件来做 —— 但 PC 到底怎么反馈，需要一张 PC 参考图再动。
-        // EX526：EX525 那次「剔掉面板自带引导条 + 自绘 gui_*」的实验**失败**（自绘的文本没落到蓝条上，
-        // 反而把原来的文字也剔掉了 ⇒ 引导条变空）。已回退：继续画面板自带的引导条，选中态只靠 `param`。
-        // 引导条换文字这条留给以后（要先确认 `gui_*` 的实例平移量，或让展开器按 `type` 选实例）。
+        // EX527（⑥ 剩下那半）：EX525 失败的原因是**画序** —— 自绘的引导条文字画在面板之前，
+        // 随后面板自己的 `ガイド帯`（蓝条）把它盖住了。这次改成：面板先画（剔掉它自带的引导条文字），
+        // 再画聚焦行那一张 `gui_<行名>/normal`，并按 `guide` 实例的真实平移 **(−437, +250)** 落位
+        // （探针：`guide` 实例 coord = [-437,250]，`gui_*/normal` 的文字在 (485,260) ⇒ 48,510 ≈ 蓝条内）。
+        val partsG = parts.filter { p: MotionDoc.Part -> !(p.label.endsWith("_text") || p.label == "index_triangle") }
         // EX509：先铺白纱（把 ADV 背景冲淡），再画菜单本体
         if (sysBgAlpha > 0.001f) {
             resetRot(); setBlend(0)
             drawSolid(0f, 0f, 960f, 544f, 1f, 1f, 1f, sysBgAlpha)
         }
-        drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
+        drawMotionParts("pm_systemmenu", partsG, 1f, 0f, 1f)
+        // EX527：引导条文字（画在蓝条之后，才不会被盖住）
+        runCatching {
+            val guiName = "gui_" + SYS_ROWS.getOrElse(if (sysMenuSel >= 0) sysMenuSel else 0) { "BACKLOG" }
+            val gp = doc.parts(guiName, "normal", 0f, emptyMap(), emptyMap())
+            if (gp.isNotEmpty()) {
+                // EX527b：实测 +250 时文字压在蓝条上沿被切、+261 就整个被蓝条盖住 ⇒ 先固定 250（能看见、略高），
+                // 精确居中留到以后量 `gui_*` 的 oy（不再靠二分试）。
+                for (p in gp) { p.cx += -437f; p.cy += 250f }
+                drawMotionParts("pm_systemmenu", gp, 1f, 0f, 1f)
+                if (screenPanelDbg) AppLog.i("Plamemo", "guide text " + guiName + " n=" + gp.size)
+            }
+        }
     }
 
     /**
