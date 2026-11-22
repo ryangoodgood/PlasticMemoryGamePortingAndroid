@@ -3233,6 +3233,8 @@ class StageRenderer(
     @Volatile var msgWinRings = true
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
+    /** EX531：聚焦行高亮（`bt_<行>/on` 的 backlog_on 在 t=0 是 opa=0）需要“从聚焦那刻起算”的时钟 */
+    private var sysMenuSelT0 = 0L
     private var sysMenuT0 = 0L
     private var sysMenuClosing = false
     /** EX425：正在播 `SystemMenu/on`（38 帧入场动画）—— 用户：「进入系统菜单的动态效果没做」 */
@@ -3248,6 +3250,7 @@ class StageRenderer(
         // `focus = arg == null ? 0 : arg`（override.nut:206-238）⇒ **默认聚焦第 0 行**。
         // 我们原来是 -1（无聚焦）⇒ `param` 全喂 2，第一行也就没有粉色高亮，看起来“选中态不存在”。
         if (sysMenuSel < 0) sysMenuSel = 0
+        sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
@@ -3294,9 +3297,9 @@ class StageRenderer(
         }
         return -1
     }
-    fun setSysMenuSel(i: Int) { sysMenuSel = i }
+    fun setSysMenuSel(i: Int) { if (i != sysMenuSel) sysMenuSelT0 = android.os.SystemClock.uptimeMillis(); sysMenuSel = i }
     /** EX522：`--ei syssel N` 强制菜单聚焦第 N 行（-1 = 关），用于 A/B 引导条换图 */
-    fun forceSysMenuSel(i: Int) { sysMenuSel = i }
+    fun forceSysMenuSel(i: Int) { sysMenuSel = i; sysMenuSelT0 = android.os.SystemClock.uptimeMillis() }
 
     /**
      * EX506（用户："系统菜单透明度也做一下"）：
@@ -3357,14 +3360,18 @@ class StageRenderer(
         }
         // EX524（查 PC 源码 override.nut:317-347 `cbSysmenuFocusChange`）—— 系统菜单的选中反馈**不是** select/over：
         //   · 面板级：`setVariable("guide", 1, 1)` + `setVariable("type", _new - 1)`（决定底部引导条显示哪一张）；
-        //   · 行级：**旧行 `setVariable("param", 2)`、新行 `setVariable("param", 1)`**（`bt_*/on` 里有 `backlog_on`
+        //   · 行级：**旧行 `setVariable("param", 2)`、新行 `setVariable("param", 1)`**（`bt_<行>/on` 里有 `backlog_on`
          //     位图 + `線選択クリップ` 裁剪，param 选中哪个就播哪段高亮）。
         // 我们以前喂的是 `select`（`sel[bt_*]`），数据里根本没有这个变量 ⇒ 悬停/选中永远没反应。
         val rowParams = HashMap<String, Float>()
-        for ((i, n) in SYS_ROWS.withIndex()) rowParams["bt_$n::param"] = if (i == sysMenuSel) 1f else 2f
+        // EX532：层名是 `BACKLOG` / `SAVE` …（src 才是 `bt_BACKLOG`）⇒ 变量键必须用**层名**。
+        // 之前写 `bt_$n::param` 一个都没匹配到，所以 param 从来没进过采样。
+        for ((i, n) in SYS_ROWS.withIndex()) rowParams["$n::param"] = if (i == sysMenuSel) 1f else 2f
         val panelParams = HashMap<String, Float>()
         // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
-        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams)
+        // EX531：`clock` 是**位置参数**（第 7 个），不是具名参数 —— 上一次写成 `clock =` 直接编译失败。
+        val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) else t
+        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), rowClock)
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
         // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
         // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
@@ -7643,7 +7650,7 @@ class StageRenderer(
                         tb.joinToString(" | "))
             }
             // EX35-①：左侧四行"选中变红字"的位置，在**数据侧**解决，这里不改坐标：
-            //   `pm_extra_panel` 的 `bt_*/on|over|press` 里红色副本 `backlog_on`(tex#008) 原本 coord=(4,0)，
+            //   `pm_extra_panel` 的 `bt_<行>/on|over|press` 里红色副本 `backlog_on`(tex#008) 原本 coord=(4,0)，
             //   而灰字 `base`(tex#007) 是 (2,0)；两张图 ink 逐像素相同（110×22 / 1544px / 质心 53.89 / origin(-1,11)）
             //   ⇒ 红字被画右 2 px（手机 2x 下 4 屏幕 px，用户实测可见）。
             //   已把 on|over|press 三个状态里那层的 coord 从 [4,0] 改成 [2,0]（assets 与 assets_lite 同步）。
@@ -15171,8 +15178,8 @@ class StageRenderer(
                       else framesSince(titleT0)
         // 三个离散参数必须给默认值：
         //  · param   = 菜单项（TITLE_MENU_BASE/normal 的 parameter，0..5，拖动光标）
-        //  · select  = 按钮四态（bt_*/select 的 parameter，0..4 → off/on/over/out/press）
-        //  · disable = 控件禁用（bt_*/bt 的 parameter，0..1；=1 时切到 opa:0 那一帧）
+        //  · select  = 按钮四态（bt_<行>/select 的 parameter，0..4 → off/on/over/out/press）
+        //  · disable = 控件禁用（bt_<行>/bt 的 parameter，0..1；=1 时切到 opa:0 那一帧）
         // 缺了它们，`bt` 包装层会被时间轴推到 t≥1 的 opa:0 帧 —— アイラ 图章就是这样丢的。
         val params = mapOf("param" to titleParam.toFloat(), "select" to 0f, "disable" to 0f)
         // 卡片是两层：`TITLE_BG/stop`（onStartup 建的底） + `TITLE_BG/normal`（TITLE 面板 InitBG 建的前景，
