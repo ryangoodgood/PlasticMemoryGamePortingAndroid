@@ -3238,7 +3238,7 @@ class StageRenderer(
      * 想更"糊"就得在它**下面**再铺一层白纱。`sysBgAlpha` = 白纱不透明度（默认 0.45，0 = 不铺）。
      * `--ei sysbg 0..100` 可现场调；贴图那一层的 opa 不再改（保持数据值）。
      */
-    @Volatile var sysBgAlpha = 0.45f
+    @Volatile var sysBgAlpha = 0.55f
 
     private fun drawSysMenu() {
         val doc = motion("pm_systemmenu") ?: return
