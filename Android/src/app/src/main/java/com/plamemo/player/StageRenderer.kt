@@ -6608,6 +6608,8 @@ class StageRenderer(
      * 这里由 MainActivity 传入"已选过的选项键集合"，绘制时按 `s|g` 查表染色。
      */
     @Volatile var choiceReadKeys: Set<String> = emptySet()
+    /** EX520：`--ei chover N` 强制某一行处于 hover（-1 = 关），用来 A/B 悬停态到底画成什么样 */
+    @Volatile var choiceHoverForce = -1
 
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
 
@@ -6687,8 +6689,9 @@ class StageRenderer(
         for (i in 0 until n) {
             val y = rowY.getOrElse(i) { 272f - 45f + i * 90f }
             rows.add(floatArrayOf(0f, y - 20f, 960f, 40f))
+            val hoverNow = if (choiceHoverForce >= 0) choiceHoverForce else choiceHover
             val rowState = when {
-                i == choiceHover -> "over"
+                i == hoverNow -> "over"
                 i == choicePressed -> "press"
                 i == choiceSel -> "on"
                 else -> "off"
