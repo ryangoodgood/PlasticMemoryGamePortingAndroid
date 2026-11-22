@@ -120,11 +120,6 @@ class MainActivity : AppCompatActivity() {
     private val history = ArrayList<Triple<String, String, String>>()
     /** EX541：场景历史（与 PC `gamedata0.history` 同构：每场景一条 flags 快照，上限 50） */
     private val sceneHist = ArrayList<GameSave.HistEntry>()
-    /** EX541：history 每一行属于哪个场景 / 该场景里的第几行（回想跳回用） */
-    private val histRowScene = ArrayList<String>()
-    private val histRowLine = ArrayList<Int>()
-    /** EX541：`--ei bljump 1` 时，回想里点一行 = 跳回那一句（默认关） */
-    private var blJump = false
     private lateinit var bar: LinearLayout
     private var sysBtn: Button? = null
     private lateinit var rootView: FrameLayout
@@ -985,25 +980,8 @@ class MainActivity : AppCompatActivity() {
                                     if (vo.isNotEmpty()) replayVoice(vo)
                                     log("backlog tap: row=" + idx + " stage=" + pb[0].toInt() + "," + pb[1].toInt() +
                                         " voice=" + (if (vo.isEmpty()) "-" else vo))
-                                    // EX541：`--ei bljump 1` 时点一行 = 跳回那一句（PC `goToHistory` 的同构：
-                                    // 场景 + 该场景里的第几句；跳之前把这一条 history 的 flags 快照并回 Flow）
-                                    if (blJump && idx < histRowScene.size && idx < histRowLine.size) {
-                                        val jk = histRowScene[idx]
-                                        val jl = histRowLine[idx]
-                                        val snap = sceneHist.firstOrNull { it.sceneKey == jk }
-                                        if (snap != null) {
-                                            for ((k2, v2) in snap.game) Flow.game[k2] = v2
-                                            for ((k2, v2) in snap.str) Flow.str[k2] = v2
-                                        }
-                                        // 从系统菜单进的回想：跳回时菜单不要再拉起来（finishBacklogClose 里原本会 reveal+open）
-                                        renderer.dropBlogMenuRestore()
-                                        renderer.closeBacklog()
-                                        renderer.hideSysMenuNow()
-                                        updateSysBtn()
-                                        loadScene(jk)
-                                        if (jl in 0 until lines.length()) show(jl)
-                                        log("backlog jump: row=" + idx + " -> " + jk + " #" + jl)
-                                    }
+                                    // EX542（用户 2026-11-22 更正）：「PC 没有跳回功能，回想里点击就是播语音」
+                                    // ⇒ EX541 的 bljump 分支已删除，别再加回来。
                                     pacerKick()
                                     view.requestRender()
                                 } else {
@@ -1111,6 +1089,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         // ①.5 EX338：LOAD/SAVE 面板的横滑翻页（与 EXTRA 的 ALBUM 同一手感：右甩=上一页）
                         if (renderer.saveLoadOpen()) {
+                            // EX542（用户：「打开 save/load/quickload 面板时页数有时会加一页」）：
+                            // 打开面板的那一下点击，DOWN 发生在面板**出现之前**；面板一开，UP 的位置相对面板
+                            // 就是一段"横滑"⇒ 会被当成翻页。判据：手势起点早于面板打开就整段忽略。
+                            if (downAt < slOpenAt) return@setOnTouchListener true
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
                             // EX381（B1）：手指在面板上移动时同步 6 格的 hover 态（数据里是 2=over）；
@@ -1498,8 +1480,6 @@ class MainActivity : AppCompatActivity() {
         renderer.menuSnapOld = (intent?.getIntExtra("snapold", 0) ?: 0) == 1
         // EX540：`--ei badges 1|2` 强制显示 AUTO / SKIP 角标（截图与回归用）
         renderer.badgeForce = intent?.getIntExtra("badges", 0) ?: 0
-        // EX541：`--ei bljump 1` 回想里点一行 = 跳回那一句（默认关）
-        blJump = (intent?.getIntExtra("bljump", 0) ?: 0) == 1
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
         renderer.choiceHlOn = (intent?.getIntExtra("chhl", 0) ?: 0) == 1
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
@@ -2423,7 +2403,7 @@ class MainActivity : AppCompatActivity() {
         val hist = GameSave.lastHistory
         if (hist.isEmpty()) return
         sceneHist.clear(); sceneHist.addAll(hist)
-        history.clear(); histRowScene.clear(); histRowLine.clear()
+        history.clear()
         for (e in sceneHist.takeLast(8)) {
             val o = getScene(e.sceneKey) ?: continue
             val ls = o.optJSONArray("lines") ?: continue
@@ -2435,7 +2415,6 @@ class MainActivity : AppCompatActivity() {
                 val t = lo.optString("t", "")
                 if (t.isEmpty()) continue
                 history.add(Triple(lo.optString("s", ""), t, lo.optString("v", "")))
-                histRowScene.add(e.sceneKey); histRowLine.add(i)
             }
         }
         log("history adopt: scenes=" + hist.size + " rows=" + history.size)
@@ -4252,12 +4231,7 @@ class MainActivity : AppCompatActivity() {
         animateFor(maxOf(text.length * setMsPerChar + 400L, fadeMax + 120L))
         if (text.isNotEmpty()) {
             history.add(Triple(who, text, o.optString("v", "")))
-            histRowScene.add(sceneKey); histRowLine.add(i)
-            if (history.size > 400) {
-                history.removeAt(0)
-                if (histRowScene.isNotEmpty()) histRowScene.removeAt(0)
-                if (histRowLine.isNotEmpty()) histRowLine.removeAt(0)
-            }
+            if (history.size > 400) history.removeAt(0)
         }
         // EX541：进新场景记一条 flags 快照（PC addHistory 是每场景一条，上限 historyMax=50）
         if (sceneHist.isEmpty() || sceneHist.last().sceneKey != sceneKey) {
@@ -5297,14 +5271,14 @@ class MainActivity : AppCompatActivity() {
         if (overMenu) {
             // EX446：面板直接叠在系统菜单上，不做黑幕
             renderer.panelOverAdv = true
-            renderer.openSaveLoad("LOAD")
+            slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("LOAD")
             renderer.setScreenParam(loadPage)
             pushSaveLoadTexts(loadPage)
             refreshSlotThumbs(loadPage)
         } else {
             renderer.panelOverAdv = false
             renderer.startFade(hold = { renderer.contentReady() }, why = "load") {
-                renderer.openSaveLoad("LOAD")
+                slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("LOAD")
                 renderer.setScreenParam(loadPage)
                 pushSaveLoadTexts(loadPage)
                 refreshSlotThumbs(loadPage)
@@ -5320,6 +5294,8 @@ class MainActivity : AppCompatActivity() {
     /** CONTINUE → QUICK LOAD：PC pm_saveload 的 QUICKLOAD 六个格（save/0001/savedata_10..19） */
     /** EX445：上次"快速保存"落在 QUICKLOAD 面板的第几页（0..9）；-1 = 还没存过 */
     private var lastQuickPageOffset = 0
+    /** EX542：读/存面板"打开那一刻"的 uptime —— 打开它的那一下点击（DOWN 早于此）不算滑动翻页 */
+    private var slOpenAt = 0L
     /** EX452：回想面板里手指按下的舞台 y（拖动翻页用） */
     private var backlogTouchY = 0f
     /** EX493：这一下手势里手指离按下的位置走了多远（>6 舞台 px = 拖动，松手不当点击） */
@@ -5369,14 +5345,14 @@ class MainActivity : AppCompatActivity() {
         val overMenu = panelFromMenu()
         if (overMenu) {
             renderer.panelOverAdv = true
-            renderer.openSaveLoad("QUICKLOAD")
+            slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("QUICKLOAD")
             renderer.setScreenParam(off)
             pushSaveLoadTexts(10 + off)
             refreshSlotThumbs(10 + off)
         } else {
             renderer.panelOverAdv = false
             renderer.startFade(hold = { renderer.contentReady() }, why = "quickload") {
-                renderer.openSaveLoad("QUICKLOAD")
+                slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("QUICKLOAD")
                 renderer.setScreenParam(off)
                 pushSaveLoadTexts(10 + off)
                 refreshSlotThumbs(10 + off)
@@ -5418,14 +5394,14 @@ class MainActivity : AppCompatActivity() {
             pushSaveLoadTexts(loadPage)
             refreshSlotThumbs(loadPage)
             ui.postDelayed({
-                renderer.openSaveLoad("SAVE")
+                slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("SAVE")
                 renderer.setScreenParam(loadPage)
                 view.requestRender()
             }, 32L)
         } else {
             renderer.panelOverAdv = false
             renderer.startFade(hold = { renderer.contentReady() }, why = "save") {
-                renderer.openSaveLoad("SAVE")
+                slOpenAt = android.os.SystemClock.uptimeMillis(); renderer.openSaveLoad("SAVE")
                 renderer.setScreenParam(loadPage)
                 pushSaveLoadTexts(loadPage)
                 refreshSlotThumbs(loadPage)

@@ -848,7 +848,10 @@ class StageRenderer(
         // 进 EXTRA 时标题先留着当"上一帧画面"（避免点一下就变黑），只有这一支会去画面板；
         // 若先走标题分支就永远不会画面板（实测：亮度一直停在标题的 132，面板打不开）。
         if (screenStateName != null && !panelOverAdv) {
-            if (titleState != null) drawTitle()      // 面板首帧有内容之前，标题垫在下面
+            // EX542（用户：「点击 title 的弹窗选项时，系统面板都会闪一下」）：draw.log 抓到 f=825 这一帧
+            // **同一帧里画了 pm_title 的 25 件 + pm_systemmenu 的 25 件**（前后帧只有其中一套）⇒ 单帧重影。
+            // 系统菜单开着时不画标题垫底：菜单本身就是全屏底板，垫底只会在切换那一帧露出来。
+            if (titleState != null && !sysMenuOn) drawTitle()
             screenParts = 0
             screenPartsTried = 0
             frameCover = 0f
@@ -3459,7 +3462,11 @@ class StageRenderer(
         val rowParams = HashMap<String, Float>()
         // EX532：层名是 `BACKLOG` / `SAVE` …（src 才是 `bt_BACKLOG`）⇒ 变量键必须用**层名**。
         // 之前写 `bt_$n::param` 一个都没匹配到，所以 param 从来没进过采样。
-        for ((i, n) in SYS_ROWS.withIndex()) rowParams["$n::param"] = if (i == sysMenuSel) 1f else 2f
+        // EX542（用户：「打开系统菜单时所有选项一瞬间都在选中态」）：非聚焦行以前喂 param=2 = `out`，
+        // 而 `out` 的 `backlog_on` 在 t=0 是 **opa:1**（15 帧才淡出）⇒ 菜单一打开**所有行**都闪一下粉色。
+        // 现在：非聚焦行 param=0（= `off`，只有文字），只有聚焦行被 `layerState` 强制成 `on`。
+        // 代价：旧行失去 `out` 的淡出动画（PC 有，但两害相权先保"不闪"）。
+        for ((i, n) in SYS_ROWS.withIndex()) rowParams["$n::param"] = if (i == sysMenuSel) 1f else 0f
         val panelParams = HashMap<String, Float>()
         // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
         // EX531：`clock` 是**位置参数**（第 7 个），不是具名参数 —— 上一次写成 `clock =` 直接编译失败。
@@ -5217,7 +5224,13 @@ class StageRenderer(
             }
             if (!cfgPanelOpen || cfgPanelP < 0.999f) {
                 val pr = cfgPanelP.coerceIn(0f, 1f)
-                if (pr <= 0.001f) {
+                // EX542（用户：「config 关闭最开始消失后很快又出现，然后才执行关闭过程」）：
+                // 从 **level 1** 关整个面板时，`CONFIG/hide` 会把"整个面板"（含 right_pane）重新实例化
+                // —— 右面板刚收起过、这里又冒出来一帧，看着就是"消失→又出现→再关"。
+                // 处理：hide 期间按 level 1 过滤（只留左列 + 底栏 chrome），让关闭动画只作用在左列上。
+                if (st == "hide" && !cfgPanelOpen) {
+                    cfgDraw = parts.filter { cfgLeftColumnPart(it) || cfgChromePart(it) }
+                } else if (pr <= 0.001f) {
                     val only = ArrayList<MotionDoc.Part>(parts.size)
                     // EX307：底栏/引导条是 chrome —— level 1 也留着（用户："蓝框…一直显示"）。
                     for (q in parts) if (cfgLeftColumnPart(q) || cfgChromePart(q)) only.add(q)
@@ -6262,8 +6275,6 @@ class StageRenderer(
     @Volatile var cfghideClipOn = true
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
-    /** EX541：从回想跳回时用 —— 关面板后**不要**把系统菜单再拉起来（否则跳过去那一句被菜单盖着） */
-    fun dropBlogMenuRestore() { blogFromMenu = false }
     /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：
      *  收回面板→系统菜单重新揭幕这段里**不画对话框**，避免菜单出现前闪一下对话窗口。 */
     @Volatile private var suppressMsgWin = false
