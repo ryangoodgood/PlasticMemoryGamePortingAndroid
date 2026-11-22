@@ -565,8 +565,10 @@ class MainActivity : AppCompatActivity() {
                         // EX423：系统菜单开着时，点击 = 选行（或点空白关掉）。
                         // EX442：**菜单现在会一直开着**（PC 的 SystemMenuFunction 不关菜单），
                         // 所以"面板/弹窗开着"时必须先把点击让给它们，否则点 HELP 会被当成点菜单空白关掉。
-                        if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() &&
-                            !renderer.dialogYesNoOpen() && !renderer.saveLoadOpen()) {
+                        // EX510（实机取证：点 BACKLOG 面板里的一行却触发了菜单的 SAVE）：菜单在面板下面还开着，
+                // 这里只排除了 titlePanel/dialog/saveLoad，**漏了 backlog 与选项面板** ⇒ 面板上的点击被菜单吃掉。
+                if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() && !renderer.backlogOpen() &&
+                    !renderer.choicesOpen() && !renderer.dialogYesNoOpen() && !renderer.saveLoadOpen()) {
                             val pd0 = renderer.screenToStage(e.x, e.y)
                             if (openSysMenuAt(pd0[0], pd0[1])) { view.requestRender(); return@setOnTouchListener true }
                         }
@@ -1398,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX509 longpress-wash-drawlog")
+        log("build EX510 panel-input-gate")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
