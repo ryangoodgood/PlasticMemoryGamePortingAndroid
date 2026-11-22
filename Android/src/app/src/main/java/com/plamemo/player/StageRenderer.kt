@@ -3410,18 +3410,11 @@ class StageRenderer(
         // 数据里高亮条就是 `pm_systemmenu/tex#000/icon 0001`（186×23，主色 **(248,104,128)**，
         // 这正好是 PC 的“粉色选中条”）。`bt_X/on` 那套状态机喂 param 也没能让它出现，
         // 所以先按数据尺寸/颜色**自己铺一条**在聚焦行的文字后面，保证“看得见”。
-        if (sysMenuSel in SYS_ROWS.indices) {
-            // 层名是小写（`backlog`/`q_save`…），不是 SYS_ROWS 里的大写
-            val rowName = listOf("backlog", "save", "load", "q_save", "q_load", "config", "help", "title")
-                .getOrElse(sysMenuSel) { "backlog" }
-            val tp = parts.firstOrNull { it.label == rowName }
-            if (tp != null) {
-                val ic = doc.icon(tp.tex, tp.icon)
-                val tw = (ic?.w ?: 186f) * tp.sx
-                val bw = maxOf(186f, tw + 12f)
-                resetRot(); setBlend(0)
-                drawSolid(tp.cx - 6f, tp.cy - 11.5f, bw, 23f, 248f / 255f, 104f / 255f, 128f / 255f, 1f)
-            }
+        // EX535：`backlog_on`（tex 0001，粉条）本来就在部件里，只是 opa=0（由 bt_X/on 状态机控）。
+        // 按 cy 排序取聚焦那一条，直接把 opa 拉满 —— 数据现成的图层，不再自绘。
+        runCatching {
+            val ons = parts.filter { it.label == "backlog_on" }.sortedBy { it.cy }
+            ons.getOrNull(sysMenuSel)?.let { it.opa = 1f }
         }
         drawMotionParts("pm_systemmenu", partsG, 1f, 0f, 1f)
         // EX527：引导条文字（画在蓝条之后，才不会被盖住）
