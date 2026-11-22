@@ -3269,9 +3269,16 @@ class StageRenderer(
             else if (el < 0.5f) { st = "normal"; t = 0f }
             else if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
         }
-        val sel = HashMap<String, Float>()
-        for ((i, n) in SYS_ROWS.withIndex()) sel["bt_$n"] = if (i == sysMenuSel) 2f else 0f
-        val parts = doc.parts("SystemMenu", st, t, emptyMap(), sel)
+        // EX524（查 PC 源码 override.nut:317-347 `cbSysmenuFocusChange`）—— 系统菜单的选中反馈**不是** select/over：
+        //   · 面板级：`setVariable("guide", 1, 1)` + `setVariable("type", _new - 1)`（决定底部引导条显示哪一张）；
+        //   · 行级：**旧行 `setVariable("param", 2)`、新行 `setVariable("param", 1)`**（`bt_*/on` 里有 `backlog_on`
+         //     位图 + `線選択クリップ` 裁剪，param 选中哪个就播哪段高亮）。
+        // 我们以前喂的是 `select`（`sel[bt_*]`），数据里根本没有这个变量 ⇒ 悬停/选中永远没反应。
+        val rowParams = HashMap<String, Float>()
+        for ((i, n) in SYS_ROWS.withIndex()) rowParams["bt_$n::param"] = if (i == sysMenuSel) 1f else 2f
+        val panelParams = HashMap<String, Float>()
+        // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
+        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams)
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
         // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
         // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
