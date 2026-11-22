@@ -2224,22 +2224,41 @@ class StageRenderer(
             val tw = 120; val th = 68
             val small = android.graphics.Bitmap.createScaledBitmap(full, tw, th, true)
             full.recycle()
-            // gamma 2.0 + level 32..224（PC 的 adjustGamma / adjustLevel）
             val sp2 = IntArray(tw * th)
             small.getPixels(sp2, 0, tw, 0, 0, tw, th)
-            for (i in sp2.indices) {
-                val c = sp2[i]
-                val a = c ushr 24 and 0xFF
-                var r = (c shr 16) and 0xFF
-                var g2 = (c shr 8) and 0xFF
-                var b = c and 0xFF
-                fun adj(v: Int): Int {
-                    val f = Math.pow(v / 255.0, 2.0) * 255.0
-                    val l = (f - 32.0) / (224.0 - 32.0) * 255.0
-                    return l.toInt().coerceIn(0, 255)
+            if (!menuSnapOld) {
+                // EX538（用户：「系统菜单透明背景下的模糊效果过了，查一下 pc 的数值」）—— 按 **exe 反汇编实测**：
+                //   · `RawImage::boxBlur(0.5, 1.5)`：绑定层 getint ⇒ 半径 (0, 1)，即**横窗 1（不糊）+ 纵向 3 行均值**
+                //     （0x4560a0：缓冲 (2·ry+1)×width，窗口 = 2r+1）；
+                //   · `adjustGamma(2.0)`：LUT[i] = pow(i/255, 1/gamma)·255（0x4556d0：常量 1.0/255.0）⇒ **提亮**，
+                //     不是我们以前写的 pow(v, 2)（压暗）；
+                //   · `adjustLevel(32,224, 32,224, 32,224)`：输入/输出同值 ⇒ **恒等**，以前按 (v-32)/192·255 拉了对比度。
+                // 旧口径留在 `--ei snapold 1` 做 A/B。
+                val src = sp2.copyOf()
+                for (y in 0 until th) for (x in 0 until tw) {
+                    val i = y * tw + x
+                    var sr = 0; var sg = 0; var sb = 0
+                    for (dy in -1..1) {
+                        val c = src[(y + dy).coerceIn(0, th - 1) * tw + x]
+                        sr += (c shr 16) and 0xFF; sg += (c shr 8) and 0xFF; sb += c and 0xFF
+                    }
+                    val a = (src[i] ushr 24) and 0xFF
+                    fun gam(v: Int): Int = (Math.pow(v / 765.0, 0.5) * 255.0).toInt().coerceIn(0, 255)
+                    sp2[i] = (a shl 24) or (gam(sr) shl 16) or (gam(sg) shl 8) or gam(sb)
                 }
-                r = adj(r); g2 = adj(g2); b = adj(b)
-                sp2[i] = (a shl 24) or (r shl 16) or (g2 shl 8) or b
+            } else {
+                // EX528 旧口径（gamma 压暗 + level 32..224 拉对比）：只给 A/B 用
+                for (i in sp2.indices) {
+                    val c = sp2[i]
+                    val a = c ushr 24 and 0xFF
+                    fun adj(v: Int): Int {
+                        val fv = Math.pow(v / 255.0, 2.0) * 255.0
+                        val l = (fv - 32.0) / (224.0 - 32.0) * 255.0
+                        return l.toInt().coerceIn(0, 255)
+                    }
+                    sp2[i] = (a shl 24) or (adj((c shr 16) and 0xFF) shl 16) or
+                        (adj((c shr 8) and 0xFF) shl 8) or adj(c and 0xFF)
+                }
             }
             small.setPixels(sp2, 0, tw, 0, 0, tw, th)
             if (menuSnapTex != 0) GLES20.glDeleteTextures(1, intArrayOf(menuSnapTex), 0)
@@ -3249,14 +3268,19 @@ class StageRenderer(
         // EX530（用户：「目前看不到系统菜单的选中态」）：PC 打开菜单时 `sysMenuFcsCur = 0`、
         // `focus = arg == null ? 0 : arg`（override.nut:206-238）⇒ **默认聚焦第 0 行**。
         // 我们原来是 -1（无聚焦）⇒ `param` 全喂 2，第一行也就没有粉色高亮，看起来“选中态不存在”。
-        if (sysMenuSel < 0) sysMenuSel = 0
-        sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
+        // EX538：上一版这里最后又写了 `sysMenuSel = -1`，把 EX530 的「默认聚焦第 0 行」覆盖掉了
+        // ⇒ 打开菜单永远没有选中行（也是 ⑥ 一直"看不到"的一半原因）。现在保持 0。
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
-        sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
+        sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false
+        sysMenuSel = 0
+        sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
         sysMenuT0 = android.os.SystemClock.uptimeMillis()
         // EX450：先把 8 行的对齐位移算好（用 normal 静态帧），入场/退场都按它平移
-        motion("pm_systemmenu")?.let { computeSysRowDx(it) }
+        motion("pm_systemmenu")?.let { d ->
+            computeSysRowDx(d)
+            SYS_ROWS.forEach { d.resetInstancesUnder(it) }   // EX538：所有行从 t=0 起
+        }
         msgWinHideT0 = sysMenuT0        // EX425：菜单一开，对话窗先播 hide 收起（用户要求）
     }
     /** EX499：系统菜单**立刻消失**（不播 `SystemMenu/out`），用于进回想面板时。 */
@@ -3297,9 +3321,26 @@ class StageRenderer(
         }
         return -1
     }
-    fun setSysMenuSel(i: Int) { if (i != sysMenuSel) sysMenuSelT0 = android.os.SystemClock.uptimeMillis(); sysMenuSel = i }
+    fun setSysMenuSel(i: Int) {
+        if (i != sysMenuSel) {
+            sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
+            resetSysRowInstance(i)
+        }
+        sysMenuSel = i
+    }
     /** EX522：`--ei syssel N` 强制菜单聚焦第 N 行（-1 = 关），用于 A/B 引导条换图 */
-    fun forceSysMenuSel(i: Int) { sysMenuSel = i; sysMenuSelT0 = android.os.SystemClock.uptimeMillis() }
+    fun forceSysMenuSel(i: Int) {
+        sysMenuSel = i; sysMenuSelT0 = android.os.SystemClock.uptimeMillis(); resetSysRowInstance(i)
+    }
+    /**
+     * EX538：聚焦行换成 `bt_<行>/on` 后，它的嵌套实例时钟必须从 0 起。
+     * `instanceClock` 的内容签名是 `src`+`icon`（数据里恒为 `bt_<行>`+`btn`），**不含被强制的状态名**
+     * ⇒ 不重置的话，`on` 的年龄 = 菜单开了多久，>61 帧就落进 `on` 的末帧（各层 type=0）⇒ 又不显示。
+     */
+    private fun resetSysRowInstance(i: Int) {
+        val row = SYS_ROWS.getOrNull(i) ?: return
+        runCatching { motion("pm_systemmenu")?.resetInstancesUnder(row) }
+    }
 
     /**
      * EX506（用户："系统菜单透明度也做一下"）：
@@ -3330,6 +3371,8 @@ class StageRenderer(
     @Volatile private var menuSnapPending = false
     private var menuSnapFade = 0f
     @Volatile var sysBgAlpha = 0.55f
+    /** EX538：`--ei snapold 1` 回到 EX528 的旧口径（gamma 压暗 + level 拉对比），只给 A/B */
+    @Volatile var menuSnapOld = false
 
     private fun drawSysMenu() {
         val doc = motion("pm_systemmenu") ?: return
@@ -3371,7 +3414,17 @@ class StageRenderer(
         // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
         // EX531：`clock` 是**位置参数**（第 7 个），不是具名参数 —— 上一次写成 `clock =` 直接编译失败。
         val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) else t
-        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), rowClock)
+        // EX538（⑥ 收口；用户 2026-11-22 明确「实机肯定有粉色选中条」）：**强制聚焦行播 `bt_<行>/on`**。
+        // 数据取证（`work/_sysmenu_probe*.js`）：
+        //   · `SystemMenu/normal` 的 8 行是 type=3 层、`icon=btn`；`bt_<行>/btn` 是「按 param 选帧」的
+        //     状态机（parameter: param 0..2）⇒ param 只决定播 `off`/`on`/`out` 哪一个子状态；
+        //   · `bt_<行>/on` 里 `backlog_on`（tex 0001，186×23，粉）**t=0 是 opa:0、t=15 才 =1**（15 帧淡入）；
+        //   · `線選択クリップ`（type=7）在 `on` 里**没有 children** ⇒ 本引擎只裁自己的 children，裁不到兄弟层。
+        // ⇒ 缺的是「进 on 状态 + 实例时钟从 0 起」，不是 opa、也不是 clip。时钟由 resetSysRowInstance() 重置。
+        val rowState = HashMap<String, String>()
+        SYS_ROWS.getOrNull(sysMenuSel)?.let { rowState[it] = "on" }
+        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), rowClock,
+            "", rowState, emptyMap())
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
         // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
         // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
@@ -3410,12 +3463,7 @@ class StageRenderer(
         // 数据里高亮条就是 `pm_systemmenu/tex#000/icon 0001`（186×23，主色 **(248,104,128)**，
         // 这正好是 PC 的“粉色选中条”）。`bt_X/on` 那套状态机喂 param 也没能让它出现，
         // 所以先按数据尺寸/颜色**自己铺一条**在聚焦行的文字后面，保证“看得见”。
-        // EX535：`backlog_on`（tex 0001，粉条）本来就在部件里，只是 opa=0（由 bt_X/on 状态机控）。
-        // 按 cy 排序取聚焦那一条，直接把 opa 拉满 —— 数据现成的图层，不再自绘。
-        runCatching {
-            val ons = parts.filter { it.label == "backlog_on" }.sortedBy { it.cy }
-            ons.getOrNull(sysMenuSel)?.let { it.opa = 1f }
-        }
+        // EX538：EX535 的「直接改 opa」已删 —— 那命中不了 `on` 的末帧（t=61 之后各层 type=0，压根不产生 Part）。
         drawMotionParts("pm_systemmenu", partsG, 1f, 0f, 1f)
         // EX527：引导条文字（画在蓝条之后，才不会被盖住）
         runCatching {
@@ -5600,6 +5648,14 @@ class StageRenderer(
         }
         // EX305：页签命中就直接返回 —— 不再落到右侧设置行的命中逻辑（改前靠 return，现在只在这里收口）。
         if (hit.startsWith("tab:")) return hit
+        // EX538（用户 2026-11-22：「左侧点击关闭范围扩到整条页签竖列」）：level 2 时，四个行带之外的
+        // 左列空白也算"点左列" = 收起右面板（与 EXTRA 的 `leftclose` 同口径，见本文件 13265-13268：
+        // `x <= stripRight` 即收起；阈值取页签列右缘，不手写坐标）。level 1 不加（那会把整列变成"选中"）。
+        if (cfgPanelOpen && sx >= -10f && sx <= configTabStripRight) {
+            AppLog.i("Plamemo", "config tap " + sx.toInt() + "," + sy.toInt() +
+                " → leftclose（左列整列，tab=" + cfgTab + "）")
+            return "tab:" + cfgTab
+        }
         // EX306：level 1 没有右面板（那批 part 根本没画），行不参与命中 —— 否则点在空白处会改隐藏的行。
         if (!cfgPanelOpen) return hit
         // EX310：行/列的解析抽到 [cfgRowAtPoint]（点按与拖动共用同一份几何，不许两套）
@@ -6313,6 +6369,8 @@ class StageRenderer(
         if (screenMotion != "pm_backlog" || backlogClosing) return
         backlogClosing = true
         backlogCloseT0 = android.os.SystemClock.uptimeMillis()
+        // EX538（③ 取证）：关面板这一刻的舞台内容 —— 与 f=644–658 的 chars 抖动对照
+        AppLog.i("Plamemo", "backlog close start chars=" + chars.size + " bg=" + bgFiles.size)
     }
 
     private fun finishBacklogClose() {
@@ -6332,6 +6390,7 @@ class StageRenderer(
         backlogCloseT0 = 0L
         backlogT0 = 0L
         clearScreen()
+        AppLog.i("Plamemo", "backlog close done chars=" + chars.size + " bg=" + bgFiles.size)
     }
 
     /**

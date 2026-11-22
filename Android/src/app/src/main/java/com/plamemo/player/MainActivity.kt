@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX535 on-opa")
+        log("build EX538 pinkrow-snap-leftclose")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1466,6 +1466,8 @@ class MainActivity : AppCompatActivity() {
         renderer.drawLogOn = (intent?.getIntExtra("drawlog", 0) ?: 0) == 1
         // EX516：`--ei cfghideclip 0` 关掉 CONFIG hide 期间的裁剪窗（A/B 用）
         renderer.cfghideClipOn = (intent?.getIntExtra("cfghideclip", 1) ?: 1) != 0
+        // EX538：`--ei snapold 1` 回到系统菜单模糊底板的旧口径（gamma 压暗 + level 拉对比）
+        renderer.menuSnapOld = (intent?.getIntExtra("snapold", 0) ?: 0) == 1
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
         renderer.choiceHlOn = (intent?.getIntExtra("chhl", 0) ?: 0) == 1
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
@@ -2440,6 +2442,15 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!autoMode && !skipMode) return
             if (exo != null || waitingChoice) { autoRevT0 = 0L; ui.postDelayed(this, 150); return }
+            // EX538（③ backlog 关闭闪烁的取证假设）：面板/菜单/弹窗开着时 ADV **不该推进** ——
+            // PC 的 isSystemSkipDisable()（envplayer.nut:3196-3203）在 msgMode / 选项目时禁跳；
+            // 我们原来照样推进 ⇒ 关面板那一窗可能正撞上换场（draw.log 里 chars 1→0→1，f=644–658）。
+            if (renderer.backlogOpen() || renderer.choicesOpen() || renderer.saveLoadOpen() ||
+                renderer.titlePanelOpen() || renderer.sysMenuOpen() || renderer.dialogYesNoOpen()) {
+                autoRevT0 = 0L
+                ui.postDelayed(this, 100)
+                return
+            }
             // 「跳过」只跳已读：碰到没读过的台词就停下（引擎的 skipMode 就是这个语义）
             if (skipMode && !autoMode && !curIsRead && !skipAll) {
                 skipMode = false
