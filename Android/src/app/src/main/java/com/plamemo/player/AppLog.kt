@@ -132,6 +132,31 @@ object AppLog {
         }
     }
 
+    /**
+     * EX509（用户：「以 1 分钟的绘制为范围，差不多就是 60×帧数条」）：
+     * 满 1 分钟（3600 帧）就把 draw.log 滚成 draw.log.1、开一份新的 —— 文件里永远是**最近一分钟**。
+     */
+    fun rotateDrawLog() {
+        synchronized(lock) {
+            try {
+                drawOut?.flush(); drawOut?.close(); drawOut = null
+                val f = drawFile
+                if (f != null && f.exists()) {
+                    val bak = File(f.parentFile, "draw.log.1")
+                    if (bak.exists()) bak.delete()
+                    f.renameTo(bak)
+                }
+                val f0 = file?.parentFile ?: return
+                val nf = File(f0, "draw.log")
+                drawFile = nf
+                drawSize = 0L
+                val w = BufferedWriter(FileWriter(nf, true), 32 * 1024)
+                drawOut = w
+                w.write("===== draw window start (1 min) " + fmt.format(Date()) + " =====\n"); w.flush()
+            } catch (t: Throwable) { drawOut = null }
+        }
+    }
+
     /** 绘制日志是否开着（省掉调用侧的字符串拼接） */
     val drawOn: Boolean get() = drawOut != null
 

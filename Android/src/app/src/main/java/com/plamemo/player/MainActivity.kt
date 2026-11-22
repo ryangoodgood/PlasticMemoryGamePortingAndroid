@@ -1398,7 +1398,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX508 back-menu-choice16")
+        log("build EX509 longpress-wash-drawlog")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3870,7 +3870,11 @@ class MainActivity : AppCompatActivity() {
                         // EX504（用户："title 的退出回到菜单的黑屏视角过长，与 pc 不同"）：
                         // 32f 淡黑 + 62f 菜单 show + 20f 淡回 ≈ 1.9s 黑屏；PC 是短淡黑后直接出菜单。
                         // 现在 16f 淡黑、菜单一就绪立刻撤黑（upFrames = 0），黑屏 ≈ 0.27s + 菜单自身 1.03s。
-                        renderer.startFade(hold = { renderer.contentReady() }, downFrames = 16f, upFrames = 0f,
+                        // EX509（用户："黑屏依旧过长"）：查源码 envplayer.nut:2324-2342 —— PC 的 `interrupt` 是
+                        // **黑罩 0→255 共 30 帧（0.5s）**，然后直接 throw 退出到标题循环，**不等标题菜单播完**。
+                        // 我们之前 hold = contentReady（要等 TITLEMENU/show 62f 播完才撤黑）⇒ 黑屏被拉长到 1.3s+。
+                        // 现在照 PC：30 帧淡黑、到黑立刻切换并撤罩（hold = { true }、upFrames = 0）。
+                        renderer.startFade(hold = { true }, downFrames = 30f, upFrames = 0f,
                             why = "totitle") { backToTitleFromGame() }
                         view.requestRender()
                         log("sysmenu: TITLE → 确认 → 32f 淡黑 → 标题菜单")
@@ -5210,6 +5214,9 @@ class MainActivity : AppCompatActivity() {
         if (renderer.titleStateName() != null) return@Runnable
         skipMode = true
         skipHeld = true
+        // EX509（用户：「长按没反应，松手后只会进入下一句」）：只置 skipMode 不会推进 —— 推进靠
+        // autoRunnable 这条链，必须 scheduleAuto() 才上膛。以前漏了这一句，所以长按期间什么都不发生。
+        scheduleAuto()
         pacerKick()
         view.requestRender()
         log("longpress → skip on（skipAll=" + skipAll + "）")

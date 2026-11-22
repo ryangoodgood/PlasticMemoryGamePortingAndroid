@@ -770,6 +770,7 @@ class StageRenderer(
     @Volatile var profOn = false
     /** EX502：绘制输出模式（`--ei drawlog 1`）—— 每帧把画了哪些部件、落点、混合写进 cache/draw.log */
     @Volatile var drawLogOn = false
+    private var drawLogFrames = 0
 
     private fun profMarkStart() { profMark = System.nanoTime() }
     private fun profMarkTo(idx: Int) {
@@ -815,6 +816,10 @@ class StageRenderer(
             return
         }
         if (frameDbg++ < 2) AppLog.i("Plamemo", "onDrawFrame #" + frameDbg + " title=" + titleState)
+        if (drawLogOn) {
+            drawLogFrames++
+            if (drawLogFrames >= 3600) { drawLogFrames = 0; AppLog.rotateDrawLog() }
+        }
         if (drawLogOn) AppLog.draw("===== f=" + frameCount + " motion=" + screenMotion + " st=" + (screenStateName ?: "-") +
             " title=" + (titleState ?: "-") + " sysMenu=" + sysMenuOn + " bg=" + bgFiles.size + " chars=" + chars.size + " =====")
         val t0 = android.os.SystemClock.uptimeMillis()
@@ -3219,7 +3224,12 @@ class StageRenderer(
      * 数据里没有再叠一层黑罩，所以"看得见多少背景"完全由这张贴图的 alpha 决定。
      * `sysBgAlpha < 0` = 用数据原值；`--ei sysbg 0..100` 可强制覆盖（A/B 用）。
      */
-    @Volatile var sysBgAlpha = -1f
+    /**
+     * EX509（用户：「透明度高了，pc 版是 adv 背景更糊一点」）：底板贴图自身 alpha 只有 0.83（实测），
+     * 想更"糊"就得在它**下面**再铺一层白纱。`sysBgAlpha` = 白纱不透明度（默认 0.45，0 = 不铺）。
+     * `--ei sysbg 0..100` 可现场调；贴图那一层的 opa 不再改（保持数据值）。
+     */
+    @Volatile var sysBgAlpha = 0.45f
 
     private fun drawSysMenu() {
         val doc = motion("pm_systemmenu") ?: return
@@ -3265,8 +3275,10 @@ class StageRenderer(
                 "@" + f1(it.cx) + "," + f1(it.cy) })
         // EX448/EX450（用户："把所有选项的最左侧像素对齐"）：按 open 时缓存好的 icon→dx 平移
         alignSysMenuRows(doc, parts)
-        if (sysBgAlpha >= 0f) {
-            for (p in parts) if (p.label == "config_bg") p.opa = sysBgAlpha
+        // EX509：先铺白纱（把 ADV 背景冲淡），再画菜单本体
+        if (sysBgAlpha > 0.001f) {
+            resetRot(); setBlend(0)
+            drawSolid(0f, 0f, 960f, 544f, 1f, 1f, 1f, sysBgAlpha)
         }
         drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
     }
