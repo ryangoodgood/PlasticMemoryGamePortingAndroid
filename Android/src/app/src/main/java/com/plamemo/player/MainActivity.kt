@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX528 menu-snapshot-blclip")
+        log("build EX529 title-card")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -7210,7 +7210,9 @@ class MainActivity : AppCompatActivity() {
         swallowUp = false; backlogDragged = false; backlogSliderDrag = false
         ui.removeCallbacks(longPressSkip)
         titleMode = true
-        renderer.setTitle("menu")
+        // EX529（用户：「点击 title 确认后应是返回卡片」）：PC 的 `exitGame("totitle")` 之后标题循环是从
+        // **卡片（START 待机）** 重新开始的，不是直接停在系统菜单那一屏。
+        renderer.setTitle("card")
         startTitleBgm()
         pacerKick()
         view.requestRender()
