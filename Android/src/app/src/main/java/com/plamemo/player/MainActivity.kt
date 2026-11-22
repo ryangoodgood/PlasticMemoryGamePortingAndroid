@@ -114,6 +114,8 @@ class MainActivity : AppCompatActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private var autoMode = false
     private var skipMode = false
+    /** EX539：本次快进已经推进了多少行（每 60 行打一条日志，用来量「每帧一行」是否到位） */
+    private var skipCount = 0
     /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
     private val history = ArrayList<Triple<String, String, String>>()
     private lateinit var bar: LinearLayout
@@ -1400,7 +1402,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX538 pinkrow-snap-leftclose")
+        log("build EX539 skip-per-frame")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1672,7 +1674,7 @@ class MainActivity : AppCompatActivity() {
         skipAll = (intent?.getIntExtra("skipall", 0) == 1) ||
             runCatching { sp.getFloat("cfg.skipMode", 0f) >= 0.5f }.getOrDefault(false)
         if (intent?.getIntExtra("skip", 0) == 1 || skipAll) {
-            skipMode = true; skipBtn.alpha = 1f
+            skipMode = true; skipCount = 0; skipBtn.alpha = 1f
             log("skip debug on")
         }
         // 调试：--ei saveslot N / --ei loadslot N（存档槽位，截图与回归用）
@@ -2470,6 +2472,9 @@ class MainActivity : AppCompatActivity() {
                 renderer.revealNow()          // 整句瞬显（= PC textSkipMode）
                 renderer.cutTransitions()     // 转场直接收掉（= PC stopTransition）
                 autoRevT0 = 0L
+                skipCount++
+                // EX539：每帧一行的取数口（PC 是 do-while 每帧跑一次；80ms 只有 12.5 行/秒）
+                if (skipCount % 60 == 0) log("skip: " + skipCount + " lines (" + sceneKey + " #" + li + ")")
                 next()                        // 一帧一行
                 return
             }
@@ -2487,7 +2492,9 @@ class MainActivity : AppCompatActivity() {
         // EX441：换行只负责"重新上膛"，真正计时在 autoRunnable 里从 revealed() 那一刻起算。
         autoRevT0 = 0L
         // 自动模式的间隔来自 PC 配置：envplayer.nut:3228 autoWait = (1 - autoSpeed) * 2000（默认 0.4 → 1200 ms）
-        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 80 else 30L)
+        // EX539（PC 口径）：skip 是「每帧一行」（envplayer.nut:4945-4986 的 do-while 每帧一次），
+        // 以前 80ms ⇒ 12.5 行/秒，比 PC 慢 4 倍；改 16ms ≈ 一帧。auto 仍是 30ms 的轮询。
+        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 16L else 30L)
     }
 
     /** 顶部三个按钮 3 秒后自动隐藏（不挡画面）；碰一下屏幕就回来 */
@@ -5256,6 +5263,7 @@ class MainActivity : AppCompatActivity() {
             renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen()) return@Runnable
         if (renderer.titleStateName() != null) return@Runnable
         skipMode = true
+        skipCount = 0
         skipHeld = true
         // EX509（用户：「长按没反应，松手后只会进入下一句」）：只置 skipMode 不会推进 —— 推进靠
         // autoRunnable 这条链，必须 scheduleAuto() 才上膛。以前漏了这一句，所以长按期间什么都不发生。
