@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX521 fade-in-drawlog")
+        log("build EX522 syssel-chhl")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1466,6 +1466,8 @@ class MainActivity : AppCompatActivity() {
         renderer.drawLogOn = (intent?.getIntExtra("drawlog", 0) ?: 0) == 1
         // EX516：`--ei cfghideclip 0` 关掉 CONFIG hide 期间的裁剪窗（A/B 用）
         renderer.cfghideClipOn = (intent?.getIntExtra("cfghideclip", 1) ?: 1) != 0
+        // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
+        renderer.choiceHlOn = (intent?.getIntExtra("chhl", 0) ?: 0) == 1
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
         (intent?.getIntExtra("sysbg", -1) ?: -1).let { if (it >= 0) renderer.sysBgAlpha = it / 100f }
         if (renderer.drawLogOn) AppLog.setDrawLog(true)
@@ -2658,6 +2660,7 @@ class MainActivity : AppCompatActivity() {
         if (!titleMode) {
             log("game: back → 系统菜单")
             renderer.openSysMenu(); updateSysBtn()
+            run { val sv = intent?.getIntExtra("syssel", -1) ?: -1; if (sv >= 0) renderer.forceSysMenuSel(sv) }
             extraSe("ok", "BACK 打开系统菜单")
             pacerKick()
             view.requestRender()

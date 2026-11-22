@@ -3226,6 +3226,8 @@ class StageRenderer(
         return -1
     }
     fun setSysMenuSel(i: Int) { sysMenuSel = i }
+    /** EX522：`--ei syssel N` 强制菜单聚焦第 N 行（-1 = 关），用于 A/B 引导条换图 */
+    fun forceSysMenuSel(i: Int) { sysMenuSel = i }
 
     /**
      * EX506（用户："系统菜单透明度也做一下"）：
@@ -6610,6 +6612,8 @@ class StageRenderer(
     @Volatile var choiceReadKeys: Set<String> = emptySet()
     /** EX520：`--ei chover N` 强制某一行处于 hover（-1 = 关），用来 A/B 悬停态到底画成什么样 */
     @Volatile var choiceHoverForce = -1
+    /** EX522：可选的自造 hover 高亮（数据里没有 over 视觉）—— `--ei chhl 1` 打开，默认关 */
+    @Volatile var choiceHlOn = false
 
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
 
@@ -6688,8 +6692,13 @@ class StageRenderer(
         val rows = ArrayList<FloatArray>()
         for (i in 0 until n) {
             val y = rowY.getOrElse(i) { 272f - 45f + i * 90f }
-            rows.add(floatArrayOf(0f, y - 20f, 960f, 40f))
             val hoverNow = if (choiceHoverForce >= 0) choiceHoverForce else choiceHover
+            // EX522：可选的自造 hover 高亮（数据里没有 over 视觉），默认关
+            if (choiceHlOn && i == hoverNow) {
+                resetRot(); setBlend(0)
+                drawSolid(0f, y - 20f, 960f, 40f, 1f, 1f, 1f, 0.10f)
+            }
+            rows.add(floatArrayOf(0f, y - 20f, 960f, 40f))
             val rowState = when {
                 i == hoverNow -> "over"
                 i == choicePressed -> "press"
