@@ -3286,23 +3286,15 @@ class StageRenderer(
                 "@" + f1(it.cx) + "," + f1(it.cy) })
         // EX448/EX450（用户："把所有选项的最左侧像素对齐"）：按 open 时缓存好的 icon→dx 平移
         alignSysMenuRows(doc, parts)
-        // EX515（用户：「系统菜单的选项选中态做一下」/「没看到」）：`bt_*` 在数据里只有 btn/off/on/out，
-        // **没有 over 态** ⇒ 只改 select=2 看不出任何变化。PC 的选中反馈其实是**底部引导条换图**：
-        // `guide/guide` 里有 8 个实例（backlog/save/load/q_save/q_load/config/help/title），
-        // 按当前聚焦行只显示对应那一张。这里照这个做，并在无聚焦时只留第一张。
-        val GUIDE_LBL = listOf("backlog", "save", "load", "q_save", "q_load", "config", "help", "title")
-        val gi = if (sysMenuSel in GUIDE_LBL.indices) sysMenuSel else 0
-        val guideKeep = GUIDE_LBL[gi]
-        val partsF = parts.filter { p: MotionDoc.Part ->
-            val tail = p.label.substringAfterLast('/')
-            !(tail in GUIDE_LBL) || tail == guideKeep
-        }
+        // EX523：上一版的「按 GUIDE_LBL 过滤部件」是**无效代码**（绘制日志里 label 是 `backlog_text` /
+        // `ガイド帯` 这种子层名，一个都匹配不到），已删。引导条换图/选中态要按“实例层可见性”或
+        // 自己画 `gui_<行名>` 的 `*_text` 部件来做 —— 但 PC 到底怎么反馈，需要一张 PC 参考图再动。
         // EX509：先铺白纱（把 ADV 背景冲淡），再画菜单本体
         if (sysBgAlpha > 0.001f) {
             resetRot(); setBlend(0)
             drawSolid(0f, 0f, 960f, 544f, 1f, 1f, 1f, sysBgAlpha)
         }
-        drawMotionParts("pm_systemmenu", partsF, 1f, 0f, 1f)
+        drawMotionParts("pm_systemmenu", parts, 1f, 0f, 1f)
     }
 
     /**
