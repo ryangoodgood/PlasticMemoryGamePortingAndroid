@@ -3420,7 +3420,7 @@ class StageRenderer(
                 val tw = (ic?.w ?: 186f) * tp.sx
                 val bw = maxOf(186f, tw + 12f)
                 resetRot(); setBlend(0)
-                drawSolid(tp.cx - bw / 2f, tp.cy - 11.5f, bw, 23f, 248f / 255f, 104f / 255f, 128f / 255f, 1f)
+                drawSolid(tp.cx - 6f, tp.cy - 11.5f, bw, 23f, 248f / 255f, 104f / 255f, 128f / 255f, 1f)
             }
         }
         drawMotionParts("pm_systemmenu", partsG, 1f, 0f, 1f)
