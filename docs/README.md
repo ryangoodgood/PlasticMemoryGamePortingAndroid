@@ -1,6 +1,6 @@
 # docs/ 文档目录 · 唯一入口
 
-> 最后整理：**2026-11-22**，对应 **EX535**（未完成目标清单 = [下一阶段施工计划.md](下一阶段施工计划.md) §九十九；**执行计划 = §一百（EX536 计划轮，E0–E9）**；逐轮尝试见 §九十八）；当前装机是 **lite 构建**（`app-debug.apk` 431,154,606 B，banner `build EX535 on-opa`），最近的全量包仍是 `pm-player-full-EX477.apk`，**EX478–EX535 没出过全量包**。
+> 最后整理：**2026-11-22**，对应 **EX538**（⑥ 粉色选中态 / CONFIG 左列整列 / 菜单模糊按 PC 数值；未完成清单 = [下一阶段施工计划.md](下一阶段施工计划.md) §九十九，**执行计划 = §一百（E0–E9，E0/E1 已收口）**）；当前装机是 **lite 构建**（`app-debug.apk` **432,483,269 B**，banner `build EX538 pinkrow-snap-leftclose`），最近的全量包 = `pm-player-full-EX537.apk`（**1,612,706,319 B** / `4044A21A2F68EB5B5B5FC9524BE9255C`，9/9 + 7/7 通过）。
 > 项目：Android 移植版「Plastic Memories アイラの部屋」。
 > 角色：官方 E-mote 3.9（WebGL/wasm）+ 透明 WebView；背景/UI 由原生 GLES + overlay Canvas 画。
 > 本页只保留“当前状态 + 去哪看”。过程在 [../工作记录.md](../工作记录.md)（逐轮），早期排查在 [skinship迭代日志.md](skinship迭代日志.md)。
@@ -9,7 +9,7 @@
 
 | 文档 | 作用 | 状态 |
 |---|---|---|
-| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…361**；360 = 文档整理/未完成清单，**361 = 未完成目标计划 v3（EX536）**） | **现行** |
+| [进度总览.md](进度总览.md) | 一页表：已做 / 未做 / 已知差异，带证据（条目 **1…363**；362 = EX537 基线收口（全量+9/9+7/7+补 tag），**363 = EX538（⑥ 粉色选中态 / 左列整列 / 菜单模糊）**） | **现行** |
 | [ADV语义对齐.md](ADV语义对齐.md) | **ADV 主线 × PC 语义对齐表**：一页结论（P0/P1/P2）+ 已对齐 19 条 + 待证 12 条；原始四份报告在 [adv/](adv/)（01 文本 / 02 推进 / 03 画面 / **04 装饰环**） | **现行** |
 | [未解决问题与工具位置.md](未解决问题与工具位置.md) | 剩余问题 + 工具/脚本绝对路径 | **现行** |
 | [下一阶段施工计划.md](下一阶段施工计划.md) | 执行规格：做什么 / 怎么验收 / 待拍板；**§一百 = 2026-11-22 未完成目标计划 v3（E0–E9 十批 + 起点核对 + 八条待拍板，11.5–14.5 人日）**，§九十九 是清单索引；§六十一 = 11-20 的排期 v2（D0–D10，未开工项已并入 §一百）；§二十 是 11-18 那一版 | **现行** |
@@ -24,13 +24,13 @@
 | [存档字段表.md](存档字段表.md) | **存档的唯一字段手册**：systemdata/gamedata0 每个字段的偏移/类型/**语义/谁读/谁写** + 默认值 + 缺口 + 字节 round-trip 证据（EX362） | **现行** |
 | [巡检_整体_2026-11-15.md](巡检_整体_2026-11-15.md) | 整体巡检（子代理，EX363/364）：60 条场景矩阵、P0/P1/P2、崩溃与异常日志摘录、未验证清单 | **现行**（P1 已修） |
 | [复核_主页面_2026-11-15.md](复核_主页面_2026-11-15.md) | 主页面复核（子代理，源码/数据层）：启动→标题→菜单逐项对 PC，P1=6/P2=9 + 8 项待设备取证 | **现行**（P1 已修，P2 待排） |
-| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **762** = 未完成目标计划 v3（EX536）；上一条 761 = 文档整理/清单 | **现行** |
+| [../工作记录.md](../工作记录.md) | 逐轮施工日志，最新 **764** = EX538（⑥ 粉色选中态等）；上一条 763 = EX537（E0 出包 + 9/9 + 7/7 + 补 tag） | **现行** |
 
 ## 1. 当前包
 
 | 项 | 值 |
 |---|---|
-| 全量包 | `pm-player-full-EX477.apk`，1,609,915,863 B，MD5 `FE723AE6230730AD067360159B76BCF7`（= EX477：**小屋平移卡顿修复**（updateSkinPan 提前）/ 每次启动试最高刷新率 / 标题面板 60fps 对照开关）。上一版 `pm-player-full-EX476.apk`（1,609,914,698 B / `6EB3BABD280E947676CEF94DE631C184`）。**EX478–EX492 只出过 lite/release 构建、没有全量包**（见 [下一阶段施工计划.md](下一阶段施工计划.md) §六十一 D0） |
+| 全量包 | `pm-player-full-EX537.apk`，**1,612,706,319 B**，MD5 `4044A21A2F68EB5B5B5FC9524BE9255C`（= E0 基线收口：EX536 源码 + banner 一行；9/9 + 7/7）。上一版 `pm-player-full-EX477.apk`（1,609,915,863 B / `FE723AE6230730AD067360159B76BCF7`）；**EX478–EX536 没有出过全量包** |
 | 运行日志 | `/data/data/com.plamemo.player/cache/app.log`（8 MB 滚动，`app.log.1` 备份；**最近 200 条**另存 `cache/recent.log`，崩溃时的栈也写进 app.log）；取：`adb shell run-as com.plamemo.player cat cache/app.log > log.txt`。**EX462 起 release 包不可调试** ⇒ 对 release 包这条会报 `run-as: package not debuggable`，改用 `adb logcat -d -s Plamemo`（或装 debug 包） |
 | 日常调试 | `Android/src/app/build/outputs/apk/debug/app-debug.apk`（与全量同源；切换 lite/full 时；`-Plite=1`；**切模式前要删 `app/build/intermediates/assets*`**，否则不重新合并；本机 sandbox 下 ninja 会卡死，加 `-x "buildCMakeDebug[armeabi-v7a]" -x "buildCMakeDebug[arm64-v8a]" -x "buildCMakeDebug[x86_64]"`） |
 | 设备 | 当前接线：`设备A` BAH3-W59，2000×1200，Android 10（验收脚本默认跑它）；手机 vivo V2548A 是 1260×2800 / 120Hz 的高刷样机（§49） |
@@ -88,6 +88,8 @@
 | 滑条右端识别 | `CFG_SLIDER_INSET_L=10` / `CFG_SLIDER_INSET_R=24`（舞台 px）：距右边缘 ~61 设备 px 即满档（实测 11/11），左端内侧 1/11、中间 6/11 | EX314 |
 | CONFIG 底部引导条 | 蓝条（`nav_ガイド帯`）**level 1/2 都画、不随面板收起**；文字由 `guide`/`type` 两个参数驱动（`gui_text/normal` 的 `type` 0..27 = 27 条引导 + 1 空）。序号照 PC `changeNaviMsg`：页签栏 = tab+1，行焦点 = 光标+5/7/10/16（用 `MenuButtonList` 原始下标）；序号变化先清 0 再下一帧喂（走数据 `on` 的滑入）；`trans_XtoY` 的 30 帧期间隐藏。**EX310**：换字**不再用渲染侧 alpha**（EX309 那版把数据滑入盖掉了），改回 PC 两帧顺序并保持 guide=1，让 `gui_text/on` 自己播 20 帧：文字 x 16→6 从右往左滑、`index_triangle` 闪；换字时 `resetInstancesUnder("guidetext")` 重置实例时钟（否则它在末帧、滑入被跳过） | EX307/EX310；`--ei guidedbg 1` 逐帧打 `guide trace … g0@59.0 o0 → 49.0 o255`，截图 `_shots/ex310/guide_*` |
 | CONFIG 两级模型 | **级别 1 = 自创「无面板」**：只画左列四页签（背景/竖线/未选圈/已选红字+短长线），右面板与底部导航带不画；**级别 2 = 右面板开着**。进 CONFIG 落级别 1；级别 1 点页签 = 选中（数据 `over`/`out` 照播）+ 拉起右面板 `ok`；级别 2 点左列：**行上有蓝框时先只收回焦点**（蓝框播 out 淡掉、面板不动、SE `cursor`），再点一次才收起回级别 1（选中不变、`cancel`）；BACK 同语义（级别 2 收起 / 级别 1 才关面板）。**展开 / 收起 / 换页签后滑入统一 15 帧**（EX320），位移 744（滑出屏）+ 曲线 `panelEase`（= EXTRA 那张 `easing[0]`，不再淡入淡出）。命中仍用 EX305 口径（列右缘=字模右缘，行带=相邻中点） | EX306；对照表 `work/_cfg_extra_parity.md` §7，截图 `_shots/ex306/` |
+| 系统菜单选中态（EX538） | **粉色**：聚焦行是 `bt_<行>/on`（粉字 + 粉点 + 长红线 + 引导条换句），不是自带 `over`（数据里没有）。实现 = `partsWithVars` 的 `layerState` 强制 `on` + 换焦 `resetInstancesUnder`（`on` 的 `backlog_on` t=0 是 opa:0、t=15 才满）；`openSysMenu` 默认聚焦第 0 行（以前末尾被 `sysMenuSel=-1` 覆盖） | EX538；`_shots/ex538/menu_sel0.png` / `menu_sel3.png`；`--ei syssel N` 可强制焦点 |
+| 系统菜单底板（EX538 口径） | PC `openSysMenu`（override.nut:206-232）＝ 抓屏 → **120×68** 缩略 → `boxBlur(0.5,1.5)`（绑定后半径 **(0,1)** = 纵向 3 行均值）→ `adjustGamma(2.0)`（LUT `pow(i/255,1/γ)·255`，**提亮**）→ `adjustLevel(32,224,32,224,32,224)`（输入=输出 ⇒ **恒等**）→ 8× 放大 → 15 帧淡入。我们以前 gamma 写成 `pow(v,2)`（压暗）、level 拉成 `(v-32)/192·255`（拉对比） | EX538；exe 反汇编 `0x4556d0`/`0x454820`；旧口径 `--ei snapold 1` |
 
 ## 2c. 常用调试开关（`adb shell am start ... --ei <key> <v>`）
 
@@ -170,6 +172,8 @@
 | `--ei cfgbarfix 0` | 关掉"CONFIG 选中行只把**底边**拉到 0070 的底边"（默认开；那条 2px 灰线就是两层底边差出来的，EX444） |
 | `--ei helpdbg 1` | 逐帧打印 HELP 掩膜矩形（`advhelp st=… t=… mask=x,y wxh`），诊断"从哪个角扩散/收起"用 |
 | `--ei helpfade 0` | 关掉游戏内 HELP 的 ~10 帧透明度渐变（EX446 加的；默认开） |
+| `--ei snapold 1` | 系统菜单模糊底板退回 EX528 旧口径（gamma 压暗 + level 32..224 拉对比；EX538 起默认按 PC 的 `pow(i/255,1/γ)` + 恒等 level + 纵向 3 行均值） |
+| `--ei paneldbg 1` | 打印整屏面板部件表（`sysParts n=… :: 层/tex/icon@cx,cy`），⑥ 定位 `backlog_on` 用 |
 
 **标题 P1 验收脚本**（EX367，锁屏会自动 ABORT）：
 `powershell -ExecutionPolicy Bypass -File Android\tools\verify_title_p1.ps1 -Adb <adb路径> -ExpectMd5 8F982D009A5AB47FF913F6302F0B2A89`
