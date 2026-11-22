@@ -820,7 +820,7 @@ class StageRenderer(
             drawLogFrames++
             if (drawLogFrames >= 3600) { drawLogFrames = 0; AppLog.rotateDrawLog() }
         }
-        if (drawLogOn) AppLog.draw("===== f=" + frameCount + " motion=" + screenMotion + " st=" + (screenStateName ?: "-") +
+        if (drawLogOn) AppLog.draw("===== f=" + frameCount + " fade=" + f2(fadeLv) + " motion=" + screenMotion + " st=" + (screenStateName ?: "-") +
             " title=" + (titleState ?: "-") + " sysMenu=" + sysMenuOn + " bg=" + bgFiles.size + " chars=" + chars.size + " =====")
         val t0 = android.os.SystemClock.uptimeMillis()
         val t0Nanos = System.nanoTime()
