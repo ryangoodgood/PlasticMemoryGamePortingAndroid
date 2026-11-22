@@ -6567,6 +6567,8 @@ class StageRenderer(
     @Volatile private var choiceClosing = false
     @Volatile private var choiceCloseT0 = 0L
     @Volatile private var choiceHover = -1
+    @Volatile private var choicePressed = -1
+    @Volatile private var choiceSel = -1
 
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
 
@@ -6599,6 +6601,9 @@ class StageRenderer(
         return -1
     }
     fun choiceHoverAt(x: Float, y: Float) { choiceHover = choiceHitAt(x, y) }
+    /** EX512：按下/抬起（PC 的行有 over/press 两态） */
+    fun choicePressBegin(x: Float, y: Float): Int { choicePressed = choiceHitAt(x, y); return choicePressed }
+    fun choicePressEnd(): Int { val i = choicePressed; choicePressed = -1; return i }
     fun choiceOf(i: Int): ChoiceRow? = choiceRows.getOrNull(i)
 
     /** 画选项面板（drawScreen 调用） */
@@ -6620,33 +6625,40 @@ class StageRenderer(
             st = if (el < showLen) "show" else "normal"
             t = if (st == "show") el else 0f
         }
-        val parts = doc.parts(obj, st, t, emptyMap(), emptyMap())
         resetRot(); setBlend(0)
-        drawMotionParts("pm_envselect", parts, 1f, 0f, 1f)
-        // 行矩形：取 `select_base`（960×40）；拿不到就按探针实测退回「首行 -75、行距 75」
+        // ① 面板本体（框/线/入场）
+        runCatching { drawMotionParts("pm_envselect", doc.parts(obj, st, t, emptyMap(), emptyMap()), 1f, 0f, 1f) }
+        // ② 行中心：用**数据实测**的行底 `select_base`（960×40）中心 —— 它已经含容器偏移，
+        // 比自己按 coord 推算准（实测两行的真实中心是 187/254，不是 -45/+45 推出的 227/317）。
+        val showParts = runCatching { doc.parts(obj, "show", showLen, emptyMap(), emptyMap()) }.getOrDefault(emptyList())
+        val bars = showParts.filter { it.label == "select_base" }.map { it.cy }.distinct().sorted()
+        val rowY = if (bars.size >= n) bars.take(n) else (0 until n).map { 272f - 45f + it * 90f }
+        if (screenPanelDbg) AppLog.i("Plamemo", "choices rows y=" + rowY.joinToString(",") { f1(it) })
+        // ③ 每行 = `select` 对象的 off/over/press 三态之一（数据链：SELECTn > selectN > select/bt > select/off|on）
         val rows = ArrayList<FloatArray>()
-        for (p in parts) {
-            if (p.label != "select_base") continue
-            val ic = doc.icon(p.tex, p.icon) ?: continue
-            rows.add(floatArrayOf(p.cx - ic.ox * p.sx, p.cy - ic.oy * p.sy, ic.w * p.sx, ic.h * p.sy))
-        }
-        if (rows.isEmpty()) {
-            for (i in 0 until n) rows.add(floatArrayOf(0f, 272f - 75f + i * 75f - 20f, 960f, 40f))
+        for (i in 0 until n) {
+            val y = rowY.getOrElse(i) { 272f - 45f + i * 90f }
+            rows.add(floatArrayOf(0f, y - 20f, 960f, 40f))
+            val rowState = when {
+                i == choiceHover -> "over"
+                i == choicePressed -> "press"
+                i == choiceSel -> "on"
+                else -> "off"
+            }
+            runCatching {
+                val rp = doc.parts("select", rowState, 0f, emptyMap(), emptyMap())
+                drawMotionParts("pm_envselect", rp, 1f, 0f, 1f, y - 272f)
+            }
         }
         choiceRects = rows
+        // ④ 文字（PC：SELECT_TEXT_FONTSIZE = 16、白、无阴影、align=0）
+        applyClip(null, 1f, 0f)
+        resetRot(); setBlend(0)
         for ((i, r) in rows.withIndex()) {
             val row = choiceRows.getOrNull(i) ?: break
-            // EX503（用户：「adv 主线选项的字体目前还与 pc 不一致」）：PC 的选项就是正文那套 **20px**
-            // （`MSG_FONT_SIZE=20`），不是 16 ⇒ 用 textfont24 图集按 20/24 缩放，竖直居中。
-            // EX508（用户：「这个选项的字还是不一样，你找一下 pc 怎么画的」）—— 查源码（envplayer.nut:2541-2551）：
-            //   SELECT_TEXT_FONTSIZE = **16**（不是 20）、rubySize 8、**shadow = false**、
-            //   textDefault = {align=0, valign=0}、未读白 0xFFFFFFFF、**已读** 0xFFFFC788（橙）。
-            // 所以我们 EX505 的「20px + 双描加粗」是错的，按数据回到 16px 单描、白色（hover 全白）。
             val tw = textWidth16(row.text)
-            val cx0 = r[0] + (r[2] - tw) / 2f
-            val cy0 = r[1] + 10f
-            val ccol = if (i == choiceHover) 1f else 0.96f
-            drawTextRun(fontCodes16, "textfont16", row.text, cx0, cy0, ccol, ccol, ccol, 1f, 1f)
+            val c = 1f
+            drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 10f, c, c, c, 1f, 1f)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
     }

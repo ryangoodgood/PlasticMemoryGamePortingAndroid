@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX511 plate-first")
+        log("build EX512 choice-rows")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3942,17 +3942,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tap() {
-        pokeUi()
-        if (exo != null) { skipMovie(); return }
-        if (waitingChoice) return
-        // EX502：选项面板开着时，点击只用来选行（不推进剧情）
+        // EX512：选项面板分支必须排在 waitingChoice 之前（面板开着时 waitingChoice 恒 true），
+        // 并且用「按下==抬起的行」判定（PC 的 press→on）。
         if (renderer.choicesOpen()) {
             val pc2 = renderer.screenToStage(downX, downY)
-            val ci = renderer.choiceHitAt(pc2[0], pc2[1])
-            if (ci >= 0) pickChoice(ci)
+            val up = renderer.choiceHitAt(pc2[0], pc2[1])
+            val pressedRow = renderer.choicePressEnd()
+            if (up >= 0 && up == pressedRow) pickChoice(up)
+            else renderer.choiceHoverAt(pc2[0], pc2[1])
             pacerKick(); view.requestRender()
             return
         }
+        pokeUi()
+        if (exo != null) { skipMovie(); return }
+        if (waitingChoice) return
         if (!renderer.revealed()) { renderer.revealNow(); animateFor(120); return }
         next()
     }
