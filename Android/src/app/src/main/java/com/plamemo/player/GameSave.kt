@@ -35,7 +35,8 @@ object GameSave {
         thumb: ByteArray?,
         playTimeSec: Int,
         sceneReaded: Map<String, IntArray>,
-        base: Map<String, Any?>? = null
+        base: Map<String, Any?>? = null,
+        hist: List<HistEntry> = emptyList()
     ): LinkedHashMap<String, Any?> {
         // EX362（用户："每一个数据都要能被理解、读取和写回"）：**以旧记录为底**再覆盖"我们管得着的字段"。
         // 以前每次都从空表拼 ⇒ 我们不认识的字段（PC 的 `sceneCur`/`sceneArg`/`history`/`historyCount`）
@@ -64,23 +65,56 @@ object GameSave {
         gd["min"] = c.get(Calendar.MINUTE)
         gd["sec"] = c.get(Calendar.SECOND)
         gd["playTime"] = playTimeSec
-        // 下面四条是"我们没有写者"的字段：有旧值就保留（PC 存档带来的 history 不再被清空）。
         if (!gd.containsKey("timeOrigin")) gd["timeOrigin"] = -1   // [G] 实测恒 -1
         if (!gd.containsKey("fileNo")) gd["fileNo"] = 0            // [G] 实测恒 0
-        if (!gd.containsKey("historyCount")) gd["historyCount"] = 0  // [A] Android 还没有每场景快照
-        if (!gd.containsKey("history")) gd["history"] = emptyList<Map<String, Any?>>()
+        // EX541：场景历史（PC `history0 = {flags: flags0, scene: i32, selidx: i16}`，容量 50）。
+        // 以前只"保留不写"（EX362 占位）⇒ 我们自己存的档读回来回想是空的。
+        // 现在：有快照就按 PC 的结构写；一条都没有时保持旧记录（PC 档带来的不会被抹掉）。
+        if (hist.isNotEmpty()) {
+            val hs = ArrayList<Map<String, Any?>>(hist.size)
+            for (e in hist) {
+                val id = store.sceneKeys.indexOf(e.sceneKey)
+                if (id < 0) continue
+                hs.add(linkedMapOf(
+                    "scene" to id,
+                    "selidx" to e.selIdx,
+                    "flags" to flagsOf(store, e.game, e.str)
+                ))
+            }
+            gd["historyCount"] = hs.size
+            gd["history"] = hs
+        } else {
+            if (!gd.containsKey("historyCount")) gd["historyCount"] = 0
+            if (!gd.containsKey("history")) gd["history"] = emptyList<Map<String, Any?>>()
+        }
         gd["thumbnail"] = thumb ?: ByteArray(PcSave.THUMB_BYTES)
         gd["flags"] = flagsOf(store)
         return gd
     }
+
+    /** EX541：一条场景历史 = PC `gamedata0.history[i]`（`history0 = {flags: flags0, scene: i32, selidx: i16}`）
+     *  这里存的是**进入该场景那一刻**的 flags 快照（game 的数值 + str 的字符串），不引用活动表。 */
+    class HistEntry(val sceneKey: String, var selIdx: Int,
+                    val game: Map<String, Double>, val str: Map<String, String>)
+
+    /** 最近一次 `apply()` 从存档里读到的场景历史（MainActivity 在 loadScene 里认领） */
+    @Volatile var lastHistory: List<HistEntry> = emptyList()
+    @Volatile var historyDirty = false
+    /** 刚读的那个档落在哪个场景/第几句（EX541：重建回想行时，当前场景只放到这一句） */
+    @Volatile var lastLoadedKey: String = ""
+    @Volatile var lastLoadedTx: Int = -1
+
+    private fun flagsOf(store: PcSave.Store): LinkedHashMap<String, Any?> =
+        flagsOf(store, Flow.game, Flow.str)
 
     /**
      * flags0（196 B）。
      * [G] 字段名/宽度来自 backup.psb.m.json flags0；数值由 Flow.game 同名 f.xxx 直接对应。
      * [G] costume_00 是 setArrayFlag("costume", i, 1, 1) 的位图（override.nut:7103-7117），
      *     我们 Flow 里没有 setArrayFlag，只有 unlockCostume 记的 sys["costume_N"]，这里打包成位图。
+     * EX541：[game]/[str] 换成历史快照即可复用（history 每条要带一份进入场景时的 flags）。
      */
-    private fun flagsOf(store: PcSave.Store): LinkedHashMap<String, Any?> {
+    private fun flagsOf(store: PcSave.Store, game: Map<String, Double>, str: Map<String, String>): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         var costume = 0L
         for ((k, v) in Flow.sys) if (k.startsWith("costume_") && v != 0.0) {
@@ -89,10 +123,10 @@ object GameSave {
         }
         for (f in store.fields("flags0")) {
             out[f.name] = when {
-                f.type == PcSave.TYPES.UTF8 -> Flow.str[f.name] ?: ""
-                f.name == "costume_00" -> (Flow.game["costume_00"]?.toLong() ?: 0L) or costume
+                f.type == PcSave.TYPES.UTF8 -> str[f.name] ?: ""
+                f.name == "costume_00" -> (game["costume_00"]?.toLong() ?: 0L) or costume
                 // true_end / schedule_day 是 int8
-                f.type == PcSave.TYPES.I8 || f.type == PcSave.TYPES.I32 -> (Flow.game[f.name] ?: 0.0).toLong()
+                f.type == PcSave.TYPES.I8 || f.type == PcSave.TYPES.I32 -> (game[f.name] ?: 0.0).toLong()
                 else -> 0L
             }
         }
@@ -238,6 +272,29 @@ object GameSave {
         val target = if (rawTarget.isEmpty()) "*start" else rawTarget
         val key = storage + "|" + target
         val point = (gd["point"] as? Number)?.toInt() ?: 0
+        // EX541：把存档里的场景历史读出来（`history[i] = {scene: id, selidx, flags}`），
+        // 交给 MainActivity 在 loadScene 里认领（`lastHistory`/`historyDirty`）。
+        runCatching {
+            val arr = gd["history"] as? List<*> ?: emptyList<Any?>()
+            val cnt = (gd["historyCount"] as? Number)?.toInt() ?: arr.size
+            val out = ArrayList<HistEntry>(minOf(cnt, arr.size))
+            for (i in 0 until minOf(cnt, arr.size)) {
+                val m = arr[i] as? Map<*, *> ?: continue
+                val id = (m["scene"] as? Number)?.toInt() ?: continue
+                val k = store.sceneKeys.getOrNull(id) ?: continue
+                val game = HashMap<String, Double>()
+                val str = HashMap<String, String>()
+                (m["flags"] as? Map<*, *>)?.forEach { (fk, fv) ->
+                    val name = fk?.toString() ?: return@forEach
+                    if (fv is String) str[name] = fv else game[name] = (fv as? Number)?.toDouble() ?: 0.0
+                }
+                out.add(HistEntry(k, (m["selidx"] as? Number)?.toInt() ?: 0, game, str))
+            }
+            lastHistory = out
+            historyDirty = true
+            lastLoadedKey = key
+            lastLoadedTx = store.txForPoint(key, point)
+        }
         return key to store.txForPoint(key, point)
     }
 

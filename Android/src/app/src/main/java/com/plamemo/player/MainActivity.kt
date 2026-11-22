@@ -118,6 +118,13 @@ class MainActivity : AppCompatActivity() {
     private var skipCount = 0
     /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
     private val history = ArrayList<Triple<String, String, String>>()
+    /** EX541：场景历史（与 PC `gamedata0.history` 同构：每场景一条 flags 快照，上限 50） */
+    private val sceneHist = ArrayList<GameSave.HistEntry>()
+    /** EX541：history 每一行属于哪个场景 / 该场景里的第几行（回想跳回用） */
+    private val histRowScene = ArrayList<String>()
+    private val histRowLine = ArrayList<Int>()
+    /** EX541：`--ei bljump 1` 时，回想里点一行 = 跳回那一句（默认关） */
+    private var blJump = false
     private lateinit var bar: LinearLayout
     private var sysBtn: Button? = null
     private lateinit var rootView: FrameLayout
@@ -978,6 +985,25 @@ class MainActivity : AppCompatActivity() {
                                     if (vo.isNotEmpty()) replayVoice(vo)
                                     log("backlog tap: row=" + idx + " stage=" + pb[0].toInt() + "," + pb[1].toInt() +
                                         " voice=" + (if (vo.isEmpty()) "-" else vo))
+                                    // EX541：`--ei bljump 1` 时点一行 = 跳回那一句（PC `goToHistory` 的同构：
+                                    // 场景 + 该场景里的第几句；跳之前把这一条 history 的 flags 快照并回 Flow）
+                                    if (blJump && idx < histRowScene.size && idx < histRowLine.size) {
+                                        val jk = histRowScene[idx]
+                                        val jl = histRowLine[idx]
+                                        val snap = sceneHist.firstOrNull { it.sceneKey == jk }
+                                        if (snap != null) {
+                                            for ((k2, v2) in snap.game) Flow.game[k2] = v2
+                                            for ((k2, v2) in snap.str) Flow.str[k2] = v2
+                                        }
+                                        // 从系统菜单进的回想：跳回时菜单不要再拉起来（finishBacklogClose 里原本会 reveal+open）
+                                        renderer.dropBlogMenuRestore()
+                                        renderer.closeBacklog()
+                                        renderer.hideSysMenuNow()
+                                        updateSysBtn()
+                                        loadScene(jk)
+                                        if (jl in 0 until lines.length()) show(jl)
+                                        log("backlog jump: row=" + idx + " -> " + jk + " #" + jl)
+                                    }
                                     pacerKick()
                                     view.requestRender()
                                 } else {
@@ -1402,7 +1428,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX540 autoskip-badge")
+        log("build EX541 history-snapshot")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1472,6 +1498,8 @@ class MainActivity : AppCompatActivity() {
         renderer.menuSnapOld = (intent?.getIntExtra("snapold", 0) ?: 0) == 1
         // EX540：`--ei badges 1|2` 强制显示 AUTO / SKIP 角标（截图与回归用）
         renderer.badgeForce = intent?.getIntExtra("badges", 0) ?: 0
+        // EX541：`--ei bljump 1` 回想里点一行 = 跳回那一句（默认关）
+        blJump = (intent?.getIntExtra("bljump", 0) ?: 0) == 1
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
         renderer.choiceHlOn = (intent?.getIntExtra("chhl", 0) ?: 0) == 1
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
@@ -2350,6 +2378,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadScene(key: String) {
+        // EX541：刚读过一个带 history 的档 ⇒ 认领场景历史并重建回想行（同一次 loadScene 内完成）
+        if (GameSave.historyDirty) {
+            GameSave.historyDirty = false
+            adoptSceneHistory()
+        }
         var k = key
         var guard = 0
         while (guard++ < 100) {
@@ -2379,6 +2412,33 @@ class MainActivity : AppCompatActivity() {
             k = nk
         }
         status.text = "loop guard"
+    }
+
+    /**
+     * EX541：读档后把 PC 的 `history[]` 变成我们的「场景快照 + 回想行」。
+     * PC 的 history 是**场景级**的（scene + selidx + flags 快照），回想行要按场景重新从剧本里读；
+     * 这里只重建最近 8 个场景（每个剧本 json 最大 ~1 MB，全量重建会卡 UI），更早的只保留快照。
+     */
+    private fun adoptSceneHistory() {
+        val hist = GameSave.lastHistory
+        if (hist.isEmpty()) return
+        sceneHist.clear(); sceneHist.addAll(hist)
+        history.clear(); histRowScene.clear(); histRowLine.clear()
+        for (e in sceneHist.takeLast(8)) {
+            val o = getScene(e.sceneKey) ?: continue
+            val ls = o.optJSONArray("lines") ?: continue
+            // EX541：**当前场景只重放到读档那一句**（否则回想会把还没读到的台词剧透出来）
+            val last = if (e.sceneKey == GameSave.lastLoadedKey && GameSave.lastLoadedTx >= 0)
+                minOf(GameSave.lastLoadedTx, ls.length() - 1) else ls.length() - 1
+            for (i in 0..last) {
+                val lo = ls.optJSONObject(i) ?: continue
+                val t = lo.optString("t", "")
+                if (t.isEmpty()) continue
+                history.add(Triple(lo.optString("s", ""), t, lo.optString("v", "")))
+                histRowScene.add(e.sceneKey); histRowLine.add(i)
+            }
+        }
+        log("history adopt: scenes=" + hist.size + " rows=" + history.size)
     }
 
     /** 这一行之前最近一次出现的 BGM（含本行） */
@@ -4192,7 +4252,17 @@ class MainActivity : AppCompatActivity() {
         animateFor(maxOf(text.length * setMsPerChar + 400L, fadeMax + 120L))
         if (text.isNotEmpty()) {
             history.add(Triple(who, text, o.optString("v", "")))
-            if (history.size > 400) history.removeAt(0)
+            histRowScene.add(sceneKey); histRowLine.add(i)
+            if (history.size > 400) {
+                history.removeAt(0)
+                if (histRowScene.isNotEmpty()) histRowScene.removeAt(0)
+                if (histRowLine.isNotEmpty()) histRowLine.removeAt(0)
+            }
+        }
+        // EX541：进新场景记一条 flags 快照（PC addHistory 是每场景一条，上限 historyMax=50）
+        if (sceneHist.isEmpty() || sceneHist.last().sceneKey != sceneKey) {
+            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str)))
+            while (sceneHist.size > 50) sceneHist.removeAt(0)
         }
         // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息
         val scName = sceneKey.substringBefore('|')
@@ -4667,7 +4737,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun makeGamedata(thumb: ByteArray?, base: Map<String, Any?>? = null): LinkedHashMap<String, Any?> = GameSave.gamedata(
         saveStore, sceneKey, if (txNow() >= 0) txNow() else 0, GameSave.saveText(curWho, curText),
-        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base
+        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base, sceneHist
     )
 
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */

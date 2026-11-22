@@ -6262,6 +6262,8 @@ class StageRenderer(
     @Volatile var cfghideClipOn = true
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
+    /** EX541：从回想跳回时用 —— 关面板后**不要**把系统菜单再拉起来（否则跳过去那一句被菜单盖着） */
+    fun dropBlogMenuRestore() { blogFromMenu = false }
     /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：
      *  收回面板→系统菜单重新揭幕这段里**不画对话框**，避免菜单出现前闪一下对话窗口。 */
     @Volatile private var suppressMsgWin = false
