@@ -803,6 +803,8 @@ class StageRenderer(
     @Volatile var noDraw = false
 
     private fun drawFrameInner(gl: GL10?) {
+        // EX528：菜单要开 → 先抓上一帧（此时 back buffer 还保留着上一帧画面）做模糊底板
+        if (menuSnapPending) { menuSnapPending = false; captureMenuSnapshot() }
         if (suppressMsgWin && suppressMsgUntil > 0L && android.os.SystemClock.uptimeMillis() >= suppressMsgUntil) {
             suppressMsgWin = false; suppressMsgUntil = 0L
         }
@@ -2194,6 +2196,67 @@ class StageRenderer(
         }
     }
 
+    /**
+     * EX528：按 PC `openSysMenu` 的口径抓一帧、做 1/8 缩略 + gamma 2.0 + level(32..224)，上传成一张"模糊底板"。
+     * PC 是 8× 缩小再 8× 放大（块状糊），我们同样是 120×68 → 全屏 LINEAR 放大。
+     */
+    private fun captureMenuSnapshot() {
+        runCatching {
+            val w = surfW; val h = surfH
+            if (w <= 0 || h <= 0) return
+            val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            buf.position(0)
+            val full = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            buf.rewind()
+            // glReadPixels 是 BGRA + 上下翻转，先拷进 IntArray 再按行倒序
+            val px = IntArray(w * h)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val i = ((y * w) + x) * 4
+                    val r = buf.get(i).toInt() and 0xFF
+                    val gg = buf.get(i + 1).toInt() and 0xFF
+                    val b = buf.get(i + 2).toInt() and 0xFF
+                    px[((h - 1 - y) * w) + x] = (0xFF shl 24) or (r shl 16) or (gg shl 8) or b
+                }
+            }
+            full.setPixels(px, 0, w, 0, 0, w, h)
+            val tw = 120; val th = 68
+            val small = android.graphics.Bitmap.createScaledBitmap(full, tw, th, true)
+            full.recycle()
+            // gamma 2.0 + level 32..224（PC 的 adjustGamma / adjustLevel）
+            val sp2 = IntArray(tw * th)
+            small.getPixels(sp2, 0, tw, 0, 0, tw, th)
+            for (i in sp2.indices) {
+                val c = sp2[i]
+                val a = c ushr 24 and 0xFF
+                var r = (c shr 16) and 0xFF
+                var g2 = (c shr 8) and 0xFF
+                var b = c and 0xFF
+                fun adj(v: Int): Int {
+                    val f = Math.pow(v / 255.0, 2.0) * 255.0
+                    val l = (f - 32.0) / (224.0 - 32.0) * 255.0
+                    return l.toInt().coerceIn(0, 255)
+                }
+                r = adj(r); g2 = adj(g2); b = adj(b)
+                sp2[i] = (a shl 24) or (r shl 16) or (g2 shl 8) or b
+            }
+            small.setPixels(sp2, 0, tw, 0, 0, tw, th)
+            if (menuSnapTex != 0) GLES20.glDeleteTextures(1, intArrayOf(menuSnapTex), 0)
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, small, 0)
+            small.recycle()
+            menuSnapTex = id[0]
+            AppLog.i("Plamemo", "menu snapshot " + tw + "x" + th + " from " + w + "x" + h)
+        }.onFailure { AppLog.i("Plamemo", "menu snapshot fail: " + it) }
+    }
+
     /** 每帧最多上传 2 张，避免一次 texImage2D 太多又变成新的卡顿 */
     private fun uploadReady(max: Int = 2) {
         var n = 0
@@ -3181,6 +3244,8 @@ class StageRenderer(
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
     fun openSysMenu() {
+        // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
+        menuSnapPending = true; menuSnapFade = 0f
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false; sysMenuSel = -1
         sysMenuT0 = android.os.SystemClock.uptimeMillis()
         // EX450：先把 8 行的对齐位移算好（用 normal 静态帧），入场/退场都按它平移
@@ -3240,6 +3305,23 @@ class StageRenderer(
      * 想更"糊"就得在它**下面**再铺一层白纱。`sysBgAlpha` = 白纱不透明度（默认 0.45，0 = 不铺）。
      * `--ei sysbg 0..100` 可现场调；贴图那一层的 opa 不再改（保持数据值）。
      */
+    /**
+     * EX528（用户：「系统菜单底板下的背景是模糊的，查一下源码」）—— PC 的做法（override.nut:206-232 `openSysMenu`）：
+     * ```
+     * local _capture = this.getScreenCapture();                 // 抓当前游戏画面
+     * local _rawimage = RawImage(960/8, 544/8);                 // 120×68 缩略图
+     * _capture.storeThumbnail(_rawimage, 8.0);                  // 8× 缩小（丢失高频 = 第一层糊）
+     * _rawimage.boxBlur(0.5, 1.5);                              // 再盒式模糊
+     * _rawimage.adjustGamma(2.0,2.0,2.0);                       // gamma 2.0（压暗中间调）
+     * _rawimage.adjustLevel(32,224, 32,224, 32,224);            // level 压缩到 32..224
+     * layer.loadImage(_rawimage); layer.setScale(8,8);           // 再放大 8× 铺满（= 块状模糊）
+     * this.sysmenuAnmOpa(255, 15);                              // 15 帧淡入到不透明
+     * ```
+     * ⇒ 菜单底板不是「半透明 + 白纱」，而是**一张不透明的模糊快照**。
+     */
+    private var menuSnapTex = 0
+    @Volatile private var menuSnapPending = false
+    private var menuSnapFade = 0f
     @Volatile var sysBgAlpha = 0.55f
 
     private fun drawSysMenu() {
@@ -3301,6 +3383,13 @@ class StageRenderer(
         // 再画聚焦行那一张 `gui_<行名>/normal`，并按 `guide` 实例的真实平移 **(−437, +250)** 落位
         // （探针：`guide` 实例 coord = [-437,250]，`gui_*/normal` 的文字在 (485,260) ⇒ 48,510 ≈ 蓝条内）。
         val partsG = parts.filter { p: MotionDoc.Part -> !(p.label.endsWith("_text") || p.label == "index_triangle") }
+        // EX528：PC 的菜单底板 = 一张不透明的模糊快照（15 帧淡入）。有快照就铺它，否则退回旧的白纱。
+        if (menuSnapTex != 0) {
+            if (menuSnapFade < 1f) menuSnapFade = (menuSnapFade + 1f / 15f).coerceAtMost(1f)
+            resetRot(); setBlend(0)
+            drawQuad(menuSnapTex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
+                1f, 1f, 1f, menuSnapFade, nearest = false)
+        } else
         // EX509：先铺白纱（把 ADV 背景冲淡），再画菜单本体
         if (sysBgAlpha > 0.001f) {
             resetRot(); setBlend(0)
@@ -6176,7 +6265,9 @@ class StageRenderer(
         val bottom = topRect + ic.h * bw.sy - 8f
         // EX496（用户："选中条需要被面板裁，现在盖住面板上面"）：在掩膜窗基础上再**往里收** ——
         // 上面躲开面板头部（BACKLOG 那一条）、下面躲开圆角底边，左右各留 10px。
-        val l = maxOf(win[0], left) + 10f
+        // EX528（用户：「backlog 选中条左侧被裁剪」）：这里原来 +10，胶囊数据起点是 x=56，
+        // 左缘被裁掉约 10 舞台 px。改成 -2（仍在面板内框里，只是把胶囊让出来）。
+        val l = maxOf(win[0], left) - 2f
         val t = maxOf(win[1], topRect) + 22f
         val r = minOf(win[0] + win[2], right) - 8f
         val b = minOf(win[1] + win[3], bottom) - 10f
