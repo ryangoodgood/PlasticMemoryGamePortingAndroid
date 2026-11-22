@@ -5062,6 +5062,15 @@ class StageRenderer(
         }
         // EX442：先按行重排，再把选中行的实心蓝拉满盖掉边线（`--ei cfgbarfix 0` 可回退）
         var cfgDraw2 = if (pkg == "config") cfgBlueBarCover(cfgOrderByRow(cfgDraw)) else cfgDraw
+        // EX516（用户：「config 关闭时最开始一瞬间有那种轻微的瞬移现象」）—— 数据取证：
+        // `CONFIG/hide` 的 type=7 裁剪窗**在 t=0 就是 `zx=1`（32 px 宽）**、整段不变，t=25 才跳到 y=544。
+        // 也就是说 hide 的几何意图是「裁成左侧 32px 细条 + 行点缩没」，我们却从第 0 帧就把整块面板
+        // 换成这个 32px 裁剪 ⇒ 开头那一下「瞬移/塌掉」。
+        // 处理：hide 的前 2 帧**不应用裁剪窗**（保持整块面板），让过渡从「完整面板」开始；
+        // 之后按数据走。`--ei cfghideclip 0` 可完全关掉 hide 期间的裁剪（A/B）。
+        if (pkg == "config" && st == "hide" && cfghideClipOn) {
+            if (t < 2f) cfgDraw2 = cfgDraw2.map { p -> p.also { it.clip = null } }
+        }
         // EX325（取证）：`--es skipicon 0070` 逐个排除"外层胶囊灰点"是谁画的
         if (pkg == "config" && skipIcon.isNotEmpty()) {
             val before = cfgDraw2.size
@@ -6006,6 +6015,8 @@ class StageRenderer(
     @Volatile private var backlogSliderDragging = false
     /** EX503：选中行先盖一层同色实心块（`--ei blcover 0` 关，A/B 用） */
     @Volatile var blCoverOn = false
+    /** EX516：CONFIG 的 hide 是否应用数据的裁剪窗（`--ei cfghideclip 0` 关） */
+    @Volatile var cfghideClipOn = true
     /** EX499：这次回想是从系统菜单进来的（关闭后要把菜单重新拉起来） */
     private var blogFromMenu = false
     /** EX500（用户：「backlog 关闭后，对话框在 config 重绘前画了出来」）：

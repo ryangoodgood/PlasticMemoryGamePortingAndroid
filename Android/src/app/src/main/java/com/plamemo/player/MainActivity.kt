@@ -1400,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX515 guide-hover")
+        log("build EX516 cfghide-clip")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1464,6 +1464,8 @@ class MainActivity : AppCompatActivity() {
         renderer.profOn = (intent?.getIntExtra("prof", 0) ?: 0) == 1
         // EX502（用户："加一个绘制输出模式，默认关闭，开启后输出每帧画了什么"）：独立日志 cache/draw.log
         renderer.drawLogOn = (intent?.getIntExtra("drawlog", 0) ?: 0) == 1
+        // EX516：`--ei cfghideclip 0` 关掉 CONFIG hide 期间的裁剪窗（A/B 用）
+        renderer.cfghideClipOn = (intent?.getIntExtra("cfghideclip", 1) ?: 1) != 0
         // EX506：系统菜单底板透明度（0..100；不给 = 用数据 tex#0004 自身的 alpha≈83）
         (intent?.getIntExtra("sysbg", -1) ?: -1).let { if (it >= 0) renderer.sysBgAlpha = it / 100f }
         if (renderer.drawLogOn) AppLog.setDrawLog(true)
