@@ -2962,7 +2962,10 @@ class StageRenderer(
         var dstate2 = dstate
         var dt = 0f
         if (dlgHideAt > 0L) {
-            dt = framesSince(dlgHideAt)
+            // EX543（用户：「点击 title 弹窗会出现弹窗本身闪一下」）：PC 的 motion 按 30fps 解释帧数，
+            // 这里以前用 60fps ⇒ show(35f)=583ms、窗口在 18~21 帧"3 帧弹出来"被压到 1.5 帧 = 闪一下。
+            // 改 30fps ⇒ 1.17s，窗口/淡入按数据节奏走。
+            dt = framesSince(dlgHideAt) * 0.5f
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
             if (dt > 30f) {
@@ -2972,7 +2975,7 @@ class StageRenderer(
                 return
             }
         } else {
-            dt = framesSince(dlgT0)
+            dt = framesSince(dlgT0) * 0.5f
             val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
@@ -3431,7 +3434,10 @@ class StageRenderer(
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
         val now = android.os.SystemClock.uptimeMillis()
-        val el = framesSince(sysMenuT0)
+        // EX543（用户：「系统面板打开速度过快，不符合 PC」）：PC 的 motion 一律按 **30fps** 解释帧数
+        // （PSV 原版帧率；CONFIG/HELP 也是这么改的）。`SystemMenu/on` 数据 38 帧：60fps ⇒ 633ms（太快），
+        // 30fps ⇒ **1.27s**，与 PC 一致；`out` 31 帧 ⇒ 1.03s。行高亮时钟也同步到 30fps。
+        val el = framesSince(sysMenuT0) * 0.5f    // 30fps 基（framesSince30 跟着标题面板的 panelFpsScale，不能直接用）
         var st = "normal"; var t = 0f
         if (sysMenuClosing) {
             val len = doc.stateLastTime("SystemMenu", "out")
@@ -3452,7 +3458,11 @@ class StageRenderer(
             // 屏幕上几乎什么都没有，如果上一帧（面板/对话框）已经撤掉，就黑闪 1 帧。
             // 现在：回到菜单的**第一帧直接画 normal**，从第 1 帧起再播揭幕。
             else if (el < 0.5f) { st = "normal"; t = 0f }
-            else if (el >= len) sysMenuOpening = false else { st = "on"; t = el }
+            else if (el >= len) {
+                sysMenuOpening = false
+                AppLog.i("Plamemo", "sysmenu: open done（" + len.toInt() + "f @30fps = " +
+                    (len / 30f * 1000f).toInt() + "ms）")
+            } else { st = "on"; t = el }
         }
         // EX524（查 PC 源码 override.nut:317-347 `cbSysmenuFocusChange`）—— 系统菜单的选中反馈**不是** select/over：
         //   · 面板级：`setVariable("guide", 1, 1)` + `setVariable("type", _new - 1)`（决定底部引导条显示哪一张）；
@@ -3470,7 +3480,7 @@ class StageRenderer(
         val panelParams = HashMap<String, Float>()
         // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
         // EX531：`clock` 是**位置参数**（第 7 个），不是具名参数 —— 上一次写成 `clock =` 直接编译失败。
-        val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) else t
+        val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) * 0.5f else t
         // EX538（⑥ 收口；用户 2026-11-22 明确「实机肯定有粉色选中条」）：**强制聚焦行播 `bt_<行>/on`**。
         // 数据取证（`work/_sysmenu_probe*.js`）：
         //   · `SystemMenu/normal` 的 8 行是 type=3 层、`icon=btn`；`bt_<行>/btn` 是「按 param 选帧」的
@@ -5222,15 +5232,17 @@ class StageRenderer(
                         " p=" + f2(cfgPanelP) + " open=" + cfgPanelOpen + " closing=" + tpClosing +
                         " pause=" + cfgPauseFrame)
             }
-            if (!cfgPanelOpen || cfgPanelP < 0.999f) {
+            // EX543（用户：「config 关闭时还是感觉有闪烁」）：**hide 就是关闭动画本身** ——
+            // 不能再往上叠"收起右面板"那套位移/过滤（以前这里会把 hide 的部件再右移 744，
+            // 于是先甩出屏外、再跟着数据滑回来，观感就是闪）。hide 分支只按数据画：
+            // 从 level 1 关 ⇒ 去掉 right_pane，只让左列/底栏走 hide 自己的淡出。
+            if (st == "hide") {
+                cfgDraw = if (!cfgPanelOpen)
+                    parts.filter { cfgLeftColumnPart(it) || cfgChromePart(it) }
+                else parts
+            } else if (!cfgPanelOpen || cfgPanelP < 0.999f) {
                 val pr = cfgPanelP.coerceIn(0f, 1f)
-                // EX542（用户：「config 关闭最开始消失后很快又出现，然后才执行关闭过程」）：
-                // 从 **level 1** 关整个面板时，`CONFIG/hide` 会把"整个面板"（含 right_pane）重新实例化
-                // —— 右面板刚收起过、这里又冒出来一帧，看着就是"消失→又出现→再关"。
-                // 处理：hide 期间按 level 1 过滤（只留左列 + 底栏 chrome），让关闭动画只作用在左列上。
-                if (st == "hide" && !cfgPanelOpen) {
-                    cfgDraw = parts.filter { cfgLeftColumnPart(it) || cfgChromePart(it) }
-                } else if (pr <= 0.001f) {
+                if (pr <= 0.001f) {
                     val only = ArrayList<MotionDoc.Part>(parts.size)
                     // EX307：底栏/引导条是 chrome —— level 1 也留着（用户："蓝框…一直显示"）。
                     for (q in parts) if (cfgLeftColumnPart(q) || cfgChromePart(q)) only.add(q)

@@ -1410,7 +1410,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX542 menuflash-pagelock")
+        log("build EX543 menu30-qsavefade-thumb")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -4716,7 +4716,14 @@ class MainActivity : AppCompatActivity() {
 
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
     private fun captureSaveThumb(cb: (ByteArray?) -> Unit) {
+        // EX543（用户问「存档图片没有对话框，确认是否没有」）：**查了 PC 原生存档**（见 save_panel_thumbs.png
+        // 里 02/01、02/05 两格）—— PC 的缩略图就是**纯场景**，没有对话框、也没有菜单。
+        // 所以这里只把菜单/面板藏掉（`hideUIForCapture`），不强行画消息窗；
+        // EX445 之前从系统菜单存档会截到菜单（11/19 那两格就是），现在统一成"纯场景"。
+        val prevHide = renderer.hideUIForCapture
+        renderer.hideUIForCapture = true
         renderer.captureFrame { bmp ->
+            renderer.hideUIForCapture = prevHide
             thumbPool.execute {
                 val rgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
                 if (rgb != null) lastThumbRgb = rgb
@@ -5134,21 +5141,35 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.setDialogYesNo("YESNO_QSAVE", focusNo = true) { r ->
             if (r != 1) { AppLog.i("Plamemo", "sys QSAVE 取消"); return@setDialogYesNo }
-            AppLog.i("Plamemo", "sys QSAVE 确认 → DIALOG_SAVING + doAutoSave")
-            renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false))
-            pacerKick()
-            view.requestRender()
-            ui.postDelayed({
-                // EX445：缩略图要**现截**（以前用 lastThumbRgb，可能是标题/启动画面留下的旧图）
-                renderer.hideUIForCapture = true
-                captureSaveThumb { rgb ->
-                    renderer.hideUIForCapture = false
-                    runCatching { autoSavePc(rgb) }.onFailure { AppLog.i("Plamemo", "sys QSAVE fail: " + it) }
-                    renderer.cancelDialog()
+            AppLog.i("Plamemo", "sys QSAVE 确认 → 先截缩略图，再 30f 淡黑 → DIALOG_SAVING → 20f 淡回")
+            // EX543（用户：「给 quick save 的弹窗加上和 title 一样的效果」）：TITLE 那条是
+            // 弹窗 → 确认 → 30 帧淡到黑 → 黑里切换 → 淡回。这里照同一套：
+            //   ① 先在"菜单已经藏掉、对话窗强制画出"的那一帧截缩略图（否则在黑里截=全黑）；
+            //   ② 30 帧淡到黑，黑里亮 DIALOG_SAVING 并写盘；
+            //   ③ 写完收起提示框，20 帧淡回。
+            captureSaveThumb { rgb ->
+                ui.post {
+                    qsaveDone = false
+                    renderer.startFade(hold = { qsaveDone }, downFrames = 30f, upFrames = 20f,
+                        why = "quicksave") {
+                        ui.post {
+                            renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVING", renderer.dataName(false))
+                            pacerKick()
+                            view.requestRender()
+                            runCatching { autoSavePc(rgb) }
+                                .onFailure { AppLog.i("Plamemo", "sys QSAVE fail: " + it) }
+                            ui.postDelayed({
+                                renderer.cancelDialog()
+                                qsaveDone = true
+                                view.requestRender()
+                                android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show()
+                            }, 420L)
+                        }
+                    }
+                    pacerKick()
                     view.requestRender()
-                    android.widget.Toast.makeText(this, "已快速保存", android.widget.Toast.LENGTH_SHORT).show()
                 }
-            }, 700L)
+            }
         }
         pacerKick()
         view.requestRender()
@@ -5296,6 +5317,8 @@ class MainActivity : AppCompatActivity() {
     private var lastQuickPageOffset = 0
     /** EX542：读/存面板"打开那一刻"的 uptime —— 打开它的那一下点击（DOWN 早于此）不算滑动翻页 */
     private var slOpenAt = 0L
+    /** EX543：QUICK SAVE 的淡黑段等它写完再放行（GL 线程每帧读） */
+    @Volatile private var qsaveDone = false
     /** EX452：回想面板里手指按下的舞台 y（拖动翻页用） */
     private var backlogTouchY = 0f
     /** EX493：这一下手势里手指离按下的位置走了多远（>6 舞台 px = 拖动，松手不当点击） */
