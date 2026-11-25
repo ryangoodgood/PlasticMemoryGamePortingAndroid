@@ -1225,29 +1225,17 @@ class StageRenderer(
         if (!auto && !skip) return
         val doc = motion("pm_autoskip") ?: return
         if (!doc.hasObject("AUTOSKIP")) return
-        val st = if (skip) "skip" else "auto"
+        // EX546（子代理 work/_skip_report.md）：PC **就用的是 AUTOSKIP/class**（override.nut:272 play("class",1)，
+        // 只改参数 autoskip 0..2 / disp），落点由 class 自己的 type=2 容器 layout 决定：
+        // layout [480,239] 以 1280×720 画布中心为基准 ⇒ 舞台锚点 (840,451.25)。
+        // 我们以前只画 auto/skip 子态、再把包围盒硬拽到 (922,388) ⇒ 偏右 82、偏上 63。
         val now = android.os.SystemClock.uptimeMillis()
         if (badgeT0 == 0L) badgeT0 = now
         val t = ((now - badgeT0).toDouble() / 1000.0 * 60.0).toFloat()
-        val parts = runCatching { doc.parts("AUTOSKIP", st, t, emptyMap(), emptyMap()) }.getOrNull() ?: return
+        val params = mapOf<String, Float>("autoskip" to if (skip) 2f else 1f, "disp" to 0f)
+        val parts = runCatching { doc.parts("AUTOSKIP", "class", t, params, emptyMap()) }.getOrNull() ?: return
         if (parts.isEmpty()) return
         val k = 0.75f
-        // 先算包围盒（舞台坐标），再把整块挪到消息窗右上角外侧：右下角 = (922, 388)
-        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-        for (p in parts) {
-            val ic = runCatching { doc.icon(p.tex, p.icon) }.getOrNull() ?: continue
-            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
-            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
-            val x = (p.cx - iox * p.sx) * k
-            val y = (p.cy - ioy * p.sy) * k
-            minX = minOf(minX, x); minY = minOf(minY, y)
-            maxX = maxOf(maxX, x + ic.w * p.sx * k); maxY = maxOf(maxY, y + ic.h * p.sy * k)
-        }
-        if (minX > maxX) return
-        val dx = (922f - maxX) / k
-        val dy = (388f - maxY) / k
-        for (p in parts) { p.cx += dx; p.cy += dy }
         drawMotionParts("pm_autoskip", parts, k, 0f, 1f)
     }
     private fun drawMsgWin() {
