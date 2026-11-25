@@ -804,7 +804,14 @@ class StageRenderer(
 
     private fun drawFrameInner(gl: GL10?) {
         // EX528：菜单要开 → 先抓上一帧（此时 back buffer 还保留着上一帧画面）做模糊底板
-        if (menuSnapPending) { menuSnapPending = false; captureMenuSnapshot() }
+        // EX547：抓底板要「上一帧已经不画窗」—— 先让一帧无窗绘制，下一帧再读像素（glReadPixels 读的是上一帧）。
+        if (menuSnapPending) {
+            if (menuSnapWait > 0) menuSnapWait-- else {
+                menuSnapPending = false
+                captureMenuSnapshot()
+                menuSnapNoMsgWin = false
+            }
+        }
         if (blSnapPending) { blSnapPending = false; captureBlurStage() }
         if (suppressMsgWin && suppressMsgUntil > 0L && android.os.SystemClock.uptimeMillis() >= suppressMsgUntil) {
             suppressMsgWin = false; suppressMsgUntil = 0L
@@ -1239,6 +1246,8 @@ class StageRenderer(
         drawMotionParts("pm_autoskip", parts, k, 0f, 1f)
     }
     private fun drawMsgWin() {
+        // EX547：抓菜单底板的那一帧不画消息窗（PC 是 msgoff 播完再抓）
+        if (menuSnapNoMsgWin) return
         val wt = winT()
         val winDy = (1f - wt) * 10f            // 从下往上浮 10px
         // EX423（用户：「对话框是动态的，有动态的圈在动」「右侧装饰反了」「颜色更暗」）：
@@ -3384,6 +3393,7 @@ class StageRenderer(
         // ⇒ 打开菜单永远没有选中行（也是 ⑥ 一直"看不到"的一半原因）。现在保持 0。
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
+        menuSnapWait = 1; menuSnapNoMsgWin = true   // EX547：先一帧不画窗，再抓（糊底里不要对话框）
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false
         sysMenuSel = 0
         sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
@@ -3487,6 +3497,10 @@ class StageRenderer(
     private var blSnapFade = 0f
     private var menuSnapTex = 0
     @Volatile private var menuSnapPending = false
+    /** EX547（用户：「把模糊背景的对话框去掉」）：抓底板的那一帧**不画消息窗**。
+     *  PC 是先把窗 `msgoff(500)` 播完再 `getScreenCapture`（子代理附录 B），我们没等 ⇒ 糊底里留着对话框。 */
+    @Volatile private var menuSnapNoMsgWin = false
+    private var menuSnapWait = 0
     private var menuSnapFade = 0f
     @Volatile var sysBgAlpha = 0.55f
     /** EX538：`--ei snapold 1` 回到 EX528 的旧口径（gamma 压暗 + level 拉对比），只给 A/B */
@@ -3499,7 +3513,10 @@ class StageRenderer(
         // EX543（用户：「系统面板打开速度过快，不符合 PC」）：PC 的 motion 一律按 **30fps** 解释帧数
         // （PSV 原版帧率；CONFIG/HELP 也是这么改的）。`SystemMenu/on` 数据 38 帧：60fps ⇒ 633ms（太快），
         // 30fps ⇒ **1.27s**，与 PC 一致；`out` 31 帧 ⇒ 1.03s。行高亮时钟也同步到 30fps。
-        val el = framesSince(sysMenuT0) * 0.5f    // 30fps 基（framesSince30 跟着标题面板的 panelFpsScale，不能直接用）
+        // EX547（用户：「系统面板打开速度还是不对」）：引擎 tick 是 **60/秒**（子代理 `work/_dlg_src_report.md`
+        // 用 sound.nut:105 / motionpanel.nut:297/3853 证过），`SystemMenu/on` 38 帧 ⇒ **633ms**。
+        // EX543 按 30fps 拉到 1.27s 是错的，已回退。（`on` 里两个 type=7 遮罩在 60fps 下也才是逐帧生长。）
+        val el = framesSince(sysMenuT0)
         var st = "normal"; var t = 0f
         if (sysMenuClosing) {
             val len = doc.stateLastTime("SystemMenu", "out")
@@ -3543,7 +3560,7 @@ class StageRenderer(
         val panelParams = HashMap<String, Float>()
         // EX524：`guide`/`type` 两个面板级变量先不喂（喂了引导条变空白），行高亮只靠 param。
         // EX531：`clock` 是**位置参数**（第 7 个），不是具名参数 —— 上一次写成 `clock =` 直接编译失败。
-        val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) * 0.5f else t
+        val rowClock = if (sysMenuSelT0 > 0L) framesSince(sysMenuSelT0) else t
         // EX538（⑥ 收口；用户 2026-11-22 明确「实机肯定有粉色选中条」）：**强制聚焦行播 `bt_<行>/on`**。
         // 数据取证（`work/_sysmenu_probe*.js`）：
         //   · `SystemMenu/normal` 的 8 行是 type=3 层、`icon=btn`；`bt_<行>/btn` 是「按 param 选帧」的
@@ -3552,9 +3569,24 @@ class StageRenderer(
         //   · `線選択クリップ`（type=7）在 `on` 里**没有 children** ⇒ 本引擎只裁自己的 children，裁不到兄弟层。
         // ⇒ 缺的是「进 on 状态 + 实例时钟从 0 起」，不是 opa、也不是 clip。时钟由 resetSysRowInstance() 重置。
         val rowState = HashMap<String, String>()
-        SYS_ROWS.getOrNull(sysMenuSel)?.let { rowState[it] = "on" }
-        val parts = doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), rowClock,
-            "", rowState, emptyMap())
+        val focusedRow = SYS_ROWS.getOrNull(sysMenuSel)
+        focusedRow?.let { rowState[it] = "on" }
+        // EX547（用户：「点完 title 后系统菜单选项消失，除了 BACKLOG 与 TITLE 都消失」）：
+        // 数据里 `bt_<行>/off` 只有 **1 帧**（t=0 静态帧、t=1 结束），而 `on` 要 61 帧、粉条 15 帧淡入。
+        // 以前把**同一个 rowClock（随时间增长）**喂给所有行 ⇒ 选过行之后时钟越过 1，所有非聚焦行
+        // 的 `off` 就采不到部件（整排字消失）。现在分两趟：① 底图所有行按时钟 0（off 静态帧永远在）；
+        // ② 聚焦行按 rowClock 再采一次，只叠上属于它的部件（含 15 帧淡入的粉条）。
+        fun rowParts(clock: Float, stateMap: Map<String, String>): List<MotionDoc.Part> = runCatching {
+            doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), clock, "", stateMap, emptyMap())
+        }.getOrElse { emptyList() }
+        val baseParts = rowParts(0f, emptyMap())
+        val onParts = if (focusedRow != null) rowParts(rowClock, rowState) else emptyList()
+        val keptOn = if (focusedRow == null) emptyList<MotionDoc.Part>() else onParts.filter { p: MotionDoc.Part ->
+            val nm = focusedRow
+            p.label == nm || p.label.contains(nm) || p.label.startsWith("backlog") ||
+                p.label.contains("線選択") || (p.srcLayer != null && p.srcLayer!!.contains(nm))
+        }
+        val parts = ArrayList<MotionDoc.Part>(baseParts.size + keptOn.size).also { it.addAll(baseParts); it.addAll(keptOn) }
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
         // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
         // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
@@ -3603,7 +3635,12 @@ class StageRenderer(
                 // EX527b：实测 +250 时文字压在蓝条上沿被切、+261 就整个被蓝条盖住 ⇒ 先固定 250（能看见、略高），
                 // 精确居中留到以后量 `gui_*` 的 oy（不再靠二分试）。
                 for (p in gp) { p.cx += -437f; p.cy += 250f }
-                drawMotionParts("pm_systemmenu", gp, 1f, 0f, 1f)
+                // EX547（用户：「蓝框的说明文字应随着蓝框一起展开，现在文字提前出现」）：
+                // 文字以前是**满 alpha 立刻画**的，而蓝条（ガイド帯）在 `on` 里是从左往右展开的。
+                // 这里把文字透明度绑到开场进度（前 12 帧淡入），关场时随 out 一起淡出。
+                val guideIn = if (sysMenuOpening) (el / 12f).coerceIn(0f, 1f)
+                              else if (sysMenuClosing) (1f - el / 10f).coerceIn(0f, 1f) else 1f
+                drawMotionParts("pm_systemmenu", gp, 1f, 0f, guideIn)
                 if (screenPanelDbg) AppLog.i("Plamemo", "guide text " + guiName + " n=" + gp.size)
             }
         }
