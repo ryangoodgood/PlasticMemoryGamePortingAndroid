@@ -1415,7 +1415,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX544 dlg60-blur-modal")
+        log("build EX545 dlgtext-menuwipe-fade2")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2545,7 +2545,10 @@ class MainActivity : AppCompatActivity() {
         // 自动模式的间隔来自 PC 配置：envplayer.nut:3228 autoWait = (1 - autoSpeed) * 2000（默认 0.4 → 1200 ms）
         // EX539（PC 口径）：skip 是「每帧一行」（envplayer.nut:4945-4986 的 do-while 每帧一次），
         // 以前 80ms ⇒ 12.5 行/秒，比 PC 慢 4 倍；改 16ms ≈ 一帧。auto 仍是 30ms 的轮询。
-        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 16L else 30L)
+        // EX545（用户：「快进速度太快了，与 pc 不符」）：16ms=60 行/秒 明显偏快。PC 的每条消息至少
+        // 一次 setShowCount(max)+sync()（1 帧），还要过 onAfterMsg/delay 队列 ⇒ 实际约 2 帧/行。
+        // 这里按 **2 帧**（32ms ≈ 31 行/秒）走，等子代理的 `work/_skip_report.md` 再定终值。
+        if (autoMode || skipMode) ui.postDelayed(autoRunnable, if (skipMode) 32L else 30L)
     }
 
     /** 顶部三个按钮 3 秒后自动隐藏（不挡画面）；碰一下屏幕就回来 */

@@ -2348,7 +2348,11 @@ class StageRenderer(
                     }
                     val a = (src[i] ushr 24) and 0xFF
                     fun gam(v: Int): Int = (Math.pow(v / 765.0, 0.5) * 255.0).toInt().coerceIn(0, 255)
-                    sp2[i] = (a shl 24) or (gam(sr) shl 16) or (gam(sg) shl 8) or gam(sb)
+                    // EX545（子代理反汇编 `0x454c40`）：`adjustLevel(32,224)` **不是恒等** ——
+                    // LUT = 32 + v*192/255（黑抬到 32、白压到 224）。以前漏了这一级，糊底比 PC 更黑更硬。
+                    fun lev(v: Int): Int = (32 + v * 192 / 255).coerceIn(0, 255)
+                    fun ch(v: Int): Int = lev(gam(v))
+                    sp2[i] = (a shl 24) or (ch(sr) shl 16) or (ch(sg) shl 8) or ch(sb)
                 }
             } else {
                 // EX528 旧口径（gamma 压暗 + level 32..224 拉对比）：只给 A/B 用
@@ -3079,8 +3083,12 @@ class StageRenderer(
             // 以前我们写"dt≥6 就把文字放出来"，于是文字比窗口早 12 帧出现。
             // hide 同理：窗口 18~28 帧缩到 zy=0.5、opa→0，文字必须一起淡，而不是到 28 帧才一下消失。
             val winPart = parts.lastOrNull { it.label == "window" }
-            val winOpa = winPart?.opa ?: 0f
-            textAlpha = winOpa.coerceIn(0f, 1f)
+            // EX545（用户：「弹窗不闪了，但变成字在点击选项时闪烁」）：点按钮那一帧 select 参数变，
+            // 重新采样时这一帧可能没有 window ⇒ 以前 `?: 0f` 把 textAlpha 归零 ⇒ **字闪一帧**。
+            // 现在：取不到 window 就**沿用上一帧**的 textAlpha（不归零）。
+            if (winPart != null) textAlpha = winPart.opa.coerceIn(0f, 1f)
+            // winOpa：本帧窗口的实际不透明度；窗口这一帧没采到时用 textAlpha（= 上一帧值）兜底
+            val winOpa = winPart?.opa?.coerceIn(0f, 1f) ?: textAlpha
             // EX398（用户两轮反馈："选项提前几帧消失；希望绑在弹窗的**形变**上，选中蓝框也一起消失"）：
             // **数据里按钮层在 hide 的 t≈15 就整层结束了**（`bt_maru` 只有 t=0 / t=14 / 终止帧 t=15），
             // 所以我们前一轮"只把 opa 改成 window 的 opa"根本救不了 —— t>15 采出来连部件都没有。
@@ -3520,10 +3528,11 @@ class StageRenderer(
             // 里面是 `レイヤ1/2` 两个 type=7 遮罩把面板从 32×32 揭开到整屏），播完才进 `normal`。
             val len = doc.stateLastTime("SystemMenu", "on").let { if (it > 0f) it else 38f }
             if (sysMenuFrz >= 0) { st = "on"; t = sysMenuFrz.toFloat() }
-            // EX503（用户：config/backlog 关闭时会闪一下）：`SystemMenu/on` 的第 0 帧是 32×32 掩膜 ⇒
-            // 屏幕上几乎什么都没有，如果上一帧（面板/对话框）已经撤掉，就黑闪 1 帧。
-            // 现在：回到菜单的**第一帧直接画 normal**，从第 1 帧起再播揭幕。
-            else if (el < 0.5f) { st = "normal"; t = 0f }
+            // EX545（用户：「打开系统面板时，面板会先完整出现一下，紧接着播放出现流程」）：
+            // EX503 当年为了消掉"黑闪一帧"，让第 0 帧直接画 **normal（整块面板）** —— 菜单从游戏里
+            // 打开时就成了"先满面板一帧，再从头揭幕"。现在改成**这一帧不画菜单**（直接 return），
+            // 底下的游戏/标题照常显示，下一帧从 `on` 的 t≈1 开始揭幕，既没有黑闪也没有"先满一下"。
+            else if (el < 0.5f) { return }
             else if (el >= len) {
                 sysMenuOpening = false
                 AppLog.i("Plamemo", "sysmenu: open done（" + len.toInt() + "f @30fps = " +
@@ -4174,6 +4183,8 @@ class StageRenderer(
     @Volatile private var cfgPanelT0 = 0L
     /** 本次滑入/滑出的时长（帧）。EX309：不同入口不同（收起/同页签 31、换页签 7） */
     private var cfgPanelDur = CFG_PANEL_ANIM_FRAMES
+    /** EX545：下一次 tick 时把动画起点重置为"现在"（见 tickCfgPanel） */
+    private var cfgPanelClockArmed = false
 
     /** EX311：右面板刚起来时的"蓝框首帧门闩"（剩几帧不画 cursor，防整屏蓝底闪一下） */
     private var cfgCursorGate = 0
@@ -4460,6 +4471,7 @@ class StageRenderer(
         cfgPanelFrom = cfgPanelP
         cfgPanelDur = dur
         cfgPanelT0 = android.os.SystemClock.uptimeMillis()
+        cfgPanelClockArmed = true     // EX545：第一帧绘制时再把起点对齐到"现在"
         if (Math.abs(cfgPanelFrom - (if (open) 1f else 0f)) < 0.001f) {
             cfgPanelP = if (open) 1f else 0f
             cfgPanelT0 = 0L
@@ -4469,6 +4481,9 @@ class StageRenderer(
     /** EX306：把右面板的视觉进度往目标推一帧（`now` = uptimeMillis） */
     private fun tickCfgPanel(now: Long) {
         if (cfgPanelT0 == 0L) return
+        // EX545：时钟在**第一次绘制**时才起算 —— 以前 startCfgPanel 用输入时刻当 t0，
+        // 输入到出画之间那 1~2 帧也算进动画 ⇒ 第一帧就已经是 p=0.87，看着像"起步被抽了一下"。
+        if (cfgPanelClockArmed) { cfgPanelClockArmed = false; cfgPanelT0 = now }
         val target = if (cfgPanelOpen) 1f else 0f
         val elapsedF = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat()
                        else framesSince(cfgPanelT0)
@@ -4491,7 +4506,10 @@ class StageRenderer(
             // t=0..15 静止（页面在屏外，看不见）+ t=15..30 **等速**滑 880→108 ⇒ 可见段是**线性**的。
             // 我们的白卡从第 0 帧就可见，照抄"前一半静止"会变成用户说的「前面几乎不动」⇒
             // 取 EXTRA 的**形状（线性等速）**，但铺满 31 帧。
-            val e = f.coerceIn(0f, 1f)
+            // EX545（用户：「正常移走时是平滑的移走，但目前可能会不平滑，且只在最开始的几帧出现」）：
+            // `panelEase`（p^0.7）是给**展开**用的（EX314 的"前面几乎不动"）；收起时它第一帧就走 15%，
+            // 面板像被"抽"了一下。EXTRA 的 list_lay 收起是**等速**（EX315 取证）⇒ 收起改成线性。
+            val e = if (cfgPanelOpen) panelEase(f) else f.coerceIn(0f, 1f)
             cfgPanelP = cfgPanelFrom + (target - cfgPanelFrom) * e
         }
     }
