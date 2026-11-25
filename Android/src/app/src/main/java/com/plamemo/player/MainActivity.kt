@@ -538,6 +538,11 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX544（修「点一下没反应/被当成拖动」）：手势起点必须在**所有分支之前**记下来。
+                        // 以前 downX/downY/downAt 写在 DOWN 的中段，弹窗/回想/EXTRA 这些**提前 return 的分支**
+                        // 会把上一手势的起点留在那里 ⇒ 下一次点按的 UP 与之相差几十 px，被 `drag > 5px` 判成拖动
+                        // 而整下吞掉（实测日志 `extra: drag 36/44px > 5 → 忽略（不算点击）`）。
+                        downX = e.x; downY = e.y; downAt = SystemClock.uptimeMillis()
                         // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
                         ui.removeCallbacks(longPressSkip)
                         ui.postDelayed(longPressSkip, 420L)
@@ -1410,7 +1415,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX543 menu30-qsavefade-thumb")
+        log("build EX544 dlg60-blur-modal")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2876,6 +2881,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
+        // EX544（用户：「弹窗显示时还能点到下面的系统面板」）：弹窗是**模态**。
+        // 弹窗自己的点击在 DOWN 分支就处理完了（`dialogHitResult` → `dialogPick`），
+        // 这里必须整段吞掉 —— 否则 UP 会继续走下面的面板/菜单命中（实机就是这样点到系统菜单的）。
+        if (renderer.dialogOpen()) return
         // 0) アイラの部屋（skinship）：退出 / 换装 / 选 uniform
         if (renderer.skinshipOpen()) {
             val p = renderer.screenToStage(vx, vy)

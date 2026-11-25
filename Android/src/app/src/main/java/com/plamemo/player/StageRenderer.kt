@@ -805,6 +805,7 @@ class StageRenderer(
     private fun drawFrameInner(gl: GL10?) {
         // EX528：菜单要开 → 先抓上一帧（此时 back buffer 还保留着上一帧画面）做模糊底板
         if (menuSnapPending) { menuSnapPending = false; captureMenuSnapshot() }
+        if (blSnapPending) { blSnapPending = false; captureBlurStage() }
         if (suppressMsgWin && suppressMsgUntil > 0L && android.os.SystemClock.uptimeMillis() >= suppressMsgUntil) {
             suppressMsgWin = false; suppressMsgUntil = 0L
         }
@@ -2253,6 +2254,56 @@ class StageRenderer(
      * EX528：按 PC `openSysMenu` 的口径抓一帧、做 1/8 缩略 + gamma 2.0 + level(32..224)，上传成一张"模糊底板"。
      * PC 是 8× 缩小再 8× 放大（块状糊），我们同样是 120×68 → 全屏 LINEAR 放大。
      */
+    /** EX544：抓一帧做回想面板的"模糊舞台"（120×68 + 盒式模糊，不做 gamma/level） */
+    private fun captureBlurStage() {
+        runCatching {
+            val w = surfW; val h = surfH
+            if (w <= 0 || h <= 0) return
+            val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            buf.position(0)
+            val full = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val px = IntArray(w * h)
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = ((y * w) + x) * 4
+                val r = buf.get(i).toInt() and 0xFF
+                val gg = buf.get(i + 1).toInt() and 0xFF
+                val b = buf.get(i + 2).toInt() and 0xFF
+                px[((h - 1 - y) * w) + x] = (0xFF shl 24) or (r shl 16) or (gg shl 8) or b
+            }
+            full.setPixels(px, 0, w, 0, 0, w, h)
+            val tw = 120; val th = 68
+            val small = android.graphics.Bitmap.createScaledBitmap(full, tw, th, true)
+            full.recycle()
+            // 3×3 盒式模糊（横竖各一遍），比菜单底板更糊一点：回想面板要压住舞台细节
+            val sp = IntArray(tw * th)
+            small.getPixels(sp, 0, tw, 0, 0, tw, th)
+            val tmp = IntArray(tw * th)
+            for (y in 0 until th) for (x in 0 until tw) {
+                var r = 0; var g2 = 0; var b = 0
+                for (d in -1..1) { val c = sp[y * tw + (x + d).coerceIn(0, tw - 1)]; r += (c shr 16) and 0xFF; g2 += (c shr 8) and 0xFF; b += c and 0xFF }
+                tmp[y * tw + x] = (0xFF shl 24) or ((r / 3) shl 16) or ((g2 / 3) shl 8) or (b / 3)
+            }
+            for (y in 0 until th) for (x in 0 until tw) {
+                var r = 0; var g2 = 0; var b = 0
+                for (d in -1..1) { val c = tmp[d.coerceIn(0, th - 1) * tw + x]; r += (c shr 16) and 0xFF; g2 += (c shr 8) and 0xFF; b += c and 0xFF }
+                sp[y * tw + x] = (0xFF shl 24) or ((r / 3) shl 16) or ((g2 / 3) shl 8) or (b / 3)
+            }
+            small.setPixels(sp, 0, tw, 0, 0, tw, th)
+            if (blSnapTex != 0) GLES20.glDeleteTextures(1, intArrayOf(blSnapTex), 0)
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, small, 0)
+            small.recycle()
+            blSnapTex = id[0]
+            AppLog.i("Plamemo", "backlog snapshot " + tw + "x" + th + " from " + w + "x" + h)
+        }.onFailure { AppLog.i("Plamemo", "backlog snapshot fail: " + it) }
+    }
     private fun captureMenuSnapshot() {
         runCatching {
             val w = surfW; val h = surfH
@@ -2691,6 +2742,8 @@ class StageRenderer(
     @Volatile var onDialogResult: ((Int) -> Unit)? = null   // 1 = はい、0 = いいえ
 
     fun dialogYesNoOpen(): Boolean = dlgYesNo && dlgState != null && dlgHideAt == 0L
+    /** EX544：**任何**弹窗（YESNO / NOTIFY / OK）开着都算模态 —— 底层面板不能再收点击 */
+    fun dialogOpen(): Boolean = dlgState != null
 
     /** 打开一个 YESNO：`focusNo=true` 时光标默认在「いいえ」（原版 `confirm(text, "no")` 的行为） */
     fun setDialogYesNo(textKey: String, focusNo: Boolean, onResult: (Int) -> Unit) {
@@ -2962,9 +3015,9 @@ class StageRenderer(
         var dstate2 = dstate
         var dt = 0f
         if (dlgHideAt > 0L) {
-            // EX543（用户：「点击 title 弹窗会出现弹窗本身闪一下」）：PC 的 motion 按 30fps 解释帧数，
-            // 这里以前用 60fps ⇒ show(35f)=583ms、窗口在 18~21 帧"3 帧弹出来"被压到 1.5 帧 = 闪一下。
-            // 改 30fps ⇒ 1.17s，窗口/淡入按数据节奏走。
+            // EX544（子代理源码审计 work/_dlg_src_report.md）：引擎 tick = **60/秒**
+            // （sound.nut:105 `suspend(time*60/1000)`、motionpanel.nut:297/3853 毫秒→帧 ×60/1000），
+            // 弹窗 show 35f = **583ms**、hide 29f = **483ms**。EX543 的 ×0.5 让弹窗慢了一倍，已回退。
             dt = framesSince(dlgHideAt) * 0.5f
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
@@ -2975,7 +3028,7 @@ class StageRenderer(
                 return
             }
         } else {
-            dt = framesSince(dlgT0) * 0.5f
+            dt = framesSince(dlgT0)
             val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
@@ -3000,10 +3053,17 @@ class StageRenderer(
             // 一旦超过 `bt_yes/select` 自己的 lastTime(=5) 就取不到 content，整颗按钮从画面消失
             // （实测 hide t=6：`parts=2`，只有 back+window）。用默认的 `对象/状态` 当根即可，
             // `select` 参数本来就按值映射到帧（0=off / 1=on），不依赖实例时钟。
+            val prevParts = lastDialogParts
             var parts = if (btnParam.isEmpty())
                 mdoc.parts(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f))
             else mdoc.partsWithVars(dobj, dstate2, dt, mapOf<String, Float>("select" to 0f, "disable" to 0f),
                 emptyMap(), emptyMap(), clock = dt, layerParam = btnParam)
+            // EX544（用户：「弹窗点击选项时会闪烁」）：`YESNO/hide` 末段数据整层结束（parts 为空），
+            // 我们就会**空画一帧**（弹窗瞬间消失再没有）—— 看起来是闪。这里用上一帧冻住。
+            if (parts.isEmpty() && prevParts.isNotEmpty() && dlgHideAt > 0L) {
+                drawMotionParts("pm_dialog", prevParts, k, dyOff, 1f)
+                return
+            }
             lastDialogParts = parts
             if (dlgYesNo && dlgDbg < 12) {
                 AppLog.i("Plamemo", "dlgYesNo focus=" + dlgFocus + " parts=" +
@@ -3423,6 +3483,12 @@ class StageRenderer(
      * ```
      * ⇒ 菜单底板不是「半透明 + 白纱」，而是**一张不透明的模糊快照**。
      */
+    // ===== EX544：回想面板的"模糊舞台"背景（用户：「backlog 打开时是以模糊化的舞台为背景」）=====
+    // 和系统菜单底板同一套抓屏口径（glReadPixels → 120×68 → 盒式模糊），但不做 gamma/level ——
+    // 菜单底板是"提亮后的白纱"，回想要的是"原亮度、糊掉"的舞台。15 帧淡入。
+    private var blSnapTex = 0
+    @Volatile private var blSnapPending = false
+    private var blSnapFade = 0f
     private var menuSnapTex = 0
     @Volatile private var menuSnapPending = false
     private var menuSnapFade = 0f
@@ -4056,15 +4122,20 @@ class StageRenderer(
      *    所以观感是"从左上角开始显示、向四周扩散"（用户 2026-11-19 的描述）。
      */
     @Volatile private var helpFromAdv = false
+    // EX544（用户：「config 关闭时闪烁依旧存在，但不是百分百」）：**竞态** ——
+    // `tpClosing = true` 写在 `tpCloseT0 = now` 之前，而且 tpCloseT0 不是 @Volatile：
+    // GL 线程可能先看到 closing=true、却读到 tpCloseT0=0 ⇒ `framesSince(0)` 返回 1e9 ⇒
+    // 判定"已经播完"，面板**一帧就消失**（不走 hide）。所以是"时有时无"的闪。
+    // 处理：两个字段都 @Volatile，并且**先写时间再置 flag**。
     private var tpOpenT0 = 0L
-    private var tpCloseT0 = 0L
+    @Volatile private var tpCloseT0 = 0L
     @Volatile private var tpClosing = false
     /** 面板 hide 播完、titlePanel=null 后回调（MainActivity 在这里重新 show 标题菜单） */
     /** 面板 hide 播完的回调，参数 = 刚关闭的面板名（`config` / `pm_help`；EX364 起带名字，用来恢复菜单光标） */
     @Volatile var onTitlePanelClosed: ((String) -> Unit)? = null
 
     /** PC MotionPanelLayer.onProcess 的 playMotion("hide", 8)：关闭是**8 帧**，不是数据里的 13/26 帧 */
-    private var tpCloseFrames = 0f
+    @Volatile private var tpCloseFrames = 0f
     /** CONFIG 当前页签（`CONFIG/normal` 的参数 `state2` 0..3 = basic/text/sound/voice） */
     @Volatile private var cfgTab = 0
     private var cfgTransName: String? = null
@@ -4241,9 +4312,10 @@ class StageRenderer(
     fun titlePanelBack(frames: Float = 0f): Boolean {
         if (titlePanel == null) return false
         if (tpClosing) return true
-        tpClosing = true
+        // EX544：先写时间/帧数，最后才置 closing（GL 线程看到 closing=true 时时间一定已就绪）
         tpCloseFrames = frames
         tpCloseT0 = android.os.SystemClock.uptimeMillis()
+        tpClosing = true
         AppLog.i("Plamemo", "title panel close: " + titlePanel)
         return true
     }
@@ -5129,7 +5201,9 @@ class StageRenderer(
             val dataLen = doc.stateLastTime(obj, "hide")
             val len = if (tpCloseFrames > 0f) tpCloseFrames else dataLen
             // EX318：cfgfrz=N 把关闭也钉在第 N 帧（对照 EXTRA 的 hide 帧序截图用）
-            val elapsed = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat() else frames(tpCloseT0)
+            // EX544：t0=0 时 framesSince 会返回 1e9（"很久以前"）⇒ 面板一帧就关掉。兜底成"刚开始"。
+            val elapsed = if (cfgPauseFrame >= 0) cfgPauseFrame.toFloat()
+                          else if (tpCloseT0 <= 0L) 0f else frames(tpCloseT0)
             if (len > 0f && elapsed >= len) {
                 AppLog.i("Plamemo", "title panel closed: " + pkg)
                 titlePanel = null
@@ -6308,9 +6382,18 @@ class StageRenderer(
      */
     fun openBacklog(rows: List<Triple<String, String, String>>, fromMenu: Boolean = false) {
         blogFromMenu = fromMenu
-        // EX499（用户："backlog 的背景是 adv 的背景，进入 backlog 时系统面板直接消失、显示背景"）：
-        // 设 panelOverAdv ⇒ onDrawFrame 走 ADV 分支（先画背景/立绘），再把本面板叠上去。
-        if (fromMenu) { panelOverAdv = true; hideSysMenuNow() }
+        // EX544（用户：「backlog 打开时，是以模糊化的舞台为背景」）：源码取证（work/_bl_bg_report.md）——
+        // 回想面板**自己不抓屏**：它下面那张糊底是**系统菜单**的底板（priority 21，opacity 255）——
+        // 菜单换片成回想时不走 onClose，糊底就留在屏上。直接按回想键进来则**没有**糊底（原生舞台）。
+        // 所以：从菜单进 ⇒ 铺菜单那张 `menuSnapTex`（不淡入，它早就是满的）；非菜单 ⇒ 照旧画实时舞台。
+        if (fromMenu) {
+            panelOverAdv = false
+            hideSysMenuNow()
+            // 兜底：万一菜单底板还没抓过（极少见），现抓一张同口径的
+            if (menuSnapTex == 0) { blSnapPending = true; blSnapFade = 1f }
+        } else {
+            panelOverAdv = true
+        }
         val doc = motion("pm_backlog")
         if (doc != null) blRelBoxes(doc)
         // 调用方给的是"旧 → 新"（MainActivity 的 history 是 append 出来的）；
@@ -6588,10 +6671,29 @@ class StageRenderer(
     fun backlogSelIndex(): Int = backlogSel
 
     /** 面板本体：BACKLOG 的 show→normal + 我们自己的文本行（PC 的行是运行时生成的，见 override.nut:1144-1300） */
+    /**
+     * EX544：回想面板的底 = **系统菜单那张模糊底板**（不是我们自己的糊）。
+     * PC：`backlogwin` 915×476 不透明白窗把中间全盖住，只有四周 45/22/46px 的边带露糊底；
+     * 所以这里只要把 `menuSnapTex` 满不透明铺满整屏即可，视觉上只剩边带。
+     * 非菜单路径（直接按回想键）PC 是原生舞台 ⇒ 这里什么都不画（由 `panelOverAdv` 画实时舞台）。
+     */
+    private fun drawBacklogBg() {
+        if (!blogFromMenu) return
+        val tex = if (menuSnapTex != 0) menuSnapTex else blSnapTex
+        resetRot(); setBlend(0)
+        if (tex != 0) {
+            drawQuad(tex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
+                1f, 1f, 1f, 1f, nearest = false)
+        } else {
+            drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
+        }
+    }
+
     private fun drawBacklog(mdoc: MotionDoc?) {
         val doc = mdoc ?: motion("pm_backlog") ?: return
         if (!doc.hasObject("BACKLOG")) return
         val now = android.os.SystemClock.uptimeMillis()
+        drawBacklogBg()
         // EX455：关闭时先播 hide（与 SAVE 面板同一条收尾思路）
         if (backlogClosing) {
             val hideLen = doc.stateLastTime("BACKLOG", "hide").let { if (it > 0f) it else 16f }
