@@ -57,3 +57,19 @@
 - `node work/_docpipe2.js` → 0 个 `!!`
 - `node work/_doclink.js` → 可解析 384 个链接、坏链 **0**
 - 文档里指向旧证据目录的 61 处路径已改成 `_archive/...`（15 个文件）
+## 七、本次整理的台账（2026-11-29）
+
+| 动作 | 数量 | 说明 |
+|---|---|---|
+| 旧 APK → `_archive/apks/` | 6 个 | EX396/473/475/476/477 全量 + lite EX395（约 8.7 GB） |
+| 旧证据/探针目录 → `work/_archive/` | 43 个 | 23 个 `_ex*_shots` + 20 个 `_cap*`/`_dyn`/`_e0`/`_cfgfix`… |
+| 旧单轮脚本 → `work/_archive/probes/` | 168 个 | `_exNN_*.py/js/ps1`、`_e0cmp.py`、`_pcfx/` |
+| 根目录散落产物 → `_archive/probes/` | 9 个 | `voice_body.bin`、`merge1.psb`、`_keyscan.py`… |
+| 误建目录 → `_archive/junk/` | 1 个 | `%SystemDrive%`（Windows 缓存碎片） |
+| 有价值小文件 → `docs/notes/` | 3 处 | 病毒排查报告 + 载荷转储、`ex51-psv音效/`、卡牌切换待办 |
+| 删除 | 1 个 | `.tmp-gradle/`（844 MB，构建时自动重建） |
+| 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
+| 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |
+
+**根目录条目**：整理前 40 个 → 现在 22 个（目录 21 + 文件 4）。
+**可再释放**：`_archive/`（8.7 GB）、`_avd/`（14 GB，只用于模拟器）、`_shots/` 里 EX500 以前的轮次（~1 GB）。
