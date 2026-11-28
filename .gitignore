@@ -152,3 +152,11 @@ docs/img/
 _shots/
 _tools/
 !Android/assets/systemtext.override.json
+# ---- 2026-11-29 目录整理：历史产物与缓存（本地保留、不进仓库） ----
+_archive/
+.tmp-gradle/
+_avd/
+_r26ev/
+_tools/
+_shots/
+.dsh/

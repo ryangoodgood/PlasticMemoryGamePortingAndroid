@@ -367,10 +367,10 @@ adb shell wm size reset
 | # | 条目 | 脚本依据 | 状态 | 证据 |
 |---|---|---|---|---|
 | M1 | 5 行曲名来自 `bt_01..05::no`（帧号） | L4349-4362 | ✅ | `work/_shots_extra/music.png` |
-| M2 | 正在播放行 `::playing`=1（‖ 图标 + `♪NOW PLAYING`，同一个参数连带） | L4638-4672 | ✅ | `work/_ex8_shots/music1/m2_row3.png` |
-| M3 | 选中行 = **格内焦点** `select`（≠在播行）；打开面板即焦点在第 1 行 | motionpanel L849-910 / L4365 | ✅ | `work/_ex8_shots/music2/m0_before.png`、`music1/m2_row3.png` |
+| M2 | 正在播放行 `::playing`=1（‖ 图标 + `♪NOW PLAYING`，同一个参数连带） | L4638-4672 | ✅ | `work/_archive/shots/_ex8_shots/music1/m2_row3.png` |
+| M3 | 选中行 = **格内焦点** `select`（≠在播行）；打开面板即焦点在第 1 行 | motionpanel L849-910 / L4365 | ✅ | `work/_archive/shots/_ex8_shots/music2/m0_before.png`、`music1/m2_row3.png` |
 | M4 | `♪NOW PLAYING`（`bt_panel/nowplaying`，**`lastTime=81`**，121 是 MEMORY 的 NEW） | 数据 | ✅ | 同 M2 截图 |
-| M5 | 拖动只走 `*_scroll`、键盘只走 `up/down`；`dy=-240 → rows=4` | L4370-4421 | ✅ | `work/_ex8_shots/music3/m3_swiped.png` |
+| M5 | 拖动只走 `*_scroll`、键盘只走 `up/down`；`dy=-240 → rows=4` | L4370-4421 | ✅ | `work/_archive/shots/_ex8_shots/music3/m3_swiped.png` |
 | M6 | 滑块位置由连续参数 `slider`(=pos/max) | L4366-4367 | ✅ | 截图中滑块随滚动移动 |
 | M7 | 点行 → 播 BGM | L4602 / L4638 | ✅ | **全量包验收 21/21**：`bgm start pcm=15708160 sr=48000 ch=2` |
 | M8 | 4 态循环：off/all/single/random；PC Y(2048) 循环，手机三图标直选 + 点当前图标回 0 | L4424-4474 / L4678-4725 | ⚠️ EX60 构建通过，未实机 | `docs/EXTRA音乐播放模式.md` |
@@ -411,7 +411,7 @@ adb shell wm size reset
 | G3 | 收起后选中保持（由 `m_extra_status.mode` 决定） | L3058 / L6645 | ⚠️ | 与规格 §6 记录有出入，见 §七 |
 | G4 | 面板 `show`/`hide` 过渡（31 帧，无跳帧） | motionpanel L4991 | ✅ | 逐帧录屏 `work/_ux/ent6` |
 | G5 | 顶部工具条只属于 ADV，不在 EXTRA/标题出现 | 原版无此 UI | ✅ | `work/_shots_extra/diary_page4.png`（无 bar） |
-| G6 | 新存档四页全空 = 原版行为（初值出自 `config/backup.psb` 的 `titledata0`，全零） | system.nut L217/224、1055-1066 | ✅ | `work/_ex8_shots/fresh5/sheet.png` |
+| G6 | 新存档四页全空 = 原版行为（初值出自 `config/backup.psb` 的 `titledata0`，全零） | system.nut L217/224、1055-1066 | ✅ | `work/_archive/shots/_ex8_shots/fresh5/sheet.png` |
 
 | G7 | 标题界面"白送"两条已读：`playTitleBgm()`→`setFileReaded(pm_bgm048)`、`titleMovie()`→`pm_bgm046` | application.nut:592-599、override.nut:7285-7292 | ✅ | 代码两处补 `Flow.readed.add` |
 | G8 | 拖动滚动节流：`m_swipe_val += 1/14` 每帧 ⇒ 一行 ≈14 帧 ≈233 ms | L6190-6206 | ✅ | `lastDragScrollMs` 门槛 + 日志 `拖动节流 Nms < 233ms` |
@@ -499,7 +499,7 @@ python tools/shot_extra.py       # 四页截图 + 2x2 对照图
   三个根因（`work/_ex25_notes.md` §1.3–1.5 已逐条实测）：
   ① **`color` 位从来没实现**（决定性）：press 的 13 帧里唯一在变的是"白色副本"层的 `color` 位
      （`{"color":-1,"mask":512}`，`0x200` = color 位），渲染器只解析出 `hasColor/bmExplicit` 却**不拿它算混合**
-     ⇒ 13 帧逐帧像素完全一样（实测整行均值 225.73 恒定，`work/_ex25_shots/bug_before_row1_seq.png`）。
+     ⇒ 13 帧逐帧像素完全一样（实测整行均值 225.73 恒定，`work/_archive/shots/_ex25_shots/bug_before_row1_seq.png`）。
   ② **"13 帧"数的是墙钟**：`framesSince()`（`StageRenderer.kt:1342`）= `ms/16.7`，60 fps 下 13 帧 = **217 ms**
      （**不是 13 ms** —— 旧文档「≈13 毫秒」是误判）；掉到 45 fps 时这 217 ms 只画得出约 9 帧，
      数据里第 3 段（t=8..11 的第二次闪）被截掉（实测相位串 `1111 0000 1`）。

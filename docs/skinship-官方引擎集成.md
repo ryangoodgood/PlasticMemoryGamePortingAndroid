@@ -179,7 +179,7 @@ cd ..\rt1; node eyeanim.mjs 'http://127.0.0.1:8766/eyeanim.html?f=merge_full.psb
 **为什么 A 档必须用 t=13**：`好感度A待機ポーズ00` 这个姿势把眼睛停在 `face_eye_open≈4.5`（B 档 2、C 档 0），
 t=15 版本在这个值上留一条白条 —— 平板/桌面都表现为"**眼睛像往下移了**、上眼睑一大块白"；
 把白目提前到 13 后，A 档变成**闭眼带笑+腮红**（`work/_A3.png`：t=15 白条 / t=13 闭眼 / t=15+睫毛 白条），
-C 档仍是睁眼、B 档不变（`work/_c13_sheet.png` 里 10 张：睁眼 7 张、干净闭眼 3 张）。
+C 档仍是睁眼、B 档不变（`work/_archive/probes/_c13_sheet.png` 里 10 张：睁眼 7 张、干净闭眼 3 张）。
 
 **仍开放**：`表情_微笑み` 这类把眼睛压到 t≈4 的表情仍会画成白眼球（那是另一条状态，不在眨眼路径上），
 所以**表情手势暂不接进房间**；真要接，得先把表情用到的眼部状态一起按上面的思路处理。
@@ -365,7 +365,7 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 | 8i. 关闭按钮 | PC `pollingExitButton` + `close_button/on`。**EX113**：默认隐藏；按住**左下角**才显示（X 固定 `86,452`，PC `setCoord(-388,180)`）；X 只按 `batsu_button` bbox 对齐，`setsumei` 文字出现不再推 X；进度由页面 SVG **细线弧**（2px 白线 + 深色描边，圆心 X 86,452）从正上方顺时针走 1.72s，1.8s 后退出；松手立即隐藏。GL 只画 `batsu_button/setsumei`，不画数据 `ringmr` |
 | 8j. 衣装计数 | PC `getUniformNo` 的 0→15 滚数 + `setCosCtVar("number")`。**EX95**：数字层图标是 0040–0055（0..5 滚数），变量接不进嵌套实例；改为按图标过滤掉数据数字层，按同包围盒自绘 **15**（allSeen；深灰字）。实测面板「獲得衣装数 15」 |
 | 8l. 相机（B） | **EX98/EX100**：背景/角色共用 `skinCamScale` + `skinCamDy`；页面 `CAM_Y` + `__dyn.camera`；**双指** pinch/拖平移相机，UI 不参与；单指拖背景已在 EX100 删除（会吞滑动）。zoom clamp 0.92–1.53（背景 1.09× 防黑边），dy 按背景溢出量 clamp；`pm_skinship_bg` fallback 用 `shiftSkinParts`/`k2/dy2` 套同一矩阵 |
-| 8m. 15 套衣服 | **EX99**：源 `work/_e0/info/motion/pm_emt_isl_<suit>_*_のみ.psb.m`；补转 ad/ae/ah/aj/ak/al/am/an，`PACKAGED_SUITS` = aa..ao 全 15；APK 内 42 个带前缀 + aa 基础 3 个模型；实测 `suit -> ad` |
+| 8m. 15 套衣服 | **EX99**：源 `work/_archive/probes/_e0/info/motion/pm_emt_isl_<suit>_*_のみ.psb.m`；补转 ad/ae/ah/aj/ak/al/am/an，`PACKAGED_SUITS` = aa..ao 全 15；APK 内 42 个带前缀 + aa 基础 3 个模型；实测 `suit -> ad` |
 | 8n. 好感度三档 | **EX113**：左上角三张数据脸 `icon_warui/hutsuu/yoi`；B/A 按 `isla>=8/21` 解锁，未解锁 0.35 alpha；点脸 `tier:N` 切换，不再自绘 C/B/A |
 | 8k. 帘子 SE | PC `sysse.play("curtain")` 在 changeCostume case3（帘子 hide）。**EX97（PSV）**：PSV `syssearc` 是 **VAGp / HE-VAG ADPCM**，用 `_ex51/psv_sysse2wav.py` 的 `decode_hevag()` 解 4 条 PSV WAV（cursor 4,916 / ok 36,388 / cancel 12,196 / curtain 75,812，48 kHz mono PCM16）；页面 hide 前 `console.log("curtain:se")`，native `onConsoleMessage` 调 `extraSe("curtain")`。实测 `se: curtain 48000Hz/1ch @page curtain hide`、`se: cancel 48000Hz/1ch @skinship close decide`；APK 内 4 个 wav + 4 个 vag 都在 |
 | 9. 验收 | `Android/tools/accept_skinship.ps1`：4 件加载 / 2000×1200 / 239 条 / 包围盒 / 姿势切换 / 无页面报错；debug 包已开 WebView 远程调试 |

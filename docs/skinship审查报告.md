@@ -18,10 +18,10 @@
 
 | psb | screenSize | 依据 |
 |---|---|---|
-| 体のみ | **800x1080**, origin(0,0) | `work/_e0/json/pm_emt_isl_aa_体のみ.psb.m.json` → screenSize |
-| 頭のみ | 800x1080 | `work/_e0/tex_head/pm_emt_isl_aa_頭のみ.psb.m.json` |
-| 頭部差分aのみ | 800x1080 | `work/_e0/tex_diff/diff.json` |
-| タイムラインのみ（master/driver） | 800x1080 | `work/_e0/tlmaster/…json` |
+| 体のみ | **800x1080**, origin(0,0) | `work/_archive/probes/_e0/json/pm_emt_isl_aa_体のみ.psb.m.json` → screenSize |
+| 頭のみ | 800x1080 | `work/_archive/probes/_e0/tex_head/pm_emt_isl_aa_頭のみ.psb.m.json` |
+| 頭部差分aのみ | 800x1080 | `work/_archive/probes/_e0/tex_diff/diff.json` |
+| タイムラインのみ（master/driver） | 800x1080 | `work/_archive/probes/_e0/tlmaster/…json` |
 
 ⇒ 模型坐标 = psb 画布坐标，y 向下，原点在画布左上。**没有「每个部件自己的原点」这回事**。
 
@@ -46,7 +46,7 @@
 | `頭部差分パーツA_le`（diff 自身根） | diff | diff 空间 `(0,-167)` | `e0probe layers diff.psb` |
 
 （顺带纠正一个传播很广的误读：`-800` 不是「头相对身体的位移」，它是体のみ骨架里 `全身調整` 的 `coord=[0,-800,0]`
-（`work/_e0/json/…体のみ…json` → all_parts/全体構造）。合成后 `全身調整` 世界坐标 = (-183.6,-796.6)，
+（`work/_archive/probes/_e0/json/…体のみ…json` → all_parts/全体構造）。合成后 `全身調整` 世界坐标 = (-183.6,-796.6)，
 因为 (-800) 被 胴体回転中心 的 -6° 转过：(-800)·sin6° = -83.6，再加 move_LR 的 -100。手填的 -800 只是**碰巧**接近。）
 
 ### 1.3 屏幕层：三个数的真实作用（**已证实 + 已证实其误用**）

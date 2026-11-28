@@ -100,7 +100,7 @@
 
 11. ~~**键盘缩放**：`islaZoomKey` 12466。~~ **N/A（触屏）**：双指 pinch 已覆盖。
 12. ~~**衣装计数/解锁图标**：`setCosIconVar` 11558、`setCosCtVar` 11567；先确认 PC 房间是否也显示 0（这两个函数主要在 debug/costume-only 调）。~~ **✅ EX95**（自绘 15；图标默认全解锁）。
-12b. **15 套衣服**：**✅ EX99**：`PACKAGED_SUITS` = aa..ao 全 15；缺的 8 套从 `work/_e0/info/motion` 补转，ad 已实机切换。
+12b. **15 套衣服**：**✅ EX99**：`PACKAGED_SUITS` = aa..ao 全 15；缺的 8 套从 `work/_archive/probes/_e0/info/motion` 补转，ad 已实机切换。
 13. ~~**帘子音效**：`sysse.play("curtain")` 11627。~~ **✅ EX97（PSV）**：PSV `syssearc` 是 **VAGp / HE-VAG ADPCM**（不是 AT9），用 EX51 的 `decode_hevag()` 解出 4 条 PSV WAV：cursor 4,916 / ok 36,388 / cancel 12,196 / **curtain 75,812**（48 kHz mono PCM16）；帘子 hide 时播 `curtain`。实测 `se: curtain 48000Hz/1ch @page curtain hide`、close `se: cancel 48000Hz/1ch`。
 14. ~~**关闭按钮 on/decide**：`pollingExitButton` 10880。~~ **✅ EX113**：默认隐藏；**左下角按住**才显示固定按钮 + 页面 SVG **细线进度弧**（2px 白线 + 深色描边，圆心 X 86,452，1.72s 顺时针一圈），1.8s 后退出；松手立即隐藏。X 只按 `batsu_button` bbox 对齐，文字出现不再上移。
 14b. **好感度三档**：**✅ EX113**：左上角三张数据脸 `icon_warui/hutsuu/yoi`；B/A 按 `isla>=8/21` 解锁，点脸切换；不再自绘 C/B/A。

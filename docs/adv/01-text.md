@@ -418,7 +418,7 @@ grep -c "msgoff|msgon" Android/tools/*.js = 0
 
 **4.11 装饰环 ring1/ring2 —— 我方这段代码是死的（重要）**
 
-数据事实（本轮新查；`Android/assets/motion/pm_main.json` 与 `work/_e0/info/motion/pm_main.psb.m.json` 同为 262,777 B，同一份 FreeMote 输出）：
+数据事实（本轮新查；`Android/assets/motion/pm_main.json` 与 `work/_archive/probes/_e0/info/motion/pm_main.psb.m.json` 同为 262,777 B，同一份 FreeMote 输出）：
 
 ```
 object.MSGWIN.motion.normal.layer[] 实际只有 12 层：

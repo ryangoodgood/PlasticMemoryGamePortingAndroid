@@ -1,0 +1,59 @@
+# 目录说明（2026-11-29 整理）
+
+> 一句话：**根目录只留"还在用的"，历史产物一律进 `_archive/`**。
+> 构建命令、验收脚本、文档规范见 [docs/README.md](docs/README.md)。
+
+## 一、根目录（长期保留）
+
+| 路径 | 是什么 | 备注 |
+|---|---|---|
+| `Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
+| `docs/` | 全部文档（进度总览 / 计划 / 专题 / 验收清单） | 改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `工作记录.md` | 逐轮施工日志（最新 770+） | 每轮追加一行 |
+| `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
+| `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
+| `Plastic Memories.exe` | PC 原版 exe（反汇编/审计用） | 审计报告都引它，别删 |
+| `_r26ev/gradle-home` | Gradle 依赖缓存（18 GB，构建必需） | 换机器要重建 |
+| `_tools/` | 外部工具（FreeMote、ghidra 等） | |
+
+## 二、游戏原始素材（只读，不要动）
+
+`game/`、`GUI/`、`sound/`、`voice/`、`口型成果/`、`口型条目/`、`口型音频源/`、`字体(font)/`、`test/`、`out/`
+—— PC 版解包出来的素材与中间产物，`Android/assets*` 是从这里挑出来打包的。
+
+## 三、`_archive/`（历史产物，可按需整目录删除）
+
+| 子目录 | 内容 | 体积 |
+|---|---|---|
+| `_archive/apks/` | 旧的全量包 EX396/473/475/476/477、lite EX395 | ~9 GB |
+| `_archive/shots/` | 根目录与 `work/` 下的旧证据截图（`_ex47_shots`、`_ex51`…`_ex53`、`_chk*` 等） | ~4 GB |
+| `_archive/probes/` | 根目录散落的解包产物（`voice_body.bin`、`merge1.psb`、`_keyscan.py`…） | ~0.5 GB |
+| `_archive/notes/` | 历史笔记（病毒排查报告等） | 小 |
+| `_archive/junk/` | 误建的 `%SystemDrive%` 目录（Windows 缓存碎片） | 1 MB |
+
+**可以放心删**：`_archive/apks/`（源码能重建、git 有 tag）、`_archive/shots/`（旧截图，文档里引用的是 `_shots/` 下的）。
+
+## 四、可清理的临时物（删了会自动重建）
+
+| 路径 | 说明 |
+|---|---|
+| `.tmp-gradle/` | 构建时 `TEMP/TMP` 指向这里（约 0.8 GB） |
+| `Android/src/app/build/` | 构建产物（下次 `assembleDebug` 重建） |
+| `Android/src/.gradle/`、`Android/src/.kotlin/` | 编译会话缓存 |
+
+## 五、`work/` 里还剩什么（按用途）
+
+| 目录 | 用途 |
+|---|---|
+| `script_src/` | PC 版 Squirrel 脚本原码（`override.nut` / `envplayer.nut` / `savesystem.nut`…），审计的唯一依据 |
+| `_archive/shots/`、`_archive/probes/` | 旧证据与探针输出（本轮整理时集中到这里） |
+| `freemote/`、`nutcracker/`、`ghidra/`、`psv_sysse/` | 解包/反编译工具与配置 |
+| `rt1/`、`merge_full/`、`ems*/`、`decomp/` | 素材解包工作区（大，别删，重建很慢） |
+| `lips*/`、`scenario_*`、`scn_test/`、`tcctest/` | 口型/剧本的中间成果 |
+| `_accept/` | 验收脚本的临时输出 |
+
+## 六、收尾检查（整理后已验证）
+
+- `node work/_docpipe2.js` → 0 个 `!!`
+- `node work/_doclink.js` → 可解析 384 个链接、坏链 **0**
+- 文档里指向旧证据目录的 61 处路径已改成 `_archive/...`（15 个文件）
