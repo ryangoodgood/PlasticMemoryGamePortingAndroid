@@ -3019,7 +3019,9 @@ class StageRenderer(
             // EX544（子代理源码审计 work/_dlg_src_report.md）：引擎 tick = **60/秒**
             // （sound.nut:105 `suspend(time*60/1000)`、motionpanel.nut:297/3853 毫秒→帧 ×60/1000），
             // 弹窗 show 35f = **583ms**、hide 29f = **483ms**。EX543 的 ×0.5 让弹窗慢了一倍，已回退。
-            dt = framesSince(dlgHideAt) * 0.5f
+            // EX548（自审）：这行残留了 EX543 的 ×0.5 ⇒ 弹窗**出现 583ms、消失 967ms**，两边不一致。
+            // 审计结论是 60fps 基（hide 29f = 483ms），已去掉 ×0.5。
+            dt = framesSince(dlgHideAt)
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
             if (dt > 30f) {
