@@ -71,5 +71,5 @@
 | 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
 | 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |
 
-**根目录条目**：整理前 40 个 → 现在 22 个（目录 21 + 文件 4）。
+**根目录条目**：整理前 **51** 个 → 现在 **26** 个（21 目录 + 5 文件：`Android` `docs` `work` `_shots` `_archive` `_r26ev` `_avd` `_tools` `game` `GUI` `sound` `voice` `test` `out` `tools` `口型*` `字体(font)` `.git` `.dsh` … + `README-目录.md` `.gitignore` `工作记录.md` `Plastic Memories.exe` `pm-player-full-EX537.apk`）。
 **可再释放**：`_archive/`（8.7 GB）、`_avd/`（14 GB，只用于模拟器）、`_shots/` 里 EX500 以前的轮次（~1 GB）。
