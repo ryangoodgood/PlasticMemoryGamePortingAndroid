@@ -896,12 +896,8 @@ class StageRenderer(
             }
             // EX363：**面板之上的确认框**（SAVE 的 YESNO_SAVE_OVER）。这一支以前直接 return ⇒
             // 弹窗状态在、画面却不画（点得到、看不到）。放在 drawScreen 之后、黑罩之前。
-            if (dlgState != null) {
-                // EX363：`pm_saveload` 面板上要能看到 NOTIFY（`DIALOG_SAVING` / `DIALOG_SAVE_DONE`），
-                // 所以这一支对存档面板放行所有弹窗；其它整屏面板仍只让 YESNO 通过。
-                if (dlgState!!.startsWith("YESNO") || dlgOnTitle || screenMotion == "pm_saveload") drawDialog()
-                else cancelDialog()
-            }
+            // EX550：整屏面板这一支同样**所有弹窗都画**（以前非 saveload 面板会把 NOTIFY 丢掉）
+            if (dlgState != null) drawDialog()
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             if (lineDbgOn) linePixelProbe()          // EX28-③：本帧画完后沿选中行读一次像素
             if (flickDbgOn) screenLuminance()        // EX29：开/关容器闪烁的逐帧均值
@@ -1034,9 +1030,9 @@ class StageRenderer(
         // EX441：以前 ADV 这一支**根本不画弹窗** —— drawDialog() 只在 EXTRA / 标题面板 / 标题 /
         // 启动弹窗四处调，所以游戏内按 BACK 弹的 YESNO_TITLE"状态在、画面没有"
         // （verify_title_p1 第 4 项只 grep 日志，于是一直 PASS）。判据与 EXTRA 那支同口径。
-        if (dlgState != null) {
-            if (dlgState!!.startsWith("YESNO") || dlgOnTitle) drawDialog() else cancelDialog()
-        }
+        // EX550（P0-1）：以前这里只放行 `YESNO*`/`dlgOnTitle`，NOTIFY（DIALOG_SAVING 等）被
+        // `cancelDialog()` 直接丢掉 ⇒ 快速存档时"保存中"框一帧都不显示，只剩黑屏。现在**所有弹窗都画**。
+        if (dlgState != null) drawDialog()
         if (profOn) profMarkTo(2)          // EX465：面板/菜单到此
         // ④''' EX442：游戏内 HELP（对象 help）—— 盖在游戏/系统菜单之上，用 type=7 掩膜揭开
         if (helpFromAdv && titlePanel == "pm_help") drawAdvHelp()
@@ -3027,7 +3023,7 @@ class StageRenderer(
             // 弹窗 show 35f = **583ms**、hide 29f = **483ms**。EX543 的 ×0.5 让弹窗慢了一倍，已回退。
             // EX548（自审）：这行残留了 EX543 的 ×0.5 ⇒ 弹窗**出现 583ms、消失 967ms**，两边不一致。
             // 审计结论是 60fps 基（hide 29f = 483ms），已去掉 ×0.5。
-            dt = framesSince(dlgHideAt)
+            dt = framesSince(dlgHideAt).coerceAtLeast(0f)
             if (dlgFrz >= 0f) dt = dlgFrz          // EX397：钉帧取证（不影响正常流程，默认 -1）
             dstate2 = "hide"
             if (dt > 30f) {
@@ -3037,7 +3033,7 @@ class StageRenderer(
                 return
             }
         } else {
-            dt = framesSince(dlgT0)
+            dt = framesSince(dlgT0).coerceAtLeast(0f)   // EX550：环缓冲偶发算出 -1/-2，采样负时间会取到奇怪帧
             val names = motion("pm_dialog")?.stateNames(dobj) ?: emptyList()
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
@@ -3382,11 +3378,13 @@ class StageRenderer(
     @Volatile private var sysMenuOn = false
     @Volatile private var sysMenuSel = -1
     /** EX531：聚焦行高亮（`bt_<行>/on` 的 backlog_on 在 t=0 是 opa=0）需要“从聚焦那刻起算”的时钟 */
-    private var sysMenuSelT0 = 0L
-    private var sysMenuT0 = 0L
-    private var sysMenuClosing = false
+    // EX550（审计 A-②）：这四个字段是 UI 线程写、GL 线程读，**必须 @Volatile**，
+    // 否则 GL 可能看到 `flag=true` 而 `t0` 还是 0 ⇒ `framesSince(0)=1e9` ⇒ 菜单一帧就"播完"。
+    @Volatile private var sysMenuSelT0 = 0L
+    @Volatile private var sysMenuT0 = 0L
+    @Volatile private var sysMenuClosing = false
     /** EX425：正在播 `SystemMenu/on`（38 帧入场动画）—— 用户：「进入系统菜单的动态效果没做」 */
-    private var sysMenuOpening = false
+    @Volatile private var sysMenuOpening = false
     /** EX426：把入场动画钉在第 N 帧（`--ei sysfrz N`，-1 = 正常播；逐帧取证/对位用） */
     @Volatile var sysMenuFrz = -1
     /** EX427：入场擦除窗改"左上角原点"的那版（默认关；`--ei syswipe 1` 打开做 A/B） */
@@ -3402,10 +3400,12 @@ class StageRenderer(
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
         menuSnapWait = 1; menuSnapNoMsgWin = true   // EX547：先一帧不画窗，再抓（糊底里不要对话框）
-        sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false
+        // EX550：**先写 t0，再置 flag**（GL 线程看到 opening=true 时时间一定已就绪）
+        val nowT0 = android.os.SystemClock.uptimeMillis()
         sysMenuSel = 0
-        sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
-        sysMenuT0 = android.os.SystemClock.uptimeMillis()
+        sysMenuSelT0 = nowT0
+        sysMenuT0 = nowT0
+        sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false
         // EX450：先把 8 行的对齐位移算好（用 normal 静态帧），入场/退场都按它平移
         motion("pm_systemmenu")?.let { d ->
             computeSysRowDx(d)
@@ -3426,8 +3426,9 @@ class StageRenderer(
      * 回想面板收回时用它 —— 菜单本来就在面板下面，再播一次揭幕会被看成"又弹了一下"。
      */
     fun revealSysMenuNow() {
+        sysMenuT0 = android.os.SystemClock.uptimeMillis()   // EX550：先时间后 flag
         sysMenuOn = true; sysMenuOpening = false; sysMenuClosing = false
-        sysMenuSel = -1; sysMenuT0 = android.os.SystemClock.uptimeMillis()
+        sysMenuSel = -1
     }
 
     fun closeSysMenuNow() {
@@ -3435,7 +3436,11 @@ class StageRenderer(
         msgWinHideT0 = 0L; winStart = android.os.SystemClock.uptimeMillis()   // EX507：同 hideSysMenuNow
     }
 
-    fun closeSysMenu() { if (sysMenuOn) { sysMenuClosing = true; sysMenuT0 = android.os.SystemClock.uptimeMillis() } }
+    fun closeSysMenu() {
+        if (!sysMenuOn) return
+        sysMenuT0 = android.os.SystemClock.uptimeMillis()   // EX550：先时间后 flag
+        sysMenuClosing = true
+    }
     /**
      * EX507（子代理审计 P0-2）：行命中框以前是 x∈[46,246]、y=±20，比**数据**窄 114 舞台 px ——
      * `bt_*` 的 `area` 层实测 **448×48**、中心 = 行原点 +(80,0)，而 8 行文字的左缘在 x=56、
@@ -6576,8 +6581,9 @@ class StageRenderer(
 
     fun closeBacklog() {
         if (screenMotion != "pm_backlog" || backlogClosing) return
-        backlogClosing = true
+        // EX550：先写时间、再置 flag（GL 线程看到 closing=true 时 t0 必须已就绪）
         backlogCloseT0 = android.os.SystemClock.uptimeMillis()
+        backlogClosing = true
         // EX538（③ 取证）：关面板这一刻的舞台内容 —— 与 f=644–658 的 chars 抖动对照
         AppLog.i("Plamemo", "backlog close start chars=" + chars.size + " bg=" + bgFiles.size)
     }
@@ -7049,8 +7055,9 @@ class StageRenderer(
 
     fun closeChoices() {
         if (choiceT0 == 0L || choiceClosing) return
-        choiceClosing = true
+        // EX550：顺序同上
         choiceCloseT0 = android.os.SystemClock.uptimeMillis()
+        choiceClosing = true
     }
 
     /** 命中：选项下标（0 基），-1 = 没点到 */
@@ -7742,15 +7749,16 @@ class StageRenderer(
     //   · `hide` lastTime=**31**：`レイヤ2` coord y 1 → **562**（t=10..30 滑下去），`extra_bg` opa→0（t=30）；
     //   · `normal` lastTime=1（静止帧）。
     @Volatile private var bgState = "normal"
-    private var bgT0 = 0L
+    @Volatile private var bgT0 = 0L      // EX550：UI 写 / GL 读，必须 volatile
     /** 退出 EXTRA 时先播 `BG/hide`，播完才真正回标题 */
     @Volatile private var bgExitAfterHide = false
     /** 待播 `BG/show`：**在下一帧第一次画标签板时**才开始计时（不是 setScreen 那一刻） */
     @Volatile private var bgPendingShow = false
 
     private fun startBgAnim(state: String) {
-        bgState = state
+        // EX550：先写 t0 再改 state（否则 GL 可能看到新 state 配旧 t0=0 ⇒ 动画一帧播完）
         bgT0 = android.os.SystemClock.uptimeMillis()
+        bgState = state
     }
 
     /**

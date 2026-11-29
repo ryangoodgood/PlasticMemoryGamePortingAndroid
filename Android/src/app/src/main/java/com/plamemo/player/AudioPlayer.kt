@@ -141,6 +141,11 @@ object AudioPlayer {
         t
     } catch (e: Throwable) { null }
 
+    /** EX550（P0-4）：语音预计结束时刻 —— PC 的 AUTO 会先等 `voice.getAllPlaying()` 再计时 */
+    @Volatile private var voiceEndAt = 0L
+    /** 语音还在播吗（AUTO 等待用）。到点后自动视为结束，不依赖回调。 */
+    fun isVoicePlaying(): Boolean = voice != null && android.os.SystemClock.uptimeMillis() < voiceEndAt
+
     /** 返回时长（毫秒）—— 口型要按这段时间跑播放头。EX48-②：加锁（voice/ses 是共享字段） */
     @Synchronized
     fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int {
@@ -148,11 +153,14 @@ object AudioPlayer {
         val pcm = faded(src, channels)
         voice = staticTrack(pcm, sampleRate, channels, AudioAttributes.USAGE_MEDIA, volVoice) ?: return 0
         val frames = pcm.size / maxOf(1, channels)
-        return (frames * 1000L / maxOf(1, sampleRate)).toInt()
+        val dur = (frames * 1000L / maxOf(1, sampleRate)).toInt()
+        voiceEndAt = android.os.SystemClock.uptimeMillis() + dur
+        return dur
     }
 
     @Synchronized
     fun stopVoice() {
+        voiceEndAt = 0L
         val t = voice ?: return
         voice = null
         fadeOutAndRelease(t, 40, volVoice)

@@ -582,9 +582,11 @@ class MainActivity : AppCompatActivity() {
                             if (openSysMenuAt(pd0[0], pd0[1])) { view.requestRender(); return@setOnTouchListener true }
                         }
                         // EX335：YESNO 弹窗优先吃掉点击 —— 点在「はい/いいえ」上就回结果，点别处就关掉（= 取消）
-                        if (renderer.dialogYesNoOpen()) {
+                        // EX550（P0-3）：模态闸门以前只认 YESNO ⇒ NOTIFY 时点击能穿到系统菜单行。
+                        // 现在**任何弹窗**都吃掉点击；只有 YESNO 有按钮可点，NOTIFY 一律吞掉（PC 由脚本计时关闭）。
+                        if (renderer.dialogOpen()) {
                             val pd = renderer.screenToStage(e.x, e.y)
-                            val r = renderer.dialogHitResult(pd[0], pd[1])
+                            val r = if (renderer.dialogYesNoOpen()) renderer.dialogHitResult(pd[0], pd[1]) else -1
                             AppLog.i("Plamemo", "dialog tap@(" + pd[0].toInt() + "," + pd[1].toInt() + ") -> " + r)
                             // EX360：点在按钮之外**吞掉**（PC 的 MotionPanelLayer 只认按钮层，点别处什么都不做），
                             // 不再"点外面 = 关弹窗"——那会让确认框在没选过的情况下消失、回调还挂着。
@@ -1415,7 +1417,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX549 clockring-long")
+        log("build EX550 p0-five")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2527,6 +2529,14 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (!renderer.revealed()) { autoRevT0 = 0L; ui.postDelayed(this, 30); return }
+            // EX550（P0-4）：PC 的 AUTO 先 `while(this.voice.getAllPlaying() && isAuto()) workSync()`，
+            // 等语音播完**才**开始算 autoWait（envplayer.nut:4771-4783）。以前我们直接计时 ⇒
+            // 带语音的台词少等一整段语音（2–5s），语音被下一句掐断，这是"自动偏快"的真因。
+            if (autoMode && !skipMode && AudioPlayer.isVoicePlaying()) {
+                autoRevT0 = 0L
+                ui.postDelayed(this, 100)
+                return
+            }
             val now = android.os.SystemClock.uptimeMillis()
             if (autoRevT0 == 0L) autoRevT0 = now
             val wait = autoWaitMs
@@ -2571,6 +2581,12 @@ class MainActivity : AppCompatActivity() {
         // OP（START 待机 30s 后播）允许点一下取消；启动影片仍不可跳过（上面那条）。
         if (bootOnEnd != null) {
             skipMovie()
+            return
+        }
+        // EX550（P0-2）：弹窗优先于一切面板 —— PC 的 YESNO 没有 ESC 兜底（confirmdialog.nut 只认按钮），
+        // 以前 BACK 会先关掉下面的 CONFIG 面板、把确认框静默丢弃。现在弹窗开着就吞掉 BACK。
+        if (renderer.dialogOpen()) {
+            log("back: 弹窗开着 → 吞掉（PC 的 YESNO 无 ESC 兜底）")
             return
         }
         // EX452：回想面板 —— BACK 直接关（PC 的 bt_back 也是 exitProc，override.nut:103）
@@ -6290,8 +6306,12 @@ class MainActivity : AppCompatActivity() {
      */
     /** 模型单位 → 舞台 px（角色）：model→canvas 是 `skinMScale`，canvas→stage 是 960/2000 */
     private fun modelToStage(): Float {
+        // EX550（P0-5）：以前写死 0.48（=960/2000），只在 2000px 背宽的平板上成立；
+        // 换成"画布 px → 舞台 px"的实时系数：舞台宽 960 / 画布背宽（= view 宽）。
+        val canvasW = if (view.width > 0) view.width.toFloat() else 2000f
+        val canvasToStage = 960f / canvasW
         val s = renderer.skinshipModelScale()
-        return if (s > 0.00001f) s * 0.48f else 0.3456f
+        return if (s > 0.00001f) s * canvasToStage else 0.72f * canvasToStage
     }
 
     /**
