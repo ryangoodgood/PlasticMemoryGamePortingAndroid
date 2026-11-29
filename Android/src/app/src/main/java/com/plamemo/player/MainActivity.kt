@@ -1487,6 +1487,9 @@ class MainActivity : AppCompatActivity() {
         renderer.cfghideClipOn = (intent?.getIntExtra("cfghideclip", 1) ?: 1) != 0
         // EX538：`--ei snapold 1` 回到系统菜单模糊底板的旧口径（gamma 压暗 + level 拉对比）
         renderer.menuSnapOld = (intent?.getIntExtra("snapold", 0) ?: 0) == 1
+        // EX555：boxBlur 半径 A/B（默认横向 1 / 纵向 0；反汇编说纵向是越界读栈）
+        intent?.getIntExtra("snapx", -1)?.let { if (it >= 0) renderer.snapRx = it }
+        intent?.getIntExtra("snapy", -1)?.let { if (it >= 0) renderer.snapRy = it }
         // EX540：`--ei badges 1|2` 强制显示 AUTO / SKIP 角标（截图与回归用）
         renderer.badgeForce = intent?.getIntExtra("badges", 0) ?: 0
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮

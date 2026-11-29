@@ -2375,14 +2375,21 @@ class StageRenderer(
                 // 所以 PC 实际是「横向 3 抽头、纵向不糊」；以前我们做成纵向 3 抽头，**方向反了**。
                 // 边界：PC 用「截断窗口 + 真实样本数作除数」（边缘只剩 2 个样本），不是复制边后恒除 3。
                 val src = sp2.copyOf()
+                val rx = snapRx.coerceIn(0, 8)
+                val ry = snapRy.coerceIn(0, 8)
                 for (y in 0 until th) for (x in 0 until tw) {
                     val i = y * tw + x
                     var sr = 0; var sg = 0; var sb = 0; var n = 0
-                    for (dx in -1..1) {
-                        val xx = x + dx
-                        if (xx < 0 || xx >= tw) continue          // 截断窗口（不复制边）
-                        val c = src[y * tw + xx]
-                        sr += (c shr 16) and 0xFF; sg += (c shr 8) and 0xFF; sb += c and 0xFF; n++
+                    // PC：先纵向再横向，窗口是 (2ry+1)×(2rx+1)，边界截断、按真实样本数归一
+                    for (dy in -ry..ry) {
+                        val yy = y + dy
+                        if (yy < 0 || yy >= th) continue
+                        for (dx in -rx..rx) {
+                            val xx = x + dx
+                            if (xx < 0 || xx >= tw) continue
+                            val c = src[yy * tw + xx]
+                            sr += (c shr 16) and 0xFF; sg += (c shr 8) and 0xFF; sb += c and 0xFF; n++
+                        }
                     }
                     if (n <= 0) continue
                     val a = (src[i] ushr 24) and 0xFF
@@ -3583,6 +3590,9 @@ class StageRenderer(
     @Volatile var sysBgAlpha = 0.55f
     /** EX538：`--ei snapold 1` 回到 EX528 的旧口径（gamma 压暗 + level 拉对比），只给 A/B */
     @Volatile var menuSnapOld = false
+    /** EX555：反汇编里 `boxBlur` 的横向半径实际是 1（1.5 截断）；纵向半径是越界读栈（静态不可定）⇒ 留两个调试旋钮做 A/B。 */
+    @Volatile var snapRx = 1
+    @Volatile var snapRy = 0
 
     private fun drawSysMenu() {
         // EX553：抓底板那一帧先不画菜单（见 drawFrameInner 的 menuSnapArmed）
