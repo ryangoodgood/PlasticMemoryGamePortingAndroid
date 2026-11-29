@@ -2427,6 +2427,17 @@ class StageRenderer(
             small.recycle()
             menuSnapTex = id[0]
             AppLog.i("Plamemo", "menu snapshot " + tw + "x" + th + " from " + w + "x" + h)
+            // EX557：抓下来的 120×68 原图存一份（对拍用；`--ei snapdump 1`）
+            if (snapDump) {
+                runCatching {
+                    // 用应用自己的外部目录（Android 10+ 不需要权限）
+                    val c = appCtx
+                    val dir = c?.getExternalFilesDir(null) ?: c?.filesDir
+                    val f2 = java.io.File(dir, "pm_snap_" + System.currentTimeMillis() + ".png")
+                    java.io.FileOutputStream(f2).use { small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    AppLog.i("Plamemo", "snap dump -> " + f2.absolutePath)
+                }
+            }
         }.onFailure { AppLog.i("Plamemo", "menu snapshot fail: " + it + "\n" + it.stackTraceToString().take(1200)) }
     }
 
@@ -3601,6 +3612,10 @@ class StageRenderer(
     /** EX555：反汇编里 `boxBlur` 的横向半径实际是 1（1.5 截断）；纵向半径是越界读栈（静态不可定）⇒ 留两个调试旋钮做 A/B。 */
     @Volatile var snapRx = 1
     @Volatile var snapRy = 0
+    /** EX557：把抓到的 120×68 底板存 PNG（对拍用） */
+    @Volatile var snapDump = false
+    /** EX557：存 dump 用的 Context（MainActivity.onCreate 里赋） */
+    @Volatile var appCtx: android.content.Context? = null
 
     private fun drawSysMenu() {
         // EX553：抓底板那一帧先不画菜单（见 drawFrameInner 的 menuSnapArmed）
@@ -6845,7 +6860,8 @@ class StageRenderer(
      * 非菜单路径（直接按回想键）PC 是原生舞台 ⇒ 这里什么都不画（由 `panelOverAdv` 画实时舞台）。
      */
     private fun drawBacklogBg() {
-        // EX551：不分入口，永远用菜单糊底（用户要求）；没抓到时退回现抓的那张
+        // EX551：不分入口，永远用菜单糊底（用户要求）；没有就**当场抓一张**（下一帧起可用）
+        if (menuSnapTex == 0 && blSnapTex == 0 && !blSnapPending) { blSnapPending = true; blSnapFade = 1f }
         val tex = if (menuSnapTex != 0) menuSnapTex else blSnapTex
         resetRot(); setBlend(0)
         if (tex != 0) {

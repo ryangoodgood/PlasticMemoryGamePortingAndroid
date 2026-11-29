@@ -1419,7 +1419,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX554 blur-h3tap")
+        log("build EX557 bl-bg-tapfix")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1490,6 +1490,8 @@ class MainActivity : AppCompatActivity() {
         // EX555：boxBlur 半径 A/B（默认横向 1 / 纵向 0；反汇编说纵向是越界读栈）
         intent?.getIntExtra("snapx", -1)?.let { if (it >= 0) renderer.snapRx = it }
         intent?.getIntExtra("snapy", -1)?.let { if (it >= 0) renderer.snapRy = it }
+        renderer.snapDump = (intent?.getIntExtra("snapdump", 0) ?: 0) == 1
+        renderer.appCtx = this
         // EX540：`--ei badges 1|2` 强制显示 AUTO / SKIP 角标（截图与回归用）
         renderer.badgeForce = intent?.getIntExtra("badges", 0) ?: 0
         // EX522：`--ei syssel N` 强制菜单聚焦行（A/B 引导条）、`--ei chhl 1` 打开自造的选项 hover 高亮
@@ -2909,6 +2911,11 @@ class MainActivity : AppCompatActivity() {
         // 弹窗自己的点击在 DOWN 分支就处理完了（`dialogHitResult` → `dialogPick`），
         // 这里必须整段吞掉 —— 否则 UP 会继续走下面的面板/菜单命中（实机就是这样点到系统菜单的）。
         if (renderer.dialogOpen()) return
+        // EX557（用户：「点击系统菜单某些地方能穿透到 adv 驱动对话框」）：菜单/面板/回想/选项的点击都在
+        // **DOWN 分支**里处理；以前 UP 还会继续走 `tapAt`，于是点在菜单空白处会**推进 ADV 正文**（对话框跟着动）。
+        // 这里把这些层整段吞掉。
+        if (renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen() ||
+            renderer.backlogOpen() || renderer.choicesOpen()) return
         // 0) アイラの部屋（skinship）：退出 / 换装 / 选 uniform
         if (renderer.skinshipOpen()) {
             val p = renderer.screenToStage(vx, vy)
