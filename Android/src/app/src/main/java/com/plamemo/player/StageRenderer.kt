@@ -2370,18 +2370,24 @@ class StageRenderer(
                 //     不是我们以前写的 pow(v, 2)（压暗）；
                 //   · `adjustLevel(32,224, 32,224, 32,224)`：输入/输出同值 ⇒ **恒等**，以前按 (v-32)/192·255 拉了对比度。
                 // 旧口径留在 `--ei snapold 1` 做 A/B。
+                // EX554（子代理反汇编 work/_blur_disasm.md）：`boxBlur(0.5, 1.5)` 的实参**错位一格** ——
+                // 0.5 被忽略、1.5 变成**横向**半径（int 截断 = 1），纵向半径越界读到栈残留（多为 0）。
+                // 所以 PC 实际是「横向 3 抽头、纵向不糊」；以前我们做成纵向 3 抽头，**方向反了**。
+                // 边界：PC 用「截断窗口 + 真实样本数作除数」（边缘只剩 2 个样本），不是复制边后恒除 3。
                 val src = sp2.copyOf()
                 for (y in 0 until th) for (x in 0 until tw) {
                     val i = y * tw + x
-                    var sr = 0; var sg = 0; var sb = 0
-                    for (dy in -1..1) {
-                        val c = src[(y + dy).coerceIn(0, th - 1) * tw + x]
-                        sr += (c shr 16) and 0xFF; sg += (c shr 8) and 0xFF; sb += c and 0xFF
+                    var sr = 0; var sg = 0; var sb = 0; var n = 0
+                    for (dx in -1..1) {
+                        val xx = x + dx
+                        if (xx < 0 || xx >= tw) continue          // 截断窗口（不复制边）
+                        val c = src[y * tw + xx]
+                        sr += (c shr 16) and 0xFF; sg += (c shr 8) and 0xFF; sb += c and 0xFF; n++
                     }
+                    if (n <= 0) continue
                     val a = (src[i] ushr 24) and 0xFF
-                    fun gam(v: Int): Int = (Math.pow(v / 765.0, 0.5) * 255.0).toInt().coerceIn(0, 255)
-                    // EX545（子代理反汇编 `0x454c40`）：`adjustLevel(32,224)` **不是恒等** ——
-                    // LUT = 32 + v*192/255（黑抬到 32、白压到 224）。以前漏了这一级，糊底比 PC 更黑更硬。
+                    // 先按真实样本数求均值（整数截断），再做 gamma / level
+                    fun gam(v: Int): Int = (Math.pow((v / n) / 255.0, 0.5) * 255.0).toInt().coerceIn(0, 255)
                     fun lev(v: Int): Int = (32 + v * 192 / 255).coerceIn(0, 255)
                     fun ch(v: Int): Int = lev(gam(v))
                     sp2[i] = (a shl 24) or (ch(sr) shl 16) or (ch(sg) shl 8) or ch(sb)
