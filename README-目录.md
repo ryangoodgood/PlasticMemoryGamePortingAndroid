@@ -8,7 +8,7 @@
 | 路径 | 是什么 | 备注 |
 |---|---|---|
 | `Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
-| `docs/` | 文档，2026-11-29 起**三分**：`现状/`（8 篇，按主题合并）、`历史/`（37 篇过程文档 + notes）、`剧本编辑器/`（3 篇，独立子项目） | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `docs/` | 文档，2026-11-29 **二次收口：共 17 篇** —— `必读/`（2 篇，先读）、`参考/`（5 篇技术细节）、`历史/`（7 篇过程）、`剧本编辑器/`（1 篇） | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
 | `工作记录.md` | 逐轮施工日志（最新 770+） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
