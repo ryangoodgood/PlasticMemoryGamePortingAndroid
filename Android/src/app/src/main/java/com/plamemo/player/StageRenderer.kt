@@ -752,6 +752,7 @@ class StageRenderer(
             tgtS = viewS; tgtX = viewX; tgtY = viewY
             sceneFbId = 0
             drawFrameInner(gl)
+            maybeCaptureMenuSnap()
             return
         }
         ensureFbo()
@@ -760,6 +761,7 @@ class StageRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
         GLES20.glViewport(0, 0, fboW, fboH)
         drawFrameInner(gl)
+        maybeCaptureMenuSnap()      // EX553：在 FBO 还绑着、菜单/窗都没画的这一帧抓底板
         // EX465：把"FBO → 屏幕"这一趟也计时（quality 不变，只是量它）
         val blitT0 = System.nanoTime()
         blitFbo()
@@ -808,15 +810,23 @@ class StageRenderer(
     /** EX466 诊断：--ei nodraw 1 时只清屏，用来判"帧时间到底耗在绘制上还是耗在等垂直同步" */
     @Volatile var noDraw = false
 
+    /** EX553：本帧画完（且 menuSnapHold 让菜单/窗都没画）后抓菜单底板 */
+    private fun maybeCaptureMenuSnap() {
+        if (!menuSnapArmed) return
+        menuSnapArmed = false
+        captureMenuSnapshot()
+        menuSnapNoMsgWin = false
+        if (menuSnapHold > 0) menuSnapHold--
+    }
+
     private fun drawFrameInner(gl: GL10?) {
         // EX528：菜单要开 → 先抓上一帧（此时 back buffer 还保留着上一帧画面）做模糊底板
         // EX547：抓底板要「上一帧已经不画窗」—— 先让一帧无窗绘制，下一帧再读像素（glReadPixels 读的是上一帧）。
+        // EX553（用户：「系统背景还有对话框」）：glReadPixels 在**帧首**读到的是上一帧，而双缓冲下上一帧
+        // 正是"还有窗"的那帧（窗口只跳过 1 帧不够）。改成：帧首只**置位**，在**本帧画完后**再读当前缓冲，
+        // 并且这一帧同时"不画窗 + 不画菜单"（menuSnapHold=1），抓到的就是纯舞台。
         if (menuSnapPending) {
-            if (menuSnapWait > 0) menuSnapWait-- else {
-                menuSnapPending = false
-                captureMenuSnapshot()
-                menuSnapNoMsgWin = false
-            }
+            if (menuSnapWait > 0) menuSnapWait-- else { menuSnapPending = false; menuSnapArmed = true }
         }
         if (blSnapPending) { blSnapPending = false; captureBlurStage() }
         if (suppressMsgWin && suppressMsgUntil > 0L && android.os.SystemClock.uptimeMillis() >= suppressMsgUntil) {
@@ -2305,7 +2315,11 @@ class StageRenderer(
     }
     private fun captureMenuSnapshot() {
         runCatching {
-            val w = surfW; val h = surfH
+            // EX553：优先读**当前绑定的 FBO**（960×544，与 PC 同分辨率）；没有 FBO 才读屏幕。
+            // PC 端 `storeThumbnail(8.0)` 就是对 960×544 做 8× 缩 ⇒ 正好 120×68。
+            val fromFbo = sceneFbId != 0
+            val w = if (fromFbo) fboW else surfW
+            val h = if (fromFbo) fboH else surfH
             if (w <= 0 || h <= 0) return
             val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
             GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
@@ -2325,10 +2339,29 @@ class StageRenderer(
             }
             full.setPixels(px, 0, w, 0, 0, w, h)
             val tw = 120; val th = 68
-            val small = android.graphics.Bitmap.createScaledBitmap(full, tw, th, true)
-            full.recycle()
+            // EX553：**盒式平均**降采样（PC 的 `storeThumbnail(8.0)` 就是 8×8 求均值，
+            // 以前用 `createScaledBitmap(..., true)` 是双线性 ⇒ 高频细节与对比都和 PC 不同）。
             val sp2 = IntArray(tw * th)
-            small.getPixels(sp2, 0, tw, 0, 0, tw, th)
+            // EX553：只对**舞台区域**做 8× 盒式平均（PC 的 `storeThumbnail(8.0)` 是对 960×544 取的 8× 缩）。
+            // 以前对整屏 2000×1200 求 16.7× 平均 ⇒ 采样窗大小与 PC 不同，模糊/对比自然不一样。
+            val sr = if (fromFbo) intArrayOf(0, 0, w, h) else (stageRectPx() ?: intArrayOf(0, 0, w, h))
+            val sx0 = sr[0].coerceIn(0, w - 1)
+            val sy0 = sr[1].coerceIn(0, h - 1)
+            val sw = sr[2].coerceAtMost(w - sx0).coerceAtLeast(8)
+            val sh = sr[3].coerceAtMost(h - sy0).coerceAtLeast(8)
+            val bx = (sw / tw).coerceAtLeast(1)
+            val by = (sh / th).coerceAtLeast(1)
+            for (ty in 0 until th) for (tx in 0 until tw) {
+                var r = 0L; var g2 = 0L; var b2 = 0L; var n = 0
+                for (yy in 0 until by) for (xx in 0 until bx) {
+                    val sx = (sx0 + tx * bx + xx).coerceAtMost(sx0 + sw - 1)
+                    val sy = (sy0 + ty * by + yy).coerceAtMost(sy0 + sh - 1)
+                    val c = px[sy * w + sx]
+                    r += (c shr 16) and 0xFF; g2 += (c shr 8) and 0xFF; b2 += c and 0xFF; n++
+                }
+                sp2[ty * tw + tx] = (0xFF shl 24) or (((r / n).toInt()) shl 16) or (((g2 / n).toInt()) shl 8) or ((b2 / n).toInt())
+            }
+            full.recycle()
             if (!menuSnapOld) {
                 // EX538（用户：「系统菜单透明背景下的模糊效果过了，查一下 pc 的数值」）—— 按 **exe 反汇编实测**：
                 //   · `RawImage::boxBlur(0.5, 1.5)`：绑定层 getint ⇒ 半径 (0, 1)，即**横窗 1（不糊）+ 纵向 3 行均值**
@@ -2367,7 +2400,8 @@ class StageRenderer(
                         (adj((c shr 8) and 0xFF) shl 8) or adj(c and 0xFF)
                 }
             }
-            small.setPixels(sp2, 0, tw, 0, 0, tw, th)
+            // EX553：createBitmap 出来的 Bitmap **不可变**，不能再 setPixels；直接用它上传
+            val small = android.graphics.Bitmap.createBitmap(sp2, tw, th, android.graphics.Bitmap.Config.ARGB_8888)
             if (menuSnapTex != 0) GLES20.glDeleteTextures(1, intArrayOf(menuSnapTex), 0)
             val id = IntArray(1)
             GLES20.glGenTextures(1, id, 0)
@@ -2380,7 +2414,7 @@ class StageRenderer(
             small.recycle()
             menuSnapTex = id[0]
             AppLog.i("Plamemo", "menu snapshot " + tw + "x" + th + " from " + w + "x" + h)
-        }.onFailure { AppLog.i("Plamemo", "menu snapshot fail: " + it) }
+        }.onFailure { AppLog.i("Plamemo", "menu snapshot fail: " + it + "\n" + it.stackTraceToString().take(1200)) }
     }
 
     /** 每帧最多上传 2 张，避免一次 texImage2D 太多又变成新的卡顿 */
@@ -3408,7 +3442,7 @@ class StageRenderer(
         // ⇒ 打开菜单永远没有选中行（也是 ⑥ 一直"看不到"的一半原因）。现在保持 0。
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
         menuSnapPending = true; menuSnapFade = 0f
-        menuSnapWait = 1; menuSnapNoMsgWin = true   // EX547：先一帧不画窗，再抓（糊底里不要对话框）
+        menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1   // EX553：这一帧不画窗、不画菜单，画完就抓
         // EX550：**先写 t0，再置 flag**（GL 线程看到 opening=true 时时间一定已就绪）
         val nowT0 = android.os.SystemClock.uptimeMillis()
         sysMenuSel = 0
@@ -3535,12 +3569,18 @@ class StageRenderer(
      *  PC 是先把窗 `msgoff(500)` 播完再 `getScreenCapture`（子代理附录 B），我们没等 ⇒ 糊底里留着对话框。 */
     @Volatile private var menuSnapNoMsgWin = false
     private var menuSnapWait = 0
+    /** EX553：本帧画完后抓底板（帧首只置位） */
+    @Volatile private var menuSnapArmed = false
+    /** EX553：>0 时这一帧不画菜单（抓底板用） */
+    @Volatile private var menuSnapHold = 0
     private var menuSnapFade = 0f
     @Volatile var sysBgAlpha = 0.55f
     /** EX538：`--ei snapold 1` 回到 EX528 的旧口径（gamma 压暗 + level 拉对比），只给 A/B */
     @Volatile var menuSnapOld = false
 
     private fun drawSysMenu() {
+        // EX553：抓底板那一帧先不画菜单（见 drawFrameInner 的 menuSnapArmed）
+        if (menuSnapHold > 0) return
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
         val now = android.os.SystemClock.uptimeMillis()
@@ -3658,7 +3698,8 @@ class StageRenderer(
         val partsG = parts.filter { p: MotionDoc.Part -> !(p.label.endsWith("_text") || p.label == "index_triangle") }
         // EX528：PC 的菜单底板 = 一张不透明的模糊快照（15 帧淡入）。有快照就铺它，否则退回旧的白纱。
         if (menuSnapTex != 0) {
-            if (menuSnapFade < 1f) menuSnapFade = (menuSnapFade + 1f / 15f).coerceAtMost(1f)
+            // EX553：淡入按**逻辑帧**（15 帧 = 250ms），不再按"画了几帧"（120Hz 上会只有 125ms）
+            menuSnapFade = if (sysMenuT0 > 0L) (framesSince(sysMenuT0) / 15f).coerceIn(0f, 1f) else 1f
             resetRot(); setBlend(0)
             drawQuad(menuSnapTex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
                 1f, 1f, 1f, menuSnapFade, nearest = false)
