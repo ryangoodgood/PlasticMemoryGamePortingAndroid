@@ -1276,7 +1276,11 @@ class StageRenderer(
             // 菜单关完后由 `drawSysMenu` 清掉 `msgWinHideT0` 并重播 `show`。
             if (msgWinHideT0 != 0L) {
                 val hl = md!!.stateLastTime("MSGWIN", "hide").let { if (it > 0f) it else 11f }
-                val he = framesSince(msgWinHideT0)
+                // EX558（用户：「打开面板时对话框是收起后再打开系统菜单，那个关闭效果与 PC 不一样」）：
+                // PC 是 `EnvMessage.msgoff(MSGFADETIME=500)`（envplayer.nut:2537 / override.nut:206）——
+                // 收窗**被拉长到 500 ms**（hide 数据只有 11 帧 ≈183 ms，按 500 ms 播 = 0.37 倍速）。
+                // 我们以前按原生 11 帧播，收得太快、看起来是"唰一下没了"。现在按 500 ms 归一。
+                val he = ((nowMs - msgWinHideT0).toFloat() / 500f) * hl
                 if (he >= hl) return
                 drawMotionParts("pm_main", md.parts("MSGWIN", "hide", he, emptyMap(), emptyMap()), 1f, 0f, 1f)
                 return
@@ -2424,9 +2428,22 @@ class StageRenderer(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
             android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, small, 0)
-            small.recycle()
             menuSnapTex = id[0]
-            AppLog.i("Plamemo", "menu snapshot " + tw + "x" + th + " from " + w + "x" + h)
+            // EX558：抓到的图必须"像画面"（不是全白/全黑）。全白说明读错了缓冲/帧，重试下一帧。
+            var sum = 0L; var n2 = 0
+            for (yy in 0 until th) for (xx in 0 until tw) {
+                val c = sp2[yy * tw + xx]
+                sum += ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF); n2 += 3
+            }
+            val mean = sum.toFloat() / n2
+            snapMean = mean
+            AppLog.i("Plamemo", "menu snapshot " + tw + "x" + th + " from " + w + "x" + h + " mean=" + f1(mean))
+            if (mean > 245f || mean < 8f) {
+                if (++snapRetry <= 30) {
+                    AppLog.i("Plamemo", "snapshot rejected (mean=" + f1(mean) + ") → retry #" + snapRetry)
+                    menuSnapPending = true; menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1
+                } else AppLog.i("Plamemo", "snapshot rejected too many times → keep it")
+            } else { snapRetry = 0; newSnapOk = true }
             // EX557：抓下来的 120×68 原图存一份（对拍用；`--ei snapdump 1`）
             if (snapDump) {
                 runCatching {
@@ -2438,6 +2455,7 @@ class StageRenderer(
                     AppLog.i("Plamemo", "snap dump -> " + f2.absolutePath)
                 }
             }
+            runCatching { small.recycle() }   // EX558：dump 用完再回收（以前在这里 recycle ⇒ compress 抛异常、dump 出来是白图）
         }.onFailure { AppLog.i("Plamemo", "menu snapshot fail: " + it + "\n" + it.stackTraceToString().take(1200)) }
     }
 
@@ -3470,6 +3488,7 @@ class StageRenderer(
         // PC 只在 `sysmenuBg == null` 时抓（override.nut:210）⇒ 底板是**长期存在**的一层。这里照抄：
         // 只有还没有底板时才抓；已有就直接复用（菜单后面的糊底不会闪）。
         if (menuSnapTex == 0) {
+            snapRetry = 0
             menuSnapPending = true; menuSnapFade = 0f
             menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1
         } else {
@@ -3616,6 +3635,10 @@ class StageRenderer(
     @Volatile var snapDump = false
     /** EX557：存 dump 用的 Context（MainActivity.onCreate 里赋） */
     @Volatile var appCtx: android.content.Context? = null
+    /** EX558：最近一次抓图的平均亮度 + 重试计数 + 是否抓到合格图 */
+    @Volatile var snapMean = -1f
+    private var snapRetry = 0
+    @Volatile var newSnapOk = false
 
     private fun drawSysMenu() {
         // EX553：抓底板那一帧先不画菜单（见 drawFrameInner 的 menuSnapArmed）
