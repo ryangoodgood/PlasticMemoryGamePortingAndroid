@@ -642,12 +642,19 @@ class StageRenderer(
     //   ② 全工程 31 处各写一遍，改 fps 常量就得全改（EX456 把标题面板改成 30fps 就踩过）。
     // 现在统一走 [framesSince]：按**逻辑帧时钟**（advanceFrameClock 推进的 frameCount）算，
     // 卡顿保护与 PC 的 suspend() 一致（掉帧不补足，动画从原处继续）。
-    private val clockRing = LongArray(512)      // 每帧记一条：pack(wallMs, frameCount)
+    // EX549（用户：「动态效果怎么全没了」）：**20 bit 帧号回绕**。
+    // 原来把 wallMs 和 frameCount 压进一个 Long（frame 只留 20 bit = 1,048,575），
+    // 60 逻辑帧/秒 ⇒ 连续前台 **4 小时 51 分**后 frameCount 越界、环里的帧号回绕到 0，
+    // 于是 `framesSince` 得到「约 100 万帧」⇒ 所有动画判定早已播完、一帧跳到终态：
+    // 面板/菜单/弹窗/淡入淡出全部"没有动态"。改成两个数组、帧号用 Long，永不复位。
+    private val clockRing = LongArray(512)      // 每帧记一条：wallMs
+    private val clockFrame = LongArray(512)     // 同一格的逻辑帧号（Long，不回绕）
     private var clockRingIdx = 0
     private var clockRingN = 0
 
     private fun clockPush(wall: Long, frame: Int) {
-        clockRing[clockRingIdx] = (wall shl 20) or (frame.toLong() and 0xFFFFF)
+        clockRing[clockRingIdx] = wall
+        clockFrame[clockRingIdx] = frame.toLong()
         clockRingIdx = (clockRingIdx + 1) and 511
         if (clockRingN < 512) clockRingN++
     }
@@ -657,9 +664,8 @@ class StageRenderer(
         var i = (clockRingIdx - 1) and 511
         var n = clockRingN
         while (n > 0) {
-            val v = clockRing[i]
-            val w = v ushr 20
-            val f = (v and 0xFFFFF).toInt()
+            val w = clockRing[i]
+            val f = clockFrame[i].toFloat()
             if (w <= wall) return f + ((wall - w) / FRAME_MS).toFloat()
             i = (i - 1) and 511
             n--
