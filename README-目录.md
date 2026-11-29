@@ -8,7 +8,7 @@
 | 路径 | 是什么 | 备注 |
 |---|---|---|
 | `Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
-| `docs/` | 全部文档（进度总览 / 计划 / 专题 / 验收清单） | 改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `docs/` | 文档，2026-11-29 起**三分**：`现状/`（8 篇，按主题合并）、`历史/`（37 篇过程文档 + notes）、`剧本编辑器/`（3 篇，独立子项目） | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
 | `工作记录.md` | 逐轮施工日志（最新 770+） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
@@ -66,7 +66,7 @@
 | 旧单轮脚本 → `work/_archive/probes/` | 168 个 | `_exNN_*.py/js/ps1`、`_e0cmp.py`、`_pcfx/` |
 | 根目录散落产物 → `_archive/probes/` | 9 个 | `voice_body.bin`、`merge1.psb`、`_keyscan.py`… |
 | 误建目录 → `_archive/junk/` | 1 个 | `%SystemDrive%`（Windows 缓存碎片） |
-| 有价值小文件 → `docs/notes/` | 3 处 | 病毒排查报告 + 载荷转储、`ex51-psv音效/`、卡牌切换待办 |
+| 有价值小文件 → `docs/历史/notes/` | 3 处 | 病毒排查报告、`ex51-psv音效/`、卡牌切换待办 |
 | 删除 | 1 个 | `.tmp-gradle/`（844 MB，构建时自动重建） |
 | 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
 | 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |

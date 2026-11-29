@@ -2,7 +2,7 @@
 
 `eluna` is an open-source PSB and relevant animation reimplementation work made with Rust.
 
-![Eluna](./images/screenshot.png)
+![Eluna](images/screenshot.png)
 
 ### Workspace members:
 
