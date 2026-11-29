@@ -3454,8 +3454,16 @@ class StageRenderer(
         // EX538：上一版这里最后又写了 `sysMenuSel = -1`，把 EX530 的「默认聚焦第 0 行」覆盖掉了
         // ⇒ 打开菜单永远没有选中行（也是 ⑥ 一直"看不到"的一半原因）。现在保持 0。
         // EX528：请求抓一帧做模糊底板（下一帧开头执行，见 captureMenuSnapshot）
-        menuSnapPending = true; menuSnapFade = 0f
-        menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1   // EX553：这一帧不画窗、不画菜单，画完就抓
+        // EX556（用户：「打开/关闭 backlog 时有一帧模糊层消失」）：根因是每次 `openSysMenu` 都重抓底板，
+        // 而抓图那一帧要 `menuSnapHold=1`（不画菜单）⇒ 从 backlog 返回重开菜单时，就有 1 帧既没菜单也没糊底。
+        // PC 只在 `sysmenuBg == null` 时抓（override.nut:210）⇒ 底板是**长期存在**的一层。这里照抄：
+        // 只有还没有底板时才抓；已有就直接复用（菜单后面的糊底不会闪）。
+        if (menuSnapTex == 0) {
+            menuSnapPending = true; menuSnapFade = 0f
+            menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1
+        } else {
+            menuSnapPending = false; menuSnapHold = 0; menuSnapNoMsgWin = false
+        }
         // EX550：**先写 t0，再置 flag**（GL 线程看到 opening=true 时时间一定已就绪）
         val nowT0 = android.os.SystemClock.uptimeMillis()
         sysMenuSel = 0
