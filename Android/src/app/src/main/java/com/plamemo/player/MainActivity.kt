@@ -543,6 +543,8 @@ class MainActivity : AppCompatActivity() {
                         // 会把上一手势的起点留在那里 ⇒ 下一次点按的 UP 与之相差几十 px，被 `drag > 5px` 判成拖动
                         // 而整下吞掉（实测日志 `extra: drag 36/44px > 5 → 忽略（不算点击）`）。
                         downX = e.x; downY = e.y; downAt = SystemClock.uptimeMillis()
+                        // EX552：子层入场动画期间忽略触摸（用户要求）
+                        if (renderer.uiBusy()) { log("ui: 子层入场动画中 → 吞掉点击"); return@setOnTouchListener true }
                         // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
                         ui.removeCallbacks(longPressSkip)
                         ui.postDelayed(longPressSkip, 420L)
@@ -1417,7 +1419,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX551 dlgtext-menualign-blbg")
+        log("build EX552 dot-subpanel-busy")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {

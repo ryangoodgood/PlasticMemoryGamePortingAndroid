@@ -3618,7 +3618,8 @@ class StageRenderer(
         val keptOn = if (focusedRow == null) emptyList<MotionDoc.Part>() else onParts.filter { p: MotionDoc.Part ->
             val nm = focusedRow
             p.label == nm || p.label.contains(nm) || p.label.startsWith("backlog") ||
-                p.label.contains("線選択") || (p.srcLayer != null && p.srcLayer!!.contains(nm))
+                p.label.contains("線選択") || p.label.contains("丸選択") || p.label.startsWith("外まる") ||
+                (p.srcLayer != null && p.srcLayer!!.contains(nm))
         }
         val parts = ArrayList<MotionDoc.Part>(baseParts.size + keptOn.size).also { it.addAll(baseParts); it.addAll(keptOn) }
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
@@ -10418,6 +10419,14 @@ class StageRenderer(
 
     /** 存档/读档面板（pm_saveload）是否正开着 */
     fun saveLoadOpen(): Boolean = screenMotion == "pm_saveload" && screenStateName != null
+
+    /** EX552：**子层入场动画**期间忽略触摸（只看从游戏里进的面板，不碰标题流程） */
+    fun uiBusy(): Boolean {
+        if (screenMotion == "pm_saveload" && slOpenT0 > 0L && framesSince(slOpenT0) < 16f) return true
+        if (screenMotion == "pm_backlog" && backlogT0 > 0L && !backlogClosing && framesSince(backlogT0) < 16f) return true
+        if (titlePanelOverAdv && titlePanel != null && tpOpenT0 > 0L && framesSince(tpOpenT0) < 20f) return true
+        return false
+    }
 
     /** 面板当前是哪个对象：`SAVE` / `LOAD` / `QUICKLOAD`（EX363：同一套命中/文字/缩略图，按 mode 分派行为） */
     fun saveLoadMode(): String? = if (saveLoadOpen()) screenStateName?.uppercase() else null
