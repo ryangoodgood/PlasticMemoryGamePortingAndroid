@@ -2694,6 +2694,8 @@ class StageRenderer(
     @Volatile private var dlgState: String? = null
     @Volatile private var dlgText: String = ""
     @Volatile private var dlgT0 = 0L
+    /** EX551：文字透明度缓存（窗没采到的帧沿用上一次；开弹窗时清零） */
+    @Volatile private var dlgTextAlpha = 0f
     /** 退场动画的起点（>0 表示正在播 `hide`，播完自动清 dlgState） */
     @Volatile private var dlgHideAt = 0L
     /** 允许在标题层画（EXTRA 退出时的 DIALOG_SAVING/SAVE_FAILED 要盖在主菜单上） */
@@ -2721,7 +2723,10 @@ class StageRenderer(
         dlgState = state
         dlgText = dlgTestText ?: text
         dlgOnTitle = onTitle
-        if (replay || dlgHideAt > 0L) dlgT0 = android.os.SystemClock.uptimeMillis()
+        if (replay || dlgHideAt > 0L) {
+            dlgT0 = android.os.SystemClock.uptimeMillis()
+            dlgTextAlpha = 0f      // EX551：新弹窗从"无字"开始，等 window 出现才淡入
+        }
         dlgHideAt = 0L
         AppLog.i("Plamemo", "setDialog " + state + " text=" + text + " doc=" + (dlgDoc != null) +
                 " replay=" + replay)
@@ -3038,7 +3043,10 @@ class StageRenderer(
             dstate2 = if (dt < 35f && names.contains("show")) "show" else "normal"
         }
         val fadeIn = 1f
-        var textAlpha = 1f
+        // EX551（用户：「title 弹窗先弹出字再弹出弹窗」）：以前这里是局部 `var textAlpha = 1f`，
+        // 而下面只在采到 window 时才更新它 ⇒ show 的前几帧没有 window，字就以满 alpha 先画出来了。
+        // 改成字段：开弹窗（setDialog replay）时清零，之后**只有**采到 window 才更新（点按钮那帧不丢值）。
+        var textAlpha = dlgTextAlpha
         val mdoc = motion("pm_dialog")
         val k = 960f / (mdoc?.w ?: 1280f)
         val dyOff = (544f - (mdoc?.h ?: 720f) * k) / 2f
@@ -3087,7 +3095,8 @@ class StageRenderer(
             // EX545（用户：「弹窗不闪了，但变成字在点击选项时闪烁」）：点按钮那一帧 select 参数变，
             // 重新采样时这一帧可能没有 window ⇒ 以前 `?: 0f` 把 textAlpha 归零 ⇒ **字闪一帧**。
             // 现在：取不到 window 就**沿用上一帧**的 textAlpha（不归零）。
-            if (winPart != null) textAlpha = winPart.opa.coerceIn(0f, 1f)
+            if (winPart != null) dlgTextAlpha = winPart.opa.coerceIn(0f, 1f)
+            textAlpha = dlgTextAlpha
             // winOpa：本帧窗口的实际不透明度；窗口这一帧没采到时用 textAlpha（= 上一帧值）兜底
             val winOpa = winPart?.opa?.coerceIn(0f, 1f) ?: textAlpha
             // EX398（用户两轮反馈："选项提前几帧消失；希望绑在弹窗的**形变**上，选中蓝框也一起消失"）：
@@ -3449,13 +3458,25 @@ class StageRenderer(
      */
     fun sysMenuSelIndex(sx: Float, sy: Float): Int {
         if (!sysMenuOn || sysMenuClosing) return -1
+        // EX551（用户：「系统菜单的红色选中字好像失灵了，且没有与未选中黑字对齐」）：
+        // 以前命中带用的是**写死的行间距**（cy=272 + i*47），而实际行高/间距由数据决定，
+        // 两者差约 26 舞台 px ⇒ 点 SAVE 会命中上一行（BACKLOG），看起来就是"选中失灵/对不齐"。
+        // 现在直接用**本帧画出来的文字部件**的 y（`sysRowHitY`，每帧由 drawSysMenu 填）。
+        if (sx < -88f || sx > 360f) return -1
+        for (i in SYS_ROWS.indices) {
+            val ry = sysRowHitY.getOrElse(i) { 0f }
+            if (ry <= 0f) continue
+            if (sy >= ry - 24f && sy <= ry + 24f) return i
+        }
         val cy = 272f
         for (i in SYS_ROWS.indices) {
             val ry = cy + (-174f + i * 47f) - (if (i >= 4) 1f * (i - 3) else 0f)
-            if (sx >= -88f && sx <= 360f && sy >= ry - 24f && sy <= ry + 24f) return i
+            if (sy >= ry - 24f && sy <= ry + 24f) return i
         }
         return -1
     }
+    /** EX551：本帧 8 行文字的舞台 y（drawSysMenu 每帧刷新，命中带用它） */
+    @Volatile private var sysRowHitY = FloatArray(8)
     fun setSysMenuSel(i: Int) {
         if (i != sysMenuSel) {
             sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
@@ -3614,6 +3635,18 @@ class StageRenderer(
                 "@" + f1(it.cx) + "," + f1(it.cy) })
         // EX448/EX450（用户："把所有选项的最左侧像素对齐"）：按 open 时缓存好的 icon→dx 平移
         alignSysMenuRows(doc, parts)
+        // EX551：把本帧 8 行文字的 y 记下来给命中带用（排序保证 i 与行号一致）
+        run {
+            val texts = parts.filter { it.label == "backlog" }.sortedBy { it.cy }
+            if (texts.size >= 8) {
+                // 部件坐标是 **doc 空间**（1280 宽），命中带用的是 **舞台**（960 宽）⇒ 要过 k + dyOff
+                val kk = 960f / doc.w
+                val dy = (544f - doc.h * kk) / 2f
+                val a = FloatArray(8)
+                for (i in 0 until 8) a[i] = texts[i].cy * kk + dy
+                sysRowHitY = a
+            }
+        }
         // EX523：上一版的「按 GUIDE_LBL 过滤部件」是**无效代码**（绘制日志里 label 是 `backlog_text` /
         // `ガイド帯` 这种子层名，一个都匹配不到），已删。引导条换图/选中态要按“实例层可见性”或
         // 自己画 `gui_<行名>` 的 `*_text` 部件来做 —— 但 PC 到底怎么反馈，需要一张 PC 参考图再动。
@@ -3669,15 +3702,23 @@ class StageRenderer(
         // 现在：**打开菜单时**就用 `normal` 态把 8 行的左缘算好、把每行的位移缓存下来（按 icon 索引），
         // 之后任何状态（on / normal / out）只要该行出现，就按缓存的位移平移。
         if (sysRowDx.isEmpty()) return
+        val focusDx = sysRowDxIdx.getOrElse(sysMenuSel) { 0f }
         for (p in parts) {
-            if (p.label != "backlog") continue
-            val dx = sysRowDx[p.icon] ?: continue
+            // EX551：粉条 `backlog_on`、`線選択*` 不是"行文字"，它们属于聚焦行 ⇒ 借聚焦行的位移，
+            // 否则选中条会比黑字偏一截（用户：「没有与未选中黑字对齐」）。
+            val dx = when {
+                p.label == "backlog" -> sysRowDx[p.icon] ?: continue
+                p.label.startsWith("backlog") || p.label.contains("線選択") -> focusDx
+                else -> continue
+            }
             if (dx != 0f) p.cx += dx
         }
     }
 
     /** EX450：8 行文字（label=backlog，靠 icon 区分）的**对齐位移**缓存：icon → dx（舞台 px） */
     private val sysRowDx = HashMap<String, Float>()
+    /** EX551：按行号的位移（粉条 `backlog_on`、`線選択` 这些不是行文字，要借聚焦行的位移） */
+    private val sysRowDxIdx = FloatArray(8)
 
     /** 用 `SystemMenu/normal` 的静态帧算出 8 行左缘，取最小者为基准，缓存每行需要的位移 */
     private fun computeSysRowDx(doc: MotionDoc) {
@@ -3692,7 +3733,13 @@ class StageRenderer(
             lefts[i] = p.cx - ic.ox * p.sx
         }
         val target = lefts.min()
-        for (i in 0 until 8) sysRowDx[texts[i].icon] = target - lefts[i]
+        val kk = 960f / doc.w
+        val dy = (544f - doc.h * kk) / 2f
+        for (i in 0 until 8) {
+            sysRowDx[texts[i].icon] = target - lefts[i]
+            sysRowDxIdx[i] = target - lefts[i]
+            sysRowHitY[i] = texts[i].cy * kk + dy     // EX551：命中带的舞台 y（每行文字的实际落点）
+        }
         if (screenPanelDbg) AppLog.i("Plamemo", "sysAlign target=" + f1(target) + " lefts=" +
             lefts.joinToString(",") { f1(it) } + " dx=" + texts.indices.joinToString(",") { f1(sysRowDx[texts[it].icon] ?: 0f) })
     }
@@ -6442,14 +6489,11 @@ class StageRenderer(
         // 回想面板**自己不抓屏**：它下面那张糊底是**系统菜单**的底板（priority 21，opacity 255）——
         // 菜单换片成回想时不走 onClose，糊底就留在屏上。直接按回想键进来则**没有**糊底（原生舞台）。
         // 所以：从菜单进 ⇒ 铺菜单那张 `menuSnapTex`（不淡入，它早就是满的）；非菜单 ⇒ 照旧画实时舞台。
-        if (fromMenu) {
-            panelOverAdv = false
-            hideSysMenuNow()
-            // 兜底：万一菜单底板还没抓过（极少见），现抓一张同口径的
-            if (menuSnapTex == 0) { blSnapPending = true; blSnapFade = 1f }
-        } else {
-            panelOverAdv = true
-        }
+        // EX551（用户：「backlog 的背景应该就是系统菜单模糊后的背景，直接用就行了」）：
+        // 不再区分入口 —— 一律铺菜单那张糊底（`menuSnapTex`）；没有就现抓一张同口径的。
+        panelOverAdv = false
+        if (fromMenu) hideSysMenuNow()
+        if (menuSnapTex == 0) { blSnapPending = true; blSnapFade = 1f }
         val doc = motion("pm_backlog")
         if (doc != null) blRelBoxes(doc)
         // 调用方给的是"旧 → 新"（MainActivity 的 history 是 append 出来的）；
@@ -6735,7 +6779,7 @@ class StageRenderer(
      * 非菜单路径（直接按回想键）PC 是原生舞台 ⇒ 这里什么都不画（由 `panelOverAdv` 画实时舞台）。
      */
     private fun drawBacklogBg() {
-        if (!blogFromMenu) return
+        // EX551：不分入口，永远用菜单糊底（用户要求）；没抓到时退回现抓的那张
         val tex = if (menuSnapTex != 0) menuSnapTex else blSnapTex
         resetRot(); setBlend(0)
         if (tex != 0) {
