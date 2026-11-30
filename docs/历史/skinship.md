@@ -65,7 +65,7 @@
 所以「累加」是错误来源，但「只取最近一层」也不是引擎语义（外层的身体摆动会丢），**身体网格仍默认关**。
 
 **开关**：`E0_MESHDBG=1` + `E0_MESHDBG_PATH=腕LA`（逐层打印）、`E0_MESH_NEAREST=1`（覆盖式继承）。
-两处都在 `Android/third_party/eluna/crates/eluna/src/emote.rs`，见 `NOTES.md` 的改动表。
+两处都在 `transplant/Android/third_party/eluna/crates/eluna/src/emote.rs`，见 `NOTES.md` 的改动表。
 
 **下一步（要真值）**：引擎把 `meshTransform` 链按 `MeshChainEntry`（patch + 该层世界矩阵）在世界空间**逐层**应用；
 要复现它需要 (a) eluna 暴露每层的链式条目，或 (b) 在渲染器里按 `layer_states` 逐层 warp。
@@ -893,10 +893,10 @@ python build_merge.py
 work\freemote\x\PsBuild.exe -p ems -v 3 -o merge_full.psb merge_full.json
 
 # 2) 拷进 assets
-copy merge_full.psb ..\..\Android\assets_eluna\webgl\data\merge_full.psb
+copy merge_full.psb ..\..\transplant\Android\assets_eluna\webgl\data\merge_full.psb
 
 # 3) 构建 / 安装 / 进房间
-cd Android\src
+cd transplant\Android\src
 .\gradlew.bat assembleDebug -Plite=1
 adb install -r -t app\build\outputs\apk\debug\app-debug.apk
 adb shell am force-stop com.plamemo.player
@@ -918,10 +918,10 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 
 | 文件 | 作用 |
 |---|---|
-| `Android/assets_eluna/webgl/index.html` | 加载/驱动页（tier / loop / rot / blink / 缓存穿透） |
-| `Android/assets_eluna/webgl/driver/*.js` | 官方 E-mote 3.9 引擎（wasm 封装） |
-| `Android/assets_eluna/webgl/data/ems4/{driver,body,head,diff}_ems.psb` | **原版 4 件**（spec 已转 ems；body/head/diff 的 `timelineControl` 补到根的 239 条） |
-| `Android/assets_eluna/webgl/data/merge_full.psb` | 合并后的单模型（34 MB，**A/B 回退**，默认不再用） |
+| `transplant/Android/assets_eluna/webgl/index.html` | 加载/驱动页（tier / loop / rot / blink / 缓存穿透） |
+| `transplant/Android/assets_eluna/webgl/driver/*.js` | 官方 E-mote 3.9 引擎（wasm 封装） |
+| `transplant/Android/assets_eluna/webgl/data/ems4/{driver,body,head,diff}_ems.psb` | **原版 4 件**（spec 已转 ems；body/head/diff 的 `timelineControl` 补到根的 239 条） |
+| `transplant/Android/assets_eluna/webgl/data/merge_full.psb` | 合并后的单模型（34 MB，**A/B 回退**，默认不再用） |
 | `MainActivity.kt :: showSkinWeb()` | 透明 WebView + 资源拦截 + URL 参数 |
 | `work/merge_full/build_merge.py` | 四部件合并脚本（图集/icon/美术修正） |
 | `work/merge_full/REPORT*.md` | 合并、脸部修复、眨眼排查的原始记录 |
@@ -984,7 +984,7 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
 | 8m. 15 套衣服 | **EX99**：源 `work/_archive/probes/_e0/info/motion/pm_emt_isl_<suit>_*_のみ.psb.m`；补转 ad/ae/ah/aj/ak/al/am/an，`PACKAGED_SUITS` = aa..ao 全 15；APK 内 42 个带前缀 + aa 基础 3 个模型；实测 `suit -> ad` |
 | 8n. 好感度三档 | **EX113**：左上角三张数据脸 `icon_warui/hutsuu/yoi`；B/A 按 `isla>=8/21` 解锁，未解锁 0.35 alpha；点脸 `tier:N` 切换，不再自绘 C/B/A |
 | 8k. 帘子 SE | PC `sysse.play("curtain")` 在 changeCostume case3（帘子 hide）。**EX97（PSV）**：PSV `syssearc` 是 **VAGp / HE-VAG ADPCM**，用 `_ex51/psv_sysse2wav.py` 的 `decode_hevag()` 解 4 条 PSV WAV（cursor 4,916 / ok 36,388 / cancel 12,196 / curtain 75,812，48 kHz mono PCM16）；页面 hide 前 `console.log("curtain:se")`，native `onConsoleMessage` 调 `extraSe("curtain")`。实测 `se: curtain 48000Hz/1ch @page curtain hide`、`se: cancel 48000Hz/1ch @skinship close decide`；APK 内 4 个 wav + 4 个 vag 都在 |
-| 9. 验收 | `Android/tools/accept_skinship.ps1`：4 件加载 / 2000×1200 / 239 条 / 包围盒 / 姿势切换 / 无页面报错；debug 包已开 WebView 远程调试 |
+| 9. 验收 | `transplant/Android/tools/accept_skinship.ps1`：4 件加载 / 2000×1200 / 239 条 / 包围盒 / 姿势切换 / 无页面报错；debug 包已开 WebView 远程调试 |
 | 10. 全量包 | **EX113** `pm-player-full-EX113.apk` **1,513,467,808 B**，MD5 `3F39B208B248730BA7F5A76F6C0354F9`（含 15/15 套 + 相机 B + 左下细线弧退出 + 三张数据脸好感度 + PSV sysse）。EX98 是相机首版（MD5 `5320C3…`）。含 movie 603.7 MB / voice 331 MB / sound 97.7 MB / webgl 约 270 MB；平板实测 ad 换装、滑动、退出、好感度切换 |
 
 > 合并包仍可用 `?model=merge_full.psb`（`rot=0`、头部俯仰夹 0.2）做 A/B；默认已切 4 件。
@@ -1025,7 +1025,7 @@ node work\rt1\cdp.mjs "http://127.0.0.1:8766/m6.html?eye=5" out.png 12000
   `pm_emt_isl_timeline_タイムラインのみ.psb:pm_emt_isl_aa_体のみ.psb:pm_emt_isl_aa_頭のみ.psb:pm_emt_isl_aa_頭部差分aのみ.psb`，
   然后 **一次** `objEmt.loadImage({storage=_name,...})`（12319-12324）；
 - 由于是一个 picture，全角色只有 **一次** `emt.setScale()`（12328）与 **一次** `_emt.setCoord()`（12513）。
-- 官方头文件 `Android/iemote.h:75-76`：`CreatePlayer(emote_uint32_t emoteObjectNum, const emote_image_ptr_t* images, …)`
+- 官方头文件 `transplant/Android/iemote.h:75-76`：`CreatePlayer(emote_uint32_t emoteObjectNum, const emote_image_ptr_t* images, …)`
   —— 引擎层就是「多 psb 合成一个 player」，player 只有一对 `SetCoord/SetScale`（iemote.h:140-144）。
 
 **部件挂在哪里，是写在数据里的**（这才是真值）：
@@ -1131,8 +1131,8 @@ override.nut:12503-12521 updateEmtPos(): 角色 y = ofs.y*0.70 ；背景 y = ofs
 | head | **attach = `頭部全体変形`** = 平移(-183.6,-796.6) ∘ 旋转(-6°) | `fit=[1,1,-130,-800]`，attach=None ❌ |
 | diff | **attach = `頭部全体変形` ∘ head 空间 +348** | `fit=[1,1,-130,-800]`，attach=None ❌ |
 
-- `Android/eluna-jni/src/lib.rs:110-130`：body `fit:None`、head `fit:Some([1,1,-130,-800])`、diff 同样 —— 三处 `attach` 全是 `None`。
-- `Android/eluna-jni/src/render.rs:667-710`：`attach` 整套机制**写好了但从未被调用**（`parts.iter().find_map(|p| p.attach.clone())` 永远 None）。
+- `transplant/Android/eluna-jni/src/lib.rs:110-130`：body `fit:None`、head `fit:Some([1,1,-130,-800])`、diff 同样 —— 三处 `attach` 全是 `None`。
+- `transplant/Android/eluna-jni/src/render.rs:667-710`：`attach` 整套机制**写好了但从未被调用**（`parts.iter().find_map(|p| p.attach.clone())` 永远 None）。
 - `render.rs:723-733`：`fit` 用 `compose(fit, attach)` 合成 —— 即 fit **作用在 attach 之后**，语义是「屏幕空间平移」，对 diff 的 +348 是错的（还要先过 -6°）。
 
 ### 3.2 错在哪（按重要性）
@@ -1162,14 +1162,14 @@ override.nut:12503-12521 updateEmtPos(): 角色 y = ofs.y*0.70 ；背景 y = ofs
 
 ### P0（必须，改 3 处小地方就能让头对准）
 
-**① `Android/eluna-jni/src/render.rs`：把 attach 算进画布 union（否则头被裁）**
+**① `transplant/Android/eluna-jni/src/render.rs`：把 attach 算进画布 union（否则头被裁）**
 `render.rs:625-633` 里，`let bb = match spec.fit {...}` 之后补一层：若有 attach，则用 attach 矩阵变换 bb 的四角取 min/max。
 （attach 矩阵在 667-710 已经算好，只是算在 union 之后 —— 把 attach 解析提前到 bbox 循环之前即可。）
 
 **② `render.rs:723-733`：把 fit 改成「作用在 attach 之前」**
 `compose(fit, attach)` → `compose(attach, fit)`（即 attach∘fit）。这样 `fit` 变成**部件自身空间里的预位移**，diff 的 +348 才是对的。
 
-**③ `Android/eluna-jni/src/lib.rs:110-130`：改成数据挂点**
+**③ `transplant/Android/eluna-jni/src/lib.rs:110-130`：改成数据挂点**
 ```rust
 body: attach=None,            fit=None
 head: attach=Some("頭部全体変形"), fit=None
@@ -1299,7 +1299,7 @@ private const val SKIN_CY = 389.6f
 | **待机姿势按档位** | ✅ | skinship_param.psb 的 `StandbyTimeline`：bad→好感度C、normal→好感度B、good→好感度A 的 `待機ポーズ0N`（原先写死 B） |
 | **换装名气泡（外壳+名字）** | ✅ 平板实测 | 画 `cursor/normal`：光标层 + `popup`(0016 壳) + `uniform_name` 实例(−109,+12)；锚在点击的格子上（顶排放下方） |
 | **换装模式开合动画** | ✅ 平板实测 | 面板：数据 `costume_select_mode/show`（26 帧，selectwindow 668→292）与 `hide`（21 帧）；平移：PC `kickEmtMove` → 人物 x 0→StartOffsetX[0]=−130、背景 −52（40 帧 easeOutSin，×0.75 到舞台）⇒ 实测红瞳质心 −97 舞台px |
-| **lite 包能进房间** | ✅ 修好 | `-Plite=1` 原来不带 `motion/pm_skinship*` ⇒ 进房间**全黑**（日志 `motion load fail pm_skinship`）；已把 6 项资源加进 `Android/assets_lite/motion/`（+4.8 MB） |
+| **lite 包能进房间** | ✅ 修好 | `-Plite=1` 原来不带 `motion/pm_skinship*` ⇒ 进房间**全黑**（日志 `motion load fail pm_skinship`）；已把 6 项资源加进 `transplant/Android/assets_lite/motion/`（+4.8 MB） |
 
 ## 三、管线（一句话版）
 
@@ -1376,7 +1376,7 @@ body dy = 0.30·bob,  head dy = 0.60·bob,  head dx = 0.40·sway,  倾角 = 0.00
 ## 八、复现命令
 
 ```powershell
-cargo build --release --bin e0probe      # 在 Android/eluna-jni
+cargo build --release --bin e0probe      # 在 transplant/Android/eluna-jni
 # exe 放工作区内写 PNG 会被拒（os error 5），先拷到工作区外
 D:\dev\e3\e0probe.exe parts out.png 0.75 body.psb body_tex.png head.psb head_tex.png
 # 其它子命令：vars / geom / geomseq / geomcheck / sprites / icons / hits

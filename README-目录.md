@@ -7,19 +7,19 @@
 
 | 路径 | 是什么 | 备注 |
 |---|---|---|
-| `Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
+| `transplant/Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
 | `docs/` | 文档，2026-11-29 **二次收口：共 17 篇** —— `必读/`（2 篇，先读）、`参考/`（5 篇技术细节）、`历史/`（7 篇过程）、`剧本编辑器/`（1 篇） | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
 | `工作记录.md` | 逐轮施工日志（最新 770+） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
 | `Plastic Memories.exe` | PC 原版 exe（反汇编/审计用） | 审计报告都引它，别删 |
-| `_r26ev/gradle-home` | Gradle 依赖缓存（18 GB，构建必需） | 换机器要重建 |
+| `transplant/_r26ev/gradle-home` | Gradle 依赖缓存（18 GB，构建必需） | 换机器要重建 |
 | `_tools/` | 外部工具（FreeMote、ghidra 等） | |
 
 ## 二、游戏原始素材（只读，不要动）
 
 `game/`、`GUI/`、`sound/`、`voice/`、`口型成果/`、`口型条目/`、`口型音频源/`、`字体(font)/`、`test/`、`out/`
-—— PC 版解包出来的素材与中间产物，`Android/assets*` 是从这里挑出来打包的。
+—— PC 版解包出来的素材与中间产物，`transplant/Android/assets*` 是从这里挑出来打包的。
 
 ## 三、`_archive/`（历史产物，可按需整目录删除）
 
@@ -37,9 +37,9 @@
 
 | 路径 | 说明 |
 |---|---|
-| `.tmp-gradle/` | 构建时 `TEMP/TMP` 指向这里（约 0.8 GB） |
-| `Android/src/app/build/` | 构建产物（下次 `assembleDebug` 重建） |
-| `Android/src/.gradle/`、`Android/src/.kotlin/` | 编译会话缓存 |
+| `transplant/.tmp-gradle/` | 构建时 `TEMP/TMP` 指向这里（约 0.8 GB） |
+| `transplant/Android/src/app/build/` | 构建产物（下次 `assembleDebug` 重建） |
+| `transplant/Android/src/.gradle/`、`transplant/Android/src/.kotlin/` | 编译会话缓存 |
 
 ## 五、`work/` 里还剩什么（按用途）
 
@@ -67,9 +67,9 @@
 | 根目录散落产物 → `_archive/probes/` | 9 个 | `voice_body.bin`、`merge1.psb`、`_keyscan.py`… |
 | 误建目录 → `_archive/junk/` | 1 个 | `%SystemDrive%`（Windows 缓存碎片） |
 | 有价值小文件 → `docs/历史/notes/` | 3 处 | 病毒排查报告、`ex51-psv音效/`、卡牌切换待办 |
-| 删除 | 1 个 | `.tmp-gradle/`（844 MB，构建时自动重建） |
+| 删除 | 1 个 | `transplant/.tmp-gradle/`（844 MB，构建时自动重建） |
 | 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
 | 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |
 
-**根目录条目**：整理前 **51** 个 → 现在 **26** 个（21 目录 + 5 文件：`Android` `docs` `work` `_shots` `_archive` `_r26ev` `_avd` `_tools` `game` `GUI` `sound` `voice` `test` `out` `tools` `口型*` `字体(font)` `.git` `.dsh` … + `README-目录.md` `.gitignore` `工作记录.md` `Plastic Memories.exe` `pm-player-full-EX537.apk`）。
-**可再释放**：`_archive/`（8.7 GB）、`_avd/`（14 GB，只用于模拟器）、`_shots/` 里 EX500 以前的轮次（~1 GB）。
+**根目录条目**：整理前 **51** 个 → 现在 **26** 个（21 目录 + 5 文件：`Android` `docs` `work` `_shots` `_archive` `transplant/_r26ev` `transplant/_avd` `_tools` `game` `GUI` `sound` `voice` `test` `out` `tools` `口型*` `字体(font)` `.git` `.dsh` … + `README-目录.md` `.gitignore` `工作记录.md` `Plastic Memories.exe` `pm-player-full-EX537.apk`）。
+**可再释放**：`_archive/`（8.7 GB）、`transplant/_avd/`（14 GB，只用于模拟器）、`_shots/` 里 EX500 以前的轮次（~1 GB）。

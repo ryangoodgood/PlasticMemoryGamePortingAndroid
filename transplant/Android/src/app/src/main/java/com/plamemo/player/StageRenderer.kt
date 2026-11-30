@@ -3547,12 +3547,10 @@ class StageRenderer(
         // 以前命中带用的是**写死的行间距**（cy=272 + i*47），而实际行高/间距由数据决定，
         // 两者差约 26 舞台 px ⇒ 点 SAVE 会命中上一行（BACKLOG），看起来就是"选中失灵/对不齐"。
         // 现在直接用**本帧画出来的文字部件**的 y（`sysRowHitY`，每帧由 drawSysMenu 填）。
+        // EX559（用户：「点击 quick save 会打开 help」）：EX551 加的 `sysRowHitY` 是从本帧文字部件推的，
+        // 聚焦行换成 `on` 状态后部件表不是稳定的 8 行 ⇒ 索引会错位（QSAVE 命中 HELP）。
+        // 数据里行 cy 本来就是 98,145,192,…（与下面的公式一致）⇒ 回到公式，删掉那条动态路径。
         if (sx < -88f || sx > 360f) return -1
-        for (i in SYS_ROWS.indices) {
-            val ry = sysRowHitY.getOrElse(i) { 0f }
-            if (ry <= 0f) continue
-            if (sy >= ry - 24f && sy <= ry + 24f) return i
-        }
         val cy = 272f
         for (i in SYS_ROWS.indices) {
             val ry = cy + (-174f + i * 47f) - (if (i >= 4) 1f * (i - 3) else 0f)

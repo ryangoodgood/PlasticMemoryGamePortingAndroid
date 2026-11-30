@@ -22,7 +22,7 @@
 > **状态（2026-10-29 收尾）**：
 > - **数据侧 ✅**：解包 84/84、JSON 与仓库既有**逐字节相同**（第三节）；
 > - **运行时侧 ✅**：eluna 解析同一 PSB，层数/帧/mesh/类型分布/控制器**逐项一致**，`RUNTIME LOAD = OK`（第六节）；
-> - **代价**：必须打 1 个补丁（`Android/patches/eluna-psb-size0-array.patch`）+ 64 MB 栈（第六节）。
+> - **代价**：必须打 1 个补丁（`transplant/Android/patches/eluna-psb-size0-array.patch`）+ 64 MB 栈（第六节）。
 
 ---
 
@@ -156,7 +156,7 @@ psb parse: InvalidArrayType(12)   ← offset 28260（pm_emt_isl_aa_体のみ）
 **成因**：本作 PSB 里有 `0d 00 0c` 这样的数组头 —— 长度类型 `0x0D`（1 字节）、长度 `0`、元素类型 `0x0C`。
 eluna 把长度/元素类型码的合法范围写成 `0x0C+1 ..= 0x0C+8`（1..8 字节），**排除了 0 字节**；而 `0x0C` 正是它自己的 `PSB_TYPE_INTEGER_ARRAY_N`（= 0 字节），与 int 的 `0x04..0x0C`（0..8 字节）同一套「基址 + 字节数」编码。
 
-**补丁**：`Android/patches/eluna-psb-size0-array.patch`（4 处下界 `0x0D → 0x0C` + `read_partial_u64` 的 `size == 0` 分支）。打完补丁即全部通过。
+**补丁**：`transplant/Android/patches/eluna-psb-size0-array.patch`（4 处下界 `0x0D → 0x0C` + `read_partial_u64` 的 `size == 0` 分支）。打完补丁即全部通过。
 **上游状态**：未提交上游，本仓库只留补丁与说明；补丁头写了复现方式。
 
 ### 6.3 栈需求（会咬人的地方）
@@ -182,7 +182,7 @@ thread 'main' has overflowed its stack
 | 安装位置 | `RUSTUP_HOME=D:\rust\rustup`、`CARGO_HOME=D:\rust\cargo`（用户要求装 D 盘） |
 | 下载源 | **USTC 镜像**（`RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static`，4.8 MB/s）。官方站仅 45 KB/s；清华 `rustup` 目录对 GET 返 403（只放行 HEAD） |
 | crates 源 | rsproxy 稀疏索引（`D:\rust\cargo\config.toml`） |
-| Android NDK | `30.0.16248370`（`%LOCALAPPDATA%\Android\Sdk\ndk`），供 E1 用 |
+| Android NDK | `30.0.16248370`（`%LOCALAPPDATA%\transplant\Android\Sdk\ndk`），供 E1 用 |
 | eluna | `D:\dev\eluna`（tar 包解出，**无 .git**，故无法记 commit）；workspace：`crates/{eluna,eluna_player,psb_extract}`；包名 `eluna_rs`、lib 名 `eluna`、**MPL-2.0** |
 | GitHub 直连 | **不通**（`Recv failure: Connection was reset`）；用 `gh-proxy.com` 下的 tarball |
 | 探针 | `D:\dev\e0probe`（`cargo run` 打印上面全部数字；E0 的复现入口） |
@@ -206,11 +206,11 @@ thread 'main' has overflowed its stack
 Kotlin: EmoteNative.parseModel(path)          ← 只有两个方法：parseModel / abi
    │  JNI（符号 Java_com_plamemo_player_EmoteNative_parseModel）
    ▼
-Rust:   Android/eluna-jni（cdylib: libeluna_jni.so）
+Rust:   transplant/Android/eluna-jni（cdylib: libeluna_jni.so）
    │  ① 开 64 MB 栈的线程（必须，见 §四）
    │  ② catch_unwind，panic 不带崩 App
    ▼
-eluna:  Android/third_party/eluna/crates/eluna（上游副本 + 1 个补丁）
+eluna:  transplant/Android/third_party/eluna/crates/eluna（上游副本 + 1 个补丁）
 ```
 
 **刻意不做的事**：不渲染、不建 Surface、不碰 `StageRenderer`；这一层只回答「设备上能不能解析、数字对不对」。
@@ -219,24 +219,24 @@ eluna:  Android/third_party/eluna/crates/eluna（上游副本 + 1 个补丁）
 
 | 路径 | 作用 |
 |---|---|
-| `Android/third_party/eluna/` | eluna 源码副本（只 `crates/eluna`，654 KB，MPL-2.0），含 `NOTES.md` 记来源与改动 |
-| `Android/patches/eluna-psb-size0-array.patch` | 让 eluna 接受「0 字节数组」编码；**副本里已应用** |
-| `Android/eluna-jni/` | JNI 薄壳 crate：`src/model.rs`（解析摘要，JNI 与 CLI 共用）、`src/lib.rs`（JNI 导出）、`src/bin/e0probe.rs`（设备上直接跑的命令行探针） |
-| `Android/src/app/src/main/jniLibs/arm64-v8a/libeluna_jni.so` | 构建产物（1.6 MB），打包进 APK |
-| `Android/src/app/src/main/java/com/plamemo/player/EmoteNative.kt` | Kotlin 侧：`System.loadLibrary("eluna_jni")` + 两个 external 方法 |
+| `transplant/Android/third_party/eluna/` | eluna 源码副本（只 `crates/eluna`，654 KB，MPL-2.0），含 `NOTES.md` 记来源与改动 |
+| `transplant/Android/patches/eluna-psb-size0-array.patch` | 让 eluna 接受「0 字节数组」编码；**副本里已应用** |
+| `transplant/Android/eluna-jni/` | JNI 薄壳 crate：`src/model.rs`（解析摘要，JNI 与 CLI 共用）、`src/lib.rs`（JNI 导出）、`src/bin/e0probe.rs`（设备上直接跑的命令行探针） |
+| `transplant/Android/src/app/src/main/jniLibs/arm64-v8a/libeluna_jni.so` | 构建产物（1.6 MB），打包进 APK |
+| `transplant/Android/src/app/src/main/java/com/plamemo/player/EmoteNative.kt` | Kotlin 侧：`System.loadLibrary("eluna_jni")` + 两个 external 方法 |
 | `MainActivity.kt` 的 `emoteparse` 分支 | 调试入口：`--es emoteparse <psb 路径>` → 后台线程解析 → `logcat -s PMEmote` |
-| `Android/tools/emote_e1_probe.ps1` | 设备验证 A：推 arm64 二进制 + PSB，`adb shell` 直接跑（不用装 APK） |
-| `Android/tools/emote_e1_jni.ps1` | 设备验证 B：装 APK → 推 PSB → `am start --es emoteparse` → 抓 logcat |
+| `transplant/Android/tools/emote_e1_probe.ps1` | 设备验证 A：推 arm64 二进制 + PSB，`adb shell` 直接跑（不用装 APK） |
+| `transplant/Android/tools/emote_e1_jni.ps1` | 设备验证 B：装 APK → 推 PSB → `am start --es emoteparse` → 抓 logcat |
 
 ## 三、构建
 
 ```powershell
 $env:RUSTUP_HOME='D:\rust\rustup'; $env:CARGO_HOME='D:\rust\cargo'
-$env:ANDROID_NDK_HOME='<用户目录>\AppData\Local\Android\Sdk\ndk\30.0.16248370'
+$env:ANDROID_NDK_HOME='<用户目录>\AppData\Local\transplant\Android\Sdk\ndk\30.0.16248370'
 $env:PATH='D:\rust\cargo\bin;' + $env:PATH
 
 # 1) .so（同时产出设备用命令行探针）
-cd Android\eluna-jni
+cd transplant\Android\eluna-jni
 cargo ndk -t arm64-v8a -o jniLibs build --release
 #   → jniLibs/arm64-v8a/libeluna_jni.so
 #   → target/aarch64-linux-android/release/e0probe
@@ -251,7 +251,7 @@ cd ..\src
 
 实测耗时：`cargo ndk` **18.4 s**（release）；产物 `ELF64 / AArch64 / DYN`，1,638 KB。
 
-> **一键脚本**：`powershell -ExecutionPolicy Bypass -File Android\tools\build_eluna_jni.ps1`（arm64-v8a + x86_64 都编，自动拷进 jniLibs）。
+> **一键脚本**：`powershell -ExecutionPolicy Bypass -File transplant\Android\tools\build_eluna_jni.ps1`（arm64-v8a + x86_64 都编，自动拷进 jniLibs）。
 > `.so` 与 `libatrac9dec.so` 同约定：**被 `.gitignore` 的 `*.so` 忽略**，由构建生成，不入库。
 
 ## 四、两个必须记住的约束
@@ -266,7 +266,7 @@ cd ..\src
 ### A｜命令行探针（快，不需要装 APK）
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Android\tools\emote_e1_probe.ps1
+powershell -ExecutionPolicy Bypass -File transplant\Android\tools\emote_e1_probe.ps1
 ```
 
 推到 `/data/local/tmp` 后直接 `./e0probe model.psb`，末尾会打 `RESULT=PASS`。
@@ -275,17 +275,17 @@ powershell -ExecutionPolicy Bypass -File Android\tools\emote_e1_probe.ps1
 ### B｜APK 里的 JNI
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Android\tools\emote_e1_jni.ps1
+powershell -ExecutionPolicy Bypass -File transplant\Android\tools\emote_e1_jni.ps1
 ```
 
 等价于：
 
 ```text
 adb install -r app-debug.apk
-adb shell mkdir -p /sdcard/Android/data/com.plamemo.player/files/e0
-adb push model.psb /sdcard/Android/data/com.plamemo.player/files/e0/model.psb
+adb shell mkdir -p /sdcard/transplant/Android/data/com.plamemo.player/files/e0
+adb push model.psb /sdcard/transplant/Android/data/com.plamemo.player/files/e0/model.psb
 adb logcat -c
-adb shell am start -n com.plamemo.player/.MainActivity --es emoteparse /sdcard/Android/data/com.plamemo.player/files/e0/model.psb
+adb shell am start -n com.plamemo.player/.MainActivity --es emoteparse /sdcard/transplant/Android/data/com.plamemo.player/files/e0/model.psb
 adb logcat -d -s PMEmote:*
 ```
 
@@ -346,7 +346,7 @@ layers=364  depth=29  mesh_frames=795  timelines=187  RUNTIME_LOAD=OK  RESULT=PA
 
 | 坑 | 现象 | 解法 |
 |---|---|---|
-| **`%TEMP%` 不可写** | `compileDebugKotlin` 失败：`AccessDeniedException: ...\Temp\kotlin-compiler-in-lamemondroid-*.alive` | 构建时把 `TMP/TEMP` 与 `-Djava.io.tmpdir` 指到工作区 `.tmp-gradle`（已进 `.gitignore`） |
+| **`%TEMP%` 不可写** | `compileDebugKotlin` 失败：`AccessDeniedException: ...\Temp\kotlin-compiler-in-lamemondroid-*.alive` | 构建时把 `TMP/TEMP` 与 `-Djava.io.tmpdir` 指到工作区 `transplant/.tmp-gradle`（已进 `.gitignore`） |
 | **模拟器是 x86_64** | 只有 arm64 的 so 时，模拟器上 `loadLibrary` 必失败 | 加 `x86_64-linux-android` 目标并打进 APK；`EmoteNative` 用 `try/catch` + `loadError()` 兜底，不崩 |
 
 
@@ -364,7 +364,7 @@ layers=364  depth=29  mesh_frames=795  timelines=187  RUNTIME_LOAD=OK  RESULT=PA
 真机渲染有两条路：wgpu（eluna 自带）/ 复用项目现有 GLES2。两条都要接 Surface、纹理、混合态，
 而且都**没法先证明「数据→顶点→像素」这一步是对的**（画错了分不清是数据错还是管线错）。
 
-所以先写一个**纯 CPU 的最小光栅器**（`Android/eluna-jni/src/render.rs`，约 300 行）：
+所以先写一个**纯 CPU 的最小光栅器**（`transplant/Android/eluna-jni/src/render.rs`，约 300 行）：
 
 - 输入：PSB + PNG 纹理 + 输出 PNG；
 - 只做四件事：读 `EmoteStaticScene` 的 sprite → 算四角（center/scale/rotation/世界矩阵）→ 三角形光栅 → src-over 混合；
@@ -408,7 +408,7 @@ layers=364  depth=29  mesh_frames=795  timelines=187  RUNTIME_LOAD=OK  RESULT=PA
 上游 `find_base_object` 先信 `metadata.base.chara`（这些部件包里是模板值 `all_parts`，存在但 **motion 为空**），
 拿不到 motion ⇒ `cannot determine base Emote object`。
 
-**补丁**：`Android/patches/eluna-base-object.patch` —— 改成「对象必须真有非空 motion 才算基对象」，
+**补丁**：`transplant/Android/patches/eluna-base-object.patch` —— 改成「对象必须真有非空 motion 才算基对象」，
 顺序 `chara → all_parts/body_parts/head_parts/face_parts → 任意有 motion 的对象 → 原兜底`。
 对 `体のみ` 无副作用（它的 chara=all_parts 且 motion 非空）。
 
@@ -498,7 +498,7 @@ eluna_player.exe --input <model.psb> --dump-frames <dir>     # 导出 30 帧 PNG
 
 ```powershell
 # 一次性：编 .so + 探针
-powershell -ExecutionPolicy Bypass -File Android\tools\build_eluna_jni.ps1
+powershell -ExecutionPolicy Bypass -File transplant\Android\tools\build_eluna_jni.ps1
 
 # 桌面出图（注意：exe 要放在工作区外，见 §六 的坑）
 # 单部件：parts <out> 1.0 <psb> <tex>
@@ -737,7 +737,7 @@ react play: zone=head set=8 (idle=10 body=8 head=8)
 1. FreeMote SDK 主体是 **C#/.NET**；WebGL 版要 WebView/Unity，和当前原生 GLES 结构冲突。
 2. 它**再分发 M2 专有二进制**（`emotedriver.dll`），授权风险高。
 3. 本作 E-mote 是 **3.8**，FreeMote SDK 对应 3.9，版本不保证。
-4. 工作区的 `Android/FreeMote-SDK-3.8-beta.1` 实际是 **Windows-DX9** 示例（`iemote.h` / `main.cpp`），不是 Android 库。
+4. 工作区的 `transplant/Android/FreeMote-SDK-3.8-beta.1` 实际是 **Windows-DX9** 示例（`iemote.h` / `main.cpp`），不是 Android 库。
 
 ## 三、资产事实
 
@@ -782,7 +782,7 @@ body_parts/全身変形基礎
 ### 3.3 Android 侧现有
 
 ```text
-Android/assets/webp/motion/pm_emt_isl_*   44 个目录
+transplant/Android/assets/webp/motion/pm_emt_isl_*   44 个目录
   仅 tex-texture.webp
 ```
 
@@ -832,7 +832,7 @@ E0 不通过，再退回 FreeMote WebGL 或自研网格渲染；不要先写 JNI
 | 时间线 187 / 控制器 selector·clamp·transition·eye·eyebrow·mouth·physics·parts | 相同；`unsupported_fields` 为空 |
 | 6 个 PSB（含 28.6 MB `pm_title`） | 全部 `RUNTIME LOAD = OK` |
 
-两个必须先知道的代价：① eluna 原版**解析不了**本作 PSB（`InvalidArrayType(12)`，缺「0 字节数组」编码），要打 `Android/patches/eluna-psb-size0-array.patch`；② 深度 29 的递归在默认 1 MB 栈会溢出，需 **64 MB 栈**（Android 上 JNI 线程默认更小，E1 必踩）。细节见 [E0_基线.md](E体系与早期方案.md) §六。
+两个必须先知道的代价：① eluna 原版**解析不了**本作 PSB（`InvalidArrayType(12)`，缺「0 字节数组」编码），要打 `transplant/Android/patches/eluna-psb-size0-array.patch`；② 深度 29 的递归在默认 1 MB 栈会溢出，需 **64 MB 栈**（Android 上 JNI 线程默认更小，E1 必踩）。细节见 [E0_基线.md](E体系与早期方案.md) §六。
 
 ## 五、当前阻塞
 
@@ -843,7 +843,7 @@ eluna                 : 未克隆
 
 需要先装 Rust + cargo-ndk，再拉 eluna。**环境实测与逐步开工顺序见 §七**。
 
-**2026-10-29 实测补正**：「FreeMote 工具已在本机」成立，但**位置不是** `Android/FreeMote-SDK-3.8-beta.1`（那里面只有 Windows-DX9 示例，**没有** exe）。真正的 CLI 在 **`test\FreeMote\`**：
+**2026-10-29 实测补正**：「FreeMote 工具已在本机」成立，但**位置不是** `transplant/Android/FreeMote-SDK-3.8-beta.1`（那里面只有 Windows-DX9 示例，**没有** exe）。真正的 CLI 在 **`test\FreeMote\`**：
 
 ```text
 test\FreeMote\PsbDecompile.exe   ← psb.m → json（解包/校验）
@@ -875,9 +875,9 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 |---|---|---|
 | `rustc` / `cargo` | **已装**：1.99.1，`D:\rust\{rustup,cargo}`（用户要求装 D 盘）；源用 **USTC 镜像**（官方站 45 KB/s，清华 GET 403） | E0 用上了；E1 直接复用 |
 | `cargo-ndk` | **已装 4.1.2**（`cargo ndk --version` 可用；注意它只能经 `cargo ndk` 调用，直接跑 exe 会提示） | E1 可直接开跑 |
-| Android NDK | `<用户目录>\AppData\Local\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
+| Android NDK | `<用户目录>\AppData\Local\transplant\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
 | `git` | `D:\Git\cmd\git.exe` | 可 clone |
-| eluna 源码 | `D:\dev\eluna`（`main` tarball 解出，**无 .git**）；包名 `eluna_rs`、lib `eluna`、**MPL-2.0**；需打 `Android/patches/eluna-psb-size0-array.patch` | E0 已用它跑通 |
+| eluna 源码 | `D:\dev\eluna`（`main` tarball 解出，**无 .git**）；包名 `eluna_rs`、lib `eluna`、**MPL-2.0**；需打 `transplant/Android/patches/eluna-psb-size0-array.patch` | E0 已用它跑通 |
 | GitHub 直连 | **不通**（`Connection was reset`）；走 `gh-proxy.com` 的 tarball 拿到源码 | 后续更新 eluna 也得走代理 |
 | `cmake` | 不在 PATH | 只影响既有 ATRAC9 原生库：Gradle 自 EX53 起**跳过 CMake 任务、复用现成 `.so`**，不是新故障 |
 | FreeMote CLI | **在位**：`test\FreeMote\PsbDecompile.exe` / `EmtConvert.exe` / `PsBuild.exe` | E0 的「解 PSB / 校验」不用另装工具 |
@@ -891,7 +891,7 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 2. **取代码**：`git clone` `xmoezzz/eluna`（来源见 [eluna审计报告.md](审计与巡检.md) §一；作者未补 LICENSE —— 记为风险，不阻塞 E0）。
 2b. **FreeMote 已齐**，不用装：直接用 `test\FreeMote\PsbDecompile.exe` 把 `pm_emt_isl_aa_体のみ.psb.m` 解成 json 做比对，或 `EmtConvert.exe` 转 pure PSB。
 3. **E0 数据闸门**（即 §四 那张表）：`motion_body.bin` → 解出 1 个 `pm_emt_isl_aa_体のみ` → pure PSB → eluna `psb::parse` → `emote_runtime_parity_report`。
-   **实测补充**：本作 PSB 必须先打 `Android/patches/eluna-psb-size0-array.patch`（原版对全部 5 个 PSB 报 `InvalidArrayType(12)`）；且 `EmoteRuntime` 加载要 **64 MB 栈**（深度 29 的递归在 1 MB 栈溢出）。
+   **实测补充**：本作 PSB 必须先打 `transplant/Android/patches/eluna-psb-size0-array.patch`（原版对全部 5 个 PSB 报 `InvalidArrayType(12)`）；且 `EmoteRuntime` 加载要 **64 MB 栈**（深度 29 的递归在 1 MB 栈溢出）。
 4. **对比对象**：`GUI/资源/motion/pm_emt_isl_aa_体のみ.psb.m.json` 的 `all_parts` / `body_parts`。
 5. **判通过**：层数对得上、`タイムラインのみ` 标签可枚举、10 个控制器可列出、网格能解析顶点/三角带、`tex-texture.webp` 能绑定。
 6. **判不通过**：把**缺哪一项**写回本文（不写「大概不支持」），再按 §五 退路选 B 形态或自研网格；**结论出来之前不写 JNI**。
@@ -1260,7 +1260,7 @@ pm_emt_isl_aa_頭部差分aのみ.psb                ← 头部差分（表情/�
 |---|---|---|---|---|
 | **A 官方 SDK** | 用 M2 的 E-mote SDK（有 Android NDK / NativeActivity 版） | 集成中 | 见第四节 | 要先拿到授权；且只解决 E-mote，其余引擎仍自研 |
 | **B FreeMote-SDK** | 开源，对应 E-mote 3.9，**有 WebGL 版**；源码 LGPLv3 / 二进制 CC BY-NC-SA 4.0 | 低–中（WebGL 接进 WebView） | **非商用** | Unity-Android 一栏未完成；经典控制器覆盖度需实测 |
-| **C eluna（Rust）** | 二元兼容的独立运行时，控制器元数据最完整；播放器用 wgpu | 中（wgpu 可跑 Android/Vulkan） | **未见许可证文件**，需澄清 | 新项目、成熟度未知 |
+| **C eluna（Rust）** | 二元兼容的独立运行时，控制器元数据最完整；播放器用 wgpu | 中（wgpu 可跑 transplant/Android/Vulkan） | **未见许可证文件**，需澄清 | 新项目、成熟度未知 |
 | **D 自研** | 从零实现渲染 + 控制器 | 高 | 自有 | 最慢但最可控 |
 
 推荐：**先 B（FreeMote-SDK WebGL）打通，C 作为备选**；只有当需要商业化时才考虑 A。

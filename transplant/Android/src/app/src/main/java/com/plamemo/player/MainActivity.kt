@@ -142,6 +142,8 @@ class MainActivity : AppCompatActivity() {
     private val CG_PAN_SLOP = 18f
 
     /** EXTRA 手势：按下点（Surface 像素）与按下时的 GL 帧号（甩动判定用，见 StageRenderer.extraSwipe） */
+    /** EX560：DOWN 里已经派发过菜单行/面板动作 ⇒ 同手势的 UP 跳过 tapAt */
+    private var skipNextUp = false
     private var downX = 0f
     private var downY = 0f
     private var downFrame = 0
@@ -581,7 +583,13 @@ class MainActivity : AppCompatActivity() {
                 if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() && !renderer.backlogOpen() &&
                     !renderer.choicesOpen() && !renderer.dialogYesNoOpen() && !renderer.saveLoadOpen()) {
                             val pd0 = renderer.screenToStage(e.x, e.y)
-                            if (openSysMenuAt(pd0[0], pd0[1])) { view.requestRender(); return@setOnTouchListener true }
+                            // EX560（用户：「打开 help/config 触碰失灵」的相邻 bug）：菜单行是在 DOWN 里派发的，
+                            // 同一次手势的 UP 还会再走一遍 tapAt ⇒ 刚打开的 HELP/CONFIG 面板立刻被同一下“关闭”。
+                            // 这里记一笔：这次 UP 直接跳过。
+                            if (openSysMenuAt(pd0[0], pd0[1])) {
+                                skipNextUp = true
+                                view.requestRender(); return@setOnTouchListener true
+                            }
                         }
                         // EX335：YESNO 弹窗优先吃掉点击 —— 点在「はい/いいえ」上就回结果，点别处就关掉（= 取消）
                         // EX550（P0-3）：模态闸门以前只认 YESNO ⇒ NOTIFY 时点击能穿到系统菜单行。
@@ -1202,7 +1210,8 @@ class MainActivity : AppCompatActivity() {
                             }
                             return@setOnTouchListener true
                         }
-                        tapAt(e.x, e.y)
+                        // EX560：菜单行在 DOWN 里派发过 ⇒ 同手势的 UP 不再进 tapAt（否则刚打开的面板被立刻关闭）
+                        if (skipNextUp) skipNextUp = false else tapAt(e.x, e.y)
                     }
                 }
                 true
@@ -1419,7 +1428,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX558 msgwin500-snapok")
+        log("build EX560 tapfix-move")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2911,11 +2920,6 @@ class MainActivity : AppCompatActivity() {
         // 弹窗自己的点击在 DOWN 分支就处理完了（`dialogHitResult` → `dialogPick`），
         // 这里必须整段吞掉 —— 否则 UP 会继续走下面的面板/菜单命中（实机就是这样点到系统菜单的）。
         if (renderer.dialogOpen()) return
-        // EX557（用户：「点击系统菜单某些地方能穿透到 adv 驱动对话框」）：菜单/面板/回想/选项的点击都在
-        // **DOWN 分支**里处理；以前 UP 还会继续走 `tapAt`，于是点在菜单空白处会**推进 ADV 正文**（对话框跟着动）。
-        // 这里把这些层整段吞掉。
-        if (renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen() ||
-            renderer.backlogOpen() || renderer.choicesOpen()) return
         // 0) アイラの部屋（skinship）：退出 / 换装 / 选 uniform
         if (renderer.skinshipOpen()) {
             val p = renderer.screenToStage(vx, vy)
@@ -3095,6 +3099,12 @@ class MainActivity : AppCompatActivity() {
         // 原来只看 `isTitle()` 就漏了这条 ⇒ 面板内触摸全部落到剧本 `tap()`（日志里一条 config tap 都没有）。
         // 面板开着也必须走 tapTitle。
         if (renderer.isTitle() || renderer.titlePanelOpen()) { tapTitle(vx, vy); return }
+        // EX559（用户：「打开 save/load/quick load/help/config 所有子层触碰失灵」）：
+        // EX557 在 `tapAt` 开头整段吞掉了这些层，但 CONFIG/HELP 的行命中（`tapTitle`）与 SAVE/LOAD 的槽位命中
+        // 都在 **tapAt 自己的后半段**里 ⇒ 全被判死。改成只在最后一步【推进正文】这里挡：
+        // 菜单/面板/回想/选项/标题开着时，UP 不再驱动 ADV。
+        if (renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen() ||
+            renderer.backlogOpen() || renderer.choicesOpen() || renderer.isTitle() || renderer.extraIsOpen()) return
         // 3) 剧本
         tap()
     }

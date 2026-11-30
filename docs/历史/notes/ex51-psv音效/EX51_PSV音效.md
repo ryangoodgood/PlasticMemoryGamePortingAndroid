@@ -7,7 +7,7 @@ libavcodec 会在第一帧就报错。真实链路是：PSB 里的 VAGp 裸 ADPC
 ## 1. 数据链路（每一层都实测过）
 
 ```
-Android/psv/sound_body.bin                                 102,474,571 B（PSV 的 sound 大包）
+transplant/Android/psv/sound_body.bin                                 102,474,571 B（PSV 的 sound 大包）
   └ sound_info.psb.m.json: "syssearc": [102436287, 37936]   ← 一整段 PSB 容器（PSB\0, ver=2, hdr=40）
       └ PSB 里 4 条 VAGp（HE-VAG ADPCM）：PMSE_Z003_Cursor / PMSE_Z002_Cancel / PMSE_Z001_OK / PMSE_Z006_okigae
           · 每条 = 0x30 字节头（"VAGp"、0x04 版本 0x00020001、+0x0C 数据字节数、+0x10 采样率、+0x20 名字[16]）
@@ -81,9 +81,9 @@ PSV 版频谱上限更高、噪声底更低，且**不用转码**（直接解 PC
 
 ## 6. 落盘
 
-- 覆盖：`Android/src/app/src/main/assets/sound/sysse/{cursor,ok,cancel}.wav`
+- 覆盖：`transplant/Android/src/app/src/main/assets/sound/sysse/{cursor,ok,cancel}.wav`
   （48 kHz / 16 bit / 单声道 / fmt=1，MainActivity.loadSysSeWav 只认这个）
-- 原始样本：`Android/assets/sound/sysse/{cursor,ok,cancel}.vag`（VAGp 头 + 数据，逐字节原样）
+- 原始样本：`transplant/Android/assets/sound/sysse/{cursor,ok,cancel}.vag`（VAGp 头 + 数据，逐字节原样）
   ＋ `psv_sysse.json`（偏移/帧数/时长/峰值，供以后运行时解码）
 - 复现脚本：`_ex51/psv_sysse2wav.py`（可重跑，幂等）；试听：`_ex51/preview_*.wav`
 - Kotlin：**只改了注释**（MainActivity.kt 那段说"PSV 是裸 AT9"的话是错的）；

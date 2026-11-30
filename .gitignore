@@ -1,24 +1,24 @@
 # ---- 素材/游戏本体：8.7 GB，不进仓库 ----
-# 用 `Android/assets/*`（而不是 `Android/assets/`）：后者会把目录本身忽略掉，
+# 用 `transplant/Android/assets/*`（而不是 `transplant/Android/assets/`）：后者会把目录本身忽略掉，
 # git 不再往里走，下面的 `!` 例外就永远生效不了。
-Android/assets/*
+transplant/Android/assets/*
 # 瘦包用的资源镜像（126 MB，由 assets 去掉 movie 得到；-Plite=1 时使用）
-Android/assets_lite/
+transplant/Android/assets_lite/
 # 例外：EXTRA 面板的**内容清单**（游戏配置包解出来的 4 个小 JSON，共 ~7 KB）。
 # 它们是界面「条目顺序/条数/页数」的唯一来源（见 docs/EXTRA面板移植.md），
 # 不放进仓库的话别人 clone 下来跑不起来；体积可忽略，且不含大图/音频。
-!Android/assets/config/
-!Android/assets/config/*.json
+!transplant/Android/assets/config/
+!transplant/Android/assets/config/*.json
 # 例外：**本地修正过**的素材（原版素材本身有问题，用户要求改掉并保存）。
 # pm_extra_movie：页面板 `panel_lay` 自带一组**静态**选中装饰
 #   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
 #   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
 #   五个状态里删掉这 4 层，只保留标签板的动画红点。
-!Android/assets/motion/
-Android/assets/motion/*
-!Android/assets/motion/pm_extra_movie/
-Android/assets/motion/pm_extra_movie/*
-!Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+!transplant/Android/assets/motion/
+transplant/Android/assets/motion/*
+!transplant/Android/assets/motion/pm_extra_movie/
+transplant/Android/assets/motion/pm_extra_movie/*
+!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
 game/
 GUI/
 out/
@@ -30,11 +30,11 @@ test/
 %SystemDrive%/
 
 # ---- 构建产物 ----
-Android/src/**/build/
-Android/src/**/.cxx/
-Android/src/.gradle/
+transplant/Android/src/**/build/
+transplant/Android/src/**/.cxx/
+transplant/Android/src/.gradle/
 # Kotlin 2 / AGP 9 的编译会话缓存（in-process 编译会生成）
-Android/src/.kotlin/
+transplant/Android/src/.kotlin/
 .gradle/
 **/*.apk
 **/*.aab
@@ -42,8 +42,8 @@ Android/src/.kotlin/
 .idea/
 
 # ---- 二进制 / 大文件（不进仓库：PSV 音频 431 MB、voice_body 362 MB、E-mote 驱动 DLL 等）----
-Android/psv/
-Android/64bit/
+transplant/Android/psv/
+transplant/Android/64bit/
 *.bin
 *.dll
 *.lib
@@ -61,8 +61,8 @@ work/
 # 2026-10-23：权限探测残留（受限进程没有删除权限，删不掉；不影响构建）
 docs/spec/_probe.md
 # 2026-10-23：本轮沙箱只能写「继承低完整性标签」的目录（work/docs/out/tools 都不是），
-# 所以构建用的 gradle home 与截图/录屏证据临时落在 _r26ev/（约 2 GB，不入库）。
-_r26ev/
+# 所以构建用的 gradle home 与截图/录屏证据临时落在 transplant/_r26ev/（约 2 GB，不入库）。
+transplant/_r26ev/
 _smoke/
 _soak/
 # ── 本地修正过的素材（原版素材本身有问题，用户要求改掉并保存）──
@@ -70,53 +70,53 @@ _soak/
 #   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
 #   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
 #   五个状态里删掉这 4 层，只保留标签板的动画红点。
-!Android/assets/motion/pm_extra_movie/pm_extra_movie.json
-!Android/assets/motion/pm_extra_album/
-Android/assets/motion/pm_extra_album/*
-!Android/assets/motion/pm_extra_album/pm_extra_album.json
-!Android/assets/motion/pm_extra_music/
-Android/assets/motion/pm_extra_music/*
-!Android/assets/motion/pm_extra_music/pm_extra_music.json
-!Android/assets/motion/pm_extra_memory/
-Android/assets/motion/pm_extra_memory/*
-!Android/assets/motion/pm_extra_memory/pm_extra_memory.json
+!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+!transplant/Android/assets/motion/pm_extra_album/
+transplant/Android/assets/motion/pm_extra_album/*
+!transplant/Android/assets/motion/pm_extra_album/pm_extra_album.json
+!transplant/Android/assets/motion/pm_extra_music/
+transplant/Android/assets/motion/pm_extra_music/*
+!transplant/Android/assets/motion/pm_extra_music/pm_extra_music.json
+!transplant/Android/assets/motion/pm_extra_memory/
+transplant/Android/assets/motion/pm_extra_memory/*
+!transplant/Android/assets/motion/pm_extra_memory/pm_extra_memory.json
 # movie 包里 circle_s/circle_l 用的两张贴图，原本是"空点 + 异形圈"（PC 也因此看不到红点）；
 # 已按用户要求从 pm_extra_panel 复制 tex#009(粉点 9x9) / tex#010(圈 21x21) 覆盖，需入库。
-!Android/assets/motion/pm_extra_movie/tex#004-texture.png
-!Android/assets/motion/pm_extra_movie/tex#005-texture.png
+!transplant/Android/assets/motion/pm_extra_movie/tex#004-texture.png
+!transplant/Android/assets/motion/pm_extra_movie/tex#005-texture.png
 # ── 本地修正过的素材：pm_extra_panel（左侧四行标签板）──
 # MUSIC 那行"选中变红字"的红色副本 `backlog_on`(tex#008) 在数据里 coord=(4,0)，而灰字 `base`(tex#007) 是 (2,0)；
 # 两张图 ink 逐像素相同（110×22 / 1544px / 质心 53.89 / origin(-1,11)）⇒ 红字被画右 2px（手机 2x 下 4 屏幕 px）。
 # 已把 bt_music 的 on/over/press 三个状态里那层改成 coord=(2,0)（与 out 一致）。需入库。
-!Android/assets/motion/pm_extra_panel.json
-!Android/assets/motion/pm_extra_panel/
-Android/assets/motion/pm_extra_panel/*
-!Android/assets/motion/pm_extra_panel/pm_extra_panel.json
+!transplant/Android/assets/motion/pm_extra_panel.json
+!transplant/Android/assets/motion/pm_extra_panel/
+transplant/Android/assets/motion/pm_extra_panel/*
+!transplant/Android/assets/motion/pm_extra_panel/pm_extra_panel.json
 # pm_skinship（アイラの部屋）motion/纹理
-!Android/assets/motion/pm_skinship.json
-!Android/assets/motion/pm_skinship/
-!Android/assets/motion/pm_skinship/*
-!Android/assets/motion/pm_skinship_bg.json
-!Android/assets/motion/pm_skinship_bg_noon.json
+!transplant/Android/assets/motion/pm_skinship.json
+!transplant/Android/assets/motion/pm_skinship/
+!transplant/Android/assets/motion/pm_skinship/*
+!transplant/Android/assets/motion/pm_skinship_bg.json
+!transplant/Android/assets/motion/pm_skinship_bg_noon.json
 
-!Android/assets/motion/pm_skinship_bg/
-!Android/assets/motion/pm_skinship_bg/*
-!Android/assets/motion/pm_skinship_bg_noon/
-!Android/assets/motion/pm_skinship_bg_noon/*
+!transplant/Android/assets/motion/pm_skinship_bg/
+!transplant/Android/assets/motion/pm_skinship_bg/*
+!transplant/Android/assets/motion/pm_skinship_bg_noon/
+!transplant/Android/assets/motion/pm_skinship_bg_noon/*
 
 # ---- E1：eluna JNI 构建产物 ----
-# Rust 构建目录（.so 本体在 Android/src/app/src/main/jniLibs，已入库）
-Android/eluna-jni/target/
-Android/eluna-jni/jniLibs/
+# Rust 构建目录（.so 本体在 transplant/Android/src/app/src/main/jniLibs，已入库）
+transplant/Android/eluna-jni/target/
+transplant/Android/eluna-jni/jniLibs/
 # gradle 临时目录（重定向到这里：本机 %TEMP% 对 Kotlin 编译器 AccessDenied）
-.tmp-gradle/
+transplant/.tmp-gradle/
 
 
 # 15 套遍历的截图证据（每次跑都变，不入库）
-Android/tools/_accept_suits/
+transplant/Android/tools/_accept_suits/
 
 # 临时截图/模拟器/实验分片（一次性证据，不入库）
-_avd/
+transplant/_avd/
 _ex*_shots/
 _tmp_*
 _*.png
@@ -151,12 +151,12 @@ docs/img/
 # 2026-11-11：根目录散图已归到 _shots/（不入库）
 _shots/
 _tools/
-!Android/assets/systemtext.override.json
+!transplant/Android/assets/systemtext.override.json
 # ---- 2026-11-29 目录整理：历史产物与缓存（本地保留、不进仓库） ----
 _archive/
-.tmp-gradle/
-_avd/
-_r26ev/
+transplant/.tmp-gradle/
+transplant/_avd/
+transplant/_r26ev/
 _tools/
 _shots/
 .dsh/
