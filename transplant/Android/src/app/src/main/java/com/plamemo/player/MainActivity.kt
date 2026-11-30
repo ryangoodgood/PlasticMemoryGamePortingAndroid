@@ -1428,7 +1428,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX560 tapfix-move")
+        log("build EX561 save-thumb-nohide")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -4766,6 +4766,18 @@ class MainActivity : AppCompatActivity() {
 
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
     private fun captureSaveThumb(cb: (ByteArray?) -> Unit) {
+        // EX561（用户：「save 打开时会突然舞台背景闪烁一下，load/quick load 没有」）：
+        // 根因就是下面这个 `hideUIForCapture` —— 为了抓"纯场景"会把菜单藏掉**一帧**，看起来闪。
+        // 现在菜单抓帧那一帧（本来就为了糊底而不画菜单/窗口）顺手存了一张 178×100 的清晰缩略图，
+        // 存档直接用这张：不藏 UI、不闪、口径还和 PC 一致（纯场景、无菜单无对话框）。
+        renderer.lastCrispThumb?.let { crisp ->
+            log("save thumb: 用菜单抓帧的清晰缩略图（不藏 UI，不闪）")
+            lastThumbRgb = crisp
+            cb(crisp)
+            return
+        }
+        log("save thumb: 无菜单抓帧缓存 → 走 hideUIForCapture 老路径（会闪一帧）")
+        // 备用路径（没有菜单抓帧的老流程，例如标题界面存档）
         // EX543（用户问「存档图片没有对话框，确认是否没有」）：**查了 PC 原生存档**（见 save_panel_thumbs.png
         // 里 02/01、02/05 两格）—— PC 的缩略图就是**纯场景**，没有对话框、也没有菜单。
         // 所以这里只把菜单/面板藏掉（`hideUIForCapture`），不强行画消息窗；

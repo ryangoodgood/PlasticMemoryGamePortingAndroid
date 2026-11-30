@@ -2346,6 +2346,27 @@ class StageRenderer(
             // EX553：**盒式平均**降采样（PC 的 `storeThumbnail(8.0)` 就是 8×8 求均值，
             // 以前用 `createScaledBitmap(..., true)` 是双线性 ⇒ 高频细节与对比都和 PC 不同）。
             val sp2 = IntArray(tw * th)
+            // EX561：同一帧顺手做一张 178×100 的**清晰**缩略图（存档用）⇒ 存档时不用再"藏 UI 抓一帧"，消除闪帧
+            run {
+                val cw = 178; val chh = 100
+                val sr0 = if (fromFbo) intArrayOf(0, 0, w, h) else (stageRectPx() ?: intArrayOf(0, 0, w, h))
+                val cx0 = sr0[0].coerceIn(0, w - 1); val cy0 = sr0[1].coerceIn(0, h - 1)
+                val csw = sr0[2].coerceAtMost(w - cx0).coerceAtLeast(8)
+                val csh = sr0[3].coerceAtMost(h - cy0).coerceAtLeast(8)
+                val cbx = (csw / cw).coerceAtLeast(1); val cby = (csh / chh).coerceAtLeast(1)
+                val out = ByteArray(cw * chh * 3); var o = 0
+                for (ty in 0 until chh) for (tx in 0 until cw) {
+                    var r = 0L; var g2 = 0L; var b2 = 0L; var n = 0
+                    for (yy in 0 until cby) for (xx in 0 until cbx) {
+                        val sx = (cx0 + tx * cbx + xx).coerceAtMost(cx0 + csw - 1)
+                        val sy = (cy0 + ty * cby + yy).coerceAtMost(cy0 + csh - 1)
+                        val c = px[sy * w + sx]
+                        r += (c shr 16) and 0xFF; g2 += (c shr 8) and 0xFF; b2 += c and 0xFF; n++
+                    }
+                    out[o++] = (r / n).toByte(); out[o++] = (g2 / n).toByte(); out[o++] = (b2 / n).toByte()
+                }
+                lastCrispThumb = out
+            }
             // EX553：只对**舞台区域**做 8× 盒式平均（PC 的 `storeThumbnail(8.0)` 是对 960×544 取的 8× 缩）。
             // 以前对整屏 2000×1200 求 16.7× 平均 ⇒ 采样窗大小与 PC 不同，模糊/对比自然不一样。
             val sr = if (fromFbo) intArrayOf(0, 0, w, h) else (stageRectPx() ?: intArrayOf(0, 0, w, h))
@@ -3633,6 +3654,8 @@ class StageRenderer(
     @Volatile var snapDump = false
     /** EX557：存 dump 用的 Context（MainActivity.onCreate 里赋） */
     @Volatile var appCtx: android.content.Context? = null
+    /** EX561：菜单抓帧那一帧的**清晰舞台**缩略图（178×100 RGB24），存档缩略图直接用它，避免为抓图藏 UI 造成闪一帧 */
+    @Volatile var lastCrispThumb: ByteArray? = null
     /** EX558：最近一次抓图的平均亮度 + 重试计数 + 是否抓到合格图 */
     @Volatile var snapMean = -1f
     private var snapRetry = 0
