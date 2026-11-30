@@ -1361,12 +1361,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleSysMenu() }
         }
         val sysLp = FrameLayout.LayoutParams(96, 96, Gravity.TOP or Gravity.END)
-        sysLp.topMargin = 24
-        sysLp.rightMargin = 24
         root.addView(sysBtn, sysLp)
         root.addView(status)
         setContentView(root)
         rootView = root
+        positionSysBtn()
         hideSystemBars()
         hasSave = !pendingScene.isNullOrBlank()
         pokeUi()
@@ -1428,7 +1427,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX561 save-thumb-nohide")
+        log("build EX562 fresh-bg-focus-btn")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -3917,7 +3916,34 @@ class MainActivity : AppCompatActivity() {
      * EX505 在打开菜单时把它 GONE 了，关闭路径没人复原 ⇒ 关一次菜单后 ≡ 永久消失、菜单再也打不开。
      * 统一到这一个函数：只在「游戏内 + 没有任何面板/菜单/选项/弹窗」时显示。
      */
+    /**
+     * EX562（用户：「系统菜单入口按钮放到舞台右上角，按钮边缘与舞台边缘贴合」）：
+     * 以前写死 96px + 24px 边距（相对整屏）；现在按**舞台矩形**动态算：
+     * 按钮尺寸随舞台缩放（舞台高 9%），右/上边缘贴舞台的右/上边。
+     */
+    private fun positionSysBtn() {
+        val btn = sysBtn ?: return
+        val dm = resources.displayMetrics
+        val vw = if (::rootView.isInitialized && rootView.width > 0) rootView.width else dm.widthPixels
+        val vh = if (::rootView.isInitialized && rootView.height > 0) rootView.height else dm.heightPixels
+        if (vw <= 0 || vh <= 0) return
+        val k = minOf(vw / 960f, vh / 544f)
+        val stageW = 960f * k
+        val stageH = 544f * k
+        val ox = (vw - stageW) / 2f
+        val oy = (vh - stageH) / 2f
+        val size = (stageH * 0.09f).toInt().coerceIn(48, 160)
+        val lp = btn.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+        lp.width = size; lp.height = size
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.leftMargin = (ox + stageW - size).toInt()
+        lp.topMargin = oy.toInt()
+        btn.layoutParams = lp
+        btn.textSize = (size * 0.42f) / resources.displayMetrics.scaledDensity
+    }
+
     private fun updateSysBtn() {
+        positionSysBtn()
         val btn = sysBtn ?: return
         val show = !titleMode && renderer.titleStateName() == null &&
             !renderer.sysMenuOpen() && !renderer.titlePanelOpen() &&
@@ -4025,7 +4051,13 @@ class MainActivity : AppCompatActivity() {
     private fun openSysMenuAt(x: Float, y: Float): Boolean {
         if (!renderer.sysMenuOpen()) return false
         val i = renderer.sysMenuSelIndex(x, y)
-        if (i >= 0) { sysMenuAction(i); return true }
+        if (i >= 0) {
+            // EX562（用户：「菜单选中态不能切换，只能在 save 与 backlog 之间切」）：
+            // 原来点击只派发动作、**不改选中行** ⇒ 粉条永远停在默认第 0 行。这里先移焦点再派发。
+            renderer.setSysMenuSel(i)
+            sysMenuAction(i)
+            return true
+        }
         // EX504（用户："系统菜单设为只能用返回键取消"）：点空白**不再关菜单**，只是吞掉这次点击。
         return true
     }

@@ -3497,7 +3497,7 @@ class StageRenderer(
     @Volatile var sysMenuWipeFix = false
     private val SYS_ROWS = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE")
     fun sysMenuOpen() = sysMenuOn
-    fun openSysMenu() {
+    fun openSysMenu(refreshBackdrop: Boolean = true) {
         // EX530（用户：「目前看不到系统菜单的选中态」）：PC 打开菜单时 `sysMenuFcsCur = 0`、
         // `focus = arg == null ? 0 : arg`（override.nut:206-238）⇒ **默认聚焦第 0 行**。
         // 我们原来是 -1（无聚焦）⇒ `param` 全喂 2，第一行也就没有粉色高亮，看起来“选中态不存在”。
@@ -3508,7 +3508,11 @@ class StageRenderer(
         // 而抓图那一帧要 `menuSnapHold=1`（不画菜单）⇒ 从 backlog 返回重开菜单时，就有 1 帧既没菜单也没糊底。
         // PC 只在 `sysmenuBg == null` 时抓（override.nut:210）⇒ 底板是**长期存在**的一层。这里照抄：
         // 只有还没有底板时才抓；已有就直接复用（菜单后面的糊底不会闪）。
-        if (menuSnapTex == 0) {
+        // EX562（用户：「backlog 背景沿用第一次的系统背景，而不是当前舞台」）：
+        // 以前"抓一次长期复用" ⇒ 背景永远是第一次开菜单那帧。现在**每次从游戏进菜单都重抓**，
+        // 抓帧那一帧菜单本来就在入场第 0 帧（透明），藏掉不可见；backlog 从菜单进时直接复用这张**当前**底板。
+        // 从 backlog 收回重开菜单时（refreshBackdrop=false）不动底板，避免再闪。
+        if (refreshBackdrop || menuSnapTex == 0) {
             snapRetry = 0
             menuSnapPending = true; menuSnapFade = 0f
             menuSnapWait = 0; menuSnapNoMsgWin = true; menuSnapHold = 1
@@ -3599,7 +3603,11 @@ class StageRenderer(
      */
     private fun resetSysRowInstance(i: Int) {
         val row = SYS_ROWS.getOrNull(i) ?: return
-        runCatching { motion("pm_systemmenu")?.resetInstancesUnder(row) }
+        runCatching {
+            val d = motion("pm_systemmenu") ?: return@runCatching
+            d.resetInstancesUnder(row)
+            d.resetInstancesUnder("bt_" + row.lowercase())
+        }
     }
 
     /**
@@ -3727,7 +3735,9 @@ class StageRenderer(
         // ⇒ 缺的是「进 on 状态 + 实例时钟从 0 起」，不是 opa、也不是 clip。时钟由 resetSysRowInstance() 重置。
         val rowState = HashMap<String, String>()
         val focusedRow = SYS_ROWS.getOrNull(sysMenuSel)
-        focusedRow?.let { rowState[it] = "on" }
+        // EX562（用户：「菜单选中态不能切换，只能在 save 与 backlog 之间切」）：数据里的行实例叫 `bt_<行小写>`，
+        // 而这里原来只塞了大写行名 ⇒ 只有 BACKLOG（靠 `backlog` 特判）和 SAVE 生效。大小写两种键都塞。
+        focusedRow?.let { rowState[it] = "on"; rowState["bt_" + it.lowercase()] = "on" }
         // EX547（用户：「点完 title 后系统菜单选项消失，除了 BACKLOG 与 TITLE 都消失」）：
         // 数据里 `bt_<行>/off` 只有 **1 帧**（t=0 静态帧、t=1 结束），而 `on` 要 61 帧、粉条 15 帧淡入。
         // 以前把**同一个 rowClock（随时间增长）**喂给所有行 ⇒ 选过行之后时钟越过 1，所有非聚焦行
@@ -3739,10 +3749,11 @@ class StageRenderer(
         val baseParts = rowParts(0f, emptyMap())
         val onParts = if (focusedRow != null) rowParts(rowClock, rowState) else emptyList()
         val keptOn = if (focusedRow == null) emptyList<MotionDoc.Part>() else onParts.filter { p: MotionDoc.Part ->
-            val nm = focusedRow
-            p.label == nm || p.label.contains(nm) || p.label.startsWith("backlog") ||
-                p.label.contains("線選択") || p.label.contains("丸選択") || p.label.startsWith("外まる") ||
-                (p.srcLayer != null && p.srcLayer!!.contains(nm))
+            val nm = focusedRow.lowercase()
+            val l = p.label.lowercase()
+            val src = (p.srcLayer ?: "").lowercase()
+            l == nm || l.contains(nm) || l.contains("bt_") || l.startsWith("backlog") ||
+                l.contains("線選択") || l.contains("丸選択") || l.startsWith("外まる") || src.contains(nm)
         }
         val parts = ArrayList<MotionDoc.Part>(baseParts.size + keptOn.size).also { it.addAll(baseParts); it.addAll(keptOn) }
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
@@ -6767,7 +6778,7 @@ class StageRenderer(
             // EX500：收回期间把对话框关掉，等系统菜单揭幕（SystemMenu/on 38 帧）播完再放出来
             suppressMsgWin = true
             suppressMsgUntil = android.os.SystemClock.uptimeMillis() + 700L
-            openSysMenu()
+            openSysMenu(refreshBackdrop = false)
         }
         panelOverAdv = false
         backlogClosing = false
