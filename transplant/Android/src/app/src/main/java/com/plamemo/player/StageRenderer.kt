@@ -3585,6 +3585,8 @@ class StageRenderer(
     }
     /** EX551：本帧 8 行文字的舞台 y（drawSysMenu 每帧刷新，命中带用它） */
     @Volatile private var sysRowHitY = FloatArray(8)
+    /** EX563：上一帧可用的系统菜单底图部件（行缺失时兜底） */
+    @Volatile private var sysBasePartsCache: List<MotionDoc.Part> = emptyList()
     fun setSysMenuSel(i: Int) {
         if (i != sysMenuSel) {
             sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
@@ -3670,8 +3672,15 @@ class StageRenderer(
     @Volatile var newSnapOk = false
 
     private fun drawSysMenu() {
-        // EX553：抓底板那一帧先不画菜单（见 drawFrameInner 的 menuSnapArmed）
-        if (menuSnapHold > 0) return
+        // EX562/563：抓底板那一帧不画菜单行，但**把旧糊底铺上**（否则那一帧露游戏画面 ⇒ 亮度突变）
+        if (menuSnapHold > 0) {
+            if (menuSnapTex != 0) {
+                resetRot(); setBlend(0)
+                drawQuad(menuSnapTex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
+                    1f, 1f, 1f, 1f, nearest = false)
+            }
+            return
+        }
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
         val now = android.os.SystemClock.uptimeMillis()
@@ -3746,7 +3755,26 @@ class StageRenderer(
         fun rowParts(clock: Float, stateMap: Map<String, String>): List<MotionDoc.Part> = runCatching {
             doc.partsWithVars("SystemMenu", st, t, panelParams, rowParams, emptyMap(), clock, "", stateMap, emptyMap())
         }.getOrElse { emptyList() }
-        val baseParts = rowParts(0f, emptyMap())
+        var baseParts = rowParts(0f, emptyMap())
+        // EX563（用户：「有一次点击 load 时 save 选项消失了」）：
+        // `off` 状态在数据里只有 1 帧；某些帧（聚焦切换/面板弹出的同一帧）采出来会缺行。
+        // 这里做兜底：本帧行数不足 8 就沿用上一帧的底图部件（不会出现"某一行整帧消失"）。
+        run {
+            val cnt = baseParts.count { it.label == "backlog" }
+            if (cnt < 8) {
+                val cached = sysBasePartsCache.filter { it.label == "backlog" }
+                if (cached.size >= 8) {
+                    AppLog.i("Plamemo", "sysmenu base rows=" + cnt + " <8 → 用上一帧底图兜底")
+                    val others = baseParts.filter { it.label != "backlog" }
+                    baseParts = ArrayList<MotionDoc.Part>(others.size + sysBasePartsCache.size).also {
+                        it.addAll(others)
+                        it.addAll(sysBasePartsCache.filter { p -> p.label == "backlog" })
+                    }
+                } else sysBasePartsCache = baseParts
+            } else {
+                sysBasePartsCache = baseParts
+            }
+        }
         val onParts = if (focusedRow != null) rowParts(rowClock, rowState) else emptyList()
         val keptOn = if (focusedRow == null) emptyList<MotionDoc.Part>() else onParts.filter { p: MotionDoc.Part ->
             val nm = focusedRow.lowercase()
@@ -6645,6 +6673,17 @@ class StageRenderer(
         backlogRows2 = list
         backlogSel = -1
         backlogScroll = 0f
+        // EX563（用户：「打开 backlog 时一瞬间是容器已经到位，然后消失再播入场」）：
+        // 入场动画靠实例时钟；上一次开/关留下的实例 edad 会被沿用 ⇒ 第一帧直接落在末帧（容器在终点）。
+        // 开之前把这些实例时钟重置，第一帧一定是 t=0。
+        runCatching {
+            motion("pm_backlog")?.let { d ->
+                d.resetInstancesUnder("BACKLOG")
+                d.resetInstancesUnder("backlog")
+                d.resetInstancesUnder("bt_win")
+                d.resetInstancesUnder("win")
+            }
+        }
         backlogT0 = android.os.SystemClock.uptimeMillis()
         setScreen("pm_backlog", "show")
     }
@@ -6947,7 +6986,8 @@ class StageRenderer(
             return
         }
         blTickFlick()
-        val el = framesSince(backlogT0)
+        // EX563：t 必须落在 [0, showLen]（时钟异常时也不能"先画到终点再回来"）
+        val el = (if (backlogT0 > 0L) framesSince(backlogT0) else 0f).coerceIn(0f, 600f)
         val showLen = doc.stateLastTime("BACKLOG", "show").let { if (it > 0f) it else 16f }
         val st = if (el < showLen) "show" else "normal"
         val t = if (st == "show") el else 0f
@@ -13671,9 +13711,12 @@ class StageRenderer(
         // EX338（用户："翻页功能完成，点 L/R 翻页"）：区间按**画面上实际的 L / R 按钮**放宽：
         // 顶部条 y≈10..90；L 在 x≈40..130、R 在 x≈215..320（实测截图换算）。
         if (y < 8f || y > 92f) return 0
+        // EX563（用户：「L/R 点击翻页的判断范围太长，延展到了左侧空白区」）：
+        // 以前 `x <= 132` / `x >= 215` 是**半开射线**，屏幕左半边、右半边全算翻页。
+        // 现在只认按钮本身的矩形（实测 L≈40..132、R≈215..320，y 也是按钮条 8..92）。
         return when {
-            x <= 132f -> -1
-            x >= 215f -> 1
+            x >= 40f && x <= 132f -> -1
+            x >= 215f && x <= 320f -> 1
             else -> 0
         }
     }

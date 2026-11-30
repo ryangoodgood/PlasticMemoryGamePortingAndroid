@@ -545,6 +545,18 @@ class MainActivity : AppCompatActivity() {
                         // 会把上一手势的起点留在那里 ⇒ 下一次点按的 UP 与之相差几十 px，被 `drag > 5px` 判成拖动
                         // 而整下吞掉（实测日志 `extra: drag 36/44px > 5 → 忽略（不算点击）`）。
                         downX = e.x; downY = e.y; downAt = SystemClock.uptimeMillis()
+                        // EX563（用户：「L/R 翻页」+ 实测 R 点了没反应）：面板开着时**在 DOWN 里**先判 L/R，
+                        // 不再依赖 UP 的 tapAt（那条路会被手势跳过/黑区退出分支抢先处理）。
+                        if (renderer.saveLoadOpen()) {
+                            val pdLR = renderer.screenToStage(e.x, e.y)
+                            val ph = renderer.saveLoadPageHit(pdLR[0], pdLR[1])
+                            if (ph != 0) {
+                                log("saveLoad page hit " + ph + " @" + pdLR[0].toInt() + "," + pdLR[1].toInt())
+                                skipNextUp = true     // 同手势的 UP 不要再翻一次
+                                applyLoadPage(loadPage + ph)
+                                return@setOnTouchListener true
+                            }
+                        }
                         // EX552：子层入场动画期间忽略触摸（用户要求）
                         if (renderer.uiBusy()) { log("ui: 子层入场动画中 → 吞掉点击"); return@setOnTouchListener true }
                         // EX452：回想面板开着时，上下滑动 = 翻历史（点任意处不关，交给 BACK）
@@ -1427,7 +1439,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX562 fresh-bg-focus-btn")
+        log("build EX563 page-hit-backlog-rows")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
