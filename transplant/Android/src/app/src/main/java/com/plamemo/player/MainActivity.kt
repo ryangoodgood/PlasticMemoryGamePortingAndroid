@@ -1387,6 +1387,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
         rootView = root
         positionSysBtn()
+        // EX566：应用内自助性能模式（不依赖厂商游戏空间）
+        PerfMode.enabled = (intent?.getIntExtra("perf", 1) ?: 1) != 0
+        PerfMode.apply(this)
         hideSystemBars()
         hasSave = !pendingScene.isNullOrBlank()
         pokeUi()
@@ -1448,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX565 vivo-entry")
+        log("build EX566 perfmode")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -7694,6 +7697,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        // EX566：回前台 = 报告"正在游戏玩法"（平台据此给性能/温控优待）
+        PerfMode.setPlaying(this, true)
         // EX467：回前台恢复 vsync 节拍（后台时停掉，避免空转耗电）
         pacerKick()
         // EX476：回前台复核一次刷新率（系统可能在学习/省电策略里改过）
@@ -7710,6 +7715,8 @@ class MainActivity : AppCompatActivity() {
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()
         autoSavePc()      // PC 侧 onPause 等价：写自动存档页 + systemdata
+        // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
+        PerfMode.setPlaying(this, false)
         // EX467：进后台就停节拍器（不再每帧 requestRender），PC 也是 suspend 冻结
         pacing = false
         pacer.removeFrameCallback(pacerCb)
