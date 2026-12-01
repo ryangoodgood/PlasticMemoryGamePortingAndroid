@@ -28,7 +28,13 @@ object GameAssistantLauncher {
     /** 候选表（顺序 = 尝试顺序；先组件、后 action，最后才是旧 action 兜底） */
     fun candidates(): List<Candidate> = listOf(
         // ---- vivo / iQOO ----
-        Candidate("vivo 游戏空间", "com.vivo.game", "com.vivo.game.gameview.GameMainActivity"),
+        // 2026-12-02 真机（vivo V2548A / Android 16 / OriginOS）：`com.vivo.game` **不存在**，
+        // 实际是 `com.vivo.gamespace`（游戏空间）与 `com.vivo.gamecube`（游戏魔盒）。
+        Candidate("vivo 游戏空间", "com.vivo.gamespace", "com.vivo.gamespace.ui.splash.GameSpaceSplashActivity"),
+        Candidate("vivo 游戏空间(Jump)", "com.vivo.gamespace", "com.vivo.game.ui.OpenJumpActivity"),
+        Candidate("vivo 游戏魔盒", "com.vivo.gamecube", "com.vivo.gamecube.GameCubeMainActivity"),
+        // 老机型/老 ROM 的包名，保留兜底
+        Candidate("vivo 游戏空间(旧包名)", "com.vivo.game", "com.vivo.game.gameview.GameMainActivity"),
         // ---- 小米 / 红米 ----
         Candidate("小米游戏加速", "com.miui.gamebooster", action = "com.miui.gamebooster.action.SHOW_GAME_BOOSTER"),
         // ---- 华为 / 荣耀(旧 EMUI) ----

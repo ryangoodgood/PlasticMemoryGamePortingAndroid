@@ -10,6 +10,8 @@
     -->
     <queries>
         <package android:name="com.vivo.game" />
+        <package android:name="com.vivo.gamespace" />
+        <package android:name="com.vivo.gamecube" />
         <package android:name="com.miui.gamebooster" />
         <package android:name="com.huawei.gameassistant" />
         <package android:name="com.hihonor.gameassistant" />
