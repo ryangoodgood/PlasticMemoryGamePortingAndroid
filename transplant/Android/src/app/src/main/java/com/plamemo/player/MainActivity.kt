@@ -1371,6 +1371,15 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(200, 30, 90, 160))
             setOnClickListener { toggleSysMenu() }
+            // EX564：长按 ≡ = 尝试打开**厂商游戏助手/游戏空间**（私有入口，逐条探测；失败只记日志）
+            setOnLongClickListener {
+                val ok = GameAssistantLauncher.openBest(this@MainActivity)
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    if (ok != null) "已打开：" + ok else "本机没有可用的游戏助手入口",
+                    android.widget.Toast.LENGTH_SHORT).show()
+                true
+            }
         }
         val sysLp = FrameLayout.LayoutParams(96, 96, Gravity.TOP or Gravity.END)
         root.addView(sysBtn, sysLp)
@@ -1439,7 +1448,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX563 page-hit-backlog-rows")
+        log("build EX564 gameassist")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {

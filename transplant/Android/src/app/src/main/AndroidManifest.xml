@@ -3,6 +3,21 @@
     <!-- EX462：声明需要 OpenGL ES 2.0（厂商游戏模式/商店用这个判断"是不是 3D 游戏"） -->
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <!--
+        EX564：厂商「游戏助手/游戏空间」的包可见性声明（Android 11+ 必需）。
+        没有这段时 `PackageManager.resolveActivity()` 对这些包返回 null、`startActivity` 抛
+        ActivityNotFoundException —— 即使机器上真装了。
+        注意：这些入口都是**厂商私有**的，能不能拉起取决于 ROM/版本，代码里逐条探测并 try/catch。
+    -->
+    <queries>
+        <package android:name="com.vivo.game" />
+        <package android:name="com.miui.gamebooster" />
+        <package android:name="com.huawei.gameassistant" />
+        <package android:name="com.hihonor.gameassistant" />
+        <package android:name="com.oplus.gameassistant" />
+        <package android:name="com.coloros.gameassistant" />
+        <package android:name="com.samsung.android.game.gamehome" />
+    </queries>
+    <!--
         android:hasFragileUserData="true"（API 29+）：
         卸载时由系统询问「是否保留应用数据」。存档在 Android/data/<包名>/files/save/，
         没有这条属性时系统会直接连数据一起删。这是 Android 侧的附加属性，
