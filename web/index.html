@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>アイラの部屋 · 网页版（实验）</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0f14;color:#cfd8e3;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;}
+  #wrap{display:flex;height:100%;}
+  #stage{flex:1;position:relative;min-width:0;}
+  #stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;}
+  #panel{width:250px;flex:none;padding:14px;box-sizing:border-box;background:#121821;border-left:1px solid #22303f;
+         overflow-y:auto;}
+  h1{font-size:15px;margin:0 0 10px;color:#9ecbff;letter-spacing:.05em;}
+  h2{font-size:12px;margin:16px 0 8px;color:#7f93a8;font-weight:600;letter-spacing:.08em;}
+  button{display:inline-block;margin:0 6px 6px 0;padding:6px 10px;border-radius:6px;border:1px solid #2b3b4d;
+         background:#1a2430;color:#cfe0f5;cursor:pointer;font-size:13px;}
+  button:hover{background:#24313f;}
+  #status{font-size:12px;color:#7f93a8;white-space:pre-wrap;margin-top:8px;}
+  .hint{font-size:12px;color:#6f8199;margin-top:10px;line-height:1.6;}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage"><iframe id="frame" src="webgl/index.html?s=0.36&dx=0&dy=-70&tier=0"></iframe></div>
+  <div id="panel">
+    <h1>アイラの部屋 · 网页版</h1>
+    <div id="status">加载中…</div>
+
+    <h2>换装（15 套）</h2>
+    <div id="suits"></div>
+
+    <h2>动作</h2>
+    <button onclick="call('__dyn.reactStart&&__dyn.reactStart()')">反应开始</button>
+    <button onclick="call('__dyn.reactEnd&&__dyn.reactEnd()')">反应结束</button>
+    <button onclick="call('__dyn.fukiHide&&__dyn.fukiHide()')">收起气泡</button>
+
+    <h2>说明</h2>
+    <div class="hint">
+      这是从 Android 版里抽出来的同一套页面（E-mote 3.9 WebGL），数据目录指向
+      <code>transplant/Android/assets_eluna/webgl</code>。<br>
+      原版里的**语音、台词气泡文字、触摸反馈**由 Android 原生驱动，
+      网页版目前只保证角色/待机/换装/拖动可玩；语音需要另外接（见 README）。
+    </div>
+  </div>
+</div>
+<script>
+  var SUITS = ['aa','ab','ac','ad','ae','af','ag','ah','ai','aj','ak','al','am','ao','an'];
+  var frame = document.getElementById('frame');
+  var statusEl = document.getElementById('status');
+
+  function frameWin(){ try { return frame.contentWindow; } catch(e) { return null; } }
+  function call(expr){
+    var w = frameWin();
+    if (!w) { statusEl.textContent = 'iframe 还没加载'; return; }
+    try { (new Function('w', 'with(w){' + expr + '}'))(w); }
+    catch(e){ statusEl.textContent = '调用失败: ' + e.message; }
+  }
+  function suit(code){
+    var w = frameWin();
+    if (!w || !w.__dyn || !w.__dyn.changeSuit) { statusEl.textContent = '角色还没就绪'; return; }
+    try { w.__dyn.changeSuit(code); statusEl.textContent = '换装: ' + code; }
+    catch(e){ statusEl.textContent = '换装失败: ' + e.message; }
+  }
+
+  var box = document.getElementById('suits');
+  SUITS.forEach(function(c){
+    var b = document.createElement('button');
+    b.textContent = c; b.onclick = function(){ suit(c); };
+    box.appendChild(b);
+  });
+
+  var timer = setInterval(function(){
+    var w = frameWin();
+    if (!w) return;
+    try {
+      if (w.__native && w.__native.ready && w.__native.ready()) {
+        clearInterval(timer);
+        statusEl.textContent = '就绪（' + (w.innerWidth||0) + 'x' + (w.innerHeight||0) + '）';
+      }
+    } catch(e) {}
+  }, 300);
+</script>
+</body>
+</html>
