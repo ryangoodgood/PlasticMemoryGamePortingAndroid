@@ -53,3 +53,44 @@ node web\serve.js 8080
 2. 台词：把 `pm_skinship` 的台词表导成 JSON，写一个和 Android 端一样的选词/定时器逻辑；
 3. 换装 UI：把右侧面板做成和游戏内一致的样式；
 4. 触摸：`__native.touch(x,y)` 已经暴露，鼠标事件转过去即可（外壳里没接，避免和 iframe 手势冲突）。
+
+## 正式版能力（2026-12-06 追加）
+
+### 台词 + 语音（已接入）
+
+- `dialog.js`：从 Android 端移植的选词/播放逻辑
+  - 台词表 `data/skinship_text.json`（bad/normal/good × hit_head/hit_arm_l/... ，共 **99 条语音**）
+  - 口型 `data/skinship_mouth.json` → 传给页面 `__dyn.fuki(text, ms, mouth, vfrm, charMs)`
+  - 命中 `data/hit_zones.json`（模型空间 `[l,t,r,b]`，8 个部位，按 `order` 先命中先算）
+  - 语音 `audio/<id>.wav`（**注意：workspace 里的 `.at9.wav` 其实是标准 16-bit PCM WAV**，
+    RIFF/fmt=1/48000Hz/mono，**不需要解码**，直接 `<audio>` 播）
+- 交互：点角色不同部位触发不同台词；右侧面板可切 bad/normal/good 档位、开/关自动说话。
+- 语音/数据是**生成物**（`work/_web_assets.js` 从 `transplant/Android/assets` 和 `voice/` 拷出来），
+  已在 `.gitignore` 里忽略，换机器要重跑一次。
+
+### 单文件 .html（已支持）
+
+```powershell
+node web/build_single.js                        # 默认：suit=af（最小一套）+ 内嵌 12 条语音 → 28 MB
+node web/build_single.js --suit=ab --voices=all # 全套 15 套里选一套 + 99 条语音（约 60 MB）
+node web/build_single.js --voices=none          # 只内嵌模型，无语音（约 22 MB）
+```
+
+产物 `web/skinship_single.html`：**模型/数据/语音全部 base64 内嵌**，运行时用 Blob URL 喂给引擎的
+XHR/fetch，因此**双击本地文件（file://）也能跑**，不依赖服务器。
+
+- 已验证：7 个 script 块语法全过、**0 个外部引用**、体积 28.1 MB；
+- 未验证：浏览器实际渲染（本机无浏览器自动化环境）。
+- 体积构成：一套模型 ≈ 15 MB（driver 0.43 + body 5.5 + head 8.6 + diff 0.47，取最小一套 af）、
+  语音 12 条 ≈ 4.9 MB。
+
+### 真机实测（2026-12-06，vivo V2548A / Android 16 / vivo 浏览器）
+
+| 方式 | 结果 |
+|---|---|
+| HTTP（PC 起服务 + `adb reverse tcp:8080 tcp:8080`） | ✅ 角色渲染 + 自动台词气泡正常（"艾露那种的，体型比较好吗？…真的吗？"） |
+| **`file://` 直接打开单文件**（推送到 `/sdcard/Download/skinship_single.html`） | ✅ **同样渲染 + 台词气泡正常**（"嗯？肚子饿了吗？那，出去买点吃的吧"）⇒ 真的"单个 .html 双击就能看" |
+
+- 竖屏下气泡会盖住角色（页面是按 16:9 设计的）⇒ **建议横屏**打开。
+- 语音受浏览器**自动播放策略**限制：首次需要点一下页面（任意触摸）解锁音频；之后 `<audio>` 才能播。
+- 单文件再生成：`node web/build_single.js --suit=af --voices=12`（当前产物 28.1 MB，7 段 script 语法全过、0 外部引用）。

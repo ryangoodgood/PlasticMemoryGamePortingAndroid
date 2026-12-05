@@ -163,3 +163,8 @@ _shots/
 
 # EX569：web/webgl 是指向 transplant/Android/assets_eluna/webgl 的 junction（261 MB），不进仓库
 web/webgl/
+# EX570：web 的语音/数据/单文件都是生成物（体积大、可由脚本重建）
+web/audio/
+web/data/
+web/skinship_single.html
+work/_web_assets.js
