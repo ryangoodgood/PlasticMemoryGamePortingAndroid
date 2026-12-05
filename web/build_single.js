@@ -22,7 +22,8 @@ function mb(n) { return (n / 1048576).toFixed(1); }
 const ALL = ['aa','ab','ac','ad','ae','af','ag','ah','ai','aj','ak','al','am','ao','an'];
 
 // 语音是 48kHz/16bit/mono PCM WAV；内嵌前按整数倍降采样（默认 16kHz），体积降到 1/3，语音完全够用。
-const VOICE_RATE = parseInt(arg('voice-rate', '16000'), 10) || 16000;
+// 默认 24kHz：比 8kHz 好听很多（语音带宽 12kHz），体积又可接受；--voice-rate=48000 就是原始 PCM。
+const VOICE_RATE = parseInt(arg('voice-rate', '24000'), 10) || 24000;
 function downsampleWav(buf, targetRate) {
   if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') return buf;
   const fmt = buf.readUInt16LE(20), ch = buf.readUInt16LE(22), rate = buf.readUInt32LE(24);
@@ -30,16 +31,24 @@ function downsampleWav(buf, targetRate) {
   if (fmt !== 1 || ch !== 1 || bits !== 16 || !rate || targetRate >= rate) return buf;
   const factor = Math.round(rate / targetRate);
   if (factor < 2) return buf;
-  const n = Math.floor((buf.length - 44) / 2 / factor);
+  const srcN = Math.floor((buf.length - 44) / 2);
+  const n = Math.floor(srcN / factor);
   const out = Buffer.alloc(44 + n * 2);
   buf.copy(out, 0, 0, 44);
   out.writeUInt32LE(36 + n * 2, 4);
   out.writeUInt32LE(targetRate, 24);
   out.writeUInt32LE(targetRate * 2, 28);
   out.writeUInt32LE(36 + n * 2 - 36, 40);
+  // 居中窗（长度 2*factor）求和再取均值：比直接 factor 点抽样少一点混叠，高频损失可接受
+  const win = factor * 2;
   for (let i = 0; i < n; i++) {
-    let s = 0; for (let k = 0; k < factor; k++) s += buf.readInt16LE(44 + (i * factor + k) * 2);
-    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(s / factor))), 44 + i * 2);
+    const c = i * factor + (factor >> 1);
+    let s = 0, cnt = 0;
+    for (let k = c - win / 2; k < c + win / 2; k++) {
+      if (k < 0 || k >= srcN) continue;
+      s += buf.readInt16LE(44 + k * 2); cnt++;
+    }
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(s / Math.max(1, cnt)))), 44 + i * 2);
   }
   return out;
 }

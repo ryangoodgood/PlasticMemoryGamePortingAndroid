@@ -141,3 +141,24 @@ node web/build_single.js --suits=aa --voices=12 --voice-rate=8000 --out=skinship
 1. **点选换装后衣服没真正换**：页面 `__dyn.changeSuit(code)` 在网页环境里没生效（Android 端可用），需查它请求的资源名/前置条件；
 2. 语音首次要**点一下页面**解锁（浏览器自动播放策略）；
 3. 手机浏览器 file:// 大文件限制（见上表）。
+
+## 2026-12-06 追加：语音音质提升（EX572）
+
+上一版把语音降到 **8 kHz** 确实糊了。现在按用途分三档，默认 **24 kHz**：
+
+| 产物 | 语音 | 单文件 | 用途 |
+|---|---|---|---|
+| `web/skinship_hifi.html` | **48 kHz 原始 PCM**（无损） | **58.4 MB** | 电脑/局域网，音质与原版一致 |
+| `web/skinship_single.html` | **24 kHz**（带宽 12 kHz） | **38.7 MB** | 默认推荐；HTTP / 电脑 |
+| `web/skinship_phone.html` | 16 kHz，8 条 | **4.3 MB** | 手机 `file://` 双击（浏览器限 <≈6 MB） |
+
+```powershell
+node web/build_single.js                          # 24k 默认（38.7 MB）
+node web/build_single.js --voice-rate=48000 --out=skinship_hifi.html   # 48k 无损（58.4 MB）
+node web/build_single.js --suits=aa --voices=8 --voice-rate=16000 --out=skinship_phone.html  # 手机版
+```
+
+降采样也改进了：从"直接抽点"改成**居中窗（2×factor）求均值**的低通，混叠更少、齿音更干净。
+已校验内嵌 WAV 头：main=24000 Hz、light=16000 Hz、hifi=48000 Hz。
+
+> 另：workspace 里 `voice/*.at9.wav` 本来就是 48 kHz/16-bit PCM，所以 48k 档就是**原音**，没有任何二次编码损失。
