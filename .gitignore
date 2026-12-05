@@ -160,3 +160,6 @@ transplant/_r26ev/
 _tools/
 _shots/
 .dsh/
+
+# EX569：web/webgl 是指向 transplant/Android/assets_eluna/webgl 的 junction（261 MB），不进仓库
+web/webgl/
