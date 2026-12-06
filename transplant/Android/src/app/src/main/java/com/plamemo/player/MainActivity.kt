@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX576 adv-trans-bt-auto-readed")
+        log("build EX577 multivoice-bgfreeze")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2533,6 +2533,8 @@ class MainActivity : AppCompatActivity() {
      * 我们以前是「等完语音再起 autoWait」⇒ 每句多停 1.2s（EX550 修“偏快”时过度补偿）。
      */
     private var autoEndTick = 0L
+    /** EX577：进后台的时刻（0 = 在前台）；恢复时用它把渲染器的墙钟起点整体后移 = PC 的冻结语义 */
+    private var pausedAt = 0L
 
     private val autoRunnable = object : Runnable {
         override fun run() {
@@ -4419,7 +4421,22 @@ class MainActivity : AppCompatActivity() {
         // 口型：vols（60fps 三态）+ vn（角色名），语音解码完再开播放头
         val v = o.optString("v", "")
         val g = ++voiceGen
-        if (v.isEmpty()) {
+        val vsArr = o.optJSONArray("vs")
+        if (vsArr != null && vsArr.length() > 1) {
+            // EX577：群戏/多人同时说话 —— PC playVoice 遍历全部 voice（并发 3），旧数据只取第一条
+            val specs = ArrayList<VoiceSpec>(vsArr.length())
+            for (k in 0 until vsArr.length()) {
+                val e = vsArr.optJSONObject(k) ?: continue
+                if (e.optInt("np", 0) == 1) continue      // PC: scene && noplay ⇒ 这条不播
+                val nm = e.optString("v", "")
+                if (nm.isEmpty()) continue
+                val va = e.optJSONArray("vols")
+                val vols = if (va != null && va.length() > 0) IntArray(va.length()) { va.getInt(it) } else null
+                specs.add(VoiceSpec(nm, vols, e.optString("n", "")))
+            }
+            if (specs.isEmpty()) AudioPlayer.stopVoice()
+            else pool.execute { playVoicesMulti(specs, g) }
+        } else if (v.isEmpty()) {
             // 这一句没语音 ⇒ 立刻掐掉上一句的（引擎也是新行开始就停上一条）
             AudioPlayer.stopVoice()
         } else {
@@ -7603,6 +7620,34 @@ class MainActivity : AppCompatActivity() {
         return pcm
     }
 
+    /** EX577：同一句里的多条语音（角色名、口型、是否 noplay） */
+    private data class VoiceSpec(val voice: String, val vols: IntArray?, val who: String)
+
+    /** EX577：多语音并发（PC playVoice 是 foreach voices）；口型先绑第一条带 vols 的 */
+    private fun playVoicesMulti(specs: List<VoiceSpec>, gen: Int) {
+        try {
+            val clips = ArrayList<AudioPlayer.VoiceClip>(specs.size)
+            var leadVols: IntArray? = null
+            var leadWho = ""
+            for (s in specs) {
+                val pcm = decodeEntry(voiceIdx, voiceCh, voiceBase, s.voice) ?: continue
+                if (gen != voiceGen) return          // 解码期间又翻页了 ⇒ 别开口
+                clips.add(AudioPlayer.VoiceClip(pcm, Atrac9.sampleRate(), Atrac9.channels(), 1f, s.voice))
+                if (leadVols == null && s.vols != null && s.vols.isNotEmpty()) {
+                    leadVols = s.vols; leadWho = s.who
+                }
+            }
+            if (clips.isEmpty()) return
+            val dur = AudioPlayer.playVoices(clips)
+            log("playVoices n=" + clips.size + " dur=" + dur + " " + specs.joinToString(",") { it.voice })
+            val lv = leadVols
+            if (lv != null) ui.post {
+                renderer.setLip(lv, leadWho)
+                animateFor(maxOf(dur.toLong(), 300L))
+            }
+        } catch (e: Throwable) { }
+    }
+
     private fun playVoice(name: String, vols: IntArray?, vn: String, gen: Int) {
         try {
             val pcm = decodeEntry(voiceIdx, voiceCh, voiceBase, name) ?: return
@@ -7719,6 +7764,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // EX577：冻结语义 —— 把渲染器时钟后移暂停时长（打字机/转场/黑幕/口型/等待三角都停住）
+        if (pausedAt > 0L) {
+            val d = android.os.SystemClock.uptimeMillis() - pausedAt
+            pausedAt = 0L
+            if (d > 0L) renderer.shiftClocks(d)
+            if (autoMode || skipMode) scheduleAuto()
+            view.requestRender()
+            log("resume: 冻结时钟后移 " + d + "ms")
+        }
         hideSystemBars()
         // EX566：回前台 = 报告"正在游戏玩法"（平台据此给性能/温控优待）
         PerfMode.setPlaying(this, true)
@@ -7734,6 +7788,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // EX577：PC 是帧驱动 —— 后台时时间不走、AUTO/SKIP 不推进。这里摘掉轮询回调并记录暂停时刻。
+        pausedAt = android.os.SystemClock.uptimeMillis()
+        ui.removeCallbacks(autoRunnable)
+        autoRevT0 = 0L; autoEndTick = 0L
         getSharedPreferences("save", 0).edit()
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()

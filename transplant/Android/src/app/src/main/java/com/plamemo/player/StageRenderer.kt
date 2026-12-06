@@ -234,6 +234,21 @@ class StageRenderer(
         lipStart = android.os.SystemClock.uptimeMillis()
     }
 
+    /**
+     * EX577：切后台冻结时钟。PC 的时间只在 `suspend()` 帧推进（envplayer.nut:2402-2409），
+     * 最小化回来应停在离开那一拍；我们所有动画都挂在 `uptimeMillis()` 上，
+     * 所以恢复时把「墙钟起点」整体后移暂停时长即可（等价于暂停期间时间不走）。
+     */
+    fun shiftClocks(pausedMs: Long) {
+        if (pausedMs <= 0L) return
+        fun s(v: Long) = if (v > 0L) v + pausedMs else v
+        revealStart = s(revealStart); winStart = s(winStart); waitEpoch = s(waitEpoch)
+        animStart = s(animStart); emoStart = s(emoStart); lipStart = s(lipStart)
+        if (transMs > 0) transStart = s(transStart)
+        if (btMs > 0) btStart = s(btStart)
+        if (msgWinHideT0 != 0L) msgWinHideT0 += pausedMs
+    }
+
     // ===== EX468：按需渲染的判据 =====
     /**
      * 这一帧"有没有东西在动"。判据**偏保守**：只要不确定就返回 true（宁可多画一帧，也不让动画停住）。

@@ -20,7 +20,8 @@ import kotlin.math.min
  *  ⑤ 写线程提到 AUDIO 优先级，避免被 GL/解码线程抢 CPU 导致欠载。
  */
 object AudioPlayer {
-    private var voice: AudioTrack? = null
+    /** EX577：PC 同一句台词可以有 2–5 条 voice 同时播（envplayer.nut:2033-2100 playVoice 遍历全部，并发上限 3） */
+    private val voices = ArrayList<AudioTrack>()
 
     /**
      * 一条 BGM 轨 + 它的世代号（EX48-②）。
@@ -141,29 +142,47 @@ object AudioPlayer {
         t
     } catch (e: Throwable) { null }
 
-    /** EX550（P0-4）：语音预计结束时刻 —— PC 的 AUTO 会先等 `voice.getAllPlaying()` 再计时 */
+    /** EX550（P0-4）：语音预计结束时刻（取所有并发轨的最大值）—— PC 的 AUTO 会先等 `voice.getAllPlaying()` 再计时 */
     @Volatile private var voiceEndAt = 0L
     /** 语音还在播吗（AUTO 等待用）。到点后自动视为结束，不依赖回调。 */
-    fun isVoicePlaying(): Boolean = voice != null && android.os.SystemClock.uptimeMillis() < voiceEndAt
+    fun isVoicePlaying(): Boolean = voices.isNotEmpty() && android.os.SystemClock.uptimeMillis() < voiceEndAt
 
-    /** 返回时长（毫秒）—— 口型要按这段时间跑播放头。EX48-②：加锁（voice/ses 是共享字段） */
+    /** EX577：一条待播语音 —— 同一句里的 2–5 条一起起播（PC playVoice 是 foreach voices） */
+    class VoiceClip(val pcm: ShortArray, val sampleRate: Int, val channels: Int,
+                    val gain: Float = 1f, val name: String = "")
+
+    /** 播一组语音，返回最长时长（毫秒；口型/重绘窗口用） */
     @Synchronized
-    fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int {
+    fun playVoices(clips: List<VoiceClip>): Int {
         stopVoice()
-        val pcm = faded(src, channels)
-        voice = staticTrack(pcm, sampleRate, channels, AudioAttributes.USAGE_MEDIA, volVoice) ?: return 0
-        val frames = pcm.size / maxOf(1, channels)
-        val dur = (frames * 1000L / maxOf(1, sampleRate)).toInt()
-        voiceEndAt = android.os.SystemClock.uptimeMillis() + dur
-        return dur
+        val now = android.os.SystemClock.uptimeMillis()
+        var end = now
+        for (c in clips) {
+            val pcm = faded(c.pcm, c.channels)
+            val t = staticTrack(pcm, c.sampleRate, c.channels, AudioAttributes.USAGE_MEDIA,
+                (volVoice * c.gain).coerceIn(0f, 1f)) ?: continue
+            voices.add(t)
+            val frames = pcm.size / maxOf(1, c.channels)
+            val dur = frames * 1000L / maxOf(1, c.sampleRate)
+            if (now + dur > end) end = now + dur
+        }
+        voiceEndAt = end
+        return (end - now).toInt()
     }
 
+    /** 返回时长（毫秒）—— 口型要按这段时间跑播放头。EX48-②：加锁（voices/ses 是共享字段） */
+    @Synchronized
+    fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int =
+        playVoices(listOf(VoiceClip(src, sampleRate, channels, 1f, "")))
+
+    /** EX577（PC VOICESTOPFADE=100，envplayer.nut:1127/2039）：语音停止淡出 100 ms */
     @Synchronized
     fun stopVoice() {
         voiceEndAt = 0L
-        val t = voice ?: return
-        voice = null
-        fadeOutAndRelease(t, 40, volVoice)
+        if (voices.isEmpty()) return
+        val old = ArrayList(voices)
+        voices.clear()
+        for (t in old) fadeOutAndRelease(t, 100, volVoice)
     }
 
     // ===== EX458（P0-1）：循环音效（PC 的 lse / lse2，world.nut:1849-1863 的 loop:1 + state）=====
