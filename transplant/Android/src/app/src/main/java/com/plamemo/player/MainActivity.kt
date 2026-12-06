@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX566 perfmode")
+        log("build EX576 adv-trans-bt-auto-readed")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2527,17 +2527,23 @@ class MainActivity : AppCompatActivity() {
 
     /** EX441：自动模式"整句停留"的起算时刻（= 文字打完那一拍）。0 = 还没打完 */
     private var autoRevT0 = 0L
+    /**
+     * EX576（PC envplayer.nut:4759-4800）：AUTO 的翻页时刻 = max(语音结束, 打字结束 + autoWait)。
+     * PC 在 waitKey 进门时先算 endTick = now + autoWait，等完语音后只用「剩余时间」。
+     * 我们以前是「等完语音再起 autoWait」⇒ 每句多停 1.2s（EX550 修“偏快”时过度补偿）。
+     */
+    private var autoEndTick = 0L
 
     private val autoRunnable = object : Runnable {
         override fun run() {
             if (!autoMode && !skipMode) return
-            if (exo != null || waitingChoice) { autoRevT0 = 0L; ui.postDelayed(this, 150); return }
+            if (exo != null || waitingChoice) { autoRevT0 = 0L; autoEndTick = 0L; ui.postDelayed(this, 150); return }
             // EX538（③ backlog 关闭闪烁的取证假设）：面板/菜单/弹窗开着时 ADV **不该推进** ——
             // PC 的 isSystemSkipDisable()（envplayer.nut:3196-3203）在 msgMode / 选项目时禁跳；
             // 我们原来照样推进 ⇒ 关面板那一窗可能正撞上换场（draw.log 里 chars 1→0→1，f=644–658）。
             if (renderer.backlogOpen() || renderer.choicesOpen() || renderer.saveLoadOpen() ||
                 renderer.titlePanelOpen() || renderer.sysMenuOpen() || renderer.dialogYesNoOpen()) {
-                autoRevT0 = 0L
+                autoRevT0 = 0L; autoEndTick = 0L
                 ui.postDelayed(this, 100)
                 return
             }
@@ -2546,7 +2552,7 @@ class MainActivity : AppCompatActivity() {
                 skipMode = false
                 syncBadges()
                 skipBtn.alpha = 0.5f
-                autoRevT0 = 0L
+                autoRevT0 = 0L; autoEndTick = 0L
                 log("skip stop: unread at " + sceneKey + " #" + li)
                 return
             }
@@ -2560,26 +2566,26 @@ class MainActivity : AppCompatActivity() {
             if (skipMode && !autoMode) {
                 renderer.revealNow()          // 整句瞬显（= PC textSkipMode）
                 renderer.cutTransitions()     // 转场直接收掉（= PC stopTransition）
-                autoRevT0 = 0L
+                autoRevT0 = 0L; autoEndTick = 0L
                 skipCount++
                 // EX539：每帧一行的取数口（PC 是 do-while 每帧跑一次；80ms 只有 12.5 行/秒）
                 if (skipCount % 60 == 0) log("skip: " + skipCount + " lines (" + sceneKey + " #" + li + ")")
                 next()                        // 一帧一行
                 return
             }
-            if (!renderer.revealed()) { autoRevT0 = 0L; ui.postDelayed(this, 30); return }
-            // EX550（P0-4）：PC 的 AUTO 先 `while(this.voice.getAllPlaying() && isAuto()) workSync()`，
-            // 等语音播完**才**开始算 autoWait（envplayer.nut:4771-4783）。以前我们直接计时 ⇒
-            // 带语音的台词少等一整段语音（2–5s），语音被下一句掐断，这是"自动偏快"的真因。
+            if (!renderer.revealed()) { autoRevT0 = 0L; autoEndTick = 0L; ui.postDelayed(this, 30); return }
+            // EX550（P0-4）：PC 的 AUTO 先 `while(this.voice.getAllPlaying() && isAuto()) workSync()`
+            // 等语音播完；但 EX576 按 PC 公式修正：**endTick 在打字结束时就算死**，
+            // 等完语音后只用剩余时间 ⇒ 翻页时刻 = max(语音结束, 打字结束 + autoWait)。
+            val now = android.os.SystemClock.uptimeMillis()
+            if (autoMode && !skipMode && autoEndTick == 0L) autoEndTick = now + autoWaitMs
             if (autoMode && !skipMode && AudioPlayer.isVoicePlaying()) {
                 autoRevT0 = 0L
                 ui.postDelayed(this, 100)
                 return
             }
-            val now = android.os.SystemClock.uptimeMillis()
-            if (autoRevT0 == 0L) autoRevT0 = now
-            val wait = autoWaitMs
-            if (now - autoRevT0 >= wait) { autoRevT0 = 0L; next(); return }
+            if (autoEndTick == 0L) autoEndTick = now + autoWaitMs
+            if (now >= autoEndTick) { autoRevT0 = 0L; autoEndTick = 0L; next(); return }
             ui.postDelayed(this, 30)
         }
     }
@@ -2590,7 +2596,7 @@ class MainActivity : AppCompatActivity() {
         syncBadges()
         ui.removeCallbacks(autoRunnable)
         // EX441：换行只负责"重新上膛"，真正计时在 autoRunnable 里从 revealed() 那一刻起算。
-        autoRevT0 = 0L
+        autoRevT0 = 0L; autoEndTick = 0L
         // 自动模式的间隔来自 PC 配置：envplayer.nut:3228 autoWait = (1 - autoSpeed) * 2000（默认 0.4 → 1200 ms）
         // EX539（PC 口径）：skip 是「每帧一行」（envplayer.nut:4945-4986 的 do-while 每帧一次），
         // 以前 80ms ⇒ 12.5 行/秒，比 PC 慢 4 倍；改 16ms ≈ 一帧。auto 仍是 30ms 的轮询。
@@ -4217,6 +4223,18 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
+    /** EX576：场景结束时整场置读（PC setReaded(texts.len()+3)；无 texts 时 2） */
+    private fun markSceneReadAll() {
+        val old = sceneReaded[sceneKey]
+        var lastTx = -1
+        for (k in 0 until lines.length()) {
+            val v = lines.optJSONObject(k)?.optInt("tx", -1) ?: -1
+            if (v > lastTx) lastTx = v
+        }
+        val nt = if (lastTx >= 0) lastTx + 4 else 2
+        if (old == null || nt > old[1]) sceneReaded[sceneKey] = intArrayOf(old?.getOrNull(0) ?: 0, nt)
+    }
+
     private fun next() {
         if (exo != null) { skipMovie(); return }
         if (waitingChoice) return
@@ -4227,6 +4245,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun endScene() {
         val o = scene ?: return
+        // EX576（PC envplayer.nut:5814-5825 doNextScene）：走完一个场景 = 整场标已读
+        markSceneReadAll()
         // [G] autoSaveMode bit1（场景切换自动存档），savesystem.nut:6036-6045
         autoSavePc()
         val nk = afterScene(o)
@@ -4311,8 +4331,10 @@ class MainActivity : AppCompatActivity() {
         // EX459：画面内平移（bgxy / cgxy，只在真有偏移的行出现）
         val bgXY = readXY(o, "bgxy", bgs.size)
         val cgXY = readXY(o, "cgxy", cgs.size)
+        // EX576：blacktrans 拆成「begin/end + 颜色」；PC 总时长 = begin.time + end.time（envenv.nut:659-698）
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
-            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0), bgXY, cgXY)
+            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0),
+            o.optInt("btb", 0), o.optInt("btc", -16777216), bgXY, cgXY)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
         runCatching {
             val want = ArrayList<String>(16)
@@ -4330,7 +4352,7 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
         // 重绘循环必须覆盖最长的淡入/淡出，否则 RENDERMODE_WHEN_DIRTY 会把画面停在半透明那一帧
         val fadeMax = maxOf(
-            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, o.optInt("tr", 0),
+            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, o.optInt("tr", 0), o.optInt("bt", 0),
             cs.maxOfOrNull { it.animMs } ?: 0, gone.maxOfOrNull { it.animMs } ?: 0
         )
         // EX441：重绘窗口要跟**当前生效**的每字毫秒走（以前写死 28ms；慢档会停在半句）
@@ -4349,7 +4371,8 @@ class MainActivity : AppCompatActivity() {
         // 这一句是否读过（PC 导入的 rdscene）：tx < 该场景已读文本数
         val rdInfo = sceneReaded[sceneKey]
         val tx = o.optInt("tx", -1)
-        curIsRead = rdInfo != null && tx >= 0 && tx < rdInfo[1]
+        // EX576（PC envplayer.nut:3405-3408）：isReaded(tx) = getReaded >= tx+2
+        curIsRead = rdInfo != null && tx >= 0 && rdInfo[1] >= tx + 2
         curWho = who; curText = text
         // [G] savesystem.nut:900-913 setReaded(sceneId, value)：把"读到第几句"写进 rdscene
         if (tx >= 0) {

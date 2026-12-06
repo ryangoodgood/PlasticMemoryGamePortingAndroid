@@ -10,8 +10,8 @@
 | `transplant/Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
 | `hifi/` | **小屋（アイラの部屋）网页版/HiFi**：`index.html` + `serve.js` + `build_single.js`（单文件打包，15 套内嵌）；`webgl/` 软链到 `transplant/Android/assets_eluna/webgl`（不占双份空间） | `node hifi/serve.js 8080` → http://127.0.0.1:8080/ ；说明见 `hifi/README.md` |
 | `GUI/` | **剧本编辑器（GUI 子项目）**：`剧本编辑器.html` + `资源/` + `备份/` + `doc/` | 编辑器文档 = `GUI/doc/编辑器.md` |
-| `docs/` | 文档，**共 16 篇**（进度总览 402 条） —— `必读/`（2 篇，先读）、`参考/`（5 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
-| `工作记录.md` | 逐轮施工日志（最新 **804**） | 每轮追加一行 |
+| `docs/` | 文档，**共 17 篇**（进度总览 406 条） —— `必读/`（2 篇，先读）、`参考/`（6 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `工作记录.md` | 逐轮施工日志（最新 **808**） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
 | `Plastic Memories.exe` | PC 原版 exe（反汇编/审计用） | 审计报告都引它，别删 |
@@ -73,5 +73,5 @@
 | 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
 | 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |
 
-**根目录条目**：整理前 **51** 个 → 现在 **26** 个（21 目录 + 5 文件：`Android` `docs` `work` `_shots` `_archive` `transplant/_r26ev` `transplant/_avd` `_tools` `game` `GUI` `sound` `voice` `test` `out` `tools` `口型*` `字体(font)` `.git` `.dsh` … + `README-目录.md` `.gitignore` `工作记录.md` `Plastic Memories.exe` `pm-player-full-EX537.apk`）。
+**根目录条目**：整理前 **51** 个 → 现在 **26** 个（21 目录 + 5 文件：`Android` `docs` `work` `_shots` `_archive` `transplant/_r26ev` `transplant/_avd` `_tools` `game` `GUI` `sound` `voice` `test` `out` `tools` `口型*` `字体(font)` `.git` `.dsh` … + `README-目录.md` `.gitignore` `工作记录.md` `Plastic Memories.exe`）。**2026-12-07 注**：`Android/`、`_r26ev/`、全量包等已迁入 `transplant/`（EX560/EX573），全量包在 `transplant/pm-player-full-EX537.apk`。
 **可再释放**：`_archive/`（8.7 GB）、`transplant/_avd/`（14 GB，只用于模拟器）、`_shots/` 里 EX500 以前的轮次（~1 GB）。

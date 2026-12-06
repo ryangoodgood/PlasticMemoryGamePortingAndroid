@@ -17,7 +17,7 @@ hifi/
 
 ```powershell
 cd <工作区>
-node web\serve.js 8080
+node hifi\serve.js 8080
 # 浏览器打开 http://127.0.0.1:8080/
 ```
 

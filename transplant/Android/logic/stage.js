@@ -163,8 +163,8 @@ function applyNodeData(d, st) {
   }
 }
 
-/** 一条指令（CMD）对状态的影响 */
-function applyCmd(v, st) {
+/** 一条指令（CMD）对状态的影响（rowIdx 用于记录「转场发生在哪一行之前」） */
+function applyCmd(v, st, rowIdx) {
   if (!Array.isArray(v) || typeof v[0] !== "string") return;
   if (v[0] === "sysmovie") { st.movie = v[2]; st.msgoff = true; return; }
   if (v[0] === "msgoff") { st.msgoff = true; return; }
@@ -191,7 +191,8 @@ function applyCmd(v, st) {
       }
       i += 2; continue;
     }
-    if (op === "trans") { st.trans = arg; i += 2; continue; }
+    // EX576：记录转场发生在哪一行（烘焙侧要区分「这一句前面是否刚有命令行 @trans」）
+    if (op === "trans") { st.trans = arg; st.transRow = rowIdx; i += 2; continue; }
     if (op === "wait") { i += 2; continue; }
     if (op === "msgoff") { st.msgoff = true; i += 1; continue; }
     if (op === "msgchange") { st.msgoff = false; i += 2; continue; }
@@ -227,7 +228,7 @@ function buildStage(rows, scene, rowIdx) {
   for (let i = 0; i <= rowIdx && i < rows.length; i++) {
     const r = rows[i];
     if (r.kind === "OBJ") applyNodeData(r.node[1] && r.node[1].data, st);
-    else if (r.kind === "CMD") applyCmd(r.v, st);
+    else if (r.kind === "CMD") applyCmd(r.v, st, i);
     else if (r.kind === "TEXT") {
       const tr = scene.texts ? scene.texts[r.outer - 1] : null;
       if (tr && tr[5]) applyNodeData(tr[5].data, st);

@@ -81,6 +81,9 @@ class StageRenderer(
     @Volatile private var transStart = 0L
     /** blacktrans：整屏先淡到黑、再淡回来 */
     @Volatile private var btMs = 0
+    /** EX576：blacktrans 的 begin/end 分界与颜色（PC 总时长 = begin+end；颜色 0xFF000000|bgcolor） */
+    @Volatile private var btBeginMs = 0
+    @Volatile private var btArgB = -16777216
     @Volatile private var btStart = 0L
     @Volatile private var globalAlpha = 1f
     /** 截帧请求：下一次绘制完成后把画面读成 Bitmap（存档缩略图用） */
@@ -167,14 +170,19 @@ class StageRenderer(
         cg: List<String>, cgF: IntArray, gone: List<CharSpec> = emptyList(),
         emo: List<EmoSpec> = emptyList(), trMs: Int = 0,
         trRule: String = "", trVague: Int = 64, bt: Int = 0,
+        // EX576：blacktrans 的 begin 时长与 ARGB 颜色（bgcolor=-1 ⇒ 白闪）
+        btBegin: Int = 0, btColor: Int = -16777216,
         // EX459：画面内平移（舞台像素，来自脚本的 action.xpos/ypos）。高身材 CG/bg 靠它"先看一部分再平移看另一部分"。
         bgXY: List<FloatArray> = emptyList(), cgXY: List<FloatArray> = emptyList()
     ) {
         bgOff = bgXY; cgOff = cgXY
         if (bt > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
-            btMs = bt; btStart = android.os.SystemClock.uptimeMillis()
-        } else btMs = 0
+            btMs = bt
+            btBeginMs = if (btBegin in 1 until bt) btBegin else bt / 2
+            btArgB = btColor
+            btStart = android.os.SystemClock.uptimeMillis()
+        } else { btMs = 0; btBeginMs = 0 }
         // 整帧转场：把「切换前」的舞台留一份（必须在覆盖 bgFiles/chars 之前抓）
         if (trMs > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
@@ -983,9 +991,12 @@ class StageRenderer(
             if (f.isEmpty()) continue
             drawStage1to1(f, layerAlpha(cgFade, i), cgOff.getOrNull(i))
         }
-        // ③'' blacktrans：前半段让旧画面**完全盖住**新画面并压黑，后半段露新画面、黑幕退场
-        val btT = if (btMs > 0) ((android.os.SystemClock.uptimeMillis() - btStart).toFloat() / btMs).coerceIn(0f, 1f) else 1f
-        if (btMs > 0 && btT < 0.5f) {
+        // ③'' blacktrans（EX576 按 PC envenv.nut:659-698 / envsystem.nut:251-282）：
+        //      0..begin：旧画面完全盖住新画面，黑幕 alpha 0→1（淡到黑）
+        //      begin..total：新画面已就位，黑幕 alpha 1→0（淡回）
+        //   旧实现只烘 begin（= 总时长一半）且 50/50 切分 ⇒ 每段只有 PC 的 1/4 时长；颜色也没带上。
+        val btEl = if (btMs > 0) (android.os.SystemClock.uptimeMillis() - btStart).toInt() else 0
+        if (btMs > 0 && btEl < btBeginMs) {
             for (f in prevStageBgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
             for (c in prevStageChars) drawChar(c)
             for (f in prevStageCgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
@@ -1047,9 +1058,15 @@ class StageRenderer(
         // ④''' EX442：游戏内 HELP（对象 help）—— 盖在游戏/系统菜单之上，用 type=7 掩膜揭开
         if (helpFromAdv && titlePanel == "pm_help") drawAdvHelp()
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
-        if (btMs > 0 && btT < 1f) {
-            val a = if (btT < 0.5f) btT * 2f else (1f - btT) * 2f
-            drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, a)
+        if (btMs > 0 && btEl < btMs) {
+            val a = if (btEl < btBeginMs)
+                btEl.toFloat() / maxOf(1, btBeginMs)
+            else
+                1f - (btEl - btBeginMs).toFloat() / maxOf(1, btMs - btBeginMs)
+            val cr = ((btArgB shr 16) and 0xFF) / 255f
+            val cg2 = ((btArgB shr 8) and 0xFF) / 255f
+            val cb = (btArgB and 0xFF) / 255f
+            drawSolid(0f, 0f, 960f, 544f, cr, cg2, cb, a.coerceIn(0f, 1f))
         }
         if (profOn) { profMarkTo(3); profFlush(System.nanoTime() - t0Nanos) }
         recordFrame(t0)
