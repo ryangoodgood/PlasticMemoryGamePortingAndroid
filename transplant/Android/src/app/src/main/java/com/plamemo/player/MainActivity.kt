@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX579 delayrun-timeline")
+        log("build EX580 textlayout-flags")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1632,6 +1632,12 @@ class MainActivity : AppCompatActivity() {
             renderer.setGlyphTopPad(v)
             log("glyph top pad = " + v)
         }
+        // EX580（R5）：文本排版开关 —— textlines N（0=自动按几何算，默认 3 行）/ kinsoku 0 / indent 1
+        renderer.setTextLayout(
+            intent?.getIntExtra("textlines", 0) ?: 0,
+            (intent?.getIntExtra("kinsoku", 1) ?: 1) != 0,
+            (intent?.getIntExtra("indent", 0) ?: 0) != 0
+        )
         // EX371：--ei twotap 1 → 标题菜单两段式（PC 口径：第一下只移焦点，第二下才决定）
         twoTapMode = (intent?.getIntExtra("twotap", 0) ?: 0) == 1
         if (twoTapMode) log("title: two-tap mode ON（PC decideButton 口径）")

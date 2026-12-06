@@ -1475,13 +1475,17 @@ class StageRenderer(
             val n = ((android.os.SystemClock.uptimeMillis() - revealStart) / msPerChar).toInt()
             body.take(n.coerceIn(0, body.length))
         }
-        // 断行与实画必须用同一套字距（width 字段，见编辑器 fontAdvOf）；
-        // 行数上限 = floor(框高 / 行高)（96/36 = 2），超出部分不画 —— 与编辑器一致。
-        val maxLines = maxOf(1, (bh / lineH).toInt())
-        val lines = wrapText(fontCodes, shown, bw)
+        // 断行与实画必须用同一套字距（width 字段，见编辑器 fontAdvOf）。
+        // EX580（PC TEXT_IGNORE={over=true}）：行数上限按「最后一行顶+字高 ≤ 框高」算：
+        //   96 高 / 36 行高 / 24 字 ⇒ (96-24)/36+1 = 3 行（旧 floor 只画 2 行，丢了第 3 行）。
+        val autoLines = maxOf(1, ((bh - bodySize) / lineH).toInt() + 1)
+        val maxLines = if (textMaxLines > 0) textMaxLines else autoLines
+        val firstIndent = if (indentFirstLine) advOf(fontCodes, "あ") else 0f
+        val lines = wrapText(fontCodes, shown, bw, firstIndent)
         for ((idx, ln) in lines.withIndex()) {
             if (idx >= maxLines) break
-            drawTextRun(fontCodes, "textfont24", ln, bx, by + 1f + idx * lineH + winDy, mr, mg, mbl)
+            val dx0 = if (idx == 0) firstIndent else 0f
+            drawTextRun(fontCodes, "textfont24", ln, bx + dx0, by + 1f + idx * lineH + winDy, mr, mg, mbl)
         }
         // EX424：等待三角贴在最后一行文字的右端（见 drawMsgWait 注释）
         drawMsgWait(if (msgWinMotion) motion("pm_main") else null, lines, bx, by, lineH, maxLines, winDy, wt)
@@ -1706,19 +1710,38 @@ class StageRenderer(
         return bodySize.toFloat()
     }
 
-    private fun wrapText(codes: Map<String, IntArray>, s: String, maxW: Float): List<String> {
+    private fun wrapText(codes: Map<String, IntArray>, s: String, maxW: Float, firstIndent: Float = 0f): List<String> {
         val out = ArrayList<String>()
         var cur = StringBuilder()
         var w = 0f
+        var first = true
         var i = 0
         while (i < s.length) {
             val cp = s.codePointAt(i)
             val key = String(Character.toChars(cp))
             i += Character.charCount(cp)
-            if (key == "\n") { out.add(cur.toString()); cur = StringBuilder(); w = 0f; continue }
+            if (key == "\n") { out.add(cur.toString()); cur = StringBuilder(); w = 0f; first = false; continue }
             if (key.length == 1 && invisible(key[0])) continue
             val a = advOf(codes, key)
-            if (w > 0f && w + a > maxW) { out.add(cur.toString()); cur = StringBuilder(); w = 0f }
+            val limit = if (first) maxW - firstIndent else maxW
+            if (w > 0f && w + a > limit) {
+                if (kinsokuOn && key.length == 1 && isHeadForbidden(key[0]) && cur.length > 1) {
+                    // 行頭禁則（追い出し）：把本行末字移到下一行，标点就不会落在行首
+                    val last = cur.last()
+                    cur.deleteCharAt(cur.length - 1)
+                    out.add(cur.toString())
+                    cur = StringBuilder(); cur.append(last); w = advOf(codes, last.toString())
+                } else if (kinsokuOn && cur.isNotEmpty() && isTailForbidden(cur.last())) {
+                    // 行末禁则：开括号不留在行末，一起挪到下一行
+                    val last = cur.last()
+                    cur.deleteCharAt(cur.length - 1)
+                    out.add(cur.toString())
+                    cur = StringBuilder(); cur.append(last); w = advOf(codes, last.toString())
+                } else {
+                    out.add(cur.toString()); cur = StringBuilder(); w = 0f
+                }
+                first = false
+            }
             cur.append(key); w += a
         }
         out.add(cur.toString())
@@ -1733,6 +1756,25 @@ class StageRenderer(
     /** 字形顶部的额外高度（舞台 px，EX376）。默认 1（≈2 设备 px）；`--ei gtpad N` 可现场调。 */
     @Volatile private var glyphTopPad = 0f
     fun setGlyphTopPad(v: Float) { glyphTopPad = v.coerceIn(0f, 6f) }
+
+    // ===== EX580（R5）：文本 flag / 排版开关 =====
+    /** 行数上限（0 = 自动：按「最后一行顶+字高 ≤ 框高」算，不再 floor(bh/lineH)） */
+    @Volatile private var textMaxLines = 0
+    /** 行首/行末禁则（PC basicrender.nut:3-15 恒定开启；实现用「追い出し」，待 PC 帧验证） */
+    @Volatile private var kinsokuOn = true
+    /** 首行缩进（PC 的 text.flag bit128=1 传 indent=1；几何待 PC 截图确认，默认关） */
+    @Volatile private var indentFirstLine = false
+    fun setTextLayout(maxLines: Int, kinsoku: Boolean, indent: Boolean) {
+        textMaxLines = maxLines.coerceIn(0, 8)
+        kinsokuOn = kinsoku
+        indentFirstLine = indent
+    }
+    /** 行首禁则（不能出现在行首）——取自 basicrender.nut 的 68 字集合（常用子集，足够覆盖本作文本） */
+    private val kinsokuHead = "、。，．,.：:；;！!？?）)]｝}」』】〕〉》〗〙〛ー～・…‥ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ゛゜ゝゞ々’”）"
+    /** 行末禁则（不能出现在行末）——开括号/引号 */
+    private val kinsokuTail = "（([｛{「『【〔〈《〖〘〚‘“"
+    private fun isHeadForbidden(c: Char): Boolean = kinsokuHead.indexOf(c) >= 0
+    private fun isTailForbidden(c: Char): Boolean = kinsokuTail.indexOf(c) >= 0
 
     private fun drawTextRun(
         codes: Map<String, IntArray>, fontName: String, s: String, x0: Float, yTop: Float,
@@ -3072,6 +3114,10 @@ class StageRenderer(
         var t = pcFormat(sysText(key))
         if (t.startsWith("%C")) t = t.substring(2)
         t = t.replace("\$S", sub)
+        // EX580：text.nut:28-55 —— $R/$E 只在 save/load 失败弹窗里出现；我们的写盘走内部存储，
+        // 没有 PC 的 HRESULT/result 上下文 ⇒ 用 0/00000000 占位，至少不把裸标记显示给玩家。
+        if (t.contains("\$R")) t = t.replace("\$R", "0")
+        if (t.contains("\$E")) t = t.replace("\$E", "00000000")
         val oldObj = dlgState?.substringBeforeLast('_')
         val newObj = state.substringBeforeLast('_')
         // 同一个窗口对象、且没在退场 ⇒ 原地换文本，不重播 show
