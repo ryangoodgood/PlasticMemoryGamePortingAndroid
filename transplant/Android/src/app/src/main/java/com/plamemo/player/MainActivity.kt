@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX582 audio-volume-fade")
+        log("build EX583 r8-device-accept")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2450,7 +2450,14 @@ class MainActivity : AppCompatActivity() {
             li = 0
             if (lines.length() > 0) {
                 if (pendingLi >= 0) { val p = pendingLi; pendingLi = -1; show(p.coerceIn(0, lines.length() - 1)) }
-                else show(0)
+                else {
+                    // EX583（R8 实机发现）：场景第一行自己的 pre 等待/关窗（@wait/envupdate wait/msgoff）
+                    // 以前 loadScene 直接 show(0)，把 R3 烘的 w/ew/mo 丢了。首行也要先走 gap。
+                    val r0 = lines.optJSONObject(0)
+                    val rawW = (r0?.optInt("w", 0) ?: 0) + (r0?.optInt("ew", 0) ?: 0)
+                    val w = if (skipMode && !autoMode) 0 else rawW
+                    if (w > 0) enterGap(0, w, r0?.optInt("mo", 0) == 1) else show(0)
+                }
                 // 读档/跳转补 BGM：换曲事件只写在【换曲那一行】，从中途恢复就再也碰不到了
                 if (curBgm.isEmpty()) {
                     val b = bgmBefore(li)
@@ -3199,8 +3206,10 @@ class MainActivity : AppCompatActivity() {
         // 都在 **tapAt 自己的后半段**里 ⇒ 全被判死。改成只在最后一步【推进正文】这里挡：
         // 菜单/面板/回想/选项/标题开着时，UP 不再驱动 ADV。
         if (renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen() ||
-            renderer.backlogOpen() || renderer.choicesOpen() || renderer.isTitle() || renderer.extraIsOpen()) return
-        // 3) 剧本
+            renderer.backlogOpen() || renderer.isTitle() || renderer.extraIsOpen()) return
+        // EX583（R8 实机发现）：选项面板的命中分支就在 tap() 开头，这里不能再把 choicesOpen 一起挡掉，
+        // 否则选项永远点不动（EX512/513 的回归在 EX557/560 改门禁时漏了）。
+        // 3) 剧本 / 选项
         tap()
     }
 
