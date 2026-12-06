@@ -49,6 +49,8 @@ object AudioPlayer {
     @Volatile private var volBgm = 0.6f
     @Volatile private var volSe = 0.6f
     @Volatile private var volVoice = 1f
+    /** EX582（R7）：每首 BGM 自己的 volume/100（PC replay.volume，0–100） */
+    @Volatile private var bgmGain = 1f
 
     /** 总线余量：PC 是「混音器里各轨 0.6」，Android 这边是直接送 AudioTrack，两轨相加就可能碰到 1.0 削波，
      *  所以整体留 15% 余量（0.6 → 0.51、0.667 → 0.567），听感差别很小，但语音+BGM 同时响时不削顶。 */
@@ -58,7 +60,7 @@ object AudioPlayer {
         volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
         volVoice = (voiceVolume * headroom).coerceIn(0f, 1f)
-        runCatching { bgm?.t?.setVolume(volBgm) }
+        runCatching { bgm?.t?.setVolume(volBgm * bgmGain) }
         AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
     }
 
@@ -191,7 +193,7 @@ object AudioPlayer {
 
     /** 起一条循环 SE（同名的已经在放就先停掉再来） */
     @Synchronized
-    fun playLoopSe(name: String, src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+    fun playLoopSe(name: String, src: ShortArray, sampleRate: Int = 48000, channels: Int = 1, gain: Float = 1f) {
         // EX459：已经在放的同一条**不要重启**（数据每行都会重新描述一次"当前在播的循环 SE"，
         // 重启就是每句一次爆音/断音）。要换内容时先由 stop 事件把轨停掉。
         if (loopSes.containsKey(name)) return
@@ -216,7 +218,7 @@ object AudioPlayer {
                 .build()
         } catch (e: Throwable) { null } ?: return
         try {
-            t.setVolume(volSe)
+            t.setVolume((volSe * gain).coerceIn(0f, 1f))
             t.write(pcm, 0, pcm.size)
             t.setLoopPoints(0, pcm.size / maxOf(1, channels), -1)   // -1 = 无限循环
             t.play()
@@ -239,11 +241,12 @@ object AudioPlayer {
 
     /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合）。EX48-②：加锁 */
     @Synchronized
-    fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+    fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1, gain: Float = 1f) {
         if (ses.size >= 4) {
             ses.removeAt(0)?.let { fadeOutAndRelease(it, 40, volSe) }
         }
-        staticTrack(faded(src, channels), sampleRate, channels, AudioAttributes.USAGE_GAME, volSe)?.let { ses.add(it) }
+        staticTrack(faded(src, channels), sampleRate, channels, AudioAttributes.USAGE_GAME,
+            (volSe * gain).coerceIn(0f, 1f))?.let { ses.add(it) }
     }
 
     /**
@@ -270,10 +273,13 @@ object AudioPlayer {
      *   · 起播/停止都在 `@Synchronized` 里换指针，避免两个线程同时 stop/play 造成重复释放。
      */
     @Synchronized
-    fun playBgm(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1) {
+    fun playBgm(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1,
+                fadeInMs: Int = 0, gain: Float = 1f) {
         try {
             if (src.isEmpty()) { AppLog.i("Plamemo", "bgm: play fail empty pcm"); return }
             stopBgm()
+            bgmGain = gain
+            val targetVol = (volBgm * gain).coerceIn(0f, 1f)
             val loopStart = crossfadeLoopInPlace(src, channels, sampleRate)
             val pcm = src
             val minBuf = AudioTrack.getMinBufferSize(sampleRate, mask(channels), AudioFormat.ENCODING_PCM_16BIT)
@@ -303,7 +309,7 @@ object AudioPlayer {
                 runCatching { t.release() }
                 return
             }
-            runCatching { t.setVolume(volBgm) }
+            runCatching { t.setVolume(if (fadeInMs > 0) 0f else targetVol) }
             val track = BgmTrack(t, ++bgmGen)
             bgm = track
             bgmRun = true
@@ -356,6 +362,22 @@ object AudioPlayer {
             th.isDaemon = true
             bgmThread = th
             th.start()
+            // EX582（R7）：PC music.play(..., time) 的淡入（数据多见 trans.time）
+            if (fadeInMs > 0) {
+                val ramp = Thread {
+                    val t0 = android.os.SystemClock.uptimeMillis()
+                    try {
+                        while (bgmGen == track.gen && !track.released) {
+                            val k = ((android.os.SystemClock.uptimeMillis() - t0).toFloat() / fadeInMs).coerceIn(0f, 1f)
+                            t.setVolume(targetVol * k)
+                            if (k >= 1f) break
+                            Thread.sleep(20)
+                        }
+                    } catch (e: Throwable) { }
+                }
+                ramp.isDaemon = true
+                ramp.start()
+            }
         } catch (e: Throwable) {
             AppLog.i("Plamemo", "bgm: play fail " + e)
         }

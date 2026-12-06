@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX581 choice-exp-evalstorage-tailbt")
+        log("build EX582 audio-volume-fade")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -4505,14 +4505,18 @@ class MainActivity : AppCompatActivity() {
         scheduleAuto()
         // 音频：BGM 只在【换曲】时切；state=0 是真的「停」（不是换曲，见 work/pc_side_report.md §5）
         if (o.has("bgmStop")) {
-            log("bgmStop at " + sceneKey + " #" + i)
+            // EX582（PC world.nut:1662-1682）：stop 的 time = trans.time（数据里有 4000ms 长淡出），SKIP 时 ×0
+            val sf = if (skipMode && !autoMode) 0 else o.optInt("bgmSF", 0)
+            log("bgmStop at " + sceneKey + " #" + i + " fade=" + sf)
             curBgm = ""
-            pool.execute { AudioPlayer.stopBgm() }
+            pool.execute { AudioPlayer.stopBgm(if (sf > 0) sf else 60) }
         }
         val bgm = o.optString("bgm", "")
         if (bgm.isNotEmpty() && bgm != curBgm) {
             curBgm = bgm
-            pool.execute { decodeAndPlayBgm(bgm) }
+            val bv = o.optDouble("bgmv", 1.0).toFloat().coerceIn(0f, 1f)
+            val bf = if (skipMode && !autoMode) 0 else o.optInt("bgmf", 0)
+            pool.execute { decodeAndPlayBgm(bgm, fadeInMs = bf, gain = bv) }
         }
         // EX458（P0-1）：三种前缀 se: / lse: / lse!:；EX579 抽成 playSeEvents 供 delayrun 复用
         playSeEvents(o.optJSONArray("se"))
@@ -4607,23 +4611,28 @@ class MainActivity : AppCompatActivity() {
         return out
     }
 
-    /** EX458/EX579：se 事件（行与 delayrun 共用） */
+    /** EX458/EX579/EX582：se 事件（行与 delayrun 共用）；格式 `类型:名字[:volume]` */
     private fun playSeEvents(seArr: JSONArray?) {
         if (seArr == null) return
         for (k in 0 until seArr.length()) {
             val e = seArr.optString(k, "")
             if (e.isEmpty()) continue
             val kind = e.substringBefore(':')
-            val name = e.substringAfter(':')
+            val rest = e.substringAfter(':')
+            val parts = rest.split(":")
+            val name = parts.getOrNull(0) ?: ""
+            val gain = ((parts.getOrNull(1)?.toFloatOrNull() ?: 100f) / 100f).coerceIn(0f, 1f)
             if (kind.endsWith("!")) {
                 val key = kind.dropLast(1) + ":" + name
                 logOnce("lse stop " + key)
                 pool.execute { AudioPlayer.stopLoopSe(key) }
             } else if (kind.startsWith("lse")) {
                 logOnce("lse play " + kind + ":" + name)
-                pool.execute { decodeAndLoopSe(kind + ":" + name, name) }
+                pool.execute { decodeAndLoopSe(kind + ":" + name, name, gain) }
             } else {
-                pool.execute { decodeAndPlaySe(name) }
+                // EX582（PC world.nut:1833）：class se 的 skipFlag=1 ⇒ SKIP 时不播一次性音效
+                if (skipMode && !autoMode) { logOnce("se skip (SKIP): " + name); continue }
+                pool.execute { decodeAndPlaySe(name, gain) }
             }
         }
     }
@@ -4649,8 +4658,17 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({
                 if (g != dvGen) return@postDelayed
                 renderer.applyEventStage(bg, bgF, cs, cg, cgF, emos, bgXY, cgXY)
-                if (bgmStop) { curBgm = ""; pool.execute { AudioPlayer.stopBgm() } }
-                if (bgm.isNotEmpty() && bgm != curBgm) { curBgm = bgm; pool.execute { decodeAndPlayBgm(bgm) } }
+                if (bgmStop) {
+                    val sf = if (skipMode && !autoMode) 0 else e.optInt("bgmSF", 0)
+                    curBgm = ""
+                    pool.execute { AudioPlayer.stopBgm(if (sf > 0) sf else 60) }
+                }
+                if (bgm.isNotEmpty() && bgm != curBgm) {
+                    curBgm = bgm
+                    val bv = e.optDouble("bgmv", 1.0).toFloat().coerceIn(0f, 1f)
+                    val bf = if (skipMode && !autoMode) 0 else e.optInt("bgmf", 0)
+                    pool.execute { decodeAndPlayBgm(bgm, fadeInMs = bf, gain = bv) }
+                }
                 playSeEvents(se)
                 pacerKick(); view.requestRender(); animateFor(900L)
                 log("dv: at=" + at + "ms c=" + cs.size + " bg=" + bg.size +
@@ -4765,6 +4783,7 @@ class MainActivity : AppCompatActivity() {
         syncMovieRect()
         movieDone = false
         val p = ExoPlayer.Builder(this).build()
+        p.volume = 0.6f      // EX582（R7）：PC movieVolume 默认 0.6（sound.nut getMovieVolume / config）
         exo = p
         playerView.player = p
         playerView.visibility = View.VISIBLE
@@ -4810,6 +4829,7 @@ class MainActivity : AppCompatActivity() {
         bootPreHide = preHide
         bootOnEnd = onEnd
         val p = ExoPlayer.Builder(this).build()
+        p.volume = 0.6f      // EX582（R7）：PC movieVolume 默认 0.6（sound.nut getMovieVolume / config）
         exo = p
         playerView.player = p
         playerView.visibility = View.VISIBLE
@@ -7861,7 +7881,8 @@ class MainActivity : AppCompatActivity() {
      * 所以 `pm_bgm0xx` 是**真能解出来**的（实测见 notes）。这里只加一条防御：
      * 索引里没有这个名字时打一次日志并退出，**不静默、也不假成功**。
      */
-    private fun decodeAndPlayBgm(name: String, guard: (() -> Boolean)? = null) {
+    private fun decodeAndPlayBgm(name: String, fadeInMs: Int = 0, gain: Float = 1f,
+                                guard: (() -> Boolean)? = null) {
         try {
             if (!soundIdx.containsKey(name.lowercase(Locale.US))) {
                 logOnce("bgm idx miss: " + name + "（sound_info 里没有这条；assets/sound_body.bin 缺?）")
@@ -7891,7 +7912,7 @@ class MainActivity : AppCompatActivity() {
                         log("bgm: 过期请求，丢弃 " + name + "（票号 " + req + " != " + bgmSeq.get() + "）")
                         return@post
                     }
-                    AudioPlayer.playBgm(pcm, sr, cn)
+                    AudioPlayer.playBgm(pcm, sr, cn, fadeInMs, gain)
                 } catch (e: Throwable) {
                     log("bgm: play fail " + name + ": " + e)
                 }
@@ -7912,22 +7933,22 @@ class MainActivity : AppCompatActivity() {
     private val loggedOnce = HashSet<String>()
     private fun logOnce(s: String) { if (loggedOnce.add(s)) log(s) }
 
-    private fun decodeAndPlaySe(name: String) {
+    private fun decodeAndPlaySe(name: String, gain: Float = 1f) {
         try {
             val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
             val sr = Atrac9.sampleRate()
             val cn = Atrac9.channels()
-            ui.post { AudioPlayer.playSe(pcm, sr, cn) }
+            ui.post { AudioPlayer.playSe(pcm, sr, cn, gain) }
         } catch (e: Throwable) { }
     }
 
     /** EX458（P0-1）：循环音效（PC 的 lse/lse2，loop=1）。key 用"类型:名字"区分 lse 与 lse2 两条轨。 */
-    private fun decodeAndLoopSe(key: String, name: String) {
+    private fun decodeAndLoopSe(key: String, name: String, gain: Float = 1f) {
         try {
             val pcm = decodeEntry(soundIdx, soundCh, soundBase, name) ?: return
             val sr = Atrac9.sampleRate()
             val cn = Atrac9.channels()
-            ui.post { AudioPlayer.playLoopSe(key, pcm, sr, cn) }
+            ui.post { AudioPlayer.playLoopSe(key, pcm, sr, cn, gain) }
         } catch (e: Throwable) { }
     }
 

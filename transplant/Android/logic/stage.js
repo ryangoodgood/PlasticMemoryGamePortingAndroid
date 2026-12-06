@@ -122,12 +122,27 @@ function applyParam(o, st) {
  */
 const AUDIO_STAT = { bgm: 0, se: 0, loop: 0, loopStop: 0, noReplay: 0 };
 
-function pushAudio(k, rep, st) {
+function pushAudio(k, rep, st, trans) {
   if (!rep || !rep.filename) { AUDIO_STAT.noReplay++; return false; }
   const nm = rep.filename;
+  // EX582（R7）：PC world.nut:1662-1682 —— 每条音频有 volume（0–100，默认 100）与 trans.time（淡入/淡出毫秒）
+  const vol = (rep.volume != null) ? (Number(rep.volume) || 0) : 100;
+  const fade = (trans && Number(trans.time)) || 0;
   if (k === "bgm") {
+    // 只在「播放→停止」或「换曲」这一拍记淡入/淡出时长：数据每行都会重述当前 BGM，
+    // 后续重述的 trans.time=0 不能把第一次 stop 的 4000ms 覆盖掉。
+    const prevName = st.bgm, prevState = st.bgmState;
+    const state = (typeof rep.state === "number") ? rep.state : 1;
     st.bgm = nm;
-    st.bgmState = typeof rep.state === "number" ? rep.state : 1;
+    st.bgmState = state;
+    st.bgmVol = vol;
+    if (state === 0) {
+      if (prevState !== 0) st.bgmStopFade = fade;
+    } else if (prevName !== nm || prevState === 0) {
+      st.bgmFade = fade;
+    }
+    // EX582：逐条记录 BGM 事件（数据一行里可能先 stop 再 play，需要各自 trans.time）
+    (st.bgmLog || (st.bgmLog = [])).push({ state, file: nm, vol, fade });
     return true;
   }
   const stop = (typeof rep.state === "number" && rep.state === 0);
@@ -137,7 +152,7 @@ function pushAudio(k, rep, st) {
   // 统一成 "类型:名字"（停事件在类型后面加一个 !）：@@lse:NAME@@ / @@lse!:NAME@@
   // 连续重复的同一条只留一份：原始数据每行都会把"当前正在播的循环 SE"重新描述一遍，
   // 不去重的话每行都会重启同一条轨（现场听就是每句一次爆音）。
-  const entry = k + (stop ? "!" : "") + ":" + nm;
+  const entry = k + (stop ? "!" : "") + ":" + nm + (vol !== 100 ? ":" + vol : "");
   if (st.se.length === 0 || st.se[st.se.length - 1] !== entry) st.se.push(entry);
   return true;
 }
@@ -151,14 +166,14 @@ function applyNodeData(d, st) {
     // 原始数据里一次性 SE 与循环 SE 大量写成 @@{name:"se",replay:{...}}@@ / @@{name:"lse",replay:{...,state:0}}@@。
     if (!Array.isArray(c)) {
       if (c && typeof c === "object" && c.name) {
-        if (AUDIO_KEYS[c.name] && pushAudio(c.name, c.replay, st)) continue;
+        if (AUDIO_KEYS[c.name] && pushAudio(c.name, c.replay, st, c.trans)) continue;
         applyParam(c, st);
       }
       continue;
     }
     const p = c[2];
     const k = c[0];
-    if (AUDIO_KEYS[k] && pushAudio(k, p && p.replay, st)) continue;  // 音频条目没有绘图语义，不建舞台对象
+    if (AUDIO_KEYS[k] && pushAudio(k, p && p.replay, st, p && p.trans)) continue;  // 音频条目没有绘图语义，不建舞台对象
     if (p && typeof p === "object" && p.name !== undefined) applyParam(p, st);
   }
 }
@@ -196,7 +211,7 @@ function applyCmd(v, st, rowIdx, delayThreshold) {
             else if (x[0] === "del" && x[1]) { delete st.objs[x[1]]; }
           } else if (x && typeof x === "object" && x.name) {
             // EX458（P0-1）：对象形式的音频条目（一次性 SE 走这里，324 条以前全丢）
-            if (AUDIO_KEYS[x.name] && pushAudio(x.name, x.replay, st)) continue;
+            if (AUDIO_KEYS[x.name] && pushAudio(x.name, x.replay, st, x.trans)) continue;
             applyParam(x, st);
           }
         }
@@ -236,7 +251,7 @@ function parseStream(scene) {
 
 /** 累积到第 rowIdx 行的舞台状态（delayThreshold 见 applyCmd） */
 function buildStage(rows, scene, rowIdx, delayThreshold) {
-  const st = { objs: {}, bgm: null, se: [], trans: null, movie: null, msgoff: false, delayPending: [] };
+  const st = { objs: {}, bgm: null, se: [], bgmLog: [], trans: null, movie: null, msgoff: false, delayPending: [] };
   for (let i = 0; i <= rowIdx && i < rows.length; i++) {
     const r = rows[i];
     if (r.kind === "OBJ") applyNodeData(r.node[1] && r.node[1].data, st);
