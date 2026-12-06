@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX577 multivoice-bgfreeze")
+        log("build EX578 gap-wait-scenetrans")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2416,7 +2416,10 @@ class MainActivity : AppCompatActivity() {
             if (o == null) { status.text = "missing: $k"; return }
             scene = o
             sceneKey = k
-            renderer.resetStage()   // EX423：进新场景先清舞台，避免闪上一屏的背景
+            // EX423：进新场景先清舞台，避免闪上一屏的背景。
+            // EX578（R3）：PC 每次进场景都 systemTransition(500)（envplayer.nut:5647-5650）——
+            // 第一次进入才清舞台；之后的场景保留上一屏，交给首行的 tr 做抓屏淡出。
+            if (anyLineShown) sceneEntryTransMs = 500 else renderer.resetStage()
             val pre = o.optJSONArray("pre")
             if (pre != null) for (i in 0 until pre.length()) Flow.runStmt(pre.getString(i))
             lines = o.optJSONArray("lines") ?: JSONArray()
@@ -2535,6 +2538,14 @@ class MainActivity : AppCompatActivity() {
     private var autoEndTick = 0L
     /** EX577：进后台的时刻（0 = 在前台）；恢复时用它把渲染器的墙钟起点整体后移 = PC 的冻结语义 */
     private var pausedAt = 0L
+    /** EX578（R3）：两句台词之间的等待/关窗（PC `@wait` / envupdate wait / msgoff） */
+    private var gapTarget = -1
+    private var gapEndAt = 0L
+    private var gapPausedLeft = 0L
+    private val gapRunnable = object : Runnable { override fun run() { finishGap() } }
+    /** EX578：进入新场景的 systemTransition 500ms（PC envplayer.nut:5647-5650） */
+    private var anyLineShown = false
+    private var sceneEntryTransMs = 0
 
     private val autoRunnable = object : Runnable {
         override fun run() {
@@ -2549,6 +2560,8 @@ class MainActivity : AppCompatActivity() {
                 ui.postDelayed(this, 100)
                 return
             }
+            // EX578：两句之间的等待/关窗期间不要推进
+            if (gapTarget >= 0) { ui.postDelayed(this, 30); return }
             // 「跳过」只跳已读：碰到没读过的台词就停下（引擎的 skipMode 就是这个语义）
             if (skipMode && !autoMode && !curIsRead && !skipAll) {
                 skipMode = false
@@ -4157,6 +4170,8 @@ class MainActivity : AppCompatActivity() {
         pokeUi()
         if (exo != null) { skipMovie(); return }
         if (waitingChoice) return
+        // EX578：Gap（@wait / 关窗）期间点一下 = 跳过等待（PC waitTime 的 canSkip=true）
+        if (gapTarget >= 0) { log("gap tap -> skip wait"); finishGap(); return }
         if (!renderer.revealed()) { renderer.revealNow(); animateFor(120); return }
         next()
     }
@@ -4241,8 +4256,41 @@ class MainActivity : AppCompatActivity() {
         if (exo != null) { skipMovie(); return }
         if (waitingChoice) return
         if (lines.length() == 0) return
-        li++
-        if (li < lines.length()) show(li) else endScene()
+        val j = li + 1
+        if (j < lines.length()) {
+            val row = lines.optJSONObject(j)
+            val rawW = (row?.optInt("w", 0) ?: 0) + (row?.optInt("ew", 0) ?: 0)
+            val w = if (skipMode && !autoMode) 0 else rawW      // PC waitTime × actSkipSpeed（SKIP=0）
+            if (w > 0) { enterGap(j, w, row?.optInt("mo", 0) == 1); return }
+            show(j)
+        } else {
+            // 场景尾：最后一句之后的 wait/msgoff 先播完再 endScene
+            val tail = scene?.optJSONObject("tail")
+            val rawW = (tail?.optInt("w", 0) ?: 0) + (tail?.optInt("ew", 0) ?: 0)
+            val w = if (skipMode && !autoMode) 0 else rawW
+            if (w > 0) { enterGap(lines.length(), w, tail?.optInt("mo", 0) == 1); return }
+            endScene()
+        }
+    }
+
+    /** EX578：进入「两句之间的空档」——PC 先执行 @wait/envupdate wait，期间 msgoff 关窗 */
+    private fun enterGap(target: Int, waitMs: Int, hideWin: Boolean) {
+        gapTarget = target
+        gapEndAt = android.os.SystemClock.uptimeMillis() + waitMs
+        if (hideWin) renderer.beginGapHide()
+        ui.removeCallbacks(gapRunnable)
+        ui.postDelayed(gapRunnable, waitMs.toLong().coerceAtLeast(1L))
+        pacerKick(); view.requestRender()
+        log("gap: target=$target wait=" + waitMs + "ms hide=" + hideWin)
+    }
+
+    private fun finishGap() {
+        if (gapTarget < 0) return
+        val t = gapTarget
+        gapTarget = -1; gapEndAt = 0L
+        ui.removeCallbacks(gapRunnable)
+        if (t >= lines.length()) endScene() else show(t)
+        pacerKick(); view.requestRender()
     }
 
     private fun endScene() {
@@ -4329,7 +4377,10 @@ class MainActivity : AppCompatActivity() {
         if (gone.isNotEmpty()) log("gone " + gone.size + " at " + sceneKey + " #" + i)
         // 整帧转场时长（引擎是抓屏淡出，见 envsystem.nut:485）
         // --ei trms N 可以把整帧转场拉长，方便截图确认（调试用）
-        val trMs = if (trOverride > 0) trOverride else o.optInt("tr", 0)
+        var trMs = if (trOverride > 0) trOverride else o.optInt("tr", 0)
+        // EX578：进新场景的 systemTransition 500ms（与行内 @trans 取大者）
+        if (sceneEntryTransMs > 0) { trMs = maxOf(trMs, sceneEntryTransMs); sceneEntryTransMs = 0 }
+        anyLineShown = true
         // EX459：画面内平移（bgxy / cgxy，只在真有偏移的行出现）
         val bgXY = readXY(o, "bgxy", bgs.size)
         val cgXY = readXY(o, "cgxy", cgs.size)
@@ -4354,7 +4405,7 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
         // 重绘循环必须覆盖最长的淡入/淡出，否则 RENDERMODE_WHEN_DIRTY 会把画面停在半透明那一帧
         val fadeMax = maxOf(
-            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, o.optInt("tr", 0), o.optInt("bt", 0),
+            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, trMs, o.optInt("bt", 0),
             cs.maxOfOrNull { it.animMs } ?: 0, gone.maxOfOrNull { it.animMs } ?: 0
         )
         // EX441：重绘窗口要跟**当前生效**的每字毫秒走（以前写死 28ms；慢档会停在半句）
@@ -7769,6 +7820,12 @@ class MainActivity : AppCompatActivity() {
             val d = android.os.SystemClock.uptimeMillis() - pausedAt
             pausedAt = 0L
             if (d > 0L) renderer.shiftClocks(d)
+            // EX578：空档期被暂停 ⇒ 按剩余时间续上
+            if (gapPausedLeft > 0L && gapTarget >= 0) {
+                gapEndAt = android.os.SystemClock.uptimeMillis() + gapPausedLeft
+                ui.postDelayed(gapRunnable, gapPausedLeft)
+                gapPausedLeft = 0L
+            }
             if (autoMode || skipMode) scheduleAuto()
             view.requestRender()
             log("resume: 冻结时钟后移 " + d + "ms")
@@ -7792,6 +7849,11 @@ class MainActivity : AppCompatActivity() {
         pausedAt = android.os.SystemClock.uptimeMillis()
         ui.removeCallbacks(autoRunnable)
         autoRevT0 = 0L; autoEndTick = 0L
+        // EX578：空档期切后台也冻结，恢复后按剩余时间继续
+        if (gapTarget >= 0) {
+            gapPausedLeft = (gapEndAt - android.os.SystemClock.uptimeMillis()).coerceAtLeast(1L)
+            ui.removeCallbacks(gapRunnable)
+        }
         getSharedPreferences("save", 0).edit()
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()

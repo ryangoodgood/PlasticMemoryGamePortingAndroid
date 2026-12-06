@@ -206,6 +206,8 @@ class StageRenderer(
         // 编辑器 dispText() 同样只用于显示、不回写。不转就会画出 "\n" 两个字形。
         val hadWindow = body.isNotEmpty() || speaker.isNotEmpty()
         body = text.replace("\\n", "\n")
+        // EX578：新台词进来 = PC tag_msgon（if !msgWinState → msgon）；取消上一句之间的 hide
+        if (body.isNotEmpty() || who.isNotEmpty()) msgWinHideT0 = 0L
         revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
         animStart = revealStart
         lipVols = null; lipWho = ""
@@ -239,6 +241,11 @@ class StageRenderer(
      * 最小化回来应停在离开那一拍；我们所有动画都挂在 `uptimeMillis()` 上，
      * 所以恢复时把「墙钟起点」整体后移暂停时长即可（等价于暂停期间时间不走）。
      */
+    /** EX578（R3）：两句台词之间的 `msgoff` —— 让消息窗先播 MSGWIN/hide（500ms 淡出） */
+    fun beginGapHide() {
+        if (body.isNotEmpty() || speaker.isNotEmpty()) msgWinHideT0 = android.os.SystemClock.uptimeMillis()
+    }
+
     fun shiftClocks(pausedMs: Long) {
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
