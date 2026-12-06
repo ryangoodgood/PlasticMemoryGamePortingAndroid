@@ -241,6 +241,31 @@ class StageRenderer(
      * 最小化回来应停在离开那一拍；我们所有动画都挂在 `uptimeMillis()` 上，
      * 所以恢复时把「墙钟起点」整体后移暂停时长即可（等价于暂停期间时间不走）。
      */
+    /**
+     * EX579（R4）：delayrun 的行内事件 —— 到点**整屏替换舞台**（bg/立绘/CG/情绪符号），
+     * 文字、窗口、打字机、口型都保持不动（PC 的 delayrun 只是 `envupdate`）。
+     */
+    fun applyEventStage(
+        bg: List<String>, bgF: IntArray, cs: List<CharSpec>, cg: List<String>, cgF: IntArray,
+        emo: List<EmoSpec>, bgXY: List<FloatArray>, cgXY: List<FloatArray>,
+        trMs: Int = 0, trRule: String = "", trVague: Int = 64
+    ) {
+        if (trMs > 0) {
+            prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
+            transMs = trMs; transStart = android.os.SystemClock.uptimeMillis()
+            maskName = trRule; maskVague = if (trVague > 0) trVague else 64
+        }
+        bgOff = bgXY; cgOff = cgXY
+        prevBgs = if (bgF.any { it > 0 }) bgFiles else emptyList()
+        prevCgs = if (cgF.any { it > 0 }) cgFiles else emptyList()
+        bgFiles = bg; bgFade = bgF; chars = cs; cgFiles = cg; cgFade = cgF
+        emos = emo
+        // 事件里的新立绘从「事件这一拍」开始播淡入/位移（PC 是 envupdate 当场生效）
+        animStart = android.os.SystemClock.uptimeMillis()
+        val nk = emo.joinToString(",") { it.name }
+        if (nk != emoKey) { emoKey = nk; emoStart = android.os.SystemClock.uptimeMillis() }
+    }
+
     /** EX578（R3）：两句台词之间的 `msgoff` —— 让消息窗先播 MSGWIN/hide（500ms 淡出） */
     fun beginGapHide() {
         if (body.isNotEmpty() || speaker.isNotEmpty()) msgWinHideT0 = android.os.SystemClock.uptimeMillis()

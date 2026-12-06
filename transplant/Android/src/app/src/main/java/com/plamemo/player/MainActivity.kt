@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX578 gap-wait-scenetrans")
+        log("build EX579 delayrun-timeline")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2546,6 +2546,8 @@ class MainActivity : AppCompatActivity() {
     /** EX578：进入新场景的 systemTransition 500ms（PC envplayer.nut:5647-5650） */
     private var anyLineShown = false
     private var sceneEntryTransMs = 0
+    /** EX579（R4）：delayrun 行内事件的世代号 —— 换句/换场即作废旧定时 */
+    private var dvGen = 0
 
     private val autoRunnable = object : Runnable {
         override fun run() {
@@ -4310,6 +4312,7 @@ class MainActivity : AppCompatActivity() {
         pacerKick()
         val o = lines.getJSONObject(i)
         li = i
+        dvGen++      // EX579：换句 ⇒ 上一句的 delayrun 定时全部作废
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
         getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i).apply()
         val mv = o.optString("mv", "")
@@ -4323,24 +4326,7 @@ class MainActivity : AppCompatActivity() {
             val one = o.optString("bg", "")
             if (one.isNotEmpty()) bgs.add(one)
         }
-        val arr = o.optJSONArray("c") ?: JSONArray()
-        val cs = ArrayList<CharSpec>(arr.length())
-        for (k in 0 until arr.length()) {
-            val e = arr.getJSONArray(k)
-            cs.add(CharSpec(
-                e.getString(0), e.getString(1),
-                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
-                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
-                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
-                e.optString(8, ""),
-                (e.optDouble(9, 100.0) / 100.0).toFloat(),
-                e.optInt(10, 0),
-                e.optDouble(11, e.getDouble(2)).toFloat(),
-                e.optInt(12, 0),
-                false,                       // fadeOut
-                parseAx(e.optJSONArray(13))
-            ))
-        }
+        val cs = parseChars(o.optJSONArray("c"))
         val cgArr = o.optJSONArray("cg") ?: JSONArray()
         val cgs = ArrayList<String>(cgArr.length())
         for (k in 0 until cgArr.length()) cgs.add(cgArr.getString(k))
@@ -4388,6 +4374,8 @@ class MainActivity : AppCompatActivity() {
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
             o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0),
             o.optInt("btb", 0), o.optInt("btc", -16777216), bgXY, cgXY)
+        // EX579（R4）：delayrun —— 在本句显示期间按毫秒应用延迟 envupdate
+        scheduleDelayedEvents(o)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
         runCatching {
             val want = ArrayList<String>(16)
@@ -4447,28 +4435,8 @@ class MainActivity : AppCompatActivity() {
             curBgm = bgm
             pool.execute { decodeAndPlayBgm(bgm) }
         }
-        val seArr = o.optJSONArray("se")
-        if (seArr != null) {
-            for (k in 0 until seArr.length()) {
-                val e = seArr.getString(k)
-                // EX458（P0-1）：烘焙侧现在给三种前缀 ——
-                //   `se:NAME`   一次性音效（PC 的 se）
-                //   `lse:NAME`  / `lse2:NAME`  循环音效起播（replay.loop=1 + state=1）
-                //   `lse!:NAME` / `lse2!:NAME` 循环音效停止（state=0；以前被当成"再播一次"）
-                val kind = e.substringBefore(':')
-                val name = e.substringAfter(':')
-                if (kind.endsWith("!")) {
-                    val key = kind.dropLast(1) + ":" + name
-                    logOnce("lse stop " + key)
-                    pool.execute { AudioPlayer.stopLoopSe(key) }
-                } else if (kind.startsWith("lse")) {
-                    logOnce("lse play " + kind + ":" + name)
-                    pool.execute { decodeAndLoopSe(kind + ":" + name, name) }
-                } else {
-                    pool.execute { decodeAndPlaySe(name) }
-                }
-            }
-        }
+        // EX458（P0-1）：三种前缀 se: / lse: / lse!:；EX579 抽成 playSeEvents 供 delayrun 复用
+        playSeEvents(o.optJSONArray("se"))
         // 口型：vols（60fps 三态）+ vn（角色名），语音解码完再开播放头
         val v = o.optString("v", "")
         val g = ++voiceGen
@@ -4520,6 +4488,98 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** EX459：读 [[x,y],…] 平移表；缺席 = 全 0（返回空表，渲染侧按 0 处理） */
+    /** EX579：JSON 数组 → 字符串列表（bg/cg） */
+    private fun jsonStrings(a: JSONArray?): ArrayList<String> {
+        val out = ArrayList<String>(a?.length() ?: 0)
+        if (a != null) for (k in 0 until a.length()) out.add(a.optString(k, ""))
+        return out
+    }
+
+    /** EX579：c 元组解析（行与 delayrun 事件共用） */
+    private fun parseChars(a: JSONArray?): ArrayList<CharSpec> {
+        val out = ArrayList<CharSpec>(a?.length() ?: 0)
+        if (a == null) return out
+        for (k in 0 until a.length()) {
+            val e = a.optJSONArray(k) ?: continue
+            out.add(CharSpec(
+                e.getString(0), e.getString(1),
+                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
+                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
+                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
+                e.optString(8, ""),
+                (e.optDouble(9, 100.0) / 100.0).toFloat(),
+                e.optInt(10, 0),
+                e.optDouble(11, e.getDouble(2)).toFloat(),
+                e.optInt(12, 0),
+                false,
+                parseAx(e.optJSONArray(13))
+            ))
+        }
+        return out
+    }
+
+    private fun parseEmos(a: JSONArray?): ArrayList<EmoSpec> {
+        val out = ArrayList<EmoSpec>(a?.length() ?: 0)
+        if (a == null) return out
+        for (k in 0 until a.length()) {
+            val e = a.optJSONArray(k) ?: continue
+            out.add(EmoSpec(e.optString(0, ""), e.optDouble(1, 0.0).toFloat(), e.optDouble(2, 0.0).toFloat()))
+        }
+        return out
+    }
+
+    /** EX458/EX579：se 事件（行与 delayrun 共用） */
+    private fun playSeEvents(seArr: JSONArray?) {
+        if (seArr == null) return
+        for (k in 0 until seArr.length()) {
+            val e = seArr.optString(k, "")
+            if (e.isEmpty()) continue
+            val kind = e.substringBefore(':')
+            val name = e.substringAfter(':')
+            if (kind.endsWith("!")) {
+                val key = kind.dropLast(1) + ":" + name
+                logOnce("lse stop " + key)
+                pool.execute { AudioPlayer.stopLoopSe(key) }
+            } else if (kind.startsWith("lse")) {
+                logOnce("lse play " + kind + ":" + name)
+                pool.execute { decodeAndLoopSe(kind + ":" + name, name) }
+            } else {
+                pool.execute { decodeAndPlaySe(name) }
+            }
+        }
+    }
+
+    /** EX579（R4）：delayrun —— 到点整屏替换舞台快照 + 执行其中的音频；换句即作废 */
+    private fun scheduleDelayedEvents(o: JSONObject) {
+        val dv = o.optJSONArray("dv") ?: return
+        val g = dvGen
+        for (k in 0 until dv.length()) {
+            val e = dv.optJSONObject(k) ?: continue
+            val at = e.optLong("at", 0L).coerceAtLeast(0L)
+            val bg = jsonStrings(e.optJSONArray("bg"))
+            val cs = parseChars(e.optJSONArray("c"))
+            val cg = jsonStrings(e.optJSONArray("cg"))
+            val bgF = fadeArr(e, "bgt", bg.size)
+            val cgF = fadeArr(e, "cgt", cg.size)
+            val emos = parseEmos(e.optJSONArray("emo"))
+            val bgXY = readXY(e, "bgxy", bg.size)
+            val cgXY = readXY(e, "cgxy", cg.size)
+            val se = e.optJSONArray("se")
+            val bgm = e.optString("bgm", "")
+            val bgmStop = e.has("bgmStop")
+            ui.postDelayed({
+                if (g != dvGen) return@postDelayed
+                renderer.applyEventStage(bg, bgF, cs, cg, cgF, emos, bgXY, cgXY)
+                if (bgmStop) { curBgm = ""; pool.execute { AudioPlayer.stopBgm() } }
+                if (bgm.isNotEmpty() && bgm != curBgm) { curBgm = bgm; pool.execute { decodeAndPlayBgm(bgm) } }
+                playSeEvents(se)
+                pacerKick(); view.requestRender(); animateFor(900L)
+                log("dv: at=" + at + "ms c=" + cs.size + " bg=" + bg.size +
+                    (if (se != null) " se=" + se.length() else ""))
+            }, at)
+        }
+    }
+
     private fun readXY(o: JSONObject, key: String, n: Int): List<FloatArray> {
         val a = o.optJSONArray(key) ?: return emptyList()
         val out = ArrayList<FloatArray>(a.length())

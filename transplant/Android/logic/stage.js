@@ -163,9 +163,21 @@ function applyNodeData(d, st) {
   }
 }
 
-/** 一条指令（CMD）对状态的影响（rowIdx 用于记录「转场发生在哪一行之前」） */
-function applyCmd(v, st, rowIdx) {
+/** 一条指令（CMD）对状态的影响（rowIdx 用于记录「转场发生在哪一行之前」）
+ *  delayThreshold：行下标 < 它的 delayrun 属于**更早的台词**，已经执行过 ⇒ 直接并入累积状态；
+ *  行下标 >= 它的 delayrun 属于**即将播放的这一句** ⇒ 只记到 st.delayPending，烘焙侧做成行内时间轴。 */
+function applyCmd(v, st, rowIdx, delayThreshold) {
   if (!Array.isArray(v) || typeof v[0] !== "string") return;
+  if (v[0] === "delayrun") {
+    const at = Number(v[1]) || 0;
+    const tag = v.slice(2);          // 形如 ["envupdate","update",[...]]
+    if (rowIdx != null && delayThreshold != null && rowIdx >= delayThreshold) {
+      (st.delayPending || (st.delayPending = [])).push({ at, tag, rowIdx });
+    } else {
+      applyCmd(tag, st, null, null); // 已经执行的延迟事件（用于后续行的累积状态）
+    }
+    return;
+  }
   if (v[0] === "sysmovie") { st.movie = v[2]; st.msgoff = true; return; }
   if (v[0] === "msgoff") { st.msgoff = true; return; }
   if (v[0] === "msgon") { st.msgoff = false; return; }
@@ -222,13 +234,13 @@ function parseStream(scene) {
   return { rows: out, byText };
 }
 
-/** 累积到第 rowIdx 行的舞台状态 */
-function buildStage(rows, scene, rowIdx) {
-  const st = { objs: {}, bgm: null, se: [], trans: null, movie: null, msgoff: false };
+/** 累积到第 rowIdx 行的舞台状态（delayThreshold 见 applyCmd） */
+function buildStage(rows, scene, rowIdx, delayThreshold) {
+  const st = { objs: {}, bgm: null, se: [], trans: null, movie: null, msgoff: false, delayPending: [] };
   for (let i = 0; i <= rowIdx && i < rows.length; i++) {
     const r = rows[i];
     if (r.kind === "OBJ") applyNodeData(r.node[1] && r.node[1].data, st);
-    else if (r.kind === "CMD") applyCmd(r.v, st, i);
+    else if (r.kind === "CMD") applyCmd(r.v, st, i, delayThreshold);
     else if (r.kind === "TEXT") {
       const tr = scene.texts ? scene.texts[r.outer - 1] : null;
       if (tr && tr[5]) applyNodeData(tr[5].data, st);
