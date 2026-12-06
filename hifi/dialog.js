@@ -1,4 +1,4 @@
-// web/dialog.js —— 小屋网页版的「台词 + 语音」驱动（从 Android 端移植的简化版）
+// hifi/dialog.js —— 小屋网页版的「台词 + 语音」驱动（从 Android 端移植的简化版）
 // 数据来源：
 //   data/skinship_text.json  —— 各档位 × 部位 × 台词（text/tlen/vfrm/voice）
 //   data/skinship_lot.json   —— PC lotReaction 的权重表（没有就均匀随机）

@@ -1,5 +1,5 @@
-// web/serve.js —— 小屋（アイラの部屋）网页版静态服务器
-// 用法：node web/serve.js [port]
+// hifi/serve.js —— 小屋（アイラの部屋）网页版静态服务器
+// 用法：node hifi/serve.js [port]
 // 为什么必须用 HTTP：页面用 fetch/XHR 加载 .psb、.json，并且 E-mote 驱动是 wasm/asm.js，
 // file:// 下会被浏览器同源策略拦掉（CORS / wasm fetch 失败）。
 const http = require('http');

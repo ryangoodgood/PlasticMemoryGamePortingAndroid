@@ -6,7 +6,7 @@
 ## 目录
 
 ```
-web/
+hifi/
 ├── index.html   # 外壳：iframe 载入角色页 + 右侧控制面板（15 套换装、反应、气泡）
 ├── serve.js     # 本地静态服务器（必须走 http，不能 file://）
 ├── webgl/       # → 软链接到 transplant/Android/assets_eluna/webgl（同一份资源，不占双份空间）
@@ -45,7 +45,7 @@ node web\serve.js 8080
 
 - 全量：约 **261 MB**（其中 `ems4/` 259 MB）。
 - 只想看一套衣服：保留 `data/ems4/{driver_ems,ab_body_ems,ab_head_ems,ab_diff_ems}.psb`（约 18 MB）+ `data/` 下的小文件，能跑到 ~20 MB。
-- 发布成静态站：把 `transplant/Android/assets_eluna/webgl/` **实体复制**到 `web/webgl/`（现在是 junction，不加进 git），然后任意静态服务器/对象存储即可。
+- 发布成静态站：把 `transplant/Android/assets_eluna/webgl/` **实体复制**到 `hifi/webgl/`（现在是 junction，不加进 git），然后任意静态服务器/对象存储即可。
 
 ## 如果要做成"正式网页版"
 
@@ -71,12 +71,12 @@ node web\serve.js 8080
 ### 单文件 .html（已支持）
 
 ```powershell
-node web/build_single.js                        # 默认：suit=af（最小一套）+ 内嵌 12 条语音 → 28 MB
-node web/build_single.js --suit=ab --voices=all # 全套 15 套里选一套 + 99 条语音（约 60 MB）
-node web/build_single.js --voices=none          # 只内嵌模型，无语音（约 22 MB）
+node hifi/build_single.js                        # 默认：suit=af（最小一套）+ 内嵌 12 条语音 → 28 MB
+node hifi/build_single.js --suit=ab --voices=all # 全套 15 套里选一套 + 99 条语音（约 60 MB）
+node hifi/build_single.js --voices=none          # 只内嵌模型，无语音（约 22 MB）
 ```
 
-产物 `web/skinship_single.html`：**模型/数据/语音全部 base64 内嵌**，运行时用 Blob URL 喂给引擎的
+产物 `hifi/skinship_single.html`：**模型/数据/语音全部 base64 内嵌**，运行时用 Blob URL 喂给引擎的
 XHR/fetch，因此**双击本地文件（file://）也能跑**，不依赖服务器。
 
 - 已验证：7 个 script 块语法全过、**0 个外部引用**、体积 28.1 MB；
@@ -93,15 +93,15 @@ XHR/fetch，因此**双击本地文件（file://）也能跑**，不依赖服务
 
 - 竖屏下气泡会盖住角色（页面是按 16:9 设计的）⇒ **建议横屏**打开。
 - 语音受浏览器**自动播放策略**限制：首次需要点一下页面（任意触摸）解锁音频；之后 `<audio>` 才能播。
-- 单文件再生成：`node web/build_single.js --suit=af --voices=12`（当前产物 28.1 MB，7 段 script 语法全过、0 外部引用）。
+- 单文件再生成：`node hifi/build_single.js --suit=af --voices=12`（当前产物 28.1 MB，7 段 script 语法全过、0 外部引用）。
 
 ## 2026-12-06 追加：15 套内嵌 + 换装选择器 + 竖屏取景（EX571）
 
 ### 15 套衣服内嵌 —— 可以，26 MB
 
 ```powershell
-node web/build_single.js                                  # 15 套 + 99 条语音 → 26.0 MB
-node web/build_single.js --suits=aa --voices=12 --voice-rate=8000 --out=skinship_phone.html   # 手机轻量版 3.9 MB
+node hifi/build_single.js                                  # 15 套 + 99 条语音 → 26.0 MB
+node hifi/build_single.js --suits=aa --voices=12 --voice-rate=8000 --out=skinship_phone.html   # 手机轻量版 3.9 MB
 ```
 
 为什么能这么小：PSB 里是**未压缩像素**，gzip 后只剩 5~12%（15 套原始 259.4 MB → gzip 13.5 MB）；
@@ -109,8 +109,8 @@ node web/build_single.js --suits=aa --voices=12 --voice-rate=8000 --out=skinship
 
 | 产物 | 内容 | 大小 | 用途 |
 |---|---|---|---|
-| `web/skinship_single.html` | **15 套 + 99 语音** | 26.0 MB | HTTP / 电脑浏览器 |
-| `web/skinship_phone.html` | 1 套 + 12 语音 | 3.9 MB | 手机 `file://` 双击 |
+| `hifi/skinship_single.html` | **15 套 + 99 语音** | 26.0 MB | HTTP / 电脑浏览器 |
+| `hifi/skinship_phone.html` | 1 套 + 12 语音 | 3.9 MB | 手机 `file://` 双击 |
 
 ### ⚠️ 手机浏览器的 file:// 限制（实测 vivo V2548A / vivo 浏览器）
 
@@ -148,14 +148,14 @@ node web/build_single.js --suits=aa --voices=12 --voice-rate=8000 --out=skinship
 
 | 产物 | 语音 | 单文件 | 用途 |
 |---|---|---|---|
-| `web/skinship_hifi.html` | **48 kHz 原始 PCM**（无损） | **58.4 MB** | 电脑/局域网，音质与原版一致 |
-| `web/skinship_single.html` | **24 kHz**（带宽 12 kHz） | **38.7 MB** | 默认推荐；HTTP / 电脑 |
-| `web/skinship_phone.html` | 16 kHz，8 条 | **4.3 MB** | 手机 `file://` 双击（浏览器限 <≈6 MB） |
+| `hifi/skinship_hifi.html` | **48 kHz 原始 PCM**（无损） | **58.4 MB** | 电脑/局域网，音质与原版一致 |
+| `hifi/skinship_single.html` | **24 kHz**（带宽 12 kHz） | **38.7 MB** | 默认推荐；HTTP / 电脑 |
+| `hifi/skinship_phone.html` | 16 kHz，8 条 | **4.3 MB** | 手机 `file://` 双击（浏览器限 <≈6 MB） |
 
 ```powershell
-node web/build_single.js                          # 24k 默认（38.7 MB）
-node web/build_single.js --voice-rate=48000 --out=skinship_hifi.html   # 48k 无损（58.4 MB）
-node web/build_single.js --suits=aa --voices=8 --voice-rate=16000 --out=skinship_phone.html  # 手机版
+node hifi/build_single.js                          # 24k 默认（38.7 MB）
+node hifi/build_single.js --voice-rate=48000 --out=skinship_hifi.html   # 48k 无损（58.4 MB）
+node hifi/build_single.js --suits=aa --voices=8 --voice-rate=16000 --out=skinship_phone.html  # 手机版
 ```
 
 降采样也改进了：从"直接抽点"改成**居中窗（2×factor）求均值**的低通，混叠更少、齿音更干净。

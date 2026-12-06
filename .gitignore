@@ -1,20 +1,14 @@
-# ---- 素材/游戏本体：8.7 GB，不进仓库 ----
-# 用 `transplant/Android/assets/*`（而不是 `transplant/Android/assets/`）：后者会把目录本身忽略掉，
-# git 不再往里走，下面的 `!` 例外就永远生效不了。
-transplant/Android/assets/*
-# 瘦包用的资源镜像（126 MB，由 assets 去掉 movie 得到；-Plite=1 时使用）
+﻿# ---- 绱犳潗/娓告垙鏈綋锛?.7 GB锛屼笉杩涗粨搴?----
+# 鐢?`transplant/Android/assets/*`锛堣€屼笉鏄?`transplant/Android/assets/`锛夛細鍚庤€呬細鎶婄洰褰曟湰韬拷鐣ユ帀锛?# git 涓嶅啀寰€閲岃蛋锛屼笅闈㈢殑 `!` 渚嬪灏辨案杩滅敓鏁堜笉浜嗐€?transplant/Android/assets/*
+# 鐦﹀寘鐢ㄧ殑璧勬簮闀滃儚锛?26 MB锛岀敱 assets 鍘绘帀 movie 寰楀埌锛?Plite=1 鏃朵娇鐢級
 transplant/Android/assets_lite/
-# 例外：EXTRA 面板的**内容清单**（游戏配置包解出来的 4 个小 JSON，共 ~7 KB）。
-# 它们是界面「条目顺序/条数/页数」的唯一来源（见 docs/EXTRA面板移植.md），
-# 不放进仓库的话别人 clone 下来跑不起来；体积可忽略，且不含大图/音频。
-!transplant/Android/assets/config/
+# 渚嬪锛欵XTRA 闈㈡澘鐨?*鍐呭娓呭崟**锛堟父鎴忛厤缃寘瑙ｅ嚭鏉ョ殑 4 涓皬 JSON锛屽叡 ~7 KB锛夈€?# 瀹冧滑鏄晫闈€屾潯鐩『搴?鏉℃暟/椤垫暟銆嶇殑鍞竴鏉ユ簮锛堣 docs/EXTRA闈㈡澘绉绘.md锛夛紝
+# 涓嶆斁杩涗粨搴撶殑璇濆埆浜?clone 涓嬫潵璺戜笉璧锋潵锛涗綋绉彲蹇界暐锛屼笖涓嶅惈澶у浘/闊抽銆?!transplant/Android/assets/config/
 !transplant/Android/assets/config/*.json
-# 例外：**本地修正过**的素材（原版素材本身有问题，用户要求改掉并保存）。
-# pm_extra_movie：页面板 `panel_lay` 自带一组**静态**选中装饰
-#   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
-#   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
-#   五个状态里删掉这 4 层，只保留标签板的动画红点。
-!transplant/Android/assets/motion/
+# 渚嬪锛?*鏈湴淇杩?*鐨勭礌鏉愶紙鍘熺増绱犳潗鏈韩鏈夐棶棰橈紝鐢ㄦ埛瑕佹眰鏀规帀骞朵繚瀛橈級銆?# pm_extra_movie锛氶〉闈㈡澘 `panel_lay` 鑷甫涓€缁?*闈欐€?*閫変腑瑁呴グ
+#   circle_l/circle_s/line_l/line_r锛屼細鐩栦綇宸︿晶鏍囩鏉块偅濂?*甯﹀姩鐢?*鐨勯€変腑绾㈢偣
+#   锛圥C 琛ㄧ幇涓€鏍凤紝鐢ㄦ埛纭杩欎笉瀵癸級銆傚凡浠庤鍖?movie 鐨?hide/hide2/normal/show/show2
+#   浜斾釜鐘舵€侀噷鍒犳帀杩?4 灞傦紝鍙繚鐣欐爣绛炬澘鐨勫姩鐢荤孩鐐广€?!transplant/Android/assets/motion/
 transplant/Android/assets/motion/*
 !transplant/Android/assets/motion/pm_extra_movie/
 transplant/Android/assets/motion/pm_extra_movie/*
@@ -23,17 +17,17 @@ game/
 GUI/
 out/
 test/
-口型成果/
-口型条目/
-口型音频源/
-字体(font)/
+鍙ｅ瀷鎴愭灉/
+鍙ｅ瀷鏉＄洰/
+鍙ｅ瀷闊抽婧?
+瀛椾綋(font)/
 %SystemDrive%/
 
-# ---- 构建产物 ----
+# ---- 鏋勫缓浜х墿 ----
 transplant/Android/src/**/build/
 transplant/Android/src/**/.cxx/
 transplant/Android/src/.gradle/
-# Kotlin 2 / AGP 9 的编译会话缓存（in-process 编译会生成）
+# Kotlin 2 / AGP 9 鐨勭紪璇戜細璇濈紦瀛橈紙in-process 缂栬瘧浼氱敓鎴愶級
 transplant/Android/src/.kotlin/
 .gradle/
 **/*.apk
@@ -41,7 +35,7 @@ transplant/Android/src/.kotlin/
 *.iml
 .idea/
 
-# ---- 二进制 / 大文件（不进仓库：PSV 音频 431 MB、voice_body 362 MB、E-mote 驱动 DLL 等）----
+# ---- 浜岃繘鍒?/ 澶ф枃浠讹紙涓嶈繘浠撳簱锛歅SV 闊抽 431 MB銆乿oice_body 362 MB銆丒-mote 椹卞姩 DLL 绛夛級----
 transplant/Android/psv/
 transplant/Android/64bit/
 *.bin
@@ -53,24 +47,20 @@ transplant/Android/64bit/
 *.chm
 *.mp4
 *.exe
-# Ramnit 载荷转储属于恶意样本数据，不随代码进仓库（分析结论在 病毒排查报告里）
+# Ramnit 杞借嵎杞偍灞炰簬鎭舵剰鏍锋湰鏁版嵁锛屼笉闅忎唬鐮佽繘浠撳簱锛堝垎鏋愮粨璁哄湪 鐥呮瘨鎺掓煡鎶ュ憡閲岋級
 ramnit_payload_dump.txt
 
-# ---- 运行时/测试产物 ----
+# ---- 杩愯鏃?娴嬭瘯浜х墿 ----
 work/
-# 2026-10-23：权限探测残留（受限进程没有删除权限，删不掉；不影响构建）
-docs/spec/_probe.md
-# 2026-10-23：本轮沙箱只能写「继承低完整性标签」的目录（work/docs/out/tools 都不是），
-# 所以构建用的 gradle home 与截图/录屏证据临时落在 transplant/_r26ev/（约 2 GB，不入库）。
-transplant/_r26ev/
+# 2026-10-23锛氭潈闄愭帰娴嬫畫鐣欙紙鍙楅檺杩涚▼娌℃湁鍒犻櫎鏉冮檺锛屽垹涓嶆帀锛涗笉褰卞搷鏋勫缓锛?docs/spec/_probe.md
+# 2026-10-23锛氭湰杞矙绠卞彧鑳藉啓銆岀户鎵夸綆瀹屾暣鎬ф爣绛俱€嶇殑鐩綍锛坵ork/docs/out/tools 閮戒笉鏄級锛?# 鎵€浠ユ瀯寤虹敤鐨?gradle home 涓庢埅鍥?褰曞睆璇佹嵁涓存椂钀藉湪 transplant/_r26ev/锛堢害 2 GB锛屼笉鍏ュ簱锛夈€?transplant/_r26ev/
 _smoke/
 _soak/
-# ── 本地修正过的素材（原版素材本身有问题，用户要求改掉并保存）──
-# pm_extra_movie：页面板 `panel_lay` 自带一组**静态**选中装饰
-#   circle_l/circle_s/line_l/line_r，会盖住左侧标签板那套**带动画**的选中红点
-#   （PC 表现一样，用户确认这不对）。已从该包 movie 的 hide/hide2/normal/show/show2
-#   五个状态里删掉这 4 层，只保留标签板的动画红点。
-!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+# 鈹€鈹€ 鏈湴淇杩囩殑绱犳潗锛堝師鐗堢礌鏉愭湰韬湁闂锛岀敤鎴疯姹傛敼鎺夊苟淇濆瓨锛夆攢鈹€
+# pm_extra_movie锛氶〉闈㈡澘 `panel_lay` 鑷甫涓€缁?*闈欐€?*閫変腑瑁呴グ
+#   circle_l/circle_s/line_l/line_r锛屼細鐩栦綇宸︿晶鏍囩鏉块偅濂?*甯﹀姩鐢?*鐨勯€変腑绾㈢偣
+#   锛圥C 琛ㄧ幇涓€鏍凤紝鐢ㄦ埛纭杩欎笉瀵癸級銆傚凡浠庤鍖?movie 鐨?hide/hide2/normal/show/show2
+#   浜斾釜鐘舵€侀噷鍒犳帀杩?4 灞傦紝鍙繚鐣欐爣绛炬澘鐨勫姩鐢荤孩鐐广€?!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
 !transplant/Android/assets/motion/pm_extra_album/
 transplant/Android/assets/motion/pm_extra_album/*
 !transplant/Android/assets/motion/pm_extra_album/pm_extra_album.json
@@ -80,19 +70,15 @@ transplant/Android/assets/motion/pm_extra_music/*
 !transplant/Android/assets/motion/pm_extra_memory/
 transplant/Android/assets/motion/pm_extra_memory/*
 !transplant/Android/assets/motion/pm_extra_memory/pm_extra_memory.json
-# movie 包里 circle_s/circle_l 用的两张贴图，原本是"空点 + 异形圈"（PC 也因此看不到红点）；
-# 已按用户要求从 pm_extra_panel 复制 tex#009(粉点 9x9) / tex#010(圈 21x21) 覆盖，需入库。
-!transplant/Android/assets/motion/pm_extra_movie/tex#004-texture.png
+# movie 鍖呴噷 circle_s/circle_l 鐢ㄧ殑涓ゅ紶璐村浘锛屽師鏈槸"绌虹偣 + 寮傚舰鍦?锛圥C 涔熷洜姝ょ湅涓嶅埌绾㈢偣锛夛紱
+# 宸叉寜鐢ㄦ埛瑕佹眰浠?pm_extra_panel 澶嶅埗 tex#009(绮夌偣 9x9) / tex#010(鍦?21x21) 瑕嗙洊锛岄渶鍏ュ簱銆?!transplant/Android/assets/motion/pm_extra_movie/tex#004-texture.png
 !transplant/Android/assets/motion/pm_extra_movie/tex#005-texture.png
-# ── 本地修正过的素材：pm_extra_panel（左侧四行标签板）──
-# MUSIC 那行"选中变红字"的红色副本 `backlog_on`(tex#008) 在数据里 coord=(4,0)，而灰字 `base`(tex#007) 是 (2,0)；
-# 两张图 ink 逐像素相同（110×22 / 1544px / 质心 53.89 / origin(-1,11)）⇒ 红字被画右 2px（手机 2x 下 4 屏幕 px）。
-# 已把 bt_music 的 on/over/press 三个状态里那层改成 coord=(2,0)（与 out 一致）。需入库。
-!transplant/Android/assets/motion/pm_extra_panel.json
+# 鈹€鈹€ 鏈湴淇杩囩殑绱犳潗锛歱m_extra_panel锛堝乏渚у洓琛屾爣绛炬澘锛夆攢鈹€
+# MUSIC 閭ｈ"閫変腑鍙樼孩瀛?鐨勭孩鑹插壇鏈?`backlog_on`(tex#008) 鍦ㄦ暟鎹噷 coord=(4,0)锛岃€岀伆瀛?`base`(tex#007) 鏄?(2,0)锛?# 涓ゅ紶鍥?ink 閫愬儚绱犵浉鍚岋紙110脳22 / 1544px / 璐ㄥ績 53.89 / origin(-1,11)锛夆噿 绾㈠瓧琚敾鍙?2px锛堟墜鏈?2x 涓?4 灞忓箷 px锛夈€?# 宸叉妸 bt_music 鐨?on/over/press 涓変釜鐘舵€侀噷閭ｅ眰鏀规垚 coord=(2,0)锛堜笌 out 涓€鑷达級銆傞渶鍏ュ簱銆?!transplant/Android/assets/motion/pm_extra_panel.json
 !transplant/Android/assets/motion/pm_extra_panel/
 transplant/Android/assets/motion/pm_extra_panel/*
 !transplant/Android/assets/motion/pm_extra_panel/pm_extra_panel.json
-# pm_skinship（アイラの部屋）motion/纹理
+# pm_skinship锛堛偄銈ゃ儵銇儴灞嬶級motion/绾圭悊
 !transplant/Android/assets/motion/pm_skinship.json
 !transplant/Android/assets/motion/pm_skinship/
 !transplant/Android/assets/motion/pm_skinship/*
@@ -104,24 +90,21 @@ transplant/Android/assets/motion/pm_extra_panel/*
 !transplant/Android/assets/motion/pm_skinship_bg_noon/
 !transplant/Android/assets/motion/pm_skinship_bg_noon/*
 
-# ---- E1：eluna JNI 构建产物 ----
-# Rust 构建目录（.so 本体在 transplant/Android/src/app/src/main/jniLibs，已入库）
-transplant/Android/eluna-jni/target/
+# ---- E1锛歟luna JNI 鏋勫缓浜х墿 ----
+# Rust 鏋勫缓鐩綍锛?so 鏈綋鍦?transplant/Android/src/app/src/main/jniLibs锛屽凡鍏ュ簱锛?transplant/Android/eluna-jni/target/
 transplant/Android/eluna-jni/jniLibs/
-# gradle 临时目录（重定向到这里：本机 %TEMP% 对 Kotlin 编译器 AccessDenied）
-transplant/.tmp-gradle/
+# gradle 涓存椂鐩綍锛堥噸瀹氬悜鍒拌繖閲岋細鏈満 %TEMP% 瀵?Kotlin 缂栬瘧鍣?AccessDenied锛?transplant/.tmp-gradle/
 
 
-# 15 套遍历的截图证据（每次跑都变，不入库）
-transplant/Android/tools/_accept_suits/
+# 15 濂楅亶鍘嗙殑鎴浘璇佹嵁锛堟瘡娆¤窇閮藉彉锛屼笉鍏ュ簱锛?transplant/Android/tools/_accept_suits/
 
-# 临时截图/模拟器/实验分片（一次性证据，不入库）
+# 涓存椂鎴浘/妯℃嫙鍣?瀹為獙鍒嗙墖锛堜竴娆℃€ц瘉鎹紝涓嶅叆搴擄級
 transplant/_avd/
 _ex*_shots/
 _tmp_*
 _*.png
 
-# 根目录大数据/中间产物（PSV 解包、合并包、音频预览）
+# 鏍圭洰褰曞ぇ鏁版嵁/涓棿浜х墿锛圥SV 瑙ｅ寘銆佸悎骞跺寘銆侀煶棰戦瑙堬級
 voice/
 sound/
 merge_full/
@@ -131,15 +114,13 @@ _ex51/*.wav
 _ex51/*.at9
 _ex51/*.png
 
-# 用户随手截的参照图（整理后放到 docs/img/）
-屏幕截图*.png
+# 鐢ㄦ埛闅忔墜鎴殑鍙傜収鍥撅紙鏁寸悊鍚庢斁鍒?docs/img/锛?灞忓箷鎴浘*.png
 _chk/
 _chk2/
 _chk3/
 _chk4/
 
-# 2026-11-11（EX233）：截图/录屏/游戏贴图一律不入库（用户要求：不把截图等不必要东西上传）
-*.png
+# 2026-11-11锛圗X233锛夛細鎴浘/褰曞睆/娓告垙璐村浘涓€寰嬩笉鍏ュ簱锛堢敤鎴疯姹傦細涓嶆妸鎴浘绛変笉蹇呰涓滆タ涓婁紶锛?*.png
 *.jpg
 *.jpeg
 *.gif
@@ -148,11 +129,10 @@ _chk4/
 *.mp4
 docs/img/
 
-# 2026-11-11：根目录散图已归到 _shots/（不入库）
-_shots/
+# 2026-11-11锛氭牴鐩綍鏁ｅ浘宸插綊鍒?_shots/锛堜笉鍏ュ簱锛?_shots/
 _tools/
 !transplant/Android/assets/systemtext.override.json
-# ---- 2026-11-29 目录整理：历史产物与缓存（本地保留、不进仓库） ----
+# ---- 2026-11-29 鐩綍鏁寸悊锛氬巻鍙蹭骇鐗╀笌缂撳瓨锛堟湰鍦颁繚鐣欍€佷笉杩涗粨搴擄級 ----
 _archive/
 transplant/.tmp-gradle/
 transplant/_avd/
@@ -161,12 +141,12 @@ _tools/
 _shots/
 .dsh/
 
-# EX569��web/webgl ��ָ�� transplant/Android/assets_eluna/webgl �� junction��261 MB���������ֿ�
-web/webgl/
-# EX570��web ������/����/���ļ��������������󡢿��ɽű��ؽ���
-web/audio/
-web/data/
-web/skinship_single.html
+# EX569：hifi/webgl 是指向 transplant/Android/assets_eluna/webgl 的 junction（261 MB），不进仓库
+hifi/webgl/
+# EX570：web 的语音/数据/单文件都是生成物（体积大、可由脚本重建）
+hifi/audio/
+hifi/data/
+hifi/skinship_single.html
 work/_web_assets.js
-web/skinship_phone.html
-web/skinship_hifi.html
+hifi/skinship_phone.html
+hifi/skinship_hifi.html

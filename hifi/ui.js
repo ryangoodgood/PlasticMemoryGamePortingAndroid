@@ -1,4 +1,4 @@
-// web/ui.js —— 网页版悬浮 UI：换装（15 套选择器）+ 台词/档位
+// hifi/ui.js —— 网页版悬浮 UI：换装（15 套选择器）+ 台词/档位
 // 既用于 serve 版（外壳 index.html，操作 iframe），也用于单文件版（脚本跑在角色页里，getFrame 直接返回 window）。
 (function () {
   var SUITS = (window.__SUITS_AVAILABLE && window.__SUITS_AVAILABLE.length) ? window.__SUITS_AVAILABLE

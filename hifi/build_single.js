@@ -1,8 +1,8 @@
-// web/build_single.js v2 —— 「角色页 + 引擎 + 15 套模型 + 台词 + 语音」打包成单个 .html
+// hifi/build_single.js v2 —— 「角色页 + 引擎 + 15 套模型 + 台词 + 语音」打包成单个 .html
 // 用法：
-//   node web/build_single.js                        # 15 套全带 + 99 条语音（gzip 内嵌，约 55 MB）
-//   node web/build_single.js --suits=af --voices=none
-//   node web/build_single.js --suits=ab,ac --voices=12 --out=web/a.html
+//   node hifi/build_single.js                        # 15 套全带 + 99 条语音（gzip 内嵌，约 55 MB）
+//   node hifi/build_single.js --suits=af --voices=none
+//   node hifi/build_single.js --suits=ab,ac --voices=12 --out=hifi/a.html
 // 原理：PSB 里是未压缩像素数据，gzip 后只剩 5~12% ⇒ 15 套 259 MB 压完约 20 MB。
 // 运行时 DecompressionStream('gzip') 解压成 Blob URL，再喂给引擎的 XHR/fetch（file:// 也能跑）。
 const fs = require('fs');
