@@ -7347,7 +7347,13 @@ class StageRenderer(
     //   · 进场 `show`（SELECT2 是 30 帧、SELECT4+ 是 10 帧），退场 `hide` 15–16 帧；
     //   · 行的竖向间距由各 `selectN` 的 coord 给（首行 -75 起步）。文字数据里没有，脚本运行时画 ⇒ 这里用 textfont16 居中。
     /** EX502：选项行（MainActivity 要读 s/g 做跳转，所以**不能** private） */
-    class ChoiceRow(val text: String, val s: String, val g: String)
+    /** EX581（R6）：选项行 —— PC 选中后会执行 `exp`，且没有 storage/target 的项是「留在本场景走 nexts」 */
+    class ChoiceRow(val text: String, val s: String, val g: String,
+                    val exp: String = "", val jump: Boolean = true) {
+        /** 已读登记 key：有跳转用 scene|label；没有跳转的（换装等）用文案区分 */
+        fun readKey(): String =
+            if (s.isNotEmpty() || g.isNotEmpty()) "c:" + s + "|" + g else "c:#" + text
+    }
     @Volatile private var choiceRows: List<ChoiceRow> = emptyList()
     @Volatile private var choiceRects: List<FloatArray> = emptyList()
     @Volatile private var choiceT0 = 0L
@@ -7370,10 +7376,10 @@ class StageRenderer(
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
 
     /** 打开选项面板（items = 文本 / 跳转场景 / 跳转标签） */
-    fun openChoices(items: List<Triple<String, String, String>>) {
+    fun openChoices(items: List<ChoiceRow>) {
         val doc = motion("pm_envselect")
         if (doc == null) { AppLog.w("Plamemo", "choices: pm_envselect 未加载"); return }
-        choiceRows = items.map { ChoiceRow(it.first, it.second, it.third) }
+        choiceRows = items
         choiceRects = emptyList()
         choiceHover = -1
         choiceClosing = false
@@ -7477,7 +7483,7 @@ class StageRenderer(
             val row = choiceRows.getOrNull(i) ?: break
             val tw = textWidth16(row.text)
             // EX518：未读白 (1,1,1)；已读橙 0xFFFFC788 = (1.0, 199/255, 136/255)
-            val read = choiceReadKeys.contains("c:" + row.s + "|" + row.g)
+            val read = choiceReadKeys.contains(row.readKey())
             val cr = 1f
             val cgc = if (read) 199f / 255f else 1f
             val cbc = if (read) 136f / 255f else 1f

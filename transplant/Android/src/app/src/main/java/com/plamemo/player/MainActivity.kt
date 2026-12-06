@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX580 textlayout-flags")
+        log("build EX581 choice-exp-evalstorage-tailbt")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2399,12 +2399,30 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Throwable) { null }
     }
 
+    /** EX581：PC `eval(evalstorage)` —— 本作只出现 `f.<字符串标志>`（如 to_skinship），返回其字符串值 */
+    private fun evalStorageExpr(expr: String): String {
+        val e = expr.trim()
+        if (e.startsWith("f.")) {
+            val v = Flow.str[e.substring(2)]
+            if (v != null) return v.trim().lowercase()
+        }
+        return ""
+    }
+
     private fun nextKeyOf(o: JSONObject): String? {
         val n = o.optJSONArray("next") ?: return null
         for (i in 0 until n.length()) {
             val e = n.getJSONObject(i)
             val cond = e.optString("e", "")
-            if (cond.isEmpty() || Flow.evalCond(cond)) return Flow.keyOf(e.optString("s"), e.optString("g"))
+            if (cond.isEmpty() || Flow.evalCond(cond)) {
+                // EX581（PC envplayer.nut:5943-5956）：evalstorage 动态求值目标 storage（如 f.to_skinship），target=""
+                val es = e.optString("es", "")
+                if (es.isNotEmpty()) {
+                    val st = evalStorageExpr(es)
+                    if (st.isNotEmpty()) return Flow.keyOf(st, "")
+                }
+                return Flow.keyOf(e.optString("s"), e.optString("g"))
+            }
         }
         return null
     }
@@ -2505,10 +2523,15 @@ class MainActivity : AppCompatActivity() {
         choices.visibility = View.GONE
         // EX502（用户："做游戏的选项选择框，游戏有素材"）：不再用 Android Button —— 换成数据驱动面板
         // （pm_envselect 的 SELECT1..10 行 + textfont16 文字；命中走 choiceHitAt，确认后 autoSavePc + loadScene）。
-        val items = ArrayList<Triple<String, String, String>>()
+        // EX581（R6）：PC 的 sel 项带 exp（选中后执行）和「有没有 storage/target」——
+        // 换装类的 15 项没有 storage/target，PC 是「执行 exp 后留在本场景走 nexts」，不是跳到空 label。
+        val items = ArrayList<StageRenderer.ChoiceRow>(sel.length())
         for (i in 0 until sel.length()) {
             val c = sel.getJSONObject(i)
-            items.add(Triple(c.optString("t", "…"), c.optString("s", ""), c.optString("g", "")))
+            items.add(StageRenderer.ChoiceRow(
+                c.optString("t", "…"), c.optString("s", ""), c.optString("g", ""),
+                c.optString("e", ""), c.optInt("j", 1) == 1
+            ))
         }
         renderer.choiceReadKeys = choiceReadSet
         renderer.choiceHoverForce = (intent?.getIntExtra("chover", -1) ?: -1)
@@ -2523,15 +2546,30 @@ class MainActivity : AppCompatActivity() {
         val row = renderer.choiceOf(idx) ?: return
         renderer.closeChoices()
         waitingChoice = false
-        // EX518：登记"这个选项选过" → 下次显示为已读橙
+        // EX518：登记"这个选项选过" → 下次显示为已读橙；EX581 用 readKey（无跳转项按文案区分）
         runCatching {
-            choiceReadSet.add("c:" + row.s + "|" + row.g)
+            choiceReadSet.add(row.readKey())
             getSharedPreferences("save", 0).edit().putStringSet("readchoice", choiceReadSet.toHashSet()).apply()
         }
+        // EX581（PC envplayer.nut:5894-5913）：先执行选中项的 exp（如换装 f.costume=N）
+        if (row.exp.isNotEmpty()) {
+            runCatching { Flow.runStmt(row.exp) }
+                .onFailure { log("choice exp fail: " + row.exp + " " + it.message) }
+            log("choice exp: " + row.exp)
+        }
         autoSavePc()
-        loadScene(Flow.keyOf(row.s, row.g))
+        if (row.jump) {
+            loadScene(Flow.keyOf(row.s, row.g))
+        } else {
+            // EX581（PC envplayer.nut:5915-5924）：没有 storage/target ⇒ next=null ⇒ 走场景 nexts
+            val o = scene
+            val nk = if (o != null) nextKeyOf(o) else null
+            if (nk == null) status.text = "END(choice): " + (o?.optString("title", "") ?: "")
+            else if (nk.startsWith("|")) status.text = "RETURN"
+            else loadScene(nk)
+        }
         pacerKick(); view.requestRender()
-        log("choices: pick " + idx + " " + row.s + "/" + row.g)
+        log("choices: pick " + idx + " jump=" + row.jump + " " + row.s + "/" + row.g + " exp=" + row.exp)
     }
 
     /** EX441：自动模式"整句停留"的起算时刻（= 文字打完那一拍）。0 = 还没打完 */
@@ -2554,6 +2592,11 @@ class MainActivity : AppCompatActivity() {
     private var sceneEntryTransMs = 0
     /** EX579（R4）：delayrun 行内事件的世代号 —— 换句/换场即作废旧定时 */
     private var dvGen = 0
+    /** EX581（R6）：场景尾 blacktrans / 整帧转场 —— 挂到下一场景首行 [总时长, begin, 颜色] */
+    private var pendingExitBt: IntArray? = null
+    private var pendingExitTr = 0
+    private var pendingExitRule = ""
+    private var pendingExitVague = 64
 
     private val autoRunnable = object : Runnable {
         override fun run() {
@@ -4308,8 +4351,24 @@ class MainActivity : AppCompatActivity() {
         // [G] autoSaveMode bit1（场景切换自动存档），savesystem.nut:6036-6045
         autoSavePc()
         val nk = afterScene(o)
-        if (nk == null) { if (!waitingChoice) status.text = "END: " + o.optString("title", ""); return }
-        if (nk.startsWith("|")) { status.text = "RETURN"; return }
+        if (nk == null) {
+            pendingExitBt = null; pendingExitTr = 0
+            if (!waitingChoice) status.text = "END: " + o.optString("title", "")
+            return
+        }
+        if (nk.startsWith("|")) { pendingExitBt = null; pendingExitTr = 0; status.text = "RETURN"; return }
+        // EX581（R6）：场景尾的 blacktrans / @trans 挂到下一场景首行（旧屏先淡黑，再淡回新场景）
+        val tail = o.optJSONObject("tail")
+        if (tail != null) {
+            val bt = tail.optInt("bt", 0)
+            if (bt > 0) {
+                pendingExitBt = intArrayOf(bt, tail.optInt("btb", 0), tail.optInt("btc", -16777216))
+            } else if (tail.optInt("tr", 0) > 0) {
+                pendingExitTr = tail.optInt("tr")
+                pendingExitRule = tail.optString("rule", "")
+                pendingExitVague = tail.optInt("vague", 64)
+            }
+        }
         loadScene(nk)
     }
 
@@ -4370,16 +4429,30 @@ class MainActivity : AppCompatActivity() {
         // 整帧转场时长（引擎是抓屏淡出，见 envsystem.nut:485）
         // --ei trms N 可以把整帧转场拉长，方便截图确认（调试用）
         var trMs = if (trOverride > 0) trOverride else o.optInt("tr", 0)
+        var trRule = o.optString("rule", "")
+        var trVague = o.optInt("vague", 64)
+        var btTotal = o.optInt("bt", 0)
+        var btBegin = o.optInt("btb", 0)
+        var btColor = o.optInt("btc", -16777216)
         // EX578：进新场景的 systemTransition 500ms（与行内 @trans 取大者）
         if (sceneEntryTransMs > 0) { trMs = maxOf(trMs, sceneEntryTransMs); sceneEntryTransMs = 0 }
+        // EX581（R6）：上一场景尾的 blacktrans / @trans 挂到本场景首行
+        pendingExitBt?.let { p ->
+            btTotal = maxOf(btTotal, p[0]); btBegin = p[1]; btColor = p[2]; pendingExitBt = null
+        }
+        if (pendingExitTr > 0) {
+            trMs = maxOf(trMs, pendingExitTr)
+            if (pendingExitRule.isNotEmpty()) trRule = pendingExitRule
+            trVague = pendingExitVague
+            pendingExitTr = 0; pendingExitRule = ""; pendingExitVague = 64
+        }
         anyLineShown = true
         // EX459：画面内平移（bgxy / cgxy，只在真有偏移的行出现）
         val bgXY = readXY(o, "bgxy", bgs.size)
         val cgXY = readXY(o, "cgxy", cgs.size)
         // EX576：blacktrans 拆成「begin/end + 颜色」；PC 总时长 = begin.time + end.time（envenv.nut:659-698）
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
-            o.optString("rule", ""), o.optInt("vague", 64), o.optInt("bt", 0),
-            o.optInt("btb", 0), o.optInt("btc", -16777216), bgXY, cgXY)
+            trRule, trVague, btTotal, btBegin, btColor, bgXY, cgXY)
         // EX579（R4）：delayrun —— 在本句显示期间按毫秒应用延迟 envupdate
         scheduleDelayedEvents(o)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
@@ -4399,7 +4472,7 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
         // 重绘循环必须覆盖最长的淡入/淡出，否则 RENDERMODE_WHEN_DIRTY 会把画面停在半透明那一帧
         val fadeMax = maxOf(
-            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, trMs, o.optInt("bt", 0),
+            bgF.maxOrNull() ?: 0, cgF.maxOrNull() ?: 0, trMs, btTotal,
             cs.maxOfOrNull { it.animMs } ?: 0, gone.maxOfOrNull { it.animMs } ?: 0
         )
         // EX441：重绘窗口要跟**当前生效**的每字毫秒走（以前写死 28ms；慢档会停在半句）
