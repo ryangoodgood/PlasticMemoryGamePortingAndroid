@@ -1346,7 +1346,12 @@ class StageRenderer(
                 // 我们以前按原生 11 帧播，收得太快、看起来是"唰一下没了"。现在按 500 ms 归一。
                 val he = ((nowMs - msgWinHideT0).toFloat() / 500f) * hl
                 if (he >= hl) return
-                drawMotionParts("pm_main", md.parts("MSGWIN", "hide", he, emptyMap(), emptyMap()), 1f, 0f, 1f)
+                // EX584（用户：「对话框消失时一瞬间整个环显示出来」）：hide 状态里也带着 ring1/ring2，
+                // 以前整排直接画（没有 normal 分支的遮罩/压暗处理）⇒ 收窗那几帧会闪出**完整的环**。
+                // 收窗过程不画环（环属于窗的装饰，随窗一起消失）。
+                val hideParts = md.parts("MSGWIN", "hide", he, emptyMap(), emptyMap())
+                    .filter { it.label != "ring1" && it.label != "ring2" }
+                drawMotionParts("pm_main", hideParts, 1f, 0f, 1f)
                 return
             }
             val showLen = md!!.stateLastTime("MSGWIN", "show")

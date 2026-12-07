@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX583 r8-device-accept")
+        log("build EX584 transition-char-msgfix")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2456,7 +2456,14 @@ class MainActivity : AppCompatActivity() {
                     val r0 = lines.optJSONObject(0)
                     val rawW = (r0?.optInt("w", 0) ?: 0) + (r0?.optInt("ew", 0) ?: 0)
                     val w = if (skipMode && !autoMode) 0 else rawW
-                    if (w > 0) enterGap(0, w, r0?.optInt("mo", 0) == 1) else show(0)
+                    val mo0 = r0?.optInt("mo", 0) == 1
+                    if (w > 0) enterGap(0, w, mo0)
+                    else if (mo0 && !(skipMode && !autoMode)) {
+                        val tr0 = (r0?.optInt("bt", 0) ?: 0) + (r0?.optInt("tr", 0) ?: 0)
+                        if (tr0 > 0) { renderer.beginGapHide(); show(0) }
+                        else enterGap(0, 500, true)
+                    }
+                    else show(0)
                 }
                 // 读档/跳转补 BGM：换曲事件只写在【换曲那一行】，从中途恢复就再也碰不到了
                 if (curBgm.isEmpty()) {
@@ -4321,14 +4328,28 @@ class MainActivity : AppCompatActivity() {
             val row = lines.optJSONObject(j)
             val rawW = (row?.optInt("w", 0) ?: 0) + (row?.optInt("ew", 0) ?: 0)
             val w = if (skipMode && !autoMode) 0 else rawW      // PC waitTime × actSkipSpeed（SKIP=0）
-            if (w > 0) { enterGap(j, w, row?.optInt("mo", 0) == 1); return }
+            val mo = row?.optInt("mo", 0) == 1
+            if (w > 0) { enterGap(j, w, mo); return }
+            // EX584：只有 msgoff 没有 wait 时，PC 也要播 500ms 的关窗（MSGFADETIME，envplayer.nut:2537）。
+            // 但若这一行同时有整屏转场，PC 是「关窗 + 转场同时跑」⇒ 不要先空等 500ms 再转场（那会多 0.5s）。
+            if (mo && !(skipMode && !autoMode)) {
+                val trHere = (row?.optInt("bt", 0) ?: 0) + (row?.optInt("tr", 0) ?: 0)
+                if (trHere > 0) { renderer.beginGapHide(); show(j); return }
+                enterGap(j, 500, true); return
+            }
             show(j)
         } else {
             // 场景尾：最后一句之后的 wait/msgoff 先播完再 endScene
             val tail = scene?.optJSONObject("tail")
             val rawW = (tail?.optInt("w", 0) ?: 0) + (tail?.optInt("ew", 0) ?: 0)
             val w = if (skipMode && !autoMode) 0 else rawW
-            if (w > 0) { enterGap(lines.length(), w, tail?.optInt("mo", 0) == 1); return }
+            val moT = tail?.optInt("mo", 0) == 1
+            if (w > 0) { enterGap(lines.length(), w, moT); return }
+            if (moT && !(skipMode && !autoMode)) {
+                val trTail = (tail?.optInt("bt", 0) ?: 0) + (tail?.optInt("tr", 0) ?: 0)
+                if (trTail > 0) { renderer.beginGapHide(); endScene(); return }
+                enterGap(lines.length(), 500, true); return
+            }
             endScene()
         }
     }
@@ -4418,7 +4439,7 @@ class MainActivity : AppCompatActivity() {
                 e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
                 e.optString(8, ""),
                 (e.optDouble(9, 100.0) / 100.0).toFloat(),
-                if (fadeOverride > 0) fadeOverride else e.optInt(13, 300),
+                if (fadeOverride > 0) fadeOverride else e.optInt(14, 300),
                 e.optDouble(11, e.getDouble(2)).toFloat(),
                 e.optInt(12, 0),
                 true
