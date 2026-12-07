@@ -164,6 +164,18 @@ class StageRenderer(
     /** EX459：每张 bg / CG 的画面内平移量（与 bgFiles / cgFiles 同序，空数组 = 全 0） */
     @Volatile private var bgOff: List<FloatArray> = emptyList()
     @Volatile private var cgOff: List<FloatArray> = emptyList()
+    /** EX587：bg/CG 的位置 MoveAction（[t0,v0,t1,v1,…]，舞台像素；null=该张不动） */
+    @Volatile private var bgAnimY: List<FloatArray?> = emptyList()
+    @Volatile private var bgAnimX: List<FloatArray?> = emptyList()
+    @Volatile private var cgAnimY: List<FloatArray?> = emptyList()
+    @Volatile private var cgAnimX: List<FloatArray?> = emptyList()
+    /** EX587：本轮 blacktrans 期间是否隐藏消息窗（PC 的 msgoff 在转场前执行） */
+    @Volatile private var hideMsgWinInBt = false
+    /** EX587：bg/CG 动画自己的时钟（同一张图的动画跨台词继续，不因 setLine 重置） */
+    @Volatile private var bgAnimT0 = 0L
+    @Volatile private var cgAnimT0 = 0L
+    @Volatile private var bgAnimKey = ""
+    @Volatile private var cgAnimKey = ""
 
     fun setLine(
         bg: List<String>, bgF: IntArray, cs: List<CharSpec>, text: String, who: String,
@@ -173,9 +185,31 @@ class StageRenderer(
         // EX576：blacktrans 的 begin 时长与 ARGB 颜色（bgcolor=-1 ⇒ 白闪）
         btBegin: Int = 0, btColor: Int = -16777216,
         // EX459：画面内平移（舞台像素，来自脚本的 action.xpos/ypos）。高身材 CG/bg 靠它"先看一部分再平移看另一部分"。
-        bgXY: List<FloatArray> = emptyList(), cgXY: List<FloatArray> = emptyList()
+        bgXY: List<FloatArray> = emptyList(), cgXY: List<FloatArray> = emptyList(),
+        // EX587：位置动画（MoveAction 链，null=不动）
+        bgAnimY: List<FloatArray?> = emptyList(), bgAnimX: List<FloatArray?> = emptyList(),
+        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList()
     ) {
+        val sameBgFiles = bg == bgFiles
+        val sameCgFiles = cg == cgFiles
         bgOff = bgXY; cgOff = cgXY
+        // 同一张 bg 的平移动画跨台词继续（pm01_01 扫大楼那段要 3 秒，期间会翻好几句话）
+        val bgKey = bgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" } + "#" +
+            bgAnimX.joinToString("|") { it?.joinToString(",") ?: "-" }
+        if (bgKey != "##") {
+            if (bgKey != bgAnimKey) { bgAnimKey = bgKey; bgAnimT0 = android.os.SystemClock.uptimeMillis() }
+            this.bgAnimY = bgAnimY; this.bgAnimX = bgAnimX
+        } else if (!sameBgFiles) {
+            this.bgAnimY = emptyList(); this.bgAnimX = emptyList(); bgAnimKey = ""; bgAnimT0 = 0L
+        }
+        val cgKey = cgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" } + "#" +
+            cgAnimX.joinToString("|") { it?.joinToString(",") ?: "-" }
+        if (cgKey != "##") {
+            if (cgKey != cgAnimKey) { cgAnimKey = cgKey; cgAnimT0 = android.os.SystemClock.uptimeMillis() }
+            this.cgAnimY = cgAnimY; this.cgAnimX = cgAnimX
+        } else if (!sameCgFiles) {
+            this.cgAnimY = emptyList(); this.cgAnimX = emptyList(); cgAnimKey = ""; cgAnimT0 = 0L
+        }
         if (bt > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
             btMs = bt
@@ -248,7 +282,9 @@ class StageRenderer(
     fun applyEventStage(
         bg: List<String>, bgF: IntArray, cs: List<CharSpec>, cg: List<String>, cgF: IntArray,
         emo: List<EmoSpec>, bgXY: List<FloatArray>, cgXY: List<FloatArray>,
-        trMs: Int = 0, trRule: String = "", trVague: Int = 64
+        trMs: Int = 0, trRule: String = "", trVague: Int = 64,
+        bgAnimY: List<FloatArray?> = emptyList(), bgAnimX: List<FloatArray?> = emptyList(),
+        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList()
     ) {
         if (trMs > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
@@ -256,6 +292,17 @@ class StageRenderer(
             maskName = trRule; maskVague = if (trVague > 0) trVague else 64
         }
         bgOff = bgXY; cgOff = cgXY
+        // delayrun 快照里的位置动画：直接从这一拍开始
+        if (bgAnimY.any { it != null } || bgAnimX.any { it != null }) {
+            this.bgAnimY = bgAnimY; this.bgAnimX = bgAnimX
+            bgAnimT0 = android.os.SystemClock.uptimeMillis()
+            bgAnimKey = bgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" }
+        }
+        if (cgAnimY.any { it != null } || cgAnimX.any { it != null }) {
+            this.cgAnimY = cgAnimY; this.cgAnimX = cgAnimX
+            cgAnimT0 = android.os.SystemClock.uptimeMillis()
+            cgAnimKey = cgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" }
+        }
         prevBgs = if (bgF.any { it > 0 }) bgFiles else emptyList()
         prevCgs = if (cgF.any { it > 0 }) cgFiles else emptyList()
         bgFiles = bg; bgFade = bgF; chars = cs; cgFiles = cg; cgFade = cgF
@@ -274,6 +321,9 @@ class StageRenderer(
     /** EX586 自检：消息窗当前是否可见（用来判断 msgoff-only 的 500ms 收窗要不要等） */
     fun msgWinVisible(): Boolean = body.isNotEmpty() || speaker.isNotEmpty()
 
+    /** EX587：blacktrans 期间隐藏消息窗（msgoff 在转场前执行；转场结束再随正文出现） */
+    fun setHideMsgWinInBt(v: Boolean) { hideMsgWinInBt = v }
+
     fun shiftClocks(pausedMs: Long) {
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
@@ -281,6 +331,8 @@ class StageRenderer(
         animStart = s(animStart); emoStart = s(emoStart); lipStart = s(lipStart)
         if (transMs > 0) transStart = s(transStart)
         if (btMs > 0) btStart = s(btStart)
+        if (bgAnimT0 > 0L) bgAnimT0 = s(bgAnimT0)
+        if (cgAnimT0 > 0L) cgAnimT0 = s(cgAnimT0)
         if (msgWinHideT0 != 0L) msgWinHideT0 += pausedMs
     }
 
@@ -1017,13 +1069,16 @@ class StageRenderer(
         }
         // ① 背景 / 图层（zpos 降序 → 先画远的）。有转场时先把上一行的图按 (1−t) 垫在下面
         val bgT = maxFade(bgFade)
+        val nowAnim = android.os.SystemClock.uptimeMillis()
+        val bgEl = if (bgAnimT0 > 0L) (nowAnim - bgAnimT0).toFloat() else (nowAnim - animStart).toFloat()
+        val cgEl = if (cgAnimT0 > 0L) (nowAnim - cgAnimT0).toFloat() else (nowAnim - animStart).toFloat()
         if (bgT < 1f) for (f in prevBgs) if (f.isNotEmpty())
             drawStage1to1(f, 1f - bgT)
         for (i in bgFiles.indices) {
             val f = bgFiles[i]
             if (f.isEmpty()) continue
             val a = layerAlpha(bgFade, i)
-            drawStage1to1(f, a, bgOff.getOrNull(i))
+            drawStage1to1(f, a, animOff(i, bgOff, bgAnimX, bgAnimY, bgEl))
         }
         if (profOn) profMarkTo(5)          // EX465：bg 到此（profAcc[5]）
         // ② 立绘：先画正在淡出的（上一行的人），再画当前的
@@ -1039,7 +1094,7 @@ class StageRenderer(
         for (i in cgFiles.indices) {
             val f = cgFiles[i]
             if (f.isEmpty()) continue
-            drawStage1to1(f, layerAlpha(cgFade, i), cgOff.getOrNull(i))
+            drawStage1to1(f, layerAlpha(cgFade, i), animOff(i, cgOff, cgAnimX, cgAnimY, cgEl))
         }
         // ③'' blacktrans（EX576 按 PC envenv.nut:659-698 / envsystem.nut:251-282）：
         //      0..begin：旧画面完全盖住新画面，黑幕 alpha 0→1（淡到黑）
@@ -1086,7 +1141,8 @@ class StageRenderer(
         if (profOn) profMarkTo(7)          // EX465：CG/转场到此（profAcc[7]）
         if (profOn) profMarkTo(0)          // EX465：场景(bg/立绘/CG/转场) 到此
         // ④ 消息窗
-        if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin) {
+        if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin &&
+            !(hideMsgWinInBt && btMs > 0 && btEl < btMs)) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
             // EX540: AUTO / SKIP 角标（PC 的 pm_autoskip / AUTOSKIP 三态：auto 2f / class 3f / skip 2f）
             if (!sysMenuOn && !panelOverAdv) drawAutoSkipBadge()
@@ -7504,6 +7560,29 @@ class StageRenderer(
             drawTextRun(fontCodes16, "textfont16", row.text, r[0] + (r[2] - tw) / 2f, r[1] + 10f, cr, cgc, cbc, 1f, 1f)
         }
         if (screenPanelDbg) AppLog.i("Plamemo", "choices obj=" + obj + " st=" + st + " rows=" + rows.size)
+    }
+
+    /** 在 [t0,v0,t1,v1,…] 里按毫秒插值（EX587 背景/CG 平移） */
+    private fun animVal(a: FloatArray?, el: Float): Float? {
+        if (a == null || a.size < 2) return null
+        var i = 0
+        while (i + 3 < a.size && el >= a[i + 2]) i += 2
+        if (i + 3 < a.size) {
+            val t0 = a[i]; val v0 = a[i + 1]; val t1 = a[i + 2]; val v1 = a[i + 3]
+            if (t1 <= t0) return v1
+            val k = ((el - t0) / (t1 - t0)).coerceIn(0f, 1f)
+            return v0 + (v1 - v0) * k
+        }
+        return a[a.size - 1]
+    }
+
+    /** 有位置动画时用动画值替换对应轴；没有就沿用静态偏移 */
+    private fun animOff(i: Int, base: List<FloatArray>, ax: List<FloatArray?>, ay: List<FloatArray?>, el: Float): FloatArray? {
+        val axv = if (i < ax.size) animVal(ax[i], el) else null
+        val ayv = if (i < ay.size) animVal(ay[i], el) else null
+        if (axv == null && ayv == null) return base.getOrNull(i)
+        val b = base.getOrNull(i)
+        return floatArrayOf(axv ?: (b?.getOrNull(0) ?: 0f), ayv ?: (b?.getOrNull(1) ?: 0f))
     }
 
     private fun drawScreen() {

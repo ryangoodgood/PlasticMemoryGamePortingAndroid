@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX586 selfcheck-mo-wait")
+        log("build EX587 bgpan-exitmsg")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2457,7 +2457,10 @@ class MainActivity : AppCompatActivity() {
                     val rawW = (r0?.optInt("w", 0) ?: 0) + (r0?.optInt("ew", 0) ?: 0)
                     val w = if (skipMode && !autoMode) 0 else rawW
                     val mo0 = r0?.optInt("mo", 0) == 1
-                    if (w > 0) enterGap(0, w, mo0)
+                    if (w > 0) {
+                        if (r0?.has("bgay") == true || r0?.has("cgay") == true) r0?.let { previewStage(it) }
+                        enterGap(0, w, mo0)
+                    }
                     else if (mo0 && !(skipMode && !autoMode)) {
                         val tr0 = (r0?.optInt("bt", 0) ?: 0) + (r0?.optInt("tr", 0) ?: 0)
                         if (tr0 > 0 || !renderer.msgWinVisible()) { renderer.beginGapHide(); show(0) }
@@ -2611,6 +2614,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingExitTr = 0
     private var pendingExitRule = ""
     private var pendingExitVague = 64
+    /** EX587：场景尾 msgoff + blacktrans ⇒ 下一场景转场期间也隐藏消息窗 */
+    private var pendingExitHideWin = false
 
     private val autoRunnable = object : Runnable {
         override fun run() {
@@ -4335,7 +4340,11 @@ class MainActivity : AppCompatActivity() {
             val rawW = (row?.optInt("w", 0) ?: 0) + (row?.optInt("ew", 0) ?: 0)
             val w = if (skipMode && !autoMode) 0 else rawW      // PC waitTime × actSkipSpeed（SKIP=0）
             val mo = row?.optInt("mo", 0) == 1
-            if (w > 0) { enterGap(j, w, mo); return }
+            if (w > 0) {
+                // EX587：有位置动画 + 等待 ⇒ 先切舞台让动画在等待期间跑（pm01_01 扫大楼）
+                if (row?.has("bgay") == true || row?.has("cgay") == true) previewStage(row)
+                enterGap(j, w, mo); return
+            }
             // EX584：只有 msgoff 没有 wait 时，PC 也要播 500ms 的关窗（MSGFADETIME，envplayer.nut:2537）。
             // 但若这一行同时有整屏转场，PC 是「关窗 + 转场同时跑」⇒ 不要先空等 500ms 再转场（那会多 0.5s）。
             if (mo && !(skipMode && !autoMode)) {
@@ -4396,6 +4405,7 @@ class MainActivity : AppCompatActivity() {
         // EX581（R6）：场景尾的 blacktrans / @trans 挂到下一场景首行（旧屏先淡黑，再淡回新场景）
         val tail = o.optJSONObject("tail")
         if (tail != null) {
+            pendingExitHideWin = tail.optInt("mo", 0) == 1
             val bt = tail.optInt("bt", 0)
             if (bt > 0) {
                 pendingExitBt = intArrayOf(bt, tail.optInt("btb", 0), tail.optInt("btc", -16777216))
@@ -4473,6 +4483,7 @@ class MainActivity : AppCompatActivity() {
         // EX578：进新场景的 systemTransition 500ms（与行内 @trans 取大者）
         if (sceneEntryTransMs > 0) { trMs = maxOf(trMs, sceneEntryTransMs); sceneEntryTransMs = 0 }
         // EX581（R6）：上一场景尾的 blacktrans / @trans 挂到本场景首行
+        val hadPendingExit = pendingExitBt != null
         pendingExitBt?.let { p ->
             btTotal = maxOf(btTotal, p[0]); btBegin = p[1]; btColor = p[2]; pendingExitBt = null
         }
@@ -4486,9 +4497,19 @@ class MainActivity : AppCompatActivity() {
         // EX459：画面内平移（bgxy / cgxy，只在真有偏移的行出现）
         val bgXY = readXY(o, "bgxy", bgs.size)
         val cgXY = readXY(o, "cgxy", cgs.size)
+        // EX587：bg/CG 的位置动画（如 pm01_01 从下往上看大楼）
+        val bgAnimY = parseAnims(o.optJSONArray("bgay"))
+        val bgAnimX = parseAnims(o.optJSONArray("bgax"))
+        val cgAnimY = parseAnims(o.optJSONArray("cgay"))
+        val cgAnimX = parseAnims(o.optJSONArray("cgax"))
+        // EX587：msgoff + blacktrans ⇒ 转场期间不画消息窗（PC 先 msgoff 再转场）
+        val hideWinInBt = (o.optInt("mo", 0) == 1) || (hadPendingExit && pendingExitHideWin)
+        renderer.setHideMsgWinInBt(hideWinInBt)
+        if (hadPendingExit) pendingExitHideWin = false
         // EX576：blacktrans 拆成「begin/end + 颜色」；PC 总时长 = begin.time + end.time（envenv.nut:659-698）
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
-            trRule, trVague, btTotal, btBegin, btColor, bgXY, cgXY)
+            trRule, trVague, btTotal, btBegin, btColor, bgXY, cgXY,
+            bgAnimY, bgAnimX, cgAnimY, cgAnimX)
         // EX579（R4）：delayrun —— 在本句显示期间按毫秒应用延迟 envupdate
         scheduleDelayedEvents(o)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
@@ -4637,6 +4658,35 @@ class MainActivity : AppCompatActivity() {
         return out
     }
 
+    /** EX587：把 [[t,v,t,v,…],…] 解析成动画数组（null=该张不动） */
+    private fun parseAnims(a: JSONArray?): List<FloatArray?> {
+        if (a == null) return emptyList()
+        val out = ArrayList<FloatArray?>(a.length())
+        for (i in 0 until a.length()) {
+            val e = a.optJSONArray(i)
+            if (e == null || e.length() < 2) { out.add(null); continue }
+            out.add(FloatArray(e.length()) { k -> e.optDouble(k, 0.0).toFloat() })
+        }
+        return out
+    }
+
+    /** EX587：下一句有 bg/CG 位置动画 + 等待时，先把舞台切过去让动画在「等待」期间就跑完 */
+    private fun previewStage(o: JSONObject) {
+        val bgs = jsonStrings(o.optJSONArray("bg"))
+        val cgs = jsonStrings(o.optJSONArray("cg"))
+        val cs = parseChars(o.optJSONArray("c"))
+        val emos = parseEmos(o.optJSONArray("emo"))
+        renderer.applyEventStage(
+            bgs, fadeArr(o, "bgt", bgs.size), cs, cgs, fadeArr(o, "cgt", cgs.size),
+            emos, readXY(o, "bgxy", bgs.size), readXY(o, "cgxy", cgs.size),
+            bgAnimY = parseAnims(o.optJSONArray("bgay")),
+            bgAnimX = parseAnims(o.optJSONArray("bgax")),
+            cgAnimY = parseAnims(o.optJSONArray("cgay")),
+            cgAnimX = parseAnims(o.optJSONArray("cgax"))
+        )
+        view.requestRender()
+    }
+
     private fun parseEmos(a: JSONArray?): ArrayList<EmoSpec> {
         val out = ArrayList<EmoSpec>(a?.length() ?: 0)
         if (a == null) return out
@@ -4688,12 +4738,15 @@ class MainActivity : AppCompatActivity() {
             val emos = parseEmos(e.optJSONArray("emo"))
             val bgXY = readXY(e, "bgxy", bg.size)
             val cgXY = readXY(e, "cgxy", cg.size)
+            val bgAnimY = parseAnims(e.optJSONArray("bgay"))
+            val cgAnimY = parseAnims(e.optJSONArray("cgay"))
             val se = e.optJSONArray("se")
             val bgm = e.optString("bgm", "")
             val bgmStop = e.has("bgmStop")
             ui.postDelayed({
                 if (g != dvGen) return@postDelayed
-                renderer.applyEventStage(bg, bgF, cs, cg, cgF, emos, bgXY, cgXY)
+                renderer.applyEventStage(bg, bgF, cs, cg, cgF, emos, bgXY, cgXY,
+                    bgAnimY = bgAnimY, cgAnimY = cgAnimY)
                 if (bgmStop) {
                     val sf = if (skipMode && !autoMode) 0 else e.optInt("bgmSF", 0)
                     curBgm = ""
