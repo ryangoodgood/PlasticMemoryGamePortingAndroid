@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX585 blacktrans-order-sysbtn")
+        log("build EX586 selfcheck-mo-wait")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2460,7 +2460,7 @@ class MainActivity : AppCompatActivity() {
                     if (w > 0) enterGap(0, w, mo0)
                     else if (mo0 && !(skipMode && !autoMode)) {
                         val tr0 = (r0?.optInt("bt", 0) ?: 0) + (r0?.optInt("tr", 0) ?: 0)
-                        if (tr0 > 0) { renderer.beginGapHide(); show(0) }
+                        if (tr0 > 0 || !renderer.msgWinVisible()) { renderer.beginGapHide(); show(0) }
                         else enterGap(0, 500, true)
                     }
                     else show(0)
@@ -4055,6 +4055,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSysBtn() {
+        // EX586 自检：这个函数可能在 GL 线程的 fadeLevel 回调里被调到（backToTitle / 进游戏路径），
+        // 直接碰 View 会 CalledFromWrongThread；统一先切回 UI 线程再动。
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            ui.post { updateSysBtn() }
+            return
+        }
         positionSysBtn()
         val btn = sysBtn ?: return
         val show = !titleMode && renderer.titleStateName() == null &&
@@ -4334,7 +4340,7 @@ class MainActivity : AppCompatActivity() {
             // 但若这一行同时有整屏转场，PC 是「关窗 + 转场同时跑」⇒ 不要先空等 500ms 再转场（那会多 0.5s）。
             if (mo && !(skipMode && !autoMode)) {
                 val trHere = (row?.optInt("bt", 0) ?: 0) + (row?.optInt("tr", 0) ?: 0)
-                if (trHere > 0) { renderer.beginGapHide(); show(j); return }
+                if (trHere > 0 || !renderer.msgWinVisible()) { renderer.beginGapHide(); show(j); return }
                 enterGap(j, 500, true); return
             }
             show(j)
@@ -4347,7 +4353,7 @@ class MainActivity : AppCompatActivity() {
             if (w > 0) { enterGap(lines.length(), w, moT); return }
             if (moT && !(skipMode && !autoMode)) {
                 val trTail = (tail?.optInt("bt", 0) ?: 0) + (tail?.optInt("tr", 0) ?: 0)
-                if (trTail > 0) { renderer.beginGapHide(); endScene(); return }
+                if (trTail > 0 || !renderer.msgWinVisible()) { renderer.beginGapHide(); endScene(); return }
                 enterGap(lines.length(), 500, true); return
             }
             endScene()

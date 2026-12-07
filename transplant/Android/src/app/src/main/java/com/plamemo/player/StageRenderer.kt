@@ -271,6 +271,9 @@ class StageRenderer(
         if (body.isNotEmpty() || speaker.isNotEmpty()) msgWinHideT0 = android.os.SystemClock.uptimeMillis()
     }
 
+    /** EX586 自检：消息窗当前是否可见（用来判断 msgoff-only 的 500ms 收窗要不要等） */
+    fun msgWinVisible(): Boolean = body.isNotEmpty() || speaker.isNotEmpty()
+
     fun shiftClocks(pausedMs: Long) {
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
