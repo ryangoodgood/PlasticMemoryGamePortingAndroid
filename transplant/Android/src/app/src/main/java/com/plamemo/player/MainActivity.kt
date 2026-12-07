@@ -1451,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX584 transition-char-msgfix")
+        log("build EX585 blacktrans-order-sysbtn")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -5346,6 +5346,10 @@ class MainActivity : AppCompatActivity() {
         if (!titleMode) return
         titleMode = false
         runCatching { renderer.setTitle(null) }
+        // EX585（用户：「第二次进入 ADV 主线时系统菜单按钮消失」）：第一次进游戏时按钮默认可见；
+        // 中间开过系统菜单/面板会把它设成 GONE，而回标题后再进游戏没人复位 ⇒ 第二次就没了。
+        // 这里统一交给 updateSysBtn 的显示条件（游戏内 + 无面板才显示）。
+        updateSysBtn()
         view.renderMode = android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         if (::bar.isInitialized) {
@@ -7707,6 +7711,9 @@ class MainActivity : AppCompatActivity() {
         swallowUp = false; backlogDragged = false; backlogSliderDrag = false
         ui.removeCallbacks(longPressSkip)
         titleMode = true
+        // EX585：回标题时把右上角 ≡ 收掉（否则游戏里那颗会留在标题菜单上）。
+        // 注意 backToTitleFromGame 是 GL 线程的 fadeLevel 回调进来的，碰 View 必须 post 回 UI 线程。
+        ui.post { updateSysBtn() }
         // EX529（用户：「点击 title 确认后应是返回卡片」）：PC 的 `exitGame("totitle")` 之后标题循环是从
         // **卡片（START 待机）** 重新开始的，不是直接停在系统菜单那一屏。
         renderer.setTitle("card")

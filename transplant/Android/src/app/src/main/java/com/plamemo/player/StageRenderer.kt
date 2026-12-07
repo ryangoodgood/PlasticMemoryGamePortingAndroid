@@ -1044,6 +1044,12 @@ class StageRenderer(
         //   旧实现只烘 begin（= 总时长一半）且 50/50 切分 ⇒ 每段只有 PC 的 1/4 时长；颜色也没带上。
         val btEl = if (btMs > 0) (android.os.SystemClock.uptimeMillis() - btStart).toInt() else 0
         if (btMs > 0 && btEl < btBeginMs) {
+            // EX585（用户：「pm00_01 变白应该是从黑变白；现在背景直接变 CG 后变白，CG 应在变白后面」）：
+            // PC 的 begin 阶段画的是**旧画面**的抓屏；pm00_01 前几句舞台是空的（旧画面 = 纯黑），
+            // 而新画面（CG）已经先画在下面 ⇒ 旧画面没东西可盖，CG 就提前露出来了。
+            // 旧画面没有 bg/CG 时，用纯黑把新画面盖住，保证 begin 是「旧画面/黑 → 白」。
+            val prevEmpty = prevStageBgs.none { it.isNotEmpty() } && prevStageCgs.none { it.isNotEmpty() }
+            if (prevEmpty) drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
             for (f in prevStageBgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
             for (c in prevStageChars) drawChar(c)
             for (f in prevStageCgs) if (f.isNotEmpty()) drawStage1to1(f, 1f)
