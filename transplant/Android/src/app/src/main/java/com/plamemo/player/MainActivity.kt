@@ -114,6 +114,11 @@ class MainActivity : AppCompatActivity() {
     private val ui = Handler(Looper.getMainLooper())
     private var autoMode = false
     private var skipMode = false
+    /** EX588：--ei sweep 1 —— 应用内逐句截帧巡检（自动推进 + 存 PNG + 日志），不用于正常游玩 */
+    private var sweepMode = false
+    private var sweepDelayMs = 1500L
+    private var sweepMax = 0
+    private var sweepSaved = 0
     /** EX539：本次快进已经推进了多少行（每 60 行打一条日志，用来量「每帧一行」是否到位） */
     private var skipCount = 0
     /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
@@ -1451,7 +1456,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX587 bgpan-exitmsg")
+        log("build EX588 moviefix-sweep")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1464,6 +1469,13 @@ class MainActivity : AppCompatActivity() {
         // ── EX300：occ 通道开关 + 两个手感阈值（**必须放 onCreate**：startBoot 在
         //    `--ei helppanel/extra/skinship` 这些直通入口里根本不执行，放那儿会静默失效）──
         // --ei occ 0：关掉"不透明度走 occ 缓动"（A/B 用，默认开）
+        // EX588：逐句巡检模式（自动截图，见 maybeSweep）
+        sweepMode = (intent?.getIntExtra("sweep", 0) ?: 0) == 1
+        if (sweepMode) {
+            sweepDelayMs = (intent?.getIntExtra("swdelay", 1500) ?: 1500).toLong()
+            sweepMax = intent?.getIntExtra("swmax", 0) ?: 0
+            log("sweep: on delay=" + sweepDelayMs + " max=" + sweepMax)
+        }
         com.plamemo.player.occEasingOn = (intent?.getIntExtra("occ", 1) ?: 1) != 0
         // --ei occdbg 1：逐条打印带 occ 的 content 的 f/of/opa（最多 60 条）
         com.plamemo.player.occDbg = (intent?.getIntExtra("occdbg", 0) ?: 0) == 1
@@ -4418,6 +4430,44 @@ class MainActivity : AppCompatActivity() {
         loadScene(nk)
     }
 
+    /** EX588：巡检模式下，等这一句稳定（打字/转场完）后截一张，再自动去下一句 */
+    private fun maybeSweep(i: Int) {
+        if (!sweepMode) return
+        if (sweepMax > 0 && sweepSaved >= sweepMax) { sweepMode = false; log("sweep: done max=" + sweepMax); return }
+        val o = lines.optJSONObject(i) ?: return
+        val extra = (o.optInt("bt", 0) + o.optInt("tr", 0)).toLong()
+        val bodyLen = o.optString("t", "").replace("\\n", "").length
+        val typeMs = bodyLen.toLong() * 20L
+        val delay = maxOf(sweepDelayMs, 400L + typeMs) + extra
+        ui.postDelayed({
+            if (!sweepMode || li != i) return@postDelayed
+            renderer.captureFrame { bmp -> onSweepFrame(i, bmp) }
+            view.requestRender()
+        }, delay)
+    }
+
+    private fun onSweepFrame(i: Int, bmp: android.graphics.Bitmap) {
+        val o = lines.optJSONObject(i)
+        val key = sceneKey
+        val tx = o?.optInt("tx", -1) ?: -1
+        val dir = java.io.File(getExternalFilesDir(null), "sweep/" + key.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+        dir.mkdirs()
+        val f = java.io.File(dir, String.format("%04d_tx%d.png", i, tx))
+        val lineText = o?.optString("t", "") ?: ""
+        pool.execute {
+            try {
+                java.io.FileOutputStream(f).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            } catch (e: Throwable) { log("sweep save fail: " + e) }
+            bmp.recycle()
+            ui.post {
+                sweepSaved++
+                log("sweep: " + f.name + " n=" + sweepSaved + " scene=" + key + " tx=" + tx + " t=" + lineText.take(20))
+                if (sweepMax > 0 && sweepSaved >= sweepMax) { sweepMode = false; log("sweep: done max=" + sweepMax); return@post }
+                if (i + 1 < lines.length()) show(i + 1) else { sweepMode = false; log("sweep: end scene saved=" + sweepSaved) }
+            }
+        }
+    }
+
     private fun show(i: Int) {
         // EX423：每一句都保证**连续渲染**（消息窗的装饰环/打字机效果要逐帧画；WHEN_DIRTY 会冻住）
         pacerKick()
@@ -4611,6 +4661,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit()
             .putString("scene", sceneKey).putInt("li", i).putString("bgm", curBgm).apply()
         saveFlags()
+        maybeSweep(i)
     }
 
     /** 取与图层数组等长的转场时长数组（缺席填 0） */
