@@ -561,8 +561,8 @@ class MainActivity : AppCompatActivity() {
                             val dx = (e.x - schedTouchX) * 960f / view.width
                             val dy = (e.y - schedTouchY) * 544f / view.height
                             if (Math.abs(e.x - schedTouchX) + Math.abs(e.y - schedTouchY) > 8f) schedMoved = true
-                            renderer.scheduleCamX += dx
-                            renderer.scheduleCamY += dy
+                            renderer.scheduleCamX = (renderer.scheduleCamX + dx).coerceIn(-320f, 320f)
+                            renderer.scheduleCamY = (renderer.scheduleCamY + dy).coerceIn(-170f, 170f)
                             updateScheduleCursor()
                             schedTouchX = e.x; schedTouchY = e.y
                             view.requestRender()
@@ -1505,7 +1505,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX610 sched-accept")
+        log("build EX612 sched-cursor-fix")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2685,8 +2685,8 @@ class MainActivity : AppCompatActivity() {
             rootView.addView(cv, android.widget.FrameLayout.LayoutParams(170, 170))
             scheduleCursorView = cv
         }
-        val vw = if (rootView.width > 0) rootView.width else view.width
-        val vh = if (rootView.height > 0) rootView.height else view.height
+        val vw = view.width
+        val vh = view.height
         val lp = cv.layoutParams as android.widget.FrameLayout.LayoutParams
         lp.leftMargin = (c[0] * vw / 960f - 85f).toInt()
         lp.topMargin = (c[1] * vh / 544f - 85f).toInt()
