@@ -92,6 +92,32 @@ object Flow {
     }
 
     /**
+     * PC getArrayFlag(name,index,bits=4)（override.nut:7265-7273）—— game flags；
+     * 存进 game[<name>_<base>]，与 flags0 同字段；日程的 sc1_00..sc5_xx 走这里。
+     */
+    fun getGameArrayFlag(name: String, index: Int, bits: Int = 4): Int {
+        if (index < 0 || bits < 1 || bits > 16) return 0
+        val count = 32 / bits
+        val mask = (1 shl bits) - 1
+        val field = "%s_%02d".format(name, index / count)
+        val old = (game[field] ?: 0.0).toInt()
+        return (old shr (index % count * bits)) and mask
+    }
+
+    /** PC setArrayFlag(name,index,value,bits=4)（override.nut:7275-7283） */
+    fun setGameArrayFlag(name: String, index: Int, value: Int, bits: Int = 4): Int {
+        if (index < 0 || bits < 1 || bits > 16) return -1
+        val count = 32 / bits
+        val mask = (1 shl bits) - 1
+        val field = "%s_%02d".format(name, index / count)
+        val shift = index % count * bits
+        val old = (game[field] ?: 0.0).toInt()
+        val nv = (old and (mask shl shift).inv()) or ((value and mask) shl shift)
+        game[field] = nv.toDouble()
+        return nv
+    }
+
+    /**
      * 只清"本局"（剧情标志）—— 开始新游戏用。
      * `sys` / `readed` / `medals` / `routeEnd` 是跨周目的全局属性（PC 的 sysflag0/rdfile），
      * 不能跟着新游戏一起清，否则图鉴/EXTRA 会全空，下一次自动存档还会把 save/0000 写成 0。

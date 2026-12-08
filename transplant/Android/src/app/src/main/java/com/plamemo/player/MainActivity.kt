@@ -1456,7 +1456,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX589 psv-images")
+        log("build EX590 schedule-data")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1799,6 +1799,11 @@ class MainActivity : AppCompatActivity() {
         }
         loadFlags()
         loadUnlocks()
+        // EX590：日程数据先加载/自检（UI 在后续阶段接）
+        runCatching {
+            ScheduleStore.load(assets)
+            log("schedule: " + ScheduleStore.items.size + " 条")
+        }.onFailure { log("schedule load fail: " + it) }
         // EX362：**一次性迁移种子**。没有 save/0000 时：
         //   ① SP/unlocks.json 里有旧数据 → 迁移成 PC 格式（之后 0000 就是唯一真相源）；
         //   ② 什么都没有（全新安装）→ 按 PC 源码默认值生成（config 用 root.init 36 项，其余全 0，
