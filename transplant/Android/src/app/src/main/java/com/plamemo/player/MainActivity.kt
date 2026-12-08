@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private var schedTouchX = 0f
     private var schedTouchY = 0f
     private var schedMoved = false
+    private var scheduleCursorView: android.view.View? = null
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
     private val voiceIdx = HashMap<String, LongArray>()
@@ -562,6 +563,7 @@ class MainActivity : AppCompatActivity() {
                             if (Math.abs(e.x - schedTouchX) + Math.abs(e.y - schedTouchY) > 8f) schedMoved = true
                             renderer.scheduleCamX += dx
                             renderer.scheduleCamY += dy
+                            updateScheduleCursor()
                             schedTouchX = e.x; schedTouchY = e.y
                             view.requestRender()
                             return@setOnTouchListener true
@@ -578,6 +580,7 @@ class MainActivity : AppCompatActivity() {
                                     } else {
                                         renderer.scheduleSelected = idx
                                         showScheduleInfo(idx)
+                                    updateScheduleCursor()
                                         log("schedule: tap select idx=" + idx)
                                         view.requestRender()
                                     }
@@ -1502,7 +1505,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX606 sched-cursor2")
+        log("build EX607 sched-cursor-ov")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2614,7 +2617,7 @@ class MainActivity : AppCompatActivity() {
             renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
             renderer.setScreen("pm_schedule", "normal")
             log("schedule: static panel test phase=" + renderer.schedulePhase + " sel=" + renderer.scheduleSelected)
-            if (renderer.schedulePhase == 1) showScheduleInfo(renderer.scheduleSelected) else hideScheduleInfo()
+            if (renderer.schedulePhase == 1) { showScheduleInfo(renderer.scheduleSelected); updateScheduleCursor() } else hideScheduleInfo()
             pacerKick(); view.requestRender(); return
         }
         choices.removeAllViews()
@@ -2658,6 +2661,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideScheduleInfo() { scheduleInfoView?.visibility = android.view.View.GONE }
+    /** EX607：选中框改 Android overlay 画（GL cursor 只剩黑六边形，drawSolid 在 parts 后不显示）。 */
+    private fun updateScheduleCursor() {
+        if (scheduleFallbackScene == null || renderer.schedulePhase != 1) {
+            scheduleCursorView?.visibility = android.view.View.GONE
+            return
+        }
+        val c = renderer.scheduleNodeCenter(renderer.scheduleSelected) ?: return
+        var cv = scheduleCursorView
+        if (cv == null) {
+            cv = object : android.view.View(this) {
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    super.onDraw(canvas)
+                    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    p.color = android.graphics.Color.WHITE
+                    p.strokeWidth = 6f
+                    p.style = android.graphics.Paint.Style.STROKE
+                    val inset = 10f; val len = 26f
+                    val r = android.graphics.RectF(inset, inset, width - inset, height - inset)
+                    canvas.drawLine(r.left, r.top, r.left + len, r.top, p)
+                    canvas.drawLine(r.left, r.top, r.left, r.top + len, p)
+                    canvas.drawLine(r.right - len, r.top, r.right, r.top, p)
+                    canvas.drawLine(r.right, r.top, r.right, r.top + len, p)
+                    canvas.drawLine(r.left, r.bottom - len, r.left, r.bottom, p)
+                    canvas.drawLine(r.left, r.bottom, r.left + len, r.bottom, p)
+                    canvas.drawLine(r.right - len, r.bottom, r.right, r.bottom, p)
+                    canvas.drawLine(r.right, r.bottom - len, r.right, r.bottom, p)
+                }
+                override fun onTouchEvent(event: android.view.MotionEvent): Boolean = false
+            }
+            rootView.addView(cv, android.widget.FrameLayout.LayoutParams(170, 170))
+            scheduleCursorView = cv
+        }
+        val vw = if (rootView.width > 0) rootView.width else view.width
+        val vh = if (rootView.height > 0) rootView.height else view.height
+        val lp = cv.layoutParams as android.widget.FrameLayout.LayoutParams
+        lp.leftMargin = (c[0] * vw / 960f - 85f).toInt()
+        lp.topMargin = (c[1] * vh / 544f - 85f).toInt()
+        cv.layoutParams = lp
+        cv.visibility = android.view.View.VISIBLE
+        cv.bringToFront()
+    }
+
 
     /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
     private fun pickSchedule(idx: Int) {

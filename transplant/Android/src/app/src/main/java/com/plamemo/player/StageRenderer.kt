@@ -3610,6 +3610,12 @@ class StageRenderer(
     @Volatile private var scheduleNodeXs = FloatArray(0)
     @Volatile private var scheduleNodeYs = FloatArray(0)
 
+    /** EX607：选中节点的舞台中心（overlay 画选中框用）。 */
+    fun scheduleNodeCenter(idx: Int): FloatArray? {
+        if (idx !in scheduleNodeXs.indices) return null
+        return floatArrayOf(scheduleNodeXs[idx], scheduleNodeYs[idx])
+    }
+
     /** EX603：按舞台坐标命中最近的日程节点（-1 = 没点到）。 */
     fun scheduleHitAt(x: Float, y: Float): Int {
         val xs = scheduleNodeXs; val ys = scheduleNodeYs
