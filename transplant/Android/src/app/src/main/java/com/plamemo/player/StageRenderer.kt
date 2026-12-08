@@ -7639,7 +7639,7 @@ class StageRenderer(
             for (it in items) {
                 if (it.disp == 0) continue
                 val xy = nodeXY(it)
-                val lineTpl = mdoc.parts("line", "normal", 0f)
+                val lineTpl = mdoc.parts("line", "normal", 0f, mapOf("ude" to 63f))
                 for (p in lineTpl) {
                     val dir = dirOf[p.label] ?: continue
                     if ((it.disp shr dir) and 1 == 0) continue
