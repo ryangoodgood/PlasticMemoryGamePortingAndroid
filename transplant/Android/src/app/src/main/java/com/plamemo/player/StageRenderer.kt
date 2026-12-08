@@ -7670,6 +7670,24 @@ class StageRenderer(
                 }
                 added++
             }
+            // 选中光标 + 底部信息窗
+            val sel = items.firstOrNull { it.label == "1-01" } ?: items.firstOrNull()
+            if (sel != null) {
+                val xy = nodeXY(sel)
+                val cp = mdoc.parts("cursor", "normal", 0f)
+                for (p in cp) {
+                    p.cx = xy[0] + (p.cx - 480f) * scale
+                    p.cy = xy[1] + (p.cy - 272f) * scale
+                    p.sx *= scale; p.sy *= scale
+                    parts.add(p)
+                }
+                AppLog.i("Plamemo", "schedule: cursor=" + cp.size + " sel=" + sel.label)
+            }
+            runCatching {
+                val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
+                parts.addAll(wp)
+                AppLog.i("Plamemo", "schedule: info window=" + wp.size)
+            }
             AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
         }
         drawMotionParts("pm_schedule", parts, k, dy, 1f)
