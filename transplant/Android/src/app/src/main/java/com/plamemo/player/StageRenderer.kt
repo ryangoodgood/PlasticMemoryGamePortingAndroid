@@ -7619,6 +7619,7 @@ class StageRenderer(
             "count" to 0f, "title" to 0f, "page" to 0f, "value" to 0f
         )
         val parts = ArrayList<MotionDoc.Part>()
+        var infoText = ""
         val objs = if (schedulePhase == 0)
             listOf("BG" to "show", "スケジュールカレンダー" to "normal")
         else
@@ -7690,18 +7691,21 @@ class StageRenderer(
                 }
                 added++
             }
-            // 选中光标 + 底部信息窗
+            // 选中光标（EX606：motion 的 cursor/normal 只剩一个黑色六边形，改成自绘白色角括号）
             val sel = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             if (sel != null) {
                 val xy = nodeXY(sel)
-                val cp = mdoc.parts("cursor", "normal", 0f)
-                for (p in cp) {
-                    p.cx = xy[0] + (p.cx - 480f) * scale
-                    p.cy = xy[1] + (p.cy - 272f) * scale
-                    p.sx *= scale; p.sy *= scale
-                    parts.add(p)
-                }
-                AppLog.i("Plamemo", "schedule: cursor=" + cp.size + " sel=" + sel.label)
+                infoText = sel.label + "  " + sel.info
+                val r = 24f; val len = 9f; val th = 2f
+                drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] + r - len, xy[1] - r, len, th, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] + r - th, xy[1] - r, th, len, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] - r, xy[1] + r - th, len, th, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] - r, xy[1] + r - len, th, len, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] + r - len, xy[1] + r - th, len, th, 1f, 1f, 1f, 0.95f)
+                drawSolid(xy[0] + r - th, xy[1] + r - len, th, len, 1f, 1f, 1f, 0.95f)
+                AppLog.i("Plamemo", "schedule: cursor brackets sel=" + sel.label)
             }
             runCatching {
                 val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
