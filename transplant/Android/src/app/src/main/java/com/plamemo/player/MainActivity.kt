@@ -1505,7 +1505,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX607 sched-cursor-ov")
+        log("build EX608 sched-formal")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2611,32 +2611,20 @@ class MainActivity : AppCompatActivity() {
         runCatching { ScheduleStore.load(assets) }
         scheduleFallbackScene = o
         waitingChoice = true
-        // EX592 调试：--ei schedpanel 1 只打开静态 pm_schedule 面板（不弹占位列表）
-        if ((intent?.getIntExtra("schedpanel", 0) ?: 0) == 1) {
-            renderer.schedulePhase = (intent?.getIntExtra("schedphase", 0) ?: 0).coerceIn(0, 1)
-            renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
-            renderer.setScreen("pm_schedule", "normal")
-            log("schedule: static panel test phase=" + renderer.schedulePhase + " sel=" + renderer.scheduleSelected)
-            if (renderer.schedulePhase == 1) { showScheduleInfo(renderer.scheduleSelected); updateScheduleCursor() } else hideScheduleInfo()
-            pacerKick(); view.requestRender(); return
-        }
+        // EX608：正式入口——直接进 pm_schedule 地图；点节点=选中，再点同节点=决定。
         choices.removeAllViews()
         choices.visibility = View.GONE
-        val labels = ScheduleStore.items.map { it.label + "  " + it.info }.toTypedArray()
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("日程（M3 占位列表，正式面板后续接）")
-            .setItems(labels) { _, idx -> pickSchedule(idx) }
-            .setOnCancelListener { waitingChoice = false; scheduleFallbackScene = null }
-            .create()
-        dlg.show()
-        log("schedule: open fallback n=" + ScheduleStore.items.size)
-        // 验收/调试：--ei schedpick N 自动选第 N 条（不点屏幕也能验链路）
-        val auto = intent?.getIntExtra("schedpick", -1) ?: -1
-        if (auto >= 0) ui.postDelayed({ dlg.dismiss(); pickSchedule(auto) }, 400)
+        renderer.schedulePhase = 1
+        renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
+        renderer.scheduleCamX = 0f
+        renderer.scheduleCamY = 0f
+        renderer.setScreen("pm_schedule", "normal")
+        showScheduleInfo(renderer.scheduleSelected)
+        log("schedule: open map n=" + ScheduleStore.items.size + " sel=" + renderer.scheduleSelected)
+        ui.postDelayed({ runCatching { updateScheduleCursor() } }, 400L)
         pacerKick(); view.requestRender()
     }
 
-    /** EX602：信息窗先用 Android overlay 文本，pm_schedule 的 window 背景后面再对。 */
     private fun showScheduleInfo(idx: Int) {
         val item = ScheduleStore.items.getOrNull(idx) ?: return
         var tv = scheduleInfoView
@@ -2660,8 +2648,12 @@ class MainActivity : AppCompatActivity() {
         log("schedule: info overlay idx=" + idx + " label=" + item.label)
     }
 
-    private fun hideScheduleInfo() { scheduleInfoView?.visibility = android.view.View.GONE }
-    /** EX607：选中框改 Android overlay 画（GL cursor 只剩黑六边形，drawSolid 在 parts 后不显示）。 */
+    private fun hideScheduleInfo() {
+        scheduleInfoView?.visibility = android.view.View.GONE
+        scheduleCursorView?.visibility = android.view.View.GONE
+    }
+
+    /** EX607/608：选中框 overlay（GL cursor 只剩黑六边形，暂时用 overlay 四角括号）。 */
     private fun updateScheduleCursor() {
         if (scheduleFallbackScene == null || renderer.schedulePhase != 1) {
             scheduleCursorView?.visibility = android.view.View.GONE
@@ -2702,8 +2694,6 @@ class MainActivity : AppCompatActivity() {
         cv.visibility = android.view.View.VISIBLE
         cv.bringToFront()
     }
-
-
     /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
     private fun pickSchedule(idx: Int) {
         val o = scheduleFallbackScene ?: return
