@@ -3601,6 +3601,8 @@ class StageRenderer(
     @Volatile private var screenDoc: org.json.JSONObject? = null
     @Volatile private var screenStateName: String? = null
     @Volatile private var screenMotion: String = ""
+    /** EX593：日程面板阶段（0=23 天日历，1=六边形日程地图；M5 静态验证用） */
+    @Volatile var schedulePhase = 0
     private val screenPageTex = HashMap<String, Int>()
     private val screenPageSize = HashMap<String, Pair<Int, Int>>()
 
@@ -7599,7 +7601,11 @@ class StageRenderer(
             "count" to 0f, "title" to 0f, "page" to 0f, "value" to 0f
         )
         val parts = ArrayList<MotionDoc.Part>()
-        for ((obj, stt) in listOf("BG" to "show", "スケジュールカレンダー" to "normal")) {
+        val objs = if (schedulePhase == 0)
+            listOf("BG" to "show", "スケジュールカレンダー" to "normal")
+        else
+            listOf("BG" to "show", "main" to "normal")
+        for ((obj, stt) in objs) {
             if (!mdoc.hasObject(obj)) continue
             if (!mdoc.stateNames(obj).contains(stt)) continue
             parts.addAll(mdoc.parts(obj, stt, 0f, prm))
