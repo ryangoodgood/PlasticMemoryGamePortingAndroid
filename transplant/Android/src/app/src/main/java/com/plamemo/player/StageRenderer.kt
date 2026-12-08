@@ -7610,8 +7610,8 @@ class StageRenderer(
             if (!mdoc.stateNames(obj).contains(stt)) continue
             parts.addAll(mdoc.parts(obj, stt, 0f, prm))
         }
-        // EX597：地图节点——按 hex2pos 的包围盒居中到舞台；注意 mdoc.parts 的原点已是 (w/2,h/2)，
-        // 所以要减掉中心再加目标坐标，否则会整体右下偏移。
+        // EX598：地图节点 + 六方向连线。
+        // 节点/连线都从 motion 模板取部件；parts 原点为画布中心，按 bbox 缩放后整体平移。
         if (schedulePhase == 1) {
             runCatching { ScheduleStore.load(assets) }
             val items = ScheduleStore.items
@@ -7623,8 +7623,33 @@ class StageRenderer(
                 minY = minOf(minY, hp[1]); maxY = maxOf(maxY, hp[1])
             }
             val spanX = maxOf(1f, maxX - minX); val spanY = maxOf(1f, maxY - minY)
-            val scale = minOf(0.9f, minOf(820f / spanX, 420f / spanY))
+            val scale = minOf(0.90f, minOf(820f / spanX, 420f / spanY))
             val midX = (minX + maxX) / 2f; val midY = (minY + maxY) / 2f
+            fun nodeXY(it: ScheduleStore.Item): FloatArray {
+                val hp = ScheduleStore.hex2pos(it.posX, it.posY)
+                return floatArrayOf(480f + (hp[0] - midX) * scale, 272f + (hp[1] - midY) * scale)
+            }
+            // 连线模板：12 层 = 6 方向 × 2 段；ude 的 bit j 控制方向 j。
+            val dirOf = mapOf(
+                "右上1" to 0, "右上2" to 0, "右1" to 1, "右2" to 1,
+                "右下1" to 2, "右下2" to 2, "左下1" to 3, "左下2" to 3,
+                "左1" to 4, "左2" to 4, "左上1" to 5, "左上2" to 5
+            )
+            var lines = 0
+            for (it in items) {
+                if (it.disp == 0) continue
+                val xy = nodeXY(it)
+                val lineTpl = mdoc.parts("line", "normal", 0f)
+                for (p in lineTpl) {
+                    val dir = dirOf[p.label] ?: continue
+                    if ((it.disp shr dir) and 1 == 0) continue
+                    p.cx = xy[0] + (p.cx - 480f) * scale
+                    p.cy = xy[1] + (p.cy - 272f) * scale
+                    p.sx *= scale; p.sy *= scale
+                    parts.add(p)
+                    lines++
+                }
+            }
             var added = 0
             for (it in items) {
                 val cat = when (it.type) { 1 -> "ストーリー"; 2 -> "仕事"; 3 -> "デート"; 4 -> "休憩"; else -> "仕事" }
@@ -7636,13 +7661,16 @@ class StageRenderer(
                 }
                 val np = mdoc.parts(cat, stt, 0f)
                 if (np.isEmpty()) continue
-                val hp = ScheduleStore.hex2pos(it.posX, it.posY)
-                val sx = 480f + (hp[0] - midX) * scale
-                val sy = 272f + (hp[1] - midY) * scale
-                for (p in np) { p.cx += sx - 480f; p.cy += sy - 272f; parts.add(p) }
+                val xy = nodeXY(it)
+                for (p in np) {
+                    p.cx = xy[0] + (p.cx - 480f) * scale
+                    p.cy = xy[1] + (p.cy - 272f) * scale
+                    p.sx *= scale; p.sy *= scale
+                    parts.add(p)
+                }
                 added++
             }
-            AppLog.i("Plamemo", "schedule: node sprites=" + added + " scale=" + scale)
+            AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
         }
         drawMotionParts("pm_schedule", parts, k, dy, 1f)
     }
