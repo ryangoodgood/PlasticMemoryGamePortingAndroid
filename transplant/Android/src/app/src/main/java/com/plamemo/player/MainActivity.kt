@@ -1505,7 +1505,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX608 sched-formal")
+        log("build EX609 sched-semantics")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2698,7 +2698,6 @@ class MainActivity : AppCompatActivity() {
     private fun pickSchedule(idx: Int) {
         val o = scheduleFallbackScene ?: return
         val item = ScheduleStore.items.getOrNull(idx) ?: return
-        val n = ScheduleStore.sceneLabel2Num(item.label) ?: return
         val day = ScheduleStore.currentDay()
         val dayIdx = day - 1
         val next = "PM" + item.label + ".txt"
@@ -2710,12 +2709,11 @@ class MainActivity : AppCompatActivity() {
             Flow.str["schedule_next"] = next
         }
         Flow.str["to_skinship"] = "sel_skin_%02d.ks".format(dayIdx)
-        Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4)
         scheduleFallbackScene = null
         waitingChoice = false
         hideScheduleInfo()
         log("schedule: pick idx=" + idx + " label=" + item.label + " type=" + item.type +
-            " day=" + day + " next=" + next + " sc=" + n.first + "_" + n.second)
+            " day=" + day + " next=" + next)
         autoSavePc()
         val nk = nextKeyOf(o)
         if (nk == null) { status.text = "END(schedule): " + o.optString("title", ""); return }
