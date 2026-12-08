@@ -7679,6 +7679,7 @@ class StageRenderer(
                 val np = mdoc.parts(cat, stt, 0f)
                 if (np.isEmpty()) continue
                 val xy = nodeXY(it)
+                nodeXs[ii] = xy[0]; nodeYs[ii] = xy[1]
                 for (p in np) {
                     p.cx = xy[0] + (p.cx - 480f) * scale
                     p.cy = xy[1] + (p.cy - 272f) * scale
@@ -7710,6 +7711,7 @@ class StageRenderer(
                 }
                 AppLog.i("Plamemo", "schedule: info window=" + wp.size)
             }
+            scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
             scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
             scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
             AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
