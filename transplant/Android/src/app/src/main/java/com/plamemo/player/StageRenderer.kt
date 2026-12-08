@@ -3605,6 +3605,20 @@ class StageRenderer(
     @Volatile var schedulePhase = 0
     /** 当前选中的日程节点下标（debug/点击后由 MainActivity 设置） */
     @Volatile var scheduleSelected = 0
+    @Volatile private var scheduleNodeXs = FloatArray(0)
+    @Volatile private var scheduleNodeYs = FloatArray(0)
+
+    /** EX603：按舞台坐标命中最近的日程节点（-1 = 没点到）。 */
+    fun scheduleHitAt(x: Float, y: Float): Int {
+        val xs = scheduleNodeXs; val ys = scheduleNodeYs
+        var best = -1; var bestD = 34f * 34f
+        for (i in xs.indices) {
+            val dx = x - xs[i]; val dy = y - ys[i]
+            val d = dx * dx + dy * dy
+            if (d < bestD) { bestD = d; best = i }
+        }
+        return best
+    }
     private val screenPageTex = HashMap<String, Int>()
     private val screenPageSize = HashMap<String, Pair<Int, Int>>()
 
@@ -7653,7 +7667,8 @@ class StageRenderer(
                 }
             }
             var added = 0
-            for (it in items) {
+            val nodeXs = FloatArray(items.size); val nodeYs = FloatArray(items.size)
+            for ((ii, it) in items.withIndex()) {
                 val cat = when (it.type) { 1 -> "ストーリー"; 2 -> "仕事"; 3 -> "デート"; 4 -> "休憩"; else -> "仕事" }
                 val v = ScheduleStore.iconParam(it.label, allSeen)
                 val stt = when {
@@ -7695,6 +7710,8 @@ class StageRenderer(
                 }
                 AppLog.i("Plamemo", "schedule: info window=" + wp.size)
             }
+            scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
+            scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
             AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
         }
         drawMotionParts("pm_schedule", parts, k, dy, 1f)

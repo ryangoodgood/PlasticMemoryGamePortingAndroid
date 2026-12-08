@@ -548,6 +548,23 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, e ->
                 when (e.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX603：日程地图面板——点节点=选中，再点同一节点=决定
+                        if (scheduleFallbackScene != null && renderer.schedulePhase == 1) {
+                            val ps = renderer.screenToStage(e.x, e.y)
+                            val idx = renderer.scheduleHitAt(ps[0], ps[1])
+                            if (idx >= 0) {
+                                if (idx == renderer.scheduleSelected) {
+                                    log("schedule: tap decide idx=" + idx)
+                                    pickSchedule(idx)
+                                } else {
+                                    renderer.scheduleSelected = idx
+                                    showScheduleInfo(idx)
+                                    log("schedule: tap select idx=" + idx)
+                                    view.requestRender()
+                                }
+                            }
+                            return@setOnTouchListener true
+                        }
                         // EX544（修「点一下没反应/被当成拖动」）：手势起点必须在**所有分支之前**记下来。
                         // 以前 downX/downY/downAt 写在 DOWN 的中段，弹窗/回想/EXTRA 这些**提前 return 的分支**
                         // 会把上一手势的起点留在那里 ⇒ 下一次点按的 UP 与之相差几十 px，被 `drag > 5px` 判成拖动
@@ -1459,7 +1476,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX602 sched-overlay")
+        log("build EX603 sched-tap")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2635,6 +2652,7 @@ class MainActivity : AppCompatActivity() {
         Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4)
         scheduleFallbackScene = null
         waitingChoice = false
+        hideScheduleInfo()
         log("schedule: pick idx=" + idx + " label=" + item.label + " type=" + item.type +
             " day=" + day + " next=" + next + " sc=" + n.first + "_" + n.second)
         autoSavePc()
