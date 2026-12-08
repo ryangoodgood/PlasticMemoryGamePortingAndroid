@@ -3603,6 +3603,8 @@ class StageRenderer(
     @Volatile private var screenMotion: String = ""
     /** EX593：日程面板阶段（0=23 天日历，1=六边形日程地图；M5 静态验证用） */
     @Volatile var schedulePhase = 0
+    /** 当前选中的日程节点下标（debug/点击后由 MainActivity 设置） */
+    @Volatile var scheduleSelected = 0
     private val screenPageTex = HashMap<String, Int>()
     private val screenPageSize = HashMap<String, Pair<Int, Int>>()
 
@@ -7671,7 +7673,7 @@ class StageRenderer(
                 added++
             }
             // 选中光标 + 底部信息窗
-            val sel = items.firstOrNull { it.label == "1-01" } ?: items.firstOrNull()
+            val sel = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             if (sel != null) {
                 val xy = nodeXY(sel)
                 val cp = mdoc.parts("cursor", "normal", 0f)

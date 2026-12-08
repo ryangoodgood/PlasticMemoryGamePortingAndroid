@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingScene: String? = null
     /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
     private var scheduleFallbackScene: JSONObject? = null
+    private var scheduleInfoView: android.widget.TextView? = null
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
     private val voiceIdx = HashMap<String, LongArray>()
@@ -1458,7 +1459,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX601 sched-info")
+        log("build EX602 sched-overlay")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2567,8 +2568,10 @@ class MainActivity : AppCompatActivity() {
         // EX592 调试：--ei schedpanel 1 只打开静态 pm_schedule 面板（不弹占位列表）
         if ((intent?.getIntExtra("schedpanel", 0) ?: 0) == 1) {
             renderer.schedulePhase = (intent?.getIntExtra("schedphase", 0) ?: 0).coerceIn(0, 1)
+            renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
             renderer.setScreen("pm_schedule", "normal")
-            log("schedule: static panel test phase=" + renderer.schedulePhase)
+            log("schedule: static panel test phase=" + renderer.schedulePhase + " sel=" + renderer.scheduleSelected)
+            if (renderer.schedulePhase == 1) showScheduleInfo(renderer.scheduleSelected) else hideScheduleInfo()
             pacerKick(); view.requestRender(); return
         }
         choices.removeAllViews()
@@ -2586,6 +2589,32 @@ class MainActivity : AppCompatActivity() {
         if (auto >= 0) ui.postDelayed({ dlg.dismiss(); pickSchedule(auto) }, 400)
         pacerKick(); view.requestRender()
     }
+
+    /** EX602：信息窗先用 Android overlay 文本，pm_schedule 的 window 背景后面再对。 */
+    private fun showScheduleInfo(idx: Int) {
+        val item = ScheduleStore.items.getOrNull(idx) ?: return
+        var tv = scheduleInfoView
+        if (tv == null) {
+            tv = android.widget.TextView(this)
+            tv.setTextColor(android.graphics.Color.WHITE)
+            tv.textSize = 16f
+            tv.setPadding(36, 18, 36, 18)
+            tv.setBackgroundColor(0xB0000000.toInt())
+            val lp = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
+            lp.bottomMargin = 24
+            rootView.addView(tv, lp)
+            scheduleInfoView = tv
+        }
+        tv.text = "日程 " + item.label + "  " + item.info + "  (type=" + item.type + ")"
+        tv.visibility = android.view.View.VISIBLE
+        log("schedule: info overlay idx=" + idx + " label=" + item.label)
+    }
+
+    private fun hideScheduleInfo() { scheduleInfoView?.visibility = android.view.View.GONE }
 
     /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
     private fun pickSchedule(idx: Int) {
