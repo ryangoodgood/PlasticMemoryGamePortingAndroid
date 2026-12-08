@@ -53,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private var waitingChoice = false
     private var pendingLi = -1
     private var pendingScene: String? = null
+    /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
+    private var scheduleFallbackScene: JSONObject? = null
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
     private val voiceIdx = HashMap<String, LongArray>()
@@ -1456,7 +1458,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX590 schedule-data")
+        log("build EX591 sched-entry")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2543,7 +2545,10 @@ class MainActivity : AppCompatActivity() {
         val post = o.optJSONArray("post")
         if (post != null) for (i in 0 until post.length()) Flow.runStmt(post.getString(i))
         val sel = o.optJSONArray("sel")
-        if (sel != null && sel.length() > 0) { showChoices(sel); return null }
+        if (sel != null && sel.length() > 0) {
+            if (o.optString("st", "") == "schedule") { openScheduleFallback(o); return null }
+            showChoices(sel); return null
+        }
         return nextKeyOf(o)
     }
 
@@ -2551,6 +2556,58 @@ class MainActivity : AppCompatActivity() {
      * 选择支：半透明遮罩 + 深色描边按钮（原来只有两个灰方块，压在画面上很难看）。
      * 按钮宽度跟舞台走（屏宽 72%，上限 1100px），长文案自动换行。
      */
+    /**
+     * EX590 M3：日程入口占位。正式 pm_schedule 面板没接前，先用 Android 列表把
+     * 69 条日程列出来，选中即按 PC calDecideSchedule 写标志并跳 PM 剧本。
+     */
+    private fun openScheduleFallback(o: JSONObject) {
+        runCatching { ScheduleStore.load(assets) }
+        scheduleFallbackScene = o
+        waitingChoice = true
+        choices.removeAllViews()
+        choices.visibility = View.GONE
+        val labels = ScheduleStore.items.map { it.label + "  " + it.info }.toTypedArray()
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("日程（M3 占位列表，正式面板后续接）")
+            .setItems(labels) { _, idx -> pickSchedule(idx) }
+            .setOnCancelListener { waitingChoice = false; scheduleFallbackScene = null }
+            .create()
+        dlg.show()
+        log("schedule: open fallback n=" + ScheduleStore.items.size)
+        // 验收/调试：--ei schedpick N 自动选第 N 条（不点屏幕也能验链路）
+        val auto = intent?.getIntExtra("schedpick", -1) ?: -1
+        if (auto >= 0) ui.postDelayed({ dlg.dismiss(); pickSchedule(auto) }, 400)
+        pacerKick(); view.requestRender()
+    }
+
+    /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
+    private fun pickSchedule(idx: Int) {
+        val o = scheduleFallbackScene ?: return
+        val item = ScheduleStore.items.getOrNull(idx) ?: return
+        val n = ScheduleStore.sceneLabel2Num(item.label) ?: return
+        val day = ScheduleStore.currentDay()
+        val dayIdx = day - 1
+        val next = "PM" + item.label + ".txt"
+        Flow.setGameArrayFlag("schedule_his", dayIdx, idx, 8)
+        if (item.type == 3) {
+            Flow.str["schedule_next"] = "sel_okig_%02d.ks".format(dayIdx)
+            Flow.str["okigae_next"] = next
+        } else {
+            Flow.str["schedule_next"] = next
+        }
+        Flow.str["to_skinship"] = "sel_skin_%02d.ks".format(dayIdx)
+        Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4)
+        scheduleFallbackScene = null
+        waitingChoice = false
+        log("schedule: pick idx=" + idx + " label=" + item.label + " type=" + item.type +
+            " day=" + day + " next=" + next + " sc=" + n.first + "_" + n.second)
+        autoSavePc()
+        val nk = nextKeyOf(o)
+        if (nk == null) { status.text = "END(schedule): " + o.optString("title", ""); return }
+        if (nk.startsWith("|")) { status.text = "RETURN"; return }
+        loadScene(nk)
+    }
+
     private fun showChoices(sel: JSONArray) {
         waitingChoice = true
         choices.removeAllViews()
