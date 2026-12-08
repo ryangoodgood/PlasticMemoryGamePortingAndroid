@@ -7610,6 +7610,38 @@ class StageRenderer(
             if (!mdoc.stateNames(obj).contains(stt)) continue
             parts.addAll(mdoc.parts(obj, stt, 0f, prm))
         }
+        // EX595：地图节点——直接从 仕事/休憩/デート/ストーリー 的 未読/既読 状态取部件，
+        // 绕开 icon/icon 嵌套模板；先按 config pos 归一化布点（连线下一步）。
+        if (schedulePhase == 1) {
+            runCatching { ScheduleStore.load(assets) }
+            val items = ScheduleStore.items
+            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+            for (it in items) {
+                val hp = ScheduleStore.hex2pos(it.posX, it.posY)
+                minX = minOf(minX, hp[0]); maxX = maxOf(maxX, hp[0])
+                minY = minOf(minY, hp[1]); maxY = maxOf(maxY, hp[1])
+            }
+            val spanX = maxOf(1f, maxX - minX); val spanY = maxOf(1f, maxY - minY)
+            var added = 0
+            for (it in items) {
+                val cat = when (it.type) { 1 -> "ストーリー"; 2 -> "仕事"; 3 -> "デート"; 4 -> "休憩"; else -> "仕事" }
+                val v = ScheduleStore.iconParam(it.label, allSeen)
+                val stt = when {
+                    allSeen || v == 3 || v == 5 -> "既読"
+                    v == 2 -> "２週目既読"
+                    else -> "未読"
+                }
+                val np = mdoc.parts(cat, stt, 0f)
+                if (np.isEmpty()) continue
+                val hp = ScheduleStore.hex2pos(it.posX, it.posY)
+                val sx = 110f + (hp[0] - minX) / spanX * 730f
+                val sy = 100f + (hp[1] - minY) / spanY * 350f
+                for (p in np) { p.cx += sx; p.cy += sy; parts.add(p) }
+                added++
+            }
+            AppLog.i("Plamemo", "schedule: node sprites=" + added + " total=" + items.size)
+        }
         drawMotionParts("pm_schedule", parts, k, dy, 1f)
     }
 

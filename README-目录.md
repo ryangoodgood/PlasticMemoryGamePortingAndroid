@@ -10,8 +10,8 @@
 | `transplant/Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
 | `hifi/` | **小屋（アイラの部屋）网页版/HiFi**：`index.html` + `serve.js` + `build_single.js`（单文件打包，15 套内嵌）；`webgl/` 软链到 `transplant/Android/assets_eluna/webgl`（不占双份空间） | `node hifi/serve.js 8080` → http://127.0.0.1:8080/ ；说明见 `hifi/README.md` |
 | `GUI/` | **剧本编辑器（GUI 子项目）**：`剧本编辑器.html` + `资源/` + `备份/` + `doc/` | 编辑器文档 = `GUI/doc/编辑器.md` |
-| `docs/` | 文档，**共 17 篇**（进度总览 423 条） —— `必读/`（2 篇，先读）、`参考/`（6 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
-| `工作记录.md` | 逐轮施工日志（最新 **825**） | 每轮追加一行 |
+| `docs/` | 文档，**共 17 篇**（进度总览 424 条） —— `必读/`（2 篇，先读）、`参考/`（6 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `工作记录.md` | 逐轮施工日志（最新 **826**） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
 | `Plastic Memories.exe` | PC 原版 exe（反汇编/审计用） | 审计报告都引它，别删 |
