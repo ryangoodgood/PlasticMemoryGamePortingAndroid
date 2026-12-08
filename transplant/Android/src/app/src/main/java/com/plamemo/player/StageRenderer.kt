@@ -7585,9 +7585,33 @@ class StageRenderer(
         return floatArrayOf(axv ?: (b?.getOrNull(0) ?: 0f), ayv ?: (b?.getOrNull(1) ?: 0f))
     }
 
+    /**
+     * EX592：pm_schedule 的静态画面（M4 第一步）。
+     * 目前只画背景 + 日历窗口（スケジュールカレンダー/normal）；日历图标/地图/光标在 M5。
+     */
+    private fun drawSchedule(mdoc: MotionDoc) {
+        val k = 960f / mdoc.w
+        val dy = (544f - mdoc.h * k) / 2f
+        resetRot(); setBlend(0)
+        drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f)
+        val prm = mapOf<String, Float>(
+            "select" to 0f, "disable" to 0f, "param" to 0f,
+            "count" to 0f, "title" to 0f, "page" to 0f, "value" to 0f
+        )
+        val parts = ArrayList<MotionDoc.Part>()
+        for ((obj, stt) in listOf("BG" to "show", "スケジュールカレンダー" to "normal")) {
+            if (!mdoc.hasObject(obj)) continue
+            if (!mdoc.stateNames(obj).contains(stt)) continue
+            parts.addAll(mdoc.parts(obj, stt, 0f, prm))
+        }
+        drawMotionParts("pm_schedule", parts, k, dy, 1f)
+    }
+
     private fun drawScreen() {
         val st = screenStateName ?: return
         val mdoc = motion(screenMotion)
+        // EX592：日程静态面板（M4 第一步）
+        if (mdoc != null && screenMotion == "pm_schedule") { drawSchedule(mdoc); return }
         // SKINSHIP（pm_skinship）：背景 + 模式 overlay；角色本体是 PC 引擎的 3D，资源包没有。
         if (mdoc != null && screenMotion == "pm_skinship") {
             drawSkinship()
