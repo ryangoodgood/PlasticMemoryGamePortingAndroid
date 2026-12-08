@@ -56,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
     private var scheduleFallbackScene: JSONObject? = null
     private var scheduleInfoView: android.widget.TextView? = null
+    private var schedTouchX = 0f
+    private var schedTouchY = 0f
+    private var schedMoved = false
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
     private val voiceIdx = HashMap<String, LongArray>()
@@ -546,26 +549,48 @@ class MainActivity : AppCompatActivity() {
             }
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
-                when (e.action) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        // EX603：日程地图面板——点节点=选中，再点同一节点=决定
-                        if (scheduleFallbackScene != null && renderer.schedulePhase == 1) {
-                            val ps = renderer.screenToStage(e.x, e.y)
-                            val idx = renderer.scheduleHitAt(ps[0], ps[1])
-                            log("schedule: touch idx=" + idx + " sel=" + renderer.scheduleSelected)
-                            if (idx >= 0) {
-                                if (idx == renderer.scheduleSelected) {
-                                    log("schedule: tap decide idx=" + idx)
-                                    pickSchedule(idx)
-                                } else {
-                                    renderer.scheduleSelected = idx
-                                    showScheduleInfo(idx)
-                                    log("schedule: tap select idx=" + idx)
-                                    view.requestRender()
-                                }
-                            }
+                // EX605：日程地图——拖动=平移相机，点按=选中/二次决定
+                if (scheduleFallbackScene != null && renderer.schedulePhase == 1) {
+                    when (e.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            schedTouchX = e.x; schedTouchY = e.y; schedMoved = false
                             return@setOnTouchListener true
                         }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            val dx = (e.x - schedTouchX) * 960f / view.width
+                            val dy = (e.y - schedTouchY) * 544f / view.height
+                            if (Math.abs(e.x - schedTouchX) + Math.abs(e.y - schedTouchY) > 8f) schedMoved = true
+                            renderer.scheduleCamX += dx
+                            renderer.scheduleCamY += dy
+                            schedTouchX = e.x; schedTouchY = e.y
+                            view.requestRender()
+                            return@setOnTouchListener true
+                        }
+                        android.view.MotionEvent.ACTION_UP -> {
+                            if (!schedMoved) {
+                                val ps = renderer.screenToStage(e.x, e.y)
+                                val idx = renderer.scheduleHitAt(ps[0], ps[1])
+                                log("schedule: touch idx=" + idx + " sel=" + renderer.scheduleSelected)
+                                if (idx >= 0) {
+                                    if (idx == renderer.scheduleSelected) {
+                                        log("schedule: tap decide idx=" + idx)
+                                        pickSchedule(idx)
+                                    } else {
+                                        renderer.scheduleSelected = idx
+                                        showScheduleInfo(idx)
+                                        log("schedule: tap select idx=" + idx)
+                                        view.requestRender()
+                                    }
+                                }
+                            }
+                            schedMoved = false
+                            return@setOnTouchListener true
+                        }
+                    }
+                }
+                when (e.action) {
+
+                    android.view.MotionEvent.ACTION_DOWN -> {
                         // EX544（修「点一下没反应/被当成拖动」）：手势起点必须在**所有分支之前**记下来。
                         // 以前 downX/downY/downAt 写在 DOWN 的中段，弹窗/回想/EXTRA 这些**提前 return 的分支**
                         // 会把上一手势的起点留在那里 ⇒ 下一次点按的 UP 与之相差几十 px，被 `drag > 5px` 判成拖动
@@ -1477,7 +1502,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX604 sched-decide")
+        log("build EX605 sched-drag")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {

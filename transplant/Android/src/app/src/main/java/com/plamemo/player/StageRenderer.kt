@@ -3605,6 +3605,8 @@ class StageRenderer(
     @Volatile var schedulePhase = 0
     /** 当前选中的日程节点下标（debug/点击后由 MainActivity 设置） */
     @Volatile var scheduleSelected = 0
+    @Volatile var scheduleCamX = 0f
+    @Volatile var scheduleCamY = 0f
     @Volatile private var scheduleNodeXs = FloatArray(0)
     @Volatile private var scheduleNodeYs = FloatArray(0)
 
@@ -7643,7 +7645,7 @@ class StageRenderer(
             val midX = (minX + maxX) / 2f; val midY = (minY + maxY) / 2f
             fun nodeXY(it: ScheduleStore.Item): FloatArray {
                 val hp = ScheduleStore.hex2pos(it.posX, it.posY)
-                return floatArrayOf(480f + (hp[0] - midX) * scale, 272f + (hp[1] - midY) * scale)
+                return floatArrayOf(480f + scheduleCamX + (hp[0] - midX) * scale, 272f + scheduleCamY + (hp[1] - midY) * scale)
             }
             // 连线模板：12 层 = 6 方向 × 2 段；ude 的 bit j 控制方向 j。
             val dirOf = mapOf(
