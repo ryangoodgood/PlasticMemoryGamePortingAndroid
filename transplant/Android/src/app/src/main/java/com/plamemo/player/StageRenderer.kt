@@ -7685,7 +7685,12 @@ class StageRenderer(
             }
             runCatching {
                 val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
-                parts.addAll(wp)
+                for (p in wp) {
+                    p.cx = 480f + (p.cx - 480f) * 0.72f
+                    p.cy = 420f + (p.cy - 272f) * 0.55f
+                    p.sx *= 0.72f; p.sy *= 0.55f
+                    parts.add(p)
+                }
                 AppLog.i("Plamemo", "schedule: info window=" + wp.size)
             }
             AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
