@@ -4123,9 +4123,9 @@ class StageRenderer(
             val guiName = "gui_" + SYS_ROWS.getOrElse(if (sysMenuSel >= 0) sysMenuSel else 0) { "BACKLOG" }
             val gp = doc.parts(guiName, "normal", 0f, emptyMap(), emptyMap())
             if (gp.isNotEmpty()) {
-                // EX527b：实测 +250 时文字压在蓝条上沿被切、+261 就整个被蓝条盖住 ⇒ 先固定 250（能看见、略高），
-                // 精确居中留到以后量 `gui_*` 的 oy（不再靠二分试）。
-                for (p in gp) { p.cx += -437f; p.cy += 250f }
+                // EX527b：实测 +250 时文字压在蓝条上沿被切、+261 就整个被蓝条盖住 ⇒ 先固定 253（居中，EX618 F1-7），
+                // 精确居中仍可量 `gui_*` 的 oy；+253 已消除肉眼可见的偏高。
+                for (p in gp) { p.cx += -437f; p.cy += 253f }
                 // EX547（用户：「蓝框的说明文字应随着蓝框一起展开，现在文字提前出现」）：
                 // 文字以前是**满 alpha 立刻画**的，而蓝条（ガイド帯）在 `on` 里是从左往右展开的。
                 // 这里把文字透明度绑到开场进度（前 12 帧淡入），关场时随 out 一起淡出。
