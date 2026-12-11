@@ -3021,6 +3021,8 @@ class StageRenderer(
     @Volatile private var dlgSelYes = 0f
     @Volatile private var dlgSelNo = 0f
     @Volatile var onDialogResult: ((Int) -> Unit)? = null   // 1 = はい、0 = いいえ
+    /** EX614（F1-2）：弹窗按钮被点（dialogPick，1=はい/0=いいえ），供 MainActivity 播 sysse ok */
+    @Volatile var onDialogSe: ((Int) -> Unit)? = null
 
     fun dialogYesNoOpen(): Boolean = dlgYesNo && dlgState != null && dlgHideAt == 0L
     /** EX544：**任何**弹窗（YESNO / NOTIFY / OK）开着都算模态 —— 底层面板不能再收点击 */
@@ -3107,6 +3109,7 @@ class StageRenderer(
 
     fun dialogPick(r: Int) {
         if (dlgHideAt > 0L) return          // EX398：退场中重复点/按键不再派发
+        onDialogSe?.invoke(r)               // EX614（F1-2）：弹窗按钮决定 → sysse ok（PC change 无 seid ⇒ "ok"）
         val cb = onDialogResult
         onDialogResult = null
         // EX402（用户："点哪个出现状态后再弹窗消失"）：先把选中态摆到被点的那一颗，
@@ -3607,8 +3610,16 @@ class StageRenderer(
     @Volatile var scheduleSelected = 0
     @Volatile var scheduleCamX = 0f
     @Volatile var scheduleCamY = 0f
+    /** 拖动惯性速度（舞台 px/逻辑帧）。松手后按 PC 衰减（override.nut:8663-8672：vec *= 0.85^帧）。 */
+    @Volatile var scheduleVelX = 0f
+    @Volatile var scheduleVelY = 0f
+    /** 入场淡入：0=全黑 → 1=完全可见；drawSchedule 按逻辑帧（frameStep）推进。 */
+    @Volatile private var scheduleFade = 1f
     @Volatile private var scheduleNodeXs = FloatArray(0)
     @Volatile private var scheduleNodeYs = FloatArray(0)
+
+    /** 日程入场时重置淡入（openScheduleFallback 调用）。 */
+    fun scheduleFadeIn() { scheduleFade = 0f }
 
     /** EX607：选中节点的舞台中心（overlay 画选中框用）。 */
     fun scheduleNodeCenter(idx: Int): FloatArray? {
@@ -3697,6 +3708,13 @@ class StageRenderer(
     @Volatile private var sysMenuClosing = false
     /** EX425：正在播 `SystemMenu/on`（38 帧入场动画）—— 用户：「进入系统菜单的动态效果没做」 */
     @Volatile private var sysMenuOpening = false
+    /** EX614（F1-4）：焦点离开的旧行号（`bt_<行>/out` 16 帧淡出用）；-1 = 无（初始打开）。 */
+    @Volatile private var sysMenuOldSel = -1
+    /** EX614（F1-4）：旧行 `out` 淡出的时钟起点。 */
+    @Volatile private var sysMenuOldT0 = 0L
+    /** EX614（F1-3）：系统菜单行禁用位图（bit i = SYS_ROWS[i] 禁用）。MainActivity 按 PC motioninfo
+     *  的 `disable:"!isNormalPlay()"` 填入（SAVE/LOAD/QUICKSAVE/QUICKLOAD）。 */
+    @Volatile var sysMenuDisableMask = 0
     /** EX426：把入场动画钉在第 N 帧（`--ei sysfrz N`，-1 = 正常播；逐帧取证/对位用） */
     @Volatile var sysMenuFrz = -1
     /** EX427：入场擦除窗改"左上角原点"的那版（默认关；`--ei syswipe 1` 打开做 A/B） */
@@ -3728,6 +3746,7 @@ class StageRenderer(
         // EX550：**先写 t0，再置 flag**（GL 线程看到 opening=true 时时间一定已就绪）
         val nowT0 = android.os.SystemClock.uptimeMillis()
         sysMenuSel = 0
+        sysMenuOldSel = -1                // EX614（F1-4）：初始打开没有旧行，不播 out
         sysMenuSelT0 = nowT0
         sysMenuT0 = nowT0
         sysMenuOn = true; sysMenuOpening = true; sysMenuClosing = false
@@ -3754,6 +3773,7 @@ class StageRenderer(
         sysMenuT0 = android.os.SystemClock.uptimeMillis()   // EX550：先时间后 flag
         sysMenuOn = true; sysMenuOpening = false; sysMenuClosing = false
         sysMenuSel = -1
+        sysMenuOldSel = -1                // EX614（F1-4）：reveal 重置旧行，避免残留 out
     }
 
     fun closeSysMenuNow() {
@@ -3785,7 +3805,7 @@ class StageRenderer(
         val cy = 272f
         for (i in SYS_ROWS.indices) {
             val ry = cy + (-174f + i * 47f) - (if (i >= 4) 1f * (i - 3) else 0f)
-            if (sy >= ry - 24f && sy <= ry + 24f) return i
+            if (sy >= ry - 24f && sy <= ry + 24f && sysMenuRowEnabled(i)) return i
         }
         return -1
     }
@@ -3793,17 +3813,34 @@ class StageRenderer(
     @Volatile private var sysRowHitY = FloatArray(8)
     /** EX563：上一帧可用的系统菜单底图部件（行缺失时兜底） */
     @Volatile private var sysBasePartsCache: List<MotionDoc.Part> = emptyList()
-    fun setSysMenuSel(i: Int) {
+    /** EX614（F1-2/F1-4）：焦点真正变化时返回 true（MainActivity 用它播 cursor SE）；
+     *  同时记下旧行 + 旧行时钟，供 drawSysMenu 播 `bt_<行>/out` 16 帧淡出。 */
+    fun setSysMenuSel(i: Int): Boolean {
         if (i != sysMenuSel) {
-            sysMenuSelT0 = android.os.SystemClock.uptimeMillis()
+            val t = android.os.SystemClock.uptimeMillis()
+            sysMenuOldSel = sysMenuSel
+            sysMenuOldT0 = t
+            sysMenuSelT0 = t
+            if (sysMenuOldSel >= 0) resetSysRowInstance(sysMenuOldSel)
             resetSysRowInstance(i)
+            sysMenuSel = i
+            return true
         }
         sysMenuSel = i
+        return false
     }
     /** EX522：`--ei syssel N` 强制菜单聚焦第 N 行（-1 = 关），用于 A/B 引导条换图 */
     fun forceSysMenuSel(i: Int) {
-        sysMenuSel = i; sysMenuSelT0 = android.os.SystemClock.uptimeMillis(); resetSysRowInstance(i)
+        if (i != sysMenuSel) {
+            val t = android.os.SystemClock.uptimeMillis()
+            sysMenuOldSel = sysMenuSel; sysMenuOldT0 = t; sysMenuSelT0 = t
+            if (sysMenuOldSel >= 0) resetSysRowInstance(sysMenuOldSel)
+        }
+        sysMenuSel = i
+        resetSysRowInstance(i)
     }
+    /** EX614（F1-3）：第 i 行是否可点（= 不在 sysMenuDisableMask 里）。 */
+    fun sysMenuRowEnabled(i: Int): Boolean = i in 0 until 8 && (sysMenuDisableMask and (1 shl i)) == 0
     /**
      * EX538：聚焦行换成 `bt_<行>/on` 后，它的嵌套实例时钟必须从 0 起。
      * `instanceClock` 的内容签名是 `src`+`icon`（数据里恒为 `bt_<行>`+`btn`），**不含被强制的状态名**
@@ -3989,7 +4026,23 @@ class StageRenderer(
             l == nm || l.contains(nm) || l.contains("bt_") || l.startsWith("backlog") ||
                 l.contains("線選択") || l.contains("丸選択") || l.startsWith("外まる") || src.contains(nm)
         }
-        val parts = ArrayList<MotionDoc.Part>(baseParts.size + keptOn.size).also { it.addAll(baseParts); it.addAll(keptOn) }
+        // EX614（F1-4）：焦点离开的旧行播 `bt_<行>/out`（lastTime 16 帧，粉条 opa 1→0 淡出）。
+        // PC `cbSysmenuFocusChange` 对旧行 `setVariable("param", 2)`（override.nut:328）。这里用第三趟采样：
+        // 旧行强制 `out` 状态、时钟从焦点变化那刻起；16 帧后落回 baseParts 的 `off`（不再叠粉条）。
+        val oldRow = SYS_ROWS.getOrNull(sysMenuOldSel)
+        val outClock = if (sysMenuOldT0 > 0L) framesSince(sysMenuOldT0) else 0f
+        val outParts: List<MotionDoc.Part> = if (oldRow != null && outClock < 16f) {
+            val outState = HashMap<String, String>()
+            outState[oldRow] = "out"
+            outState["bt_" + oldRow.lowercase()] = "out"
+            // 焦点行在这趟里按 "off" 采样，避免它的 `backlog_on` 被 keptOut 误当旧行高亮叠进来
+            focusedRow?.let { outState[it] = "off"; outState["bt_" + it.lowercase()] = "off" }
+            rowParts(outClock, outState)
+        } else emptyList()
+        val keptOut = if (oldRow == null) emptyList<MotionDoc.Part>() else outParts.filter { p: MotionDoc.Part ->
+            p.label.lowercase().startsWith("backlog_on")
+        }
+        val parts = ArrayList<MotionDoc.Part>(baseParts.size + keptOn.size + keptOut.size).also { it.addAll(baseParts); it.addAll(keptOn); it.addAll(keptOut) }
         // EX427（用户：「矩形回退，我说的是矩形的对圆环的裁剪窗」）：EX426 按"矩形=菜单入场"改的那条**默认关掉**，
         // 恢复 EX425 的口径（裁剪窗按 coord 居中算）。要看当时的效果加 `--ei syswipe 1`。
         // 真正的"矩形"在消息窗的装饰环上（见 drawMsgWin 的 winClip），那边等 PC 参考图再动。
@@ -4024,10 +4077,23 @@ class StageRenderer(
         // 再画聚焦行那一张 `gui_<行名>/normal`，并按 `guide` 实例的真实平移 **(−437, +250)** 落位
         // （探针：`guide` 实例 coord = [-437,250]，`gui_*/normal` 的文字在 (485,260) ⇒ 48,510 ≈ 蓝条内）。
         val partsG = parts.filter { p: MotionDoc.Part -> !(p.label.endsWith("_text") || p.label == "index_triangle") }
+        // EX614（F1-3）：禁用行置灰。PC 的 `disable` 只挡点击（数据里没有 disable 态），这里把行文字压暗
+        // 0.45 倍 opa 作为可视的"置灰"；不可点由 sysMenuSelIndex 跳过禁用行 + sysMenuAction 拦一道保证。
+        if (sysMenuDisableMask != 0) {
+            for (p in partsG) {
+                if (p.label == "backlog") {
+                    val ri = sysRowIconIdx[p.icon] ?: -1
+                    if (ri >= 0 && !sysMenuRowEnabled(ri)) p.opa *= 0.45f
+                }
+            }
+        }
         // EX528：PC 的菜单底板 = 一张不透明的模糊快照（15 帧淡入）。有快照就铺它，否则退回旧的白纱。
         if (menuSnapTex != 0) {
             // EX553：淡入按**逻辑帧**（15 帧 = 250ms），不再按"画了几帧"（120Hz 上会只有 125ms）
-            menuSnapFade = if (sysMenuT0 > 0L) (framesSince(sysMenuT0) / 15f).coerceIn(0f, 1f) else 1f
+            // EX614（F1-4）：关菜单时底板按 PC `outSysmenu()`（override.nut:14482-14485，`sysmenuAnmOpa(0,10)`）
+            // 10 帧淡出；打开时仍是 15 帧淡入。
+            menuSnapFade = if (sysMenuClosing) (1f - framesSince(sysMenuT0) / 10f).coerceIn(0f, 1f)
+                else if (sysMenuT0 > 0L) (framesSince(sysMenuT0) / 15f).coerceIn(0f, 1f) else 1f
             resetRot(); setBlend(0)
             drawQuad(menuSnapTex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
                 1f, 1f, 1f, menuSnapFade, nearest = false)
@@ -4089,10 +4155,12 @@ class StageRenderer(
     private val sysRowDx = HashMap<String, Float>()
     /** EX551：按行号的位移（粉条 `backlog_on`、`線選択` 这些不是行文字，要借聚焦行的位移） */
     private val sysRowDxIdx = FloatArray(8)
+    /** EX614（F1-3）：行文字 icon → 行号（computeSysRowDx 里按 cy 排序后填），置灰禁用行用。 */
+    private val sysRowIconIdx = HashMap<String, Int>()
 
     /** 用 `SystemMenu/normal` 的静态帧算出 8 行左缘，取最小者为基准，缓存每行需要的位移 */
     private fun computeSysRowDx(doc: MotionDoc) {
-        sysRowDx.clear()
+        sysRowDx.clear(); sysRowIconIdx.clear()
         val parts = runCatching { doc.parts("SystemMenu", "normal", 0f, emptyMap(), emptyMap()) }.getOrNull() ?: return
         val texts = parts.filter { it.label == "backlog" }.sortedBy { it.cy }
         if (texts.size < 8) return
@@ -4107,6 +4175,7 @@ class StageRenderer(
         val dy = (544f - doc.h * kk) / 2f
         for (i in 0 until 8) {
             sysRowDx[texts[i].icon] = target - lefts[i]
+            sysRowIconIdx[texts[i].icon] = i
             sysRowDxIdx[i] = target - lefts[i]
             sysRowHitY[i] = texts[i].cy * kk + dy     // EX551：命中带的舞台 y（每行文字的实际落点）
         }
@@ -7638,6 +7707,18 @@ class StageRenderer(
         // EX598：地图节点 + 六方向连线。
         // 节点/连线都从 motion 模板取部件；parts 原点为画布中心，按 bbox 缩放后整体平移。
         if (schedulePhase == 1) {
+            // 拖动惯性（松手后衰减 + 边界 clamp，对齐 PC override.nut:8662-8675）。
+            // 帧时钟：scheduleVel 是「舞台 px/逻辑帧」，每帧 ×frameStep 推进、衰减 0.85^frameStep。
+            // clamp 边界与 MainActivity 拖动一致（地图可平移范围，EX611 起）：x∈[-320,320]、y∈[-170,170]。
+            if (scheduleVelX != 0f || scheduleVelY != 0f) {
+                scheduleCamX = (scheduleCamX + scheduleVelX * frameStep).coerceIn(-320f, 320f)
+                scheduleCamY = (scheduleCamY + scheduleVelY * frameStep).coerceIn(-170f, 170f)
+                val decay = Math.pow(0.85, frameStep.toDouble()).toFloat()
+                scheduleVelX *= decay; scheduleVelY *= decay
+                if (scheduleVelX * scheduleVelX + scheduleVelY * scheduleVelY < 0.01f) {
+                    scheduleVelX = 0f; scheduleVelY = 0f
+                }
+            }
             runCatching { ScheduleStore.load(assets) }
             val items = ScheduleStore.items
             var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
@@ -7701,7 +7782,7 @@ class StageRenderer(
             val sel = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             if (sel != null) {
                 val xy = nodeXY(sel)
-                infoText = sel.label + "  " + sel.info
+                infoText = sel.label + "\u3000\u3000" + sel.info  // PC _infoInd：label + 两个全角空格 + info
                 val r = 24f; val len = 9f; val th = 2f
                 drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, 0.95f)
                 drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, 0.95f)
@@ -7713,22 +7794,32 @@ class StageRenderer(
                 drawSolid(xy[0] + r - th, xy[1] + r - len, th, len, 1f, 1f, 1f, 0.95f)
                 AppLog.i("Plamemo", "schedule: cursor brackets sel=" + sel.label)
             }
-            runCatching {
-                val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
-                for (p in wp) {
-                    p.cx = 480f + (p.cx - 480f) * 0.72f
-                    p.cy = 420f + (p.cy - 272f) * 0.55f
-                    p.sx *= 0.72f; p.sy *= 0.55f
-                    parts.add(p)
-                }
-                AppLog.i("Plamemo", "schedule: info window=" + wp.size)
-            }
-            scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
-            scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
+            // 信息窗面板：window_シナリオ詳細 原样画（去掉 EX601 的 0.72/0.55 手调，位置/大小走 motion 数据）。
+            // 面板根层 coord [0,220,0]（pm_schedule.json window_シナリオ詳細/normal）→ 舞台 (480,492)，与 PC 一致。
+            val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
+            for (p in wp) parts.add(p)
+            AppLog.i("Plamemo", "schedule: info window=" + wp.size)
             scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
             AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
         }
         drawMotionParts("pm_schedule", parts, k, dy, 1f)
+        // 信息窗文字（对齐 PC override.nut:8481-8926，画在面板之上）：
+        //   _infoInd = textfont24 白字、label + 两个全角空格 + info、居中（setCoord(-width/2, 190)）；
+        //   _numInd  = textfont16、解放数、左对齐（drawText(148, 224)）。PC fontSize 18 用 16px 图集近似。
+        resetRot(); setBlend(0)
+        if (schedulePhase == 1 && infoText.isNotEmpty()) {
+            val tw = textWidth(infoText)
+            drawTextRun(fontCodes, "textfont24", infoText, 480f - tw / 2f, 462f, 1f, 1f, 1f, 1f)
+            var opened = 0
+            for (key in ScheduleStore.scFlagKeys) for (i in 0 until 32)
+                if (ScheduleStore.isOpened(Flow.getGameArrayFlag(key, i, 4))) opened++
+            drawTextRun(fontCodes16, "textfont16", opened.toString(), 628f, 496f, 1f, 1f, 1f, 1f)
+        }
+        // 入场淡入（0=全黑 → 1=可见，20 逻辑帧 ≈ 333ms）
+        if (scheduleFade < 1f) {
+            scheduleFade = (scheduleFade + frameStep / 20f).coerceAtMost(1f)
+            if (scheduleFade < 1f) drawSolid(0f, 0f, 960f, 544f, 0f, 0f, 0f, 1f - scheduleFade)
+        }
     }
 
     private fun drawScreen() {

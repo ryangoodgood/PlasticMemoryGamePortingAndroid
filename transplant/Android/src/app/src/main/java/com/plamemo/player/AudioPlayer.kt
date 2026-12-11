@@ -23,6 +23,9 @@ object AudioPlayer {
     /** EX577：PC 同一句台词可以有 2–5 条 voice 同时播（envplayer.nut:2033-2100 playVoice 遍历全部，并发上限 3） */
     private val voices = ArrayList<AudioTrack>()
 
+    /** PC AppVoiceBase(count=3, "voice")（application.nut:456）—— 语音并发上限 3 */
+    private const val VOICE_CONCURRENCY = 3
+
     /**
      * 一条 BGM 轨 + 它的世代号（EX48-②）。
      *
@@ -53,15 +56,20 @@ object AudioPlayer {
     @Volatile private var bgmGain = 1f
 
     /** 总线余量：PC 是「混音器里各轨 0.6」，Android 这边是直接送 AudioTrack，两轨相加就可能碰到 1.0 削波，
-     *  所以整体留 15% 余量（0.6 → 0.51、0.667 → 0.567），听感差别很小，但语音+BGM 同时响时不削顶。 */
+     *  所以 BGM/SE 整体留 15% 余量（0.6 → 0.51），听感差别很小，但 BGM+SE 同时响时不削顶。 */
     private val headroom = 0.85f
+
+    /** PC 语音有效音量 = 组音量 voiceVolume(0.6) × 角色音量 voiceMainChar(2/3) = 0.40
+     *  （savesystem.nut:2089 setGroupVolume("voice", 0.6) + 参考/11 config 默认 voiceMainChar=0.6667）。
+     *  我们 setVolVoice 存的其实是角色音量(≈0.667)，这里补乘组音量 0.6 得 0.40 —— 不再走 headroom。 */
+    private val voiceGroup = 0.6f
 
     fun setVolumes(bgmVolume: Float, seVolume: Float, voiceVolume: Float) {
         volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
-        volVoice = (voiceVolume * headroom).coerceIn(0f, 1f)
+        volVoice = (voiceVolume * voiceGroup).coerceIn(0f, 1f)
         runCatching { bgm?.t?.setVolume(volBgm * bgmGain) }
-        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
+        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ", voiceGroup=" + voiceGroup + ")")
     }
 
     fun underrunCount(): Int = bgmUnderruns
@@ -159,7 +167,7 @@ object AudioPlayer {
         stopVoice()
         val now = android.os.SystemClock.uptimeMillis()
         var end = now
-        for (c in clips) {
+        for (c in clips.take(VOICE_CONCURRENCY)) {
             val pcm = faded(c.pcm, c.channels)
             val t = staticTrack(pcm, c.sampleRate, c.channels, AudioAttributes.USAGE_MEDIA,
                 (volVoice * c.gain).coerceIn(0f, 1f)) ?: continue
@@ -385,15 +393,15 @@ object AudioPlayer {
 
     /**
      * 停 BGM。
-     * @param fadeMs 淡出时长（默认 60 ms，够消「啪」声）。EX25-③：MUSIC 关页用 **500 ms** ——
-     *   脚本 `MusicModeFunction.stopMusic()` 是 `musicObj.stop(500)`（system.nut:1622）。
+     * @param fadeMs 淡出时长（默认 500 ms = PC Application.stopBGM(time=500)，application.nut:428-432）。
+     *   （MUSIC 页 stopMusic() 仍显式传 500，与此默认一致，system.nut:1622。）
      *
      * EX48-②：换指针与「交出释放」都在锁里做，且**先把 released 闸门拉起来**再交给淡出线程 ——
      * 这样写线程要么已经退出、要么下一圈就看到 released 退出，绝不会再写一条正在被 release 的轨道。
      * 每条轨道只可能被这里交出一次（bgm 换 null 在锁内是原子的），所以不存在重复 release。
      */
     @Synchronized
-    fun stopBgm(fadeMs: Int = 60) {
+    fun stopBgm(fadeMs: Int = 500) {
         val cur = bgm
         bgm = null
         bgmRun = false

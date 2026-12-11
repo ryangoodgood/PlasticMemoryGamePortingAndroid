@@ -55,10 +55,13 @@ class MainActivity : AppCompatActivity() {
     private var pendingScene: String? = null
     /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
     private var scheduleFallbackScene: JSONObject? = null
-    private var scheduleInfoView: android.widget.TextView? = null
     private var schedTouchX = 0f
     private var schedTouchY = 0f
     private var schedMoved = false
+    // 拖动惯性：最近一次 MOVE 的舞台位移 + 墙钟时刻（松手时换算成 px/逻辑帧喂 renderer.scheduleVel）
+    private var schedLastDx = 0f
+    private var schedLastDy = 0f
+    private var schedLastMoveAt = 0L
     private var scheduleCursorView: android.view.View? = null
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
@@ -320,6 +323,21 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
     }
 
+    // F3-2：release（非 DEBUGGABLE）屏蔽「改状态/写档」类调试 extra，保留正常游玩所需 extra。
+    // 判定与 showSkinWeb() 里 WebView 远程调试同一口径（ApplicationInfo.FLAG_DEBUGGABLE）；
+    // 只在 extra 解析入口 gating（见 dbgInt/dbgStr/dbgHas），不动各 extra 的具体实现逻辑。
+    private val debugBuild: Boolean
+        get() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    /** 调试 extra 读入口：非 debug 构建返回默认值（短路 9 类改状态/写档 extra）。 */
+    private fun dbgInt(key: String, def: Int): Int =
+        if (debugBuild) intent?.getIntExtra(key, def) ?: def else def
+
+    private fun dbgStr(key: String): String? =
+        if (debugBuild) intent?.getStringExtra(key) else null
+
+    private fun dbgHas(key: String): Boolean =
+        debugBuild && intent?.hasExtra(key) == true
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // EX276：日志同时落盘到 cacheDir/app.log（偶发问题事后也能取，不用一直连着 adb）
@@ -501,6 +519,8 @@ class MainActivity : AppCompatActivity() {
         // **存完才回 main_menu**。Render 在两条退出路径（"exit" / BG/hide 播完）调这个回调，
         // 回调可能在 GL 线程；菜单由 sysSave 完成后的 after() 再切。
         renderer.onExtraExit = { ui.post { sysSaveOnExtraExit { finishExtraExitToTitle() } } }
+        // EX614（F1-2）：弹窗按钮被点（dialogPick）→ 播 sysse ok（PC `change` 无 seid ⇒ `sysse.play("ok")`）。
+        renderer.onDialogSe = { r -> ui.post { extraSe("ok", "dialog pick " + r) } }
         // EX44（用户第 1 条"MOVIE 播放时左侧没对齐，有像素漏出来"）：
         // 影片层（PlayerView）必须摆在**舞台自己的像素矩形**上 —— 这个矩形由 StageRenderer
         // 的 onSurfaceChanged 用与 glViewport 完全相同的整数算出（见 StageRenderer.stageRectPx）。
@@ -555,6 +575,8 @@ class MainActivity : AppCompatActivity() {
                     when (e.action) {
                         android.view.MotionEvent.ACTION_DOWN -> {
                             schedTouchX = e.x; schedTouchY = e.y; schedMoved = false
+                            schedLastDx = 0f; schedLastDy = 0f; schedLastMoveAt = 0L
+                            renderer.scheduleVelX = 0f; renderer.scheduleVelY = 0f
                             return@setOnTouchListener true
                         }
                         android.view.MotionEvent.ACTION_MOVE -> {
@@ -563,6 +585,9 @@ class MainActivity : AppCompatActivity() {
                             if (Math.abs(e.x - schedTouchX) + Math.abs(e.y - schedTouchY) > 8f) schedMoved = true
                             renderer.scheduleCamX = (renderer.scheduleCamX + dx).coerceIn(-320f, 320f)
                             renderer.scheduleCamY = (renderer.scheduleCamY + dy).coerceIn(-170f, 170f)
+                            // 记录末帧位移与时刻：松手时按 dt 换算成 px/逻辑帧（帧时钟 ×16.67ms）
+                            schedLastDx = dx; schedLastDy = dy
+                            schedLastMoveAt = android.os.SystemClock.uptimeMillis()
                             updateScheduleCursor()
                             schedTouchX = e.x; schedTouchY = e.y
                             view.requestRender()
@@ -579,12 +604,18 @@ class MainActivity : AppCompatActivity() {
                                         pickSchedule(idx)
                                     } else {
                                         renderer.scheduleSelected = idx
-                                        showScheduleInfo(idx)
-                                    updateScheduleCursor()
+                                        updateScheduleCursor()
                                         log("schedule: tap select idx=" + idx)
                                         view.requestRender()
                                     }
                                 }
+                            } else {
+                                // 松手惯性：末帧位移 ÷ 距今逻辑帧数 = px/逻辑帧（对齐 PC vec = 末帧位移，override.nut:8727-8728）。
+                                val dtFrames = if (schedLastMoveAt > 0L)
+                                    ((android.os.SystemClock.uptimeMillis() - schedLastMoveAt) / 16.6667f).coerceAtLeast(0.5f)
+                                else 1f
+                                renderer.scheduleVelX = schedLastDx / dtFrames
+                                renderer.scheduleVelY = schedLastDy / dtFrames
                             }
                             schedMoved = false
                             return@setOnTouchListener true
@@ -795,7 +826,7 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.sysMenuOpen() && !renderer.titlePanelOpen() && !renderer.saveLoadOpen()) {
                             val pdm = renderer.screenToStage(e.x, e.y)
                             val si = renderer.sysMenuSelIndex(pdm[0], pdm[1])
-                            if (si >= 0) { renderer.setSysMenuSel(si); pacerKick(); view.requestRender() }
+                            if (si >= 0) { if (renderer.setSysMenuSel(si)) extraSe("cursor", "sysmenu 聚焦 #" + si); pacerKick(); view.requestRender() }
                         }
                         // EX452：回想面板 —— 上下拖动翻历史（每 24 舞台 px 滚一行）
                         if (renderer.backlogOpen()) {
@@ -1505,7 +1536,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX613 sched-regress")
+        log("build EX614 f1-audio-ui-sched")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -1646,7 +1677,7 @@ class MainActivity : AppCompatActivity() {
         renderer.setSlowDbg((intent?.getIntExtra("slowdbg", 0) ?: 0) == 1)
         // EX318：CONFIG 面板动画取证 —— cfganim=1 逐帧打进度；cfgfrz=N 把收起/关闭钉在第 N 帧（截图对照用）
         renderer.setCfgAnimDbg((intent?.getIntExtra("cfganim", 0) ?: 0) == 1)
-        renderer.setCfgPauseFrame(intent?.getIntExtra("cfgfrz", -1) ?: -1)
+        renderer.setCfgPauseFrame(dbgInt("cfgfrz", -1))
         renderer.setSkipIcon(intent?.getStringExtra("skipicon"))
         // EX326：FBO 离屏合成（默认开）。--ei fbo 0 退回直画（A/B 与性能对照用）
         renderer.setFboEnabled((intent?.getIntExtra("fbo", 0) ?: 0) == 1)
@@ -1663,11 +1694,11 @@ class MainActivity : AppCompatActivity() {
             val pg = intent?.getIntExtra("savepage", 0) ?: 0
             ui.postDelayed({ openSavePanel(pg) }, 3000L)
         }
-        if ((intent?.getIntExtra("quicksave", 0) ?: 0) == 1) {
+        if (dbgInt("quicksave", 0) == 1) {
             ui.postDelayed({ autoSavePc() }, 6000L)
         }
         // EX362：--es seedprobe 1 → 把"全新安装种子"写成 0000/seed_probe.bin（不碰真实存档）
-        if ((intent?.getStringExtra("seedprobe") ?: "") == "1") {
+        if ((dbgStr("seedprobe") ?: "") == "1") {
             Thread {
                 runCatching { log("seed probe: " + saveStore.writeSeedProbe()) }
                     .onFailure { log("seed probe fail: " + it) }
@@ -1703,7 +1734,7 @@ class MainActivity : AppCompatActivity() {
         twoTapMode = (intent?.getIntExtra("twotap", 0) ?: 0) == 1
         if (twoTapMode) log("title: two-tap mode ON（PC decideButton 口径）")
         // EX362：--es saveselftest 1 → 存档读→写 round-trip 自检（逐字节比，结果写 app.log）
-        if ((intent?.getStringExtra("saveselftest") ?: "") == "1") {
+        if ((dbgStr("saveselftest") ?: "") == "1") {
             Thread {
                 runCatching { log("save selftest: " + saveStore.selfTest()) }
                     .onFailure { log("save selftest fail: " + it) }
@@ -1711,8 +1742,8 @@ class MainActivity : AppCompatActivity() {
         }
         // EX360：--ei dlgprobe 1 打印按钮命中框；--ei yesnotest 1 直接弹一个 YESNO（验收触摸用）
         renderer.setDialogProbe((intent?.getIntExtra("dlgprobe", 0) ?: 0) == 1)
-        if (intent?.hasExtra("dlgfrz") == true) {
-            val v = (intent.getIntExtra("dlgfrz", -1)).toFloat()
+        if (dbgHas("dlgfrz")) {
+            val v = dbgInt("dlgfrz", -1).toFloat()
             renderer.setDialogFreeze(v)
             log("dialog freeze = " + v + "（退场钉帧，仅取证用）")
         }
@@ -1744,11 +1775,11 @@ class MainActivity : AppCompatActivity() {
             run { val sv = intent?.getIntExtra("syssel", -1) ?: -1; if (sv >= 0) { renderer.forceSysMenuSel(sv); view.requestRender() } }
         }, 3000)
         // EX426：入场动画钉帧（`--ei sysfrz N`，配合 `--ei sysmenu 1` 逐帧看擦除）
-        if (intent?.hasExtra("sysfrz") == true) renderer.sysMenuFrz = intent.getIntExtra("sysfrz", -1)
+        if (dbgHas("sysfrz")) renderer.sysMenuFrz = dbgInt("sysfrz", -1)
         // EX427：`--ei syswipe 1` 打开 EX426 那版"左上角原点"的入场擦除（默认回退到 EX425 口径）
         if (intent?.hasExtra("syswipe") == true) renderer.sysMenuWipeFix = intent.getIntExtra("syswipe", 0) == 1
         // EX421：`--ei crashtest N` —— N 秒后在 GL 线程故意抛一次未捕获异常，用来验收"崩溃页"（默认 0 = 关）
-        val crashTest = intent?.getIntExtra("crashtest", 0) ?: 0
+        val crashTest = dbgInt("crashtest", 0)
         if (crashTest > 0) {
             log("crashtest: " + crashTest + "s 后在 GL 线程抛异常（验证崩溃页）")
             ui.postDelayed({ runCatching { view.queueEvent { throw RuntimeException("crashtest: 故意崩溃（EX421 验收用）") } } }, crashTest * 1000L)
@@ -1794,17 +1825,17 @@ class MainActivity : AppCompatActivity() {
         // 调试：--ei skip 1 直接开「跳过」，方便验证「碰到未读就停」
         // EX459：PC 的 allSkip = getConfig("skipMode", 0) != 0（envplayer.nut:3233）—— 既读/全部由配置决定，
         // 调试 extra 仍可强制打开。
-        skipAll = (intent?.getIntExtra("skipall", 0) == 1) ||
+        skipAll = (dbgInt("skipall", 0) == 1) ||
             runCatching { sp.getFloat("cfg.skipMode", 0f) >= 0.5f }.getOrDefault(false)
-        if (intent?.getIntExtra("skip", 0) == 1 || skipAll) {
+        if (dbgInt("skip", 0) == 1 || skipAll) {
             skipMode = true; skipCount = 0; skipBtn.alpha = 1f
             renderer.setAutoSkipBadges(false, true)
             log("skip debug on")
         }
         // 调试：--ei saveslot N / --ei loadslot N（存档槽位，截图与回归用）
-        intent?.getIntExtra("saveslot", 0)?.let { n -> if (n in 1..6) ui.postDelayed({ saveSlot(n) }, 6000) }
-        if (intent?.hasExtra("loadslot") == true) {
-            val n = intent.getIntExtra("loadslot", 0)
+        dbgInt("saveslot", 0).let { n -> if (n in 1..6) ui.postDelayed({ saveSlot(n) }, 6000) }
+        if (dbgHas("loadslot")) {
+            val n = dbgInt("loadslot", 0)
             if (n in 0..6) ui.postDelayed({ loadSlot(n) }, 6000)     // 0 = 自动存档（调试验收）
         }
         // 调试：`--es emoteparse <psb 绝对路径>` → 走 eluna JNI 解析并打日志（E1 验证入口）
@@ -1899,7 +1930,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     // 调试跳转（scn/scene/emoname/skip）或 --ei notitle 1 时跳过标题
                     val dbg = intent?.getStringExtra("scn") != null || intent?.getStringExtra("scene") != null ||
-                            intent?.hasExtra("emoname") == true || intent?.getIntExtra("skip", 0) == 1 ||
+                            intent?.hasExtra("emoname") == true || dbgInt("skip", 0) == 1 ||
                             intent?.getIntExtra("notitle", 0) == 1
                     // --ei dlg 1：只看启动弹窗的框（截图/对位用）
                     if (intent?.getIntExtra("dlg", 0) == 1) {
@@ -2149,9 +2180,9 @@ class MainActivity : AppCompatActivity() {
             // --ei uifx 0：星屑退回 overlay 画（默认 1 = 页面画，能做加法）
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             // --ei fxfrz N：把光环钉在第 N 帧（对 PC 录屏逐帧 A/B）
-            renderer.setSkinshipFxFrz(intent?.getIntExtra("fxfrz", -1) ?: -1)
+            renderer.setSkinshipFxFrz(dbgInt("fxfrz", -1))
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
-        renderer.setSkinshipFukiFrz(intent?.getIntExtra("fukifrz", -1) ?: -1)
+        renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
         // --ei dragfx 0：关掉拖动拖尾（默认开）
         renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
         dragMs = (intent?.getIntExtra("dragms", 0) ?: 0).coerceIn(0, 200)
@@ -2618,38 +2649,17 @@ class MainActivity : AppCompatActivity() {
         renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
         renderer.scheduleCamX = 0f
         renderer.scheduleCamY = 0f
+        renderer.scheduleVelX = 0f
+        renderer.scheduleVelY = 0f
+        renderer.scheduleFadeIn()
         renderer.setScreen("pm_schedule", "normal")
-        showScheduleInfo(renderer.scheduleSelected)
         log("schedule: open map n=" + ScheduleStore.items.size + " sel=" + renderer.scheduleSelected)
         ui.postDelayed({ runCatching { updateScheduleCursor() } }, 400L)
         pacerKick(); view.requestRender()
     }
 
-    private fun showScheduleInfo(idx: Int) {
-        val item = ScheduleStore.items.getOrNull(idx) ?: return
-        var tv = scheduleInfoView
-        if (tv == null) {
-            tv = android.widget.TextView(this)
-            tv.setTextColor(android.graphics.Color.WHITE)
-            tv.textSize = 16f
-            tv.setPadding(36, 18, 36, 18)
-            tv.setBackgroundColor(0xB0000000.toInt())
-            val lp = android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
-            lp.bottomMargin = 24
-            rootView.addView(tv, lp)
-            scheduleInfoView = tv
-        }
-        tv.text = "日程 " + item.label + "  " + item.info + "  (type=" + item.type + ")"
-        tv.visibility = android.view.View.VISIBLE
-        log("schedule: info overlay idx=" + idx + " label=" + item.label)
-    }
-
+    /** 离开日程：隐藏选中框 overlay（信息窗文字已改由 StageRenderer 在 GL 里画，不再用 native TextView）。 */
     private fun hideScheduleInfo() {
-        scheduleInfoView?.visibility = android.view.View.GONE
         scheduleCursorView?.visibility = android.view.View.GONE
     }
 
@@ -3069,6 +3079,7 @@ class MainActivity : AppCompatActivity() {
         if (!titleMode) {
             log("game: back → 系统菜单")
             renderer.openSysMenu(); updateSysBtn()
+            renderer.sysMenuDisableMask = sysMenuDisableMask()   // EX614（F1-3）
             run { val sv = intent?.getIntExtra("syssel", -1) ?: -1; if (sv >= 0) renderer.forceSysMenuSel(sv) }
             extraSe("ok", "BACK 打开系统菜单")
             pacerKick()
@@ -4202,9 +4213,28 @@ class MainActivity : AppCompatActivity() {
      * 打开时把菜单画在 GL 侧（`pm_systemmenu` 的 SystemMenu 三态 + bt_* 子实例），
      * 点击命中走 `renderer.sysMenuSelIndex()`（舞台坐标），动作复用现有入口。
      */
+    /**
+     * EX614（F1-3）：PC `envplayer.nut:7183` 的 `isNormalPlay()` = `sceneMode == 0`（普通剧本播放）。
+     * 本移植没有 sceneMode 字段，等价口径 =「正在跑一个普通场景」：非标题、非房间(skinship)、
+     * 非 EXTRA、非影片播放。非正常游玩态下系统菜单的 SAVE/LOAD/QUICKSAVE/QUICKLOAD 禁用
+     * （PC `pm_systemmenu.json` motioninfo 的 `disable:"!isNormalPlay()"`）。
+     */
+    private fun isNormalPlay(): Boolean =
+        !titleMode && sceneKey.isNotBlank() && !inSkinship && !renderer.skinshipOpen() &&
+        !renderer.extraIsOpen() && bootOnEnd == null
+
+    /** EX614（F1-3）：系统菜单行的禁用位图。PC motioninfo 只禁 SAVE/LOAD/QUICKSAVE/QUICKLOAD 四行。 */
+    private fun sysMenuDisableMask(): Int {
+        if (isNormalPlay()) return 0
+        var m = 0
+        for (r in intArrayOf(1, 2, 3, 4)) m = m or (1 shl r)
+        return m
+    }
+
     private fun toggleSysMenu() {
         if (renderer.sysMenuOpen()) { closeSysMenuNow(); return }
         renderer.openSysMenu()
+        renderer.sysMenuDisableMask = sysMenuDisableMask()   // EX614（F1-3）
 
         sysBtn?.visibility = View.GONE   // EX505：菜单开着不显示右上角按钮（PC 没有这颗）
         // EX507：这个回调是 GL 线程调进来的（drawSysMenu 尾部）⇒ **碰 View 必须 post 回 UI 线程**，
@@ -4269,6 +4299,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun sysMenuAction(i: Int) {
         val name = listOf("BACKLOG","SAVE","LOAD","QUICKSAVE","QUICKLOAD","CONFIG","HELP","TITLE").getOrNull(i) ?: return
+        // EX614（F1-3）：PC `disable:"!isNormalPlay()"` 的行在非正常游玩态不可点（置灰由渲染器做）。
+        if (!renderer.sysMenuRowEnabled(i)) { log("sysmenu: " + name + " 禁用，忽略"); return }
+        // EX614（F1-2）：PC `change` 无 seid/se ⇒ `sysse.play("ok")`（override.nut:24-69）。
+        extraSe("ok", "sysmenu decide: " + name)
         log("sysmenu: act " + name)
         // EX442（用户："系统菜单在打开子层时不关闭，从所有子层返回时都显示系统菜单"）：
         // PC 的 SystemMenuFunction.decideMode 只是把子面板**叠**上去（override.nut:14497-14555），
@@ -4364,7 +4398,7 @@ class MainActivity : AppCompatActivity() {
         if (i >= 0) {
             // EX562（用户：「菜单选中态不能切换，只能在 save 与 backlog 之间切」）：
             // 原来点击只派发动作、**不改选中行** ⇒ 粉条永远停在默认第 0 行。这里先移焦点再派发。
-            renderer.setSysMenuSel(i)
+            if (renderer.setSysMenuSel(i)) extraSe("cursor", "sysmenu 聚焦 #" + i)   // EX614（F1-2）
             sysMenuAction(i)
             return true
         }
