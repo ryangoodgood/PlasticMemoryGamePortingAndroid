@@ -3966,8 +3966,8 @@ class StageRenderer(
             else if (el < 0.5f) { return }
             else if (el >= len) {
                 sysMenuOpening = false
-                AppLog.i("Plamemo", "sysmenu: open done（" + len.toInt() + "f @30fps = " +
-                    (len / 30f * 1000f).toInt() + "ms）")
+                AppLog.i("Plamemo", "sysmenu: open done（" + len.toInt() + "f @60fps = " +
+                    (len / 60f * 1000f).toInt() + "ms）")
             } else { st = "on"; t = el }
         }
         // EX524（查 PC 源码 override.nut:317-347 `cbSysmenuFocusChange`）—— 系统菜单的选中反馈**不是** select/over：

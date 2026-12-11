@@ -161,7 +161,6 @@ class MainActivity : AppCompatActivity() {
     private var skipNextUp = false
     private var downX = 0f
     private var downY = 0f
-    private var downFrame = 0
     /** 按下时刻（墙钟）。EX32-④：甩动的"按住帧数"要按**逻辑帧**（60/秒）算，见 [holdFramesSince] */
     private var downAt = 0L
     /** EX336：CONFIG 引导条长按（方案 1）的计时器与"已触发"标记 */
@@ -722,7 +721,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         // EXTRA 的手势起点：甩动判定要「按下点 → 松手点」的位移 + 按住帧数
                         // （脚本 `FlickControl` / `SwipeControl` 用的是同两样东西，见 StageRenderer.extraSwipe）
-                        downX = e.x; downY = e.y; downFrame = renderer.frameNo()
+                        downX = e.x; downY = e.y
                         downAt = SystemClock.uptimeMillis()
                         // EX310：CONFIG 滑条 —— 按下落在滑条框内就「点哪调哪 + 进入拖动」
                         if (renderer.titlePanelOpen() && renderer.titlePanelName() == "config") {
@@ -1536,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX615 f1-text-save-voice")
+        log("build EX616 f1-13-frame-hygiene")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
