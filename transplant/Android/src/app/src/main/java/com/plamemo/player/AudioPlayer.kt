@@ -61,15 +61,15 @@ object AudioPlayer {
 
     /** PC 语音有效音量 = 组音量 voiceVolume(0.6) × 角色音量 voiceMainChar(2/3) = 0.40
      *  （savesystem.nut:2089 setGroupVolume("voice", 0.6) + 参考/11 config 默认 voiceMainChar=0.6667）。
-     *  我们 setVolVoice 存的其实是角色音量(≈0.667)，这里补乘组音量 0.6 得 0.40 —— 不再走 headroom。 */
-    private val voiceGroup = 0.6f
+     *  我们 setVolVoice 存的其实是**组音量**(cfg.voiceVolume=0.6)，这里补乘**角色音量** voiceMainChar(2/3) 得 0.40 —— 不再走 headroom。 */
+    private val voiceMainChar = 2f / 3f
 
     fun setVolumes(bgmVolume: Float, seVolume: Float, voiceVolume: Float) {
         volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
-        volVoice = (voiceVolume * voiceGroup).coerceIn(0f, 1f)
+        volVoice = (voiceVolume * voiceMainChar).coerceIn(0f, 1f)
         runCatching { bgm?.t?.setVolume(volBgm * bgmGain) }
-        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ", voiceGroup=" + voiceGroup + ")")
+        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ", voiceMainChar=" + voiceMainChar + ")")
     }
 
     fun underrunCount(): Int = bgmUnderruns

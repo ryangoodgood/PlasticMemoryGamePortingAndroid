@@ -384,7 +384,7 @@ class StageRenderer(
         if (revealAll) return true
         if (msPerChar <= 0L) return true          // EX441：0ms/字 = PC 的 textSpeed=1（整句瞬显）
         val now = android.os.SystemClock.uptimeMillis()
-        return now - revealStart >= body.length * msPerChar
+        return now - revealStart >= body.count { it != '\n' } * msPerChar
     }
 
     private var program = 0
@@ -1542,8 +1542,17 @@ class StageRenderer(
         }
 
         val shown = if (revealAll || msPerChar <= 0L) body else {
-            val n = ((android.os.SystemClock.uptimeMillis() - revealStart) / msPerChar).toInt()
-            body.take(n.coerceIn(0, body.length))
+            // F1-6：换行符不计入打字时长（PC 的 \n 走 currentWait、不占字）。
+            // 取前 n 个「非换行」字符，换行免费、立即显示（与 revealed() 的 body.count{it!='\n'} 同口径）。
+            val n = ((android.os.SystemClock.uptimeMillis() - revealStart) / msPerChar).toInt().coerceAtLeast(0)
+            buildString {
+                var seen = 0
+                for (ch in body) {
+                    if (ch == '\n') { append(ch); continue }
+                    if (seen >= n) break
+                    append(ch); seen++
+                }
+            }
         }
         // 断行与实画必须用同一套字距（width 字段，见编辑器 fontAdvOf）。
         // EX580（PC TEXT_IGNORE={over=true}）：行数上限按「最后一行顶+字高 ≤ 框高」算：

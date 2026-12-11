@@ -1536,7 +1536,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX614 f1-audio-ui-sched")
+        log("build EX615 f1-text-save-voice")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2431,15 +2431,15 @@ class MainActivity : AppCompatActivity() {
                 val vb = cfg.optDouble("bgmVolume", 0.6).toFloat()
                 val vs = cfg.optDouble("seVolume", 0.6).toFloat()
                 val vv = cfg.optDouble("voiceVolume", 0.667).toFloat()
-                // 用户在「设置」里改过的值优先。
-                // EX441：**每字毫秒不再从这里覆盖** —— 该存的是 CONFIG 的 textSpeed（6 档，PC 口径），
-                // 由 `applyConfigValue` 统一换算；旧调试对话框存过的 40/20/12 不是 PC 档位，
-                // 会盖掉刚对齐的 0.6→20ms。
-                val sp = getSharedPreferences("settings", 0)
+                // F2-4：CONFIG（save data）是音量的唯一权威。PC 音量只存 CONFIG（存档），
+                // 不应被 Android「settings」prefs 覆盖 —— 旧调试对话框写过 volBgm/volSe/volVoice，
+                // 会把 cfg 值盖掉（EX614：voice 被盖成 0.6 ⇒ 0.6×0.6=0.36）。
+                // EX441：**每字毫秒也不再从这里覆盖** —— 该存的是 CONFIG 的 textSpeed（6 档，PC 口径），
+                // 由 `applyConfigValue` 统一换算；旧调试对话框存过的 40/20/12 不是 PC 档位。
                 setMsPerChar = ms
-                setVolBgm = sp.getFloat("volBgm", vb)
-                setVolSe = sp.getFloat("volSe", vs)
-                setVolVoice = sp.getFloat("volVoice", vv)
+                setVolBgm = vb
+                setVolSe = vs
+                setVolVoice = vv
                 renderer.setMsPerChar(setMsPerChar)
                 AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice)
                 log("speed: msPerChar=" + setMsPerChar + " autoWait=" + autoWaitMs +
@@ -2732,6 +2732,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChoices(sel: JSONArray) {
+        // F1-6（PC）：打开选项 = 自动 cancelAuto + 关 SkipFlag（sel 分支不进 autoRunnable 推进）。
+        // 先关 AUTO/SKIP、再置 waitingChoice，避免 autoRunnable 在选项面板里继续抽台词。
+        if (autoMode || skipMode) {
+            autoMode = false
+            skipMode = false
+            if (::autoBtn.isInitialized) autoBtn.alpha = 0.5f
+            if (::skipBtn.isInitialized) skipBtn.alpha = 0.5f
+            ui.removeCallbacks(autoRunnable)
+            syncBadges()
+        }
         waitingChoice = true
         choices.removeAllViews()
         choices.visibility = View.GONE
@@ -5946,9 +5956,11 @@ class MainActivity : AppCompatActivity() {
             .setItems(rows.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> { val i = (speedIdx() + 1) % speeds.size; setMsPerChar = speeds[i] }
-                    1 -> setVolBgm = vols[(volIdx(setVolBgm) + 1) % vols.size]
-                    2 -> setVolSe = vols[(volIdx(setVolSe) + 1) % vols.size]
-                    3 -> setVolVoice = vols[(volIdx(setVolVoice) + 1) % vols.size]
+                    // F2-4：音量只在 debug 构建可改（debugBuild = FLAG_DEBUGGABLE）。release 里
+                    // 这个调试对话框不再覆盖 CONFIG 音量 —— 权威值来自 save data 的 cfg。
+                    1 -> if (debugBuild) setVolBgm = vols[(volIdx(setVolBgm) + 1) % vols.size]
+                    2 -> if (debugBuild) setVolSe = vols[(volIdx(setVolSe) + 1) % vols.size]
+                    3 -> if (debugBuild) setVolVoice = vols[(volIdx(setVolVoice) + 1) % vols.size]
                 }
                 sp.edit().putLong("msPerChar", setMsPerChar)
                     .putFloat("volBgm", setVolBgm).putFloat("volSe", setVolSe).putFloat("volVoice", setVolVoice).apply()
