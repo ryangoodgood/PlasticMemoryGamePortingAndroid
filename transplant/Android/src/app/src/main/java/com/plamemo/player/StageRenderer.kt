@@ -3622,6 +3622,11 @@ class StageRenderer(
     /** 拖动惯性速度（舞台 px/逻辑帧）。松手后按 PC 衰减（override.nut:8663-8672：vec *= 0.85^帧）。 */
     @Volatile var scheduleVelX = 0f
     @Volatile var scheduleVelY = 0f
+    /** EX619：日程地图可拖动范围（选中节点到地图包围盒四边的舞台距离 ×scale）。 */
+    @Volatile var scheduleClampL = 0f
+    @Volatile var scheduleClampR = 0f
+    @Volatile var scheduleClampT = 0f
+    @Volatile var scheduleClampB = 0f
     /** 入场淡入：0=全黑 → 1=完全可见；drawSchedule 按逻辑帧（frameStep）推进。 */
     @Volatile private var scheduleFade = 1f
     @Volatile private var scheduleNodeXs = FloatArray(0)
@@ -4086,16 +4091,7 @@ class StageRenderer(
         // 再画聚焦行那一张 `gui_<行名>/normal`，并按 `guide` 实例的真实平移 **(−437, +250)** 落位
         // （探针：`guide` 实例 coord = [-437,250]，`gui_*/normal` 的文字在 (485,260) ⇒ 48,510 ≈ 蓝条内）。
         val partsG = parts.filter { p: MotionDoc.Part -> !(p.label.endsWith("_text") || p.label == "index_triangle") }
-        // EX614（F1-3）：禁用行置灰。PC 的 `disable` 只挡点击（数据里没有 disable 态），这里把行文字压暗
-        // 0.45 倍 opa 作为可视的"置灰"；不可点由 sysMenuSelIndex 跳过禁用行 + sysMenuAction 拦一道保证。
-        if (sysMenuDisableMask != 0) {
-            for (p in partsG) {
-                if (p.label == "backlog") {
-                    val ri = sysRowIconIdx[p.icon] ?: -1
-                    if (ri >= 0 && !sysMenuRowEnabled(ri)) p.opa *= 0.45f
-                }
-            }
-        }
+
         // EX528：PC 的菜单底板 = 一张不透明的模糊快照（15 帧淡入）。有快照就铺它，否则退回旧的白纱。
         if (menuSnapTex != 0) {
             // EX553：淡入按**逻辑帧**（15 帧 = 250ms），不再按"画了几帧"（120Hz 上会只有 125ms）
@@ -4164,12 +4160,10 @@ class StageRenderer(
     private val sysRowDx = HashMap<String, Float>()
     /** EX551：按行号的位移（粉条 `backlog_on`、`線選択` 这些不是行文字，要借聚焦行的位移） */
     private val sysRowDxIdx = FloatArray(8)
-    /** EX614（F1-3）：行文字 icon → 行号（computeSysRowDx 里按 cy 排序后填），置灰禁用行用。 */
-    private val sysRowIconIdx = HashMap<String, Int>()
 
     /** 用 `SystemMenu/normal` 的静态帧算出 8 行左缘，取最小者为基准，缓存每行需要的位移 */
     private fun computeSysRowDx(doc: MotionDoc) {
-        sysRowDx.clear(); sysRowIconIdx.clear()
+        sysRowDx.clear()
         val parts = runCatching { doc.parts("SystemMenu", "normal", 0f, emptyMap(), emptyMap()) }.getOrNull() ?: return
         val texts = parts.filter { it.label == "backlog" }.sortedBy { it.cy }
         if (texts.size < 8) return
@@ -4184,7 +4178,6 @@ class StageRenderer(
         val dy = (544f - doc.h * kk) / 2f
         for (i in 0 until 8) {
             sysRowDx[texts[i].icon] = target - lefts[i]
-            sysRowIconIdx[texts[i].icon] = i
             sysRowDxIdx[i] = target - lefts[i]
             sysRowHitY[i] = texts[i].cy * kk + dy     // EX551：命中带的舞台 y（每行文字的实际落点）
         }
@@ -7718,10 +7711,10 @@ class StageRenderer(
         if (schedulePhase == 1) {
             // 拖动惯性（松手后衰减 + 边界 clamp，对齐 PC override.nut:8662-8675）。
             // 帧时钟：scheduleVel 是「舞台 px/逻辑帧」，每帧 ×frameStep 推进、衰减 0.85^frameStep。
-            // clamp 边界与 MainActivity 拖动一致（地图可平移范围，EX611 起）：x∈[-320,320]、y∈[-170,170]。
+            // clamp 边界与 MainActivity 拖动一致（EX619 起改为选中节点到四边的动态范围）。
             if (scheduleVelX != 0f || scheduleVelY != 0f) {
-                scheduleCamX = (scheduleCamX + scheduleVelX * frameStep).coerceIn(-320f, 320f)
-                scheduleCamY = (scheduleCamY + scheduleVelY * frameStep).coerceIn(-170f, 170f)
+                scheduleCamX = (scheduleCamX + scheduleVelX * frameStep).coerceIn(-scheduleClampL, scheduleClampR)
+                scheduleCamY = (scheduleCamY + scheduleVelY * frameStep).coerceIn(-scheduleClampT, scheduleClampB)
                 val decay = Math.pow(0.85, frameStep.toDouble()).toFloat()
                 scheduleVelX *= decay; scheduleVelY *= decay
                 if (scheduleVelX * scheduleVelX + scheduleVelY * scheduleVelY < 0.01f) {
@@ -7737,9 +7730,15 @@ class StageRenderer(
                 minX = minOf(minX, hp[0]); maxX = maxOf(maxX, hp[0])
                 minY = minOf(minY, hp[1]); maxY = maxOf(maxY, hp[1])
             }
-            val spanX = maxOf(1f, maxX - minX); val spanY = maxOf(1f, maxY - minY)
-            val scale = minOf(0.90f, minOf(820f / spanX, 420f / spanY))
-            val midX = (minX + maxX) / 2f; val midY = (minY + maxY) / 2f
+            // EX619：相机跟随选中的日程节点（不是全屏地图）。scale 固定 0.9 放大，选中节点居中。
+            val scale = 0.9f
+            val selIt = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
+            val selPos = if (selIt != null) ScheduleStore.hex2pos(selIt.posX, selIt.posY) else floatArrayOf(0f, 0f)
+            val midX = selPos[0]; val midY = selPos[1]
+            scheduleClampL = (selPos[0] - minX) * scale
+            scheduleClampR = (maxX - selPos[0]) * scale
+            scheduleClampT = (selPos[1] - minY) * scale
+            scheduleClampB = (maxY - selPos[1]) * scale
             fun nodeXY(it: ScheduleStore.Item): FloatArray {
                 val hp = ScheduleStore.hex2pos(it.posX, it.posY)
                 return floatArrayOf(480f + scheduleCamX + (hp[0] - midX) * scale, 272f + scheduleCamY + (hp[1] - midY) * scale)
@@ -7766,13 +7765,16 @@ class StageRenderer(
                 }
             }
             var added = 0
+            val alreadySel = ScheduleStore.alreadySelectedSet()
             val nodeXs = FloatArray(items.size); val nodeYs = FloatArray(items.size)
             for ((ii, it) in items.withIndex()) {
                 val cat = when (it.type) { 1 -> "ストーリー"; 2 -> "仕事"; 3 -> "デート"; 4 -> "休憩"; else -> "仕事" }
                 val v = ScheduleStore.iconParam(it.label, allSeen)
+                if (v == 0) continue
                 val stt = when {
                     allSeen || v == 3 || v == 5 -> "既読"
                     v == 2 -> "２週目既読"
+                    v == 4 -> "未読"
                     else -> "未読"
                 }
                 val np = mdoc.parts(cat, stt, 0f)
@@ -7783,6 +7785,7 @@ class StageRenderer(
                     p.cx = xy[0] + (p.cx - 480f) * scale
                     p.cy = xy[1] + (p.cy - 272f) * scale
                     p.sx *= scale; p.sy *= scale
+                    if (alreadySel.contains(ii)) p.opa *= 0.35f
                     parts.add(p)
                 }
                 added++
@@ -7793,14 +7796,17 @@ class StageRenderer(
                 val xy = nodeXY(sel)
                 infoText = sel.label + "\u3000\u3000" + sel.info  // PC _infoInd：label + 两个全角空格 + info
                 val r = 24f; val len = 9f; val th = 2f
-                drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] + r - len, xy[1] - r, len, th, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] + r - th, xy[1] - r, th, len, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] - r, xy[1] + r - th, len, th, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] - r, xy[1] + r - len, th, len, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] + r - len, xy[1] + r - th, len, th, 1f, 1f, 1f, 0.95f)
-                drawSolid(xy[0] + r - th, xy[1] + r - len, th, len, 1f, 1f, 1f, 0.95f)
+                // EX619：选中光标按逻辑帧闪烁（约 500ms 一个周期：亮 0.95 / 暗 0.15）。
+                val blinkOn = (frameCount / 30) % 2 == 0
+                val ca = if (blinkOn) 0.95f else 0.15f
+                drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] + r - len, xy[1] - r, len, th, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] + r - th, xy[1] - r, th, len, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] - r, xy[1] + r - th, len, th, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] - r, xy[1] + r - len, th, len, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] + r - len, xy[1] + r - th, len, th, 1f, 1f, 1f, ca)
+                drawSolid(xy[0] + r - th, xy[1] + r - len, th, len, 1f, 1f, 1f, ca)
                 AppLog.i("Plamemo", "schedule: cursor brackets sel=" + sel.label)
             }
             // 信息窗面板：window_シナリオ詳細 原样画（去掉 EX601 的 0.72/0.55 手调，位置/大小走 motion 数据）。
@@ -8996,6 +9002,7 @@ class StageRenderer(
      */
     @Volatile private var allSeen = false
     fun setAllSeen(b: Boolean) { allSeen = b }
+    fun isAllSeen(): Boolean = allSeen
 
     // 入场 / 翻页过渡（数据里的 `show` 状态，31 帧）
     @Volatile private var transOn = false

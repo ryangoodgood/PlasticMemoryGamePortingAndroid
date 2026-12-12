@@ -582,8 +582,8 @@ class MainActivity : AppCompatActivity() {
                             val dx = (e.x - schedTouchX) * 960f / view.width
                             val dy = (e.y - schedTouchY) * 544f / view.height
                             if (Math.abs(e.x - schedTouchX) + Math.abs(e.y - schedTouchY) > 8f) schedMoved = true
-                            renderer.scheduleCamX = (renderer.scheduleCamX + dx).coerceIn(-320f, 320f)
-                            renderer.scheduleCamY = (renderer.scheduleCamY + dy).coerceIn(-170f, 170f)
+                            renderer.scheduleCamX = (renderer.scheduleCamX + dx).coerceIn(-renderer.scheduleClampL, renderer.scheduleClampR)
+                            renderer.scheduleCamY = (renderer.scheduleCamY + dy).coerceIn(-renderer.scheduleClampT, renderer.scheduleClampB)
                             // 记录末帧位移与时刻：松手时按 dt 换算成 px/逻辑帧（帧时钟 ×16.67ms）
                             schedLastDx = dx; schedLastDy = dy
                             schedLastMoveAt = android.os.SystemClock.uptimeMillis()
@@ -1535,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX618 f1-7-guide")
+        log("build EX619 sched-polish")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2705,8 +2705,10 @@ class MainActivity : AppCompatActivity() {
     }
     /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
     private fun pickSchedule(idx: Int) {
+        if (ScheduleStore.alreadySelectedSet().contains(idx)) { log("schedule: idx=" + idx + " 本周目已选，忽略"); return }
         val o = scheduleFallbackScene ?: return
         val item = ScheduleStore.items.getOrNull(idx) ?: return
+        if (ScheduleStore.iconParam(item.label, renderer.isAllSeen()) == 0) { log("schedule: idx=" + idx + " 未开放，忽略"); return }
         val day = ScheduleStore.currentDay()
         val dayIdx = day - 1
         val next = "PM" + item.label + ".txt"

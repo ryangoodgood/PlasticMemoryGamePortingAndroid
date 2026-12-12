@@ -110,8 +110,21 @@ object ScheduleStore {
     /** PC iconParam：::allSeen 时恒 3；否则读 sc<章>_<NN> 的 4-bit 值（0=不可见，3/5=已开） */
     fun iconParam(label: String, allSeen: Boolean): Int {
         if (allSeen) return 3
+        // PC getScheduleButton：司生日(2-22) 未到当天时 param=4（锁定态）
+        if (label == "2-22" && !isTukasaBirthday()) return 4
         val n = sceneLabel2Num(label) ?: return 0
         return Flow.getGameArrayFlag("sc" + n.first, n.second, 4)
+    }
+
+    /** PC NUM_TUKASA_BD=18：schedule_day+1==18 那天是司的生日 */
+    fun isTukasaBirthday(): Boolean = currentDay() == 18
+
+    /** PC calInitParams.hisList：本周目已选过的日程下标集合（schedule_his[0..day-2]） */
+    fun alreadySelectedSet(): Set<Int> {
+        val s = HashSet<Int>()
+        val day = currentDay()
+        for (i in 0 until (day - 1)) s.add(Flow.getGameArrayFlag("schedule_his", i, 8))
+        return s
     }
 
     fun isOpened(v: Int): Boolean = v == 3 || v == 5
