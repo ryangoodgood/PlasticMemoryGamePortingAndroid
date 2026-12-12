@@ -26,12 +26,19 @@ object ScheduleStore {
         val disp: Int
     )
 
+    /** 解锁树条目：第 1 项是先决日程列表，其余为待解锁日程（PC openTreeData） */
+    data class UnlockRule(
+        val prereqs: List<String>,
+        val unlocks: List<String>
+    )
+
     @Volatile var loaded = false
         private set
     var items: List<Item> = emptyList()
         private set
     private var hex2index: IntArray = IntArray(0)
     private var moves: List<List<List<Int>>> = emptyList()
+    private var openTree: List<UnlockRule> = emptyList()
 
     /** PC 的 SC_FLAG_KEYS（注意没有 sc4） */
     val scFlagKeys = listOf("sc1", "sc2", "sc3", "sc5")
@@ -74,6 +81,19 @@ object ScheduleStore {
             mm.add(dirs)
         }
         moves = mm
+        val ot = j.optJSONArray("openTree")
+        val rules = ArrayList<UnlockRule>(ot?.length() ?: 0)
+        if (ot != null) for (i in 0 until ot.length()) {
+            val e = ot.optJSONArray(i) ?: continue
+            if (e.length() < 1) continue
+            val pre = e.optJSONArray(0)
+            val prereqs = ArrayList<String>(pre?.length() ?: 0)
+            if (pre != null) for (k in 0 until pre.length()) prereqs.add(pre.optString(k, ""))
+            val unlocks = ArrayList<String>(e.length() - 1)
+            for (k in 1 until e.length()) unlocks.add(e.optString(k, ""))
+            rules.add(UnlockRule(prereqs, unlocks))
+        }
+        openTree = rules
         loaded = true
     }
 
@@ -135,13 +155,41 @@ object ScheduleStore {
         return max(1, min(23, d))
     }
 
-    /** PC setupScreen() 的状态迁移：sc 值 2→1、15→2 */
+    /** PC setupScreen() 的状态迁移：sc 值 2→1、15→2，随后 clear_scn→3、openTree→2 */
     fun migrateScStates() {
         for (key in scFlagKeys) {
             for (i in 0 until 32) {
                 when (Flow.getGameArrayFlag(key, i, 4)) {
                     2 -> Flow.setGameArrayFlag(key, i, 1, 4)
                     15 -> Flow.setGameArrayFlag(key, i, 2, 4)
+                }
+            }
+        }
+        applyUnlock()
+    }
+
+    /**
+     * PC setupScreen() 的解锁段（override.nut:9052-9099）：
+     *  1) 最近完成的日程 clear_scn → 对应 sc 置 3（无 clear_scn 则跳过）；
+     *  2) 遍历 openTree，某条目先决全 isOpened 时，把每个解锁项 sc 置 2（仅当当前为 0）。
+     */
+    fun applyUnlock() {
+        val cs = Flow.str["clear_scn"]
+        if (!cs.isNullOrBlank()) {
+            sceneLabel2Num(cs)?.let { n ->
+                Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4)
+            }
+        }
+        for (rule in openTree) {
+            val allOpened = rule.prereqs.all { label ->
+                val n = sceneLabel2Num(label)
+                n != null && isOpened(Flow.getGameArrayFlag("sc" + n.first, n.second, 4))
+            }
+            if (!allOpened) continue
+            for (label in rule.unlocks) {
+                val n = sceneLabel2Num(label) ?: continue
+                if (Flow.getGameArrayFlag("sc" + n.first, n.second, 4) == 0) {
+                    Flow.setGameArrayFlag("sc" + n.first, n.second, 2, 4)
                 }
             }
         }
