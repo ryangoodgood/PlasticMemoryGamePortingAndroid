@@ -161,7 +161,7 @@ const boot = '<script>\n' +
 '    raw = raw.split("aa_body_ems.psb").join("body_ems.psb").split("aa_head_ems.psb").join("head_ems.psb").split("aa_diff_ems.psb").join("diff_ems.psb");\n' +
 '    var u = raw.replace(/^(\\.\\/|file:\\/\\/[^/]*\\/|https?:\\/\\/[^/]*\\/)/, "");\n' +
 '    var base = u.split("?")[0].split("#")[0];\n' +
-'    for (var k in __RAW_ASSETS) { var kb = k.split("/").pop(); if (base === k || base === kb || base.slice(-kb.length) === kb) return k; }\n' +
+'    for (var k in __RAW_ASSETS) { var kb = k.split("/").pop(); if (base === k || base === kb || base.slice(-(kb.length + 1)) === "/" + kb) return k; }\n' +
 '    return null;\n' +
 '  }\n' +
 '  var XO = XMLHttpRequest.prototype.open;\n' +
