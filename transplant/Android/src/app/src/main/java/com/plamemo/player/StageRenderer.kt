@@ -7726,19 +7726,20 @@ class StageRenderer(
             var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
             var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
             for (it in items) {
+                if (ScheduleStore.iconParam(it.label, allSeen) == 0) continue   // PC 只统计可见节点
                 val hp = ScheduleStore.hex2pos(it.posX, it.posY)
                 minX = minOf(minX, hp[0]); maxX = maxOf(maxX, hp[0])
                 minY = minOf(minY, hp[1]); maxY = maxOf(maxY, hp[1])
             }
-            // EX619：相机跟随选中的日程节点（不是全屏地图）。scale 固定 0.9 放大，选中节点居中。
-            val scale = 0.9f
+            // EX621（源码修正）：PC 无缩放（1:1），初始居中于 clear_scn（无则 1-01），clamp=可见包围盒±64。
+            val scale = 1f
             val selIt = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             val selPos = if (selIt != null) ScheduleStore.hex2pos(selIt.posX, selIt.posY) else floatArrayOf(0f, 0f)
             val midX = selPos[0]; val midY = selPos[1]
-            scheduleClampL = (selPos[0] - minX) * scale
-            scheduleClampR = (maxX - selPos[0]) * scale
-            scheduleClampT = (selPos[1] - minY) * scale
-            scheduleClampB = (maxY - selPos[1]) * scale
+            scheduleClampL = (selPos[0] - minX) + 64f
+            scheduleClampR = (maxX - selPos[0]) + 64f
+            scheduleClampT = (selPos[1] - minY) + 64f
+            scheduleClampB = (maxY - selPos[1]) + 64f
             fun nodeXY(it: ScheduleStore.Item): FloatArray {
                 val hp = ScheduleStore.hex2pos(it.posX, it.posY)
                 return floatArrayOf(480f + scheduleCamX + (hp[0] - midX) * scale, 272f + scheduleCamY + (hp[1] - midY) * scale)
@@ -7749,14 +7750,16 @@ class StageRenderer(
                 "右下1" to 2, "右下2" to 2, "左下1" to 3, "左下2" to 3,
                 "左1" to 4, "左2" to 4, "左上1" to 5, "左上2" to 5
             )
+            val hexLink = ScheduleStore.prunedHexLink(allSeen)
             var lines = 0
-            for (it in items) {
-                if (it.disp == 0) continue
+            for ((li, it) in items.withIndex()) {
+                val lk = hexLink[li]
+                if (lk == 0) continue
                 val xy = nodeXY(it)
                 val lineTpl = mdoc.parts("line", "normal", 0f, mapOf("ude" to 63f))
                 for (p in lineTpl) {
                     val dir = dirOf[p.label] ?: continue
-                    if ((it.disp shr dir) and 1 == 0) continue
+                    if ((lk shr dir) and 1 == 0) continue
                     p.cx = xy[0] + (p.cx - 480f) * scale
                     p.cy = xy[1] + (p.cy - 272f) * scale
                     p.sx *= scale; p.sy *= scale
@@ -7796,9 +7799,8 @@ class StageRenderer(
                 val xy = nodeXY(sel)
                 infoText = sel.label + "\u3000\u3000" + sel.info  // PC _infoInd：label + 两个全角空格 + info
                 val r = 24f; val len = 9f; val th = 2f
-                // EX619：选中光标按逻辑帧闪烁（约 500ms 一个周期：亮 0.95 / 暗 0.15）。
-                val blinkOn = (frameCount / 30) % 2 == 0
-                val ca = if (blinkOn) 0.95f else 0.15f
+                // EX621（源码修正）：不做方波闪烁，恒定显示（PC pat=1/2 是选中/取消，真闪烁在 motion 数据里）。
+                val ca = 0.95f
                 drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, ca)
                 drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, ca)
                 drawSolid(xy[0] + r - len, xy[1] - r, len, th, 1f, 1f, 1f, ca)

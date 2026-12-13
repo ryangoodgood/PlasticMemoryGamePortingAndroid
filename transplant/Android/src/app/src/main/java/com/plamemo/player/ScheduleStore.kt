@@ -127,12 +127,73 @@ object ScheduleStore {
         return a to b
     }
 
+    /** PC label2index：label → data 下标；找不到返回 -1 */
+    fun label2index(label: String): Int {
+        for (i in items.indices) if (items[i].label == label) return i
+        return -1
+    }
+
+    /** PC initFlag0()（override.nut:6927-6969）：新档把 9 个起始日程 sc 置 15（→2→1 已见）。sc5 为空。 */
+    fun initScFlags() {
+        val list = mapOf(
+            "sc1" to intArrayOf(1, 4, 14),
+            "sc2" to intArrayOf(6, 12, 23, 24, 25),
+            "sc3" to intArrayOf(25)
+        )
+        for ((key, idxs) in list) {
+            for (idx in idxs) {
+                if (Flow.getGameArrayFlag(key, idx, 4) == 0) {
+                    Flow.setGameArrayFlag(key, idx, 15, 4)
+                }
+            }
+        }
+    }
+
+    /**
+     * PC setupScreen 的 _hexLink 剪枝（override.nut:9122-9199）：
+     * disp 里去掉「出界或 sc=0 隐藏邻居」的方向位。dd 是 y 奇偶两套六方向偏移。
+     */
+    fun prunedHexLink(allSeen: Boolean): IntArray {
+        val len = items.size
+        val link = IntArray(len)
+        val pruned = hex2index.copyOf()
+        for (i in items.indices) {
+            if (iconParam(items[i].label, allSeen) == 0) {
+                val x = items[i].posX; val y = items[i].posY
+                if (x in 0..31 && y in 0..31) pruned[y * 32 + x] = -1
+            }
+        }
+        val dd = arrayOf(
+            arrayOf(intArrayOf(0,-3), intArrayOf(1,0), intArrayOf(0,3), intArrayOf(-1,3), intArrayOf(-1,0), intArrayOf(-1,-3)),
+            arrayOf(intArrayOf(1,-3), intArrayOf(1,0), intArrayOf(1,3), intArrayOf(0,3), intArrayOf(-1,0), intArrayOf(0,-3))
+        )
+        fun p2i(x: Int, y: Int): Int {
+            if (x < 0 || x >= 32 || y < 0 || y >= 32) return -1
+            return pruned[y * 32 + x]
+        }
+        for (i in items.indices) {
+            var l = items[i].disp
+            val x = items[i].posX; val y = items[i].posY
+            val d = dd[y and 1]
+            if (p2i(x, y) != -1) {
+                for (j in 0 until 6) {
+                    if (p2i(x + d[j][0], y + d[j][1]) == -1) {
+                        l = l and (1 shl j).inv()
+                    }
+                }
+            }
+            link[i] = l
+        }
+        return link
+    }
+
     /** PC iconParam：::allSeen 时恒 3；否则读 sc<章>_<NN> 的 4-bit 值（0=不可见，3/5=已开） */
     fun iconParam(label: String, allSeen: Boolean): Int {
         if (allSeen) return 3
         // PC getScheduleButton：司生日(2-22) 未到当天时 param=4（锁定态）
         if (label == "2-22" && !isTukasaBirthday()) return 4
         val n = sceneLabel2Num(label) ?: return 0
+        // PC dlcCheckTable（8401-8434）：3-25/2-25/2-24/2-23 是 DLC 日程；本移植内置全部 DLC（check_dlc 恒 true），不返回 0。
         return Flow.getGameArrayFlag("sc" + n.first, n.second, 4)
     }
 
@@ -175,11 +236,9 @@ object ScheduleStore {
      */
     fun applyUnlock() {
         val cs = Flow.str["clear_scn"]
-        if (!cs.isNullOrBlank()) {
-            sceneLabel2Num(cs)?.let { n ->
-                Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4)
-            }
-        }
+        val csNum = cs?.let { sceneLabel2Num(it) }
+        if (csNum == null) return   // PC if(num)（9056）：clear_scn 为空时不跑 clear_scn→3 也不跑 openTree
+        Flow.setGameArrayFlag("sc" + csNum.first, csNum.second, 3, 4)
         for (rule in openTree) {
             val allOpened = rule.prereqs.all { label ->
                 val n = sceneLabel2Num(label)

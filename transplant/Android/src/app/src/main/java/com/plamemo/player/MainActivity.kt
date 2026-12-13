@@ -1535,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX620 sched-unlock")
+        log("build EX622 sched-srcfix")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2639,6 +2639,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openScheduleFallback(o: JSONObject) {
         runCatching { ScheduleStore.load(assets) }
+        runCatching { ScheduleStore.initScFlags() }       // PC initFlag0：新档把 9 个起始日程 sc 置 15
         runCatching { ScheduleStore.migrateScStates() }   // PC setupScreen()：sc 迁移 + clear_scn/openTree 解锁
         scheduleFallbackScene = o
         waitingChoice = true
@@ -2646,7 +2647,10 @@ class MainActivity : AppCompatActivity() {
         choices.removeAllViews()
         choices.visibility = View.GONE
         renderer.schedulePhase = 1
-        renderer.scheduleSelected = (intent?.getIntExtra("schedsel", 0) ?: 0).coerceIn(0, ScheduleStore.items.size - 1)
+        // PC createCursor（8481-8499）：初始选中 clear_scn，无则 1-01。
+        val csLbl = Flow.str["clear_scn"]
+        val initSel = if (!csLbl.isNullOrBlank()) ScheduleStore.label2index(csLbl) else -1
+        renderer.scheduleSelected = (if (initSel >= 0) initSel else ScheduleStore.label2index("1-01")).coerceIn(0, ScheduleStore.items.size - 1)
         renderer.scheduleCamX = 0f
         renderer.scheduleCamY = 0f
         renderer.scheduleVelX = 0f
@@ -2709,7 +2713,10 @@ class MainActivity : AppCompatActivity() {
         if (ScheduleStore.alreadySelectedSet().contains(idx)) { log("schedule: idx=" + idx + " 本周目已选，忽略"); return }
         val o = scheduleFallbackScene ?: return
         val item = ScheduleStore.items.getOrNull(idx) ?: return
-        if (ScheduleStore.iconParam(item.label, renderer.isAllSeen()) == 0) { log("schedule: idx=" + idx + " 未开放，忽略"); return }
+        val ip = ScheduleStore.iconParam(item.label, renderer.isAllSeen())
+        if (ip == 0) { log("schedule: idx=" + idx + " 未开放，忽略"); return }
+        if (ip == 3) { log("schedule: idx=" + idx + " 已通关(sc=3)，拒绝"); return }   // PC decide 8834-8837
+        if (item.label == "2-22" && !ScheduleStore.isTukasaBirthday()) { log("schedule: idx=" + idx + " 2-22 非生日，拒绝"); return }   // PC decide 8839-8842
         val day = ScheduleStore.currentDay()
         val dayIdx = day - 1
         val next = "PM" + item.label + ".txt"
@@ -2721,6 +2728,7 @@ class MainActivity : AppCompatActivity() {
             Flow.str["schedule_next"] = next
         }
         Flow.str["to_skinship"] = "sel_skin_%02d.ks".format(dayIdx)
+        runCatching { ScheduleStore.sceneLabel2Num(item.label)?.let { n -> Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4) } }   // PC decide 8878：决定即写 sc=3
         scheduleFallbackScene = null
         waitingChoice = false
         hideScheduleInfo()
