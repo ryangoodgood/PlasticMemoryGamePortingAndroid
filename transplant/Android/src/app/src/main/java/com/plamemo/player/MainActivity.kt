@@ -1535,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX622 sched-srcfix")
+        log("build EX623 schedall-hook")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2639,6 +2639,16 @@ class MainActivity : AppCompatActivity() {
      */
     private fun openScheduleFallback(o: JSONObject) {
         runCatching { ScheduleStore.load(assets) }
+        // --ei schedall 1：把全部日程 sc 置 3（已开），存一个「全通关档」便于验收日程地图。
+        if (intent?.getIntExtra("schedall", 0) == 1) {
+            for (it in ScheduleStore.items) {
+                ScheduleStore.sceneLabel2Num(it.label)?.let { n -> Flow.setGameArrayFlag("sc" + n.first, n.second, 3, 4) }
+            }
+            Flow.str["clear_scn"] = ""
+            Flow.str["schedule_next"] = ""
+            autoSavePc()
+            log("schedule: schedall → 全通关档已写（" + ScheduleStore.items.size + " 个 sc=3）")
+        }
         runCatching { ScheduleStore.initScFlags() }       // PC initFlag0：新档把 9 个起始日程 sc 置 15
         runCatching { ScheduleStore.migrateScStates() }   // PC setupScreen()：sc 迁移 + clear_scn/openTree 解锁
         scheduleFallbackScene = o
