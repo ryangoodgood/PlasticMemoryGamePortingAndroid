@@ -1,6 +1,8 @@
+const path = require("path");
 const { loadScenarios } = require("./flow");
 const S = require("./stage");
-const dir = "<工作区>\\GUI\\资源\\scenario";
+const guiDir = process.env.PM_GUI_DIR || path.resolve(__dirname, "../../../../其他项目/GUI");
+const dir = path.join(guiDir, "资源", "scenario");
 const scen = loadScenarios(dir);
 let rows = 0, ok = 0, err = 0, objMax = 0;
 for (const [key, sc] of scen) {

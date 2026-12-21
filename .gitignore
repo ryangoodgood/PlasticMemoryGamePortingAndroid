@@ -1,5 +1,5 @@
 # ============================================================
-# 仓库只放 Android 移植本体 + 文档 + 工作区
+# 仓库只放 Android 源码 / 运行素材 + 文档
 # 素材默认不进仓库；需要跟踪的小 JSON / JS / 数据用 ! 白名单恢复
 # ============================================================
 
@@ -19,6 +19,10 @@ _tools/
 work/
 Plastic Memories.exe
 
+# ---- 本机脚本 / 本地配置（不入库）----
+transplant/Android/tools/
+local.properties
+
 # ---- 构建产物 ----
 **/*.apk
 **/*.aab
@@ -34,8 +38,6 @@ transplant/_avd/
 transplant/Android/assets_lite/
 transplant/Android/psv/
 transplant/Android/64bit/
-transplant/Android/tools/_accept_suits/
-transplant/Android/tools/_verify_title/
 transplant/Android/third_party/eluna/images/
 .gradle/
 *.iml

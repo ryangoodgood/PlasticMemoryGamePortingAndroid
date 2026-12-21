@@ -1,5 +1,7 @@
+const path = require("path");
 const { loadScenarios, createState, walk, validateAll } = require("./flow");
-const dir = "<工作区>\\GUI\\资源\\scenario";
+const guiDir = process.env.PM_GUI_DIR || path.resolve(__dirname, "../../../../其他项目/GUI");
+const dir = path.join(guiDir, "资源", "scenario");
 const t0 = Date.now();
 const scen = loadScenarios(dir);
 const v = validateAll(scen);

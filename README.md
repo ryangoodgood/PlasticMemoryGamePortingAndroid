@@ -40,18 +40,19 @@
 | 路径 | 内容 |
 |---|---|
 | `transplant/Android/` | **Android 工程**（`src/` Gradle 工程，`assets*` 素材，`eluna-jni/` Rust JNI） |
+| `transplant/Android/tools/` | 构建 / 校验 / 烘焙脚本（**本机保留，gitignore，不入库**） |
 | `docs/` | [进度.md](docs/进度.md)（当前进度）+ [README.md](docs/README.md)（索引） |
 | `work/` | 构建/校验脚本与工作区（gitignore）；`work/script_src/` = PC 脚本原码（语义依据） |
 | `game/` `sound/` `voice/` `test/` `out/` | PC 原版解包素材与中间产物（只读，gitignore） |
 | `_shots/` `_archive/` `_tools/` | 验收截图证据 / 历史产物 / 外部工具（gitignore） |
 | `Plastic Memories.exe` | PC 原版 exe（反汇编审计用） |
 
-> 独立子项目（小屋网页版 hifi、剧本编辑器 GUI、PC 工具）与过程文档已移出本仓库。
+> 独立子项目（小屋网页版 hifi、剧本编辑器 GUI、PC 工具）与过程文档已移出本仓库；构建/校验脚本（`transplant/Android/tools/`、`work/`）与本地 SDK 配置（`local.properties`）仅保留在本机，不随仓库提交。
 
 ## 构建（lite 调试包）
 
 ```powershell
-$env:JAVA_HOME='D:\Android Studio\jbr'
+$env:JAVA_HOME='<JDK 路径>'
 $env:GRADLE_USER_HOME='<工作区>\transplant/_r26ev/gradle-home'
 $env:TEMP='<工作区>\transplant/.tmp-gradle'; $env:TMP=$env:TEMP
 Set-Location '<工作区>\transplant\Android\src'
@@ -60,7 +61,7 @@ Set-Location '<工作区>\transplant\Android\src'
 
 - **切 lite / 全量之前必须删** `app/build/intermediates/assets*`，否则不会重新合并素材。
 - 装机三件套：本地 APK MD5 = 设备 `base.apk` MD5、`logcat -s Plamemo` 看到 banner、crash buffer 为空。
-- 验收脚本：`transplant/Android/tools/accept_skinship.ps1`、`verify_title_p1.ps1`。
+- 验收脚本：`transplant/Android/tools/accept_skinship.ps1`、`verify_title_p1.ps1`（本机文件，不入库）。
 
 ---
 
