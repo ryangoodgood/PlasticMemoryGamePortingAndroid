@@ -58,7 +58,6 @@ _tmp_*
 *.log
 _smoke/
 _soak/
-ramnit_payload_dump.txt
 %SystemDrive%/
 $null
 

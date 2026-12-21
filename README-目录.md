@@ -34,7 +34,7 @@ docs 里对它们的引用已改成纯文本，`_doclink.js` 坏链 0。
 | `_archive/apks/` | 旧的全量包 EX396/473/475/476/477、lite EX395 | ~9 GB |
 | `_archive/shots/` | 根目录与 `work/` 下的旧证据截图（`_ex47_shots`、`_ex51`…`_ex53`、`_chk*` 等） | ~4 GB |
 | `_archive/probes/` | 根目录散落的解包产物（`voice_body.bin`、`merge1.psb`、`_keyscan.py`…） | ~0.5 GB |
-| `_archive/notes/` | 历史笔记（病毒排查报告等） | 小 |
+| `_archive/notes/` | 历史笔记 | 小 |
 | `_archive/junk/` | 误建的 `%SystemDrive%` 目录（Windows 缓存碎片） | 1 MB |
 
 **可以放心删**：`_archive/apks/`（源码能重建、git 有 tag）、`_archive/shots/`（旧截图，文档里引用的是 `_shots/` 下的）。
@@ -72,7 +72,7 @@ docs 里对它们的引用已改成纯文本，`_doclink.js` 坏链 0。
 | 旧单轮脚本 → `work/_archive/probes/` | 168 个 | `_exNN_*.py/js/ps1`、`_e0cmp.py`、`_pcfx/` |
 | 根目录散落产物 → `_archive/probes/` | 9 个 | `voice_body.bin`、`merge1.psb`、`_keyscan.py`… |
 | 误建目录 → `_archive/junk/` | 1 个 | `%SystemDrive%`（Windows 缓存碎片） |
-| 有价值小文件 → `docs/历史/notes/` | 3 处 | 病毒排查报告、`ex51-psv音效/`、卡牌切换待办 |
+| 有价值小文件 → `docs/历史/notes/` | 2 处 | `ex51-psv音效/`、卡牌切换待办 |
 | 删除 | 1 个 | `transplant/.tmp-gradle/`（844 MB，构建时自动重建） |
 | 文档路径同步 | 61 处 / 15 文件 | 指向 `work/_ex*_shots` 等旧路径 → `_archive/...` |
 | 脚本路径同步 | 11 处 / 10 脚本 | `work/` 下仍保留的旧脚本 |
