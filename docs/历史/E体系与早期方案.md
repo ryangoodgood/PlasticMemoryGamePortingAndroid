@@ -179,7 +179,7 @@ thread 'main' has overflowed its stack
 | 项 | 值 |
 |---|---|
 | rustc / cargo | **1.99.1**（`58cf8f9c3 2026-10-13`），rustup **1.29.2** |
-| 安装位置 | `RUSTUP_HOME=D:\rust\rustup`、`CARGO_HOME=D:\rust\cargo`（用户要求装 D 盘） |
+| 安装位置 | `RUSTUP_HOME=D:\rust\rustup`、`CARGO_HOME=D:\rust\cargo`（要求装 D 盘） |
 | 下载源 | **USTC 镜像**（`RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static`，4.8 MB/s）。官方站仅 45 KB/s；清华 `rustup` 目录对 GET 返 403（只放行 HEAD） |
 | crates 源 | rsproxy 稀疏索引（`D:\rust\cargo\config.toml`） |
 | Android NDK | `30.0.16248370`（`%LOCALAPPDATA%\transplant\Android\Sdk\ndk`），供 E1 用 |
@@ -536,7 +536,7 @@ adb pull /data/local/tmp/e2/out.png
 | COSTUME 换装面板（15 格 + L） | `docs/img/skinship/skinship_costume.png` |
 | 第一版（角色偏小、位置偏低） | `docs/img/skinship/skinship_first.png` |
 
-**设备实测**：平板 `BAH3-W59`（arm64 / Android 10），角色 PNG 渲染 **211–225 ms**（681×839，scale 0.5）。
+**设备实测**：平板 `平板`（arm64 / Android 10），角色 PNG 渲染 **211–225 ms**（681×839，scale 0.5）。
 
 ## 二、做法（一条链）
 
@@ -683,7 +683,7 @@ react play: zone=head set=8 (idle=10 body=8 head=8)
 
 ## 九、端到端验收（2026-10-30 第六轮）
 
-平板 `BAH3-W59` 上从冷启动走完整条链，logcat 逐条核对：
+平板 `平板` 上从冷启动走完整条链，logcat 逐条核对：
 
 | 步骤 | 操作 | 结果 |
 |---|---|---|
@@ -873,7 +873,7 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 
 | 项 | 实测 | 影响 |
 |---|---|---|
-| `rustc` / `cargo` | **已装**：1.99.1，`D:\rust\{rustup,cargo}`（用户要求装 D 盘）；源用 **USTC 镜像**（官方站 45 KB/s，清华 GET 403） | E0 用上了；E1 直接复用 |
+| `rustc` / `cargo` | **已装**：1.99.1，`D:\rust\{rustup,cargo}`（要求装 D 盘）；源用 **USTC 镜像**（官方站 45 KB/s，清华 GET 403） | E0 用上了；E1 直接复用 |
 | `cargo-ndk` | **已装 4.1.2**（`cargo ndk --version` 可用；注意它只能经 `cargo ndk` 调用，直接跑 exe 会提示） | E1 可直接开跑 |
 | Android NDK | `<用户目录>\AppData\Local\transplant\Android\Sdk\ndk\30.0.16248370` | **已就绪**，不用另装 |
 | `git` | `D:\Git\cmd\git.exe` | 可 clone |
@@ -902,7 +902,7 @@ test\FreeMote\lib\FreeMote*.dll  ← 库本体
 |---|---|---|
 | 1 | ~~装 `cargo-ndk`~~ **✅ 已装 4.1.2**（2026-10-29；一次只跑一个 cargo，否则抢 pack 锁） | `cargo ndk --version` → `cargo-ndk 4.1.2` |
 | 2 | eluna 加 `crate-type = ["cdylib"]` 的薄壳 crate（不是改 eluna 本体），`cargo ndk -t arm64-v8a build` | 产出 `lib*.so`，`llvm-nm` 能看到 JNI 符号 |
-| 3 | JNI 最小面：`nativeParse(path) -> String`（返回层数/时间线/控制器摘要） | 平板 `BAH3-W59` 上调一次，日志与 E0 数字一致（364/795/187） |
+| 3 | JNI 最小面：`nativeParse(path) -> String`（返回层数/时间线/控制器摘要） | 平板 `平板` 上调一次，日志与 E0 数字一致（364/795/187） |
 | 4 | **大栈**：JNI 侧自建 `pthread`（栈 ≥ 64 MB）或专用大栈工作线程 | 不崩、不 overflow；否则必踩 §六 6.3 |
 | 5 | 携带补丁 | 未打补丁的 eluna ⇒ `InvalidArrayType(12)`，直接判失败 |
 

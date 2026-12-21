@@ -1,7 +1,7 @@
 # Android 移植工程 · 总纲
 
 > 2026-10-18。**本目录是 Android 移植的唯一施工入口**；分析结论仍在 `../docs/`。
-> 目标：独立 APK，不依赖 ExaGear / Winlator。目标机：平板 10.4（BAH3-W59）· Kirin 820 · Mali-G57 MP6 · **4GB RAM** · 2000×1200。
+> 目标：独立 APK，不依赖 ExaGear / Winlator。目标机：Android 平板· Kirin 820 · Mali-G57 MP6 · **4GB RAM** · 2000×1200。
 
 ## 一、架构定案（2026-10-18）
 
