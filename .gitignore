@@ -1,43 +1,47 @@
-﻿# ---- 绱犳潗/娓告垙鏈綋锛?.7 GB锛屼笉杩涗粨搴?----
-# 鐢?`transplant/Android/assets/*`锛堣€屼笉鏄?`transplant/Android/assets/`锛夛細鍚庤€呬細鎶婄洰褰曟湰韬拷鐣ユ帀锛?# git 涓嶅啀寰€閲岃蛋锛屼笅闈㈢殑 `!` 渚嬪灏辨案杩滅敓鏁堜笉浜嗐€?transplant/Android/assets/*
-# 鐦﹀寘鐢ㄧ殑璧勬簮闀滃儚锛?26 MB锛岀敱 assets 鍘绘帀 movie 寰楀埌锛?Plite=1 鏃朵娇鐢級
-transplant/Android/assets_lite/
-# 渚嬪锛欵XTRA 闈㈡澘鐨?*鍐呭娓呭崟**锛堟父鎴忛厤缃寘瑙ｅ嚭鏉ョ殑 4 涓皬 JSON锛屽叡 ~7 KB锛夈€?# 瀹冧滑鏄晫闈€屾潯鐩『搴?鏉℃暟/椤垫暟銆嶇殑鍞竴鏉ユ簮锛堣 docs/EXTRA闈㈡澘绉绘.md锛夛紝
-# 涓嶆斁杩涗粨搴撶殑璇濆埆浜?clone 涓嬫潵璺戜笉璧锋潵锛涗綋绉彲蹇界暐锛屼笖涓嶅惈澶у浘/闊抽銆?!transplant/Android/assets/config/
-!transplant/Android/assets/config/*.json
-# 渚嬪锛?*鏈湴淇杩?*鐨勭礌鏉愶紙鍘熺増绱犳潗鏈韩鏈夐棶棰橈紝鐢ㄦ埛瑕佹眰鏀规帀骞朵繚瀛橈級銆?# pm_extra_movie锛氶〉闈㈡澘 `panel_lay` 鑷甫涓€缁?*闈欐€?*閫変腑瑁呴グ
-#   circle_l/circle_s/line_l/line_r锛屼細鐩栦綇宸︿晶鏍囩鏉块偅濂?*甯﹀姩鐢?*鐨勯€変腑绾㈢偣
-#   锛圥C 琛ㄧ幇涓€鏍凤紝鐢ㄦ埛纭杩欎笉瀵癸級銆傚凡浠庤鍖?movie 鐨?hide/hide2/normal/show/show2
-#   浜斾釜鐘舵€侀噷鍒犳帀杩?4 灞傦紝鍙繚鐣欐爣绛炬澘鐨勫姩鐢荤孩鐐广€?!transplant/Android/assets/motion/
-transplant/Android/assets/motion/*
-!transplant/Android/assets/motion/pm_extra_movie/
-transplant/Android/assets/motion/pm_extra_movie/*
-!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+# ============================================================
+# 仓库只放 Android 移植本体 + 文档 + 工作区
+# 素材默认不进仓库；需要跟踪的小 JSON / JS / 数据用 ! 白名单恢复
+# ============================================================
+
+# ---- 游戏原始素材 / 大工作区（不进仓库）----
+voice/
+sound/
 game/
-GUI/
 out/
 test/
-鍙ｅ瀷鎴愭灉/
-鍙ｅ瀷鏉＄洰/
-鍙ｅ瀷闊抽婧?
-瀛椾綋(font)/
-%SystemDrive%/
+口型成果/
+口型条目/
+口型音频源/
+字体(font)/
+_archive/
+_shots/
+_tools/
+work/
+Plastic Memories.exe
 
-# ---- 鏋勫缓浜х墿 ----
+# ---- 构建产物 ----
+**/*.apk
+**/*.aab
 transplant/Android/src/**/build/
 transplant/Android/src/**/.cxx/
 transplant/Android/src/.gradle/
-# Kotlin 2 / AGP 9 鐨勭紪璇戜細璇濈紦瀛橈紙in-process 缂栬瘧浼氱敓鎴愶級
 transplant/Android/src/.kotlin/
+transplant/Android/eluna-jni/target/
+transplant/Android/eluna-jni/jniLibs/
+transplant/.tmp-gradle/
+transplant/_r26ev/
+transplant/_avd/
+transplant/Android/assets_lite/
+transplant/Android/psv/
+transplant/Android/64bit/
+transplant/Android/tools/_accept_suits/
+transplant/Android/tools/_verify_title/
+transplant/Android/third_party/eluna/images/
 .gradle/
-**/*.apk
-**/*.aab
 *.iml
 .idea/
 
-# ---- 浜岃繘鍒?/ 澶ф枃浠讹紙涓嶈繘浠撳簱锛歅SV 闊抽 431 MB銆乿oice_body 362 MB銆丒-mote 椹卞姩 DLL 绛夛級----
-transplant/Android/psv/
-transplant/Android/64bit/
+# ---- 大体积二进制 ----
 *.bin
 *.dll
 *.lib
@@ -47,106 +51,84 @@ transplant/Android/64bit/
 *.chm
 *.mp4
 *.exe
-# Ramnit 杞借嵎杞偍灞炰簬鎭舵剰鏍锋湰鏁版嵁锛屼笉闅忎唬鐮佽繘浠撳簱锛堝垎鏋愮粨璁哄湪 鐥呮瘨鎺掓煡鎶ュ憡閲岋級
-ramnit_payload_dump.txt
 
-# ---- 杩愯鏃?娴嬭瘯浜х墿 ----
-work/
-# 2026-10-23锛氭潈闄愭帰娴嬫畫鐣欙紙鍙楅檺杩涚▼娌℃湁鍒犻櫎鏉冮檺锛屽垹涓嶆帀锛涗笉褰卞搷鏋勫缓锛?docs/spec/_probe.md
-# 2026-10-23锛氭湰杞矙绠卞彧鑳藉啓銆岀户鎵夸綆瀹屾暣鎬ф爣绛俱€嶇殑鐩綍锛坵ork/docs/out/tools 閮戒笉鏄級锛?# 鎵€浠ユ瀯寤虹敤鐨?gradle home 涓庢埅鍥?褰曞睆璇佹嵁涓存椂钀藉湪 transplant/_r26ev/锛堢害 2 GB锛屼笉鍏ュ簱锛夈€?transplant/_r26ev/
+# ---- 临时 / 探针 / 日志 ----
+_ex*_shots/
+_tmp_*
+*.log
 _smoke/
 _soak/
-# 鈹€鈹€ 鏈湴淇杩囩殑绱犳潗锛堝師鐗堢礌鏉愭湰韬湁闂锛岀敤鎴疯姹傛敼鎺夊苟淇濆瓨锛夆攢鈹€
-# pm_extra_movie锛氶〉闈㈡澘 `panel_lay` 鑷甫涓€缁?*闈欐€?*閫変腑瑁呴グ
-#   circle_l/circle_s/line_l/line_r锛屼細鐩栦綇宸︿晶鏍囩鏉块偅濂?*甯﹀姩鐢?*鐨勯€変腑绾㈢偣
-#   锛圥C 琛ㄧ幇涓€鏍凤紝鐢ㄦ埛纭杩欎笉瀵癸級銆傚凡浠庤鍖?movie 鐨?hide/hide2/normal/show/show2
-#   浜斾釜鐘舵€侀噷鍒犳帀杩?4 灞傦紝鍙繚鐣欐爣绛炬澘鐨勫姩鐢荤孩鐐广€?!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
+ramnit_payload_dump.txt
+%SystemDrive%/
+$null
+
+# ============================================================
+# 素材（transplant/Android/assets/）：默认忽略，白名单恢复要跟踪的
+# ============================================================
+transplant/Android/assets/*
+!transplant/Android/assets/config/
+!transplant/Android/assets/config/*.json
+!transplant/Android/assets/motion/
+transplant/Android/assets/motion/*
 !transplant/Android/assets/motion/pm_extra_album/
 transplant/Android/assets/motion/pm_extra_album/*
 !transplant/Android/assets/motion/pm_extra_album/pm_extra_album.json
-!transplant/Android/assets/motion/pm_extra_music/
-transplant/Android/assets/motion/pm_extra_music/*
-!transplant/Android/assets/motion/pm_extra_music/pm_extra_music.json
 !transplant/Android/assets/motion/pm_extra_memory/
 transplant/Android/assets/motion/pm_extra_memory/*
 !transplant/Android/assets/motion/pm_extra_memory/pm_extra_memory.json
-# movie 鍖呴噷 circle_s/circle_l 鐢ㄧ殑涓ゅ紶璐村浘锛屽師鏈槸"绌虹偣 + 寮傚舰鍦?锛圥C 涔熷洜姝ょ湅涓嶅埌绾㈢偣锛夛紱
-# 宸叉寜鐢ㄦ埛瑕佹眰浠?pm_extra_panel 澶嶅埗 tex#009(绮夌偣 9x9) / tex#010(鍦?21x21) 瑕嗙洊锛岄渶鍏ュ簱銆?!transplant/Android/assets/motion/pm_extra_movie/tex#004-texture.png
+!transplant/Android/assets/motion/pm_extra_movie/
+transplant/Android/assets/motion/pm_extra_movie/*
+!transplant/Android/assets/motion/pm_extra_movie/pm_extra_movie.json
 !transplant/Android/assets/motion/pm_extra_movie/tex#005-texture.png
-# 鈹€鈹€ 鏈湴淇杩囩殑绱犳潗锛歱m_extra_panel锛堝乏渚у洓琛屾爣绛炬澘锛夆攢鈹€
-# MUSIC 閭ｈ"閫変腑鍙樼孩瀛?鐨勭孩鑹插壇鏈?`backlog_on`(tex#008) 鍦ㄦ暟鎹噷 coord=(4,0)锛岃€岀伆瀛?`base`(tex#007) 鏄?(2,0)锛?# 涓ゅ紶鍥?ink 閫愬儚绱犵浉鍚岋紙110脳22 / 1544px / 璐ㄥ績 53.89 / origin(-1,11)锛夆噿 绾㈠瓧琚敾鍙?2px锛堟墜鏈?2x 涓?4 灞忓箷 px锛夈€?# 宸叉妸 bt_music 鐨?on/over/press 涓変釜鐘舵€侀噷閭ｅ眰鏀规垚 coord=(2,0)锛堜笌 out 涓€鑷达級銆傞渶鍏ュ簱銆?!transplant/Android/assets/motion/pm_extra_panel.json
+!transplant/Android/assets/motion/pm_extra_music/
+transplant/Android/assets/motion/pm_extra_music/*
+!transplant/Android/assets/motion/pm_extra_music/pm_extra_music.json
 !transplant/Android/assets/motion/pm_extra_panel/
 transplant/Android/assets/motion/pm_extra_panel/*
 !transplant/Android/assets/motion/pm_extra_panel/pm_extra_panel.json
-# pm_skinship锛堛偄銈ゃ儵銇儴灞嬶級motion/绾圭悊
+!transplant/Android/assets/motion/pm_extra_panel.json
 !transplant/Android/assets/motion/pm_skinship.json
-!transplant/Android/assets/motion/pm_skinship/
-!transplant/Android/assets/motion/pm_skinship/*
 !transplant/Android/assets/motion/pm_skinship_bg.json
 !transplant/Android/assets/motion/pm_skinship_bg_noon.json
+!transplant/Android/assets/motion/pm_skinship/
+transplant/Android/assets/motion/pm_skinship/*
+!transplant/Android/assets/motion/pm_skinship/*
 
-!transplant/Android/assets/motion/pm_skinship_bg/
-!transplant/Android/assets/motion/pm_skinship_bg/*
-!transplant/Android/assets/motion/pm_skinship_bg_noon/
-!transplant/Android/assets/motion/pm_skinship_bg_noon/*
-
-# ---- E1锛歟luna JNI 鏋勫缓浜х墿 ----
-# Rust 鏋勫缓鐩綍锛?so 鏈綋鍦?transplant/Android/src/app/src/main/jniLibs锛屽凡鍏ュ簱锛?transplant/Android/eluna-jni/target/
-transplant/Android/eluna-jni/jniLibs/
-# gradle 涓存椂鐩綍锛堥噸瀹氬悜鍒拌繖閲岋細鏈満 %TEMP% 瀵?Kotlin 缂栬瘧鍣?AccessDenied锛?transplant/.tmp-gradle/
-
-
-# 15 濂楅亶鍘嗙殑鎴浘璇佹嵁锛堟瘡娆¤窇閮藉彉锛屼笉鍏ュ簱锛?transplant/Android/tools/_accept_suits/
-
-# 涓存椂鎴浘/妯℃嫙鍣?瀹為獙鍒嗙墖锛堜竴娆℃€ц瘉鎹紝涓嶅叆搴擄級
-transplant/_avd/
-_ex*_shots/
-_tmp_*
-_*.png
-
-# 鏍圭洰褰曞ぇ鏁版嵁/涓棿浜х墿锛圥SV 瑙ｅ寘銆佸悎骞跺寘銆侀煶棰戦瑙堬級
-voice/
-sound/
-merge_full/
-_ex52/
-_ex53/
-_ex51/*.wav
-_ex51/*.at9
-_ex51/*.png
-
-# 鐢ㄦ埛闅忔墜鎴殑鍙傜収鍥撅紙鏁寸悊鍚庢斁鍒?docs/img/锛?灞忓箷鎴浘*.png
-_chk/
-_chk2/
-_chk3/
-_chk4/
-
-# 2026-11-11锛圗X233锛夛細鎴浘/褰曞睆/娓告垙璐村浘涓€寰嬩笉鍏ュ簱锛堢敤鎴疯姹傦細涓嶆妸鎴浘绛変笉蹇呰涓滆タ涓婁紶锛?*.png
-*.jpg
-*.jpeg
-*.gif
-*.webp
-*.ico
-*.mp4
-docs/img/
-
-# 2026-11-11锛氭牴鐩綍鏁ｅ浘宸插綊鍒?_shots/锛堜笉鍏ュ簱锛?_shots/
-_tools/
+# 运行时读取的元数据 JSON / 剧情数据（小，要跟踪）
+!transplant/Android/assets/diary.json
+!transplant/Android/assets/emo.json
+!transplant/Android/assets/filelist.json
+!transplant/Android/assets/font_meta.json
+!transplant/Android/assets/gallery_pc.json
+!transplant/Android/assets/image_meta.json
+!transplant/Android/assets/pm_dialog.json
+!transplant/Android/assets/pm_extra_album.json
+!transplant/Android/assets/pm_extra_cgview.json
+!transplant/Android/assets/pm_extra_memory.json
+!transplant/Android/assets/pm_extra_movie.json
+!transplant/Android/assets/pm_extra_music.json
+!transplant/Android/assets/pm_extra_panel.json
+!transplant/Android/assets/schedule.json
+!transplant/Android/assets/systemtext.json
 !transplant/Android/assets/systemtext.override.json
-# ---- 2026-11-29 鐩綍鏁寸悊锛氬巻鍙蹭骇鐗╀笌缂撳瓨锛堟湰鍦颁繚鐣欍€佷笉杩涗粨搴擄級 ----
-_archive/
-transplant/.tmp-gradle/
-transplant/_avd/
-transplant/_r26ev/
-_tools/
-_shots/
-.dsh/
+!transplant/Android/assets/title.json
+!transplant/Android/assets/ui_meta.json
+!transplant/Android/assets/scenario/
+!transplant/Android/assets/script/
 
-# EX569：hifi/webgl 是指向 transplant/Android/assets_eluna/webgl 的 junction（261 MB），不进仓库
-hifi/webgl/
-# EX570：web 的语音/数据/单文件都是生成物（体积大、可由脚本重建）
-hifi/audio/
-hifi/data/
-hifi/skinship_single.html
-work/_web_assets.js
-hifi/skinship_phone.html
-hifi/skinship_hifi.html
+# ---- E-mote 角色树（assets_eluna）：默认忽略，白名单恢复 ----
+transplant/Android/assets_eluna/*
+!transplant/Android/assets_eluna/webgl/
+transplant/Android/assets_eluna/webgl/*
+!transplant/Android/assets_eluna/webgl/index.html
+!transplant/Android/assets_eluna/webgl/driver/
+transplant/Android/assets_eluna/webgl/driver/*
+!transplant/Android/assets_eluna/webgl/driver/*.js
+!transplant/Android/assets_eluna/webgl/data/
+transplant/Android/assets_eluna/webgl/data/*
+!transplant/Android/assets_eluna/webgl/data/*.json
+!transplant/Android/assets_eluna/eluna/
+transplant/Android/assets_eluna/eluna/*
+
+# DSH 会话/技能配置（本机工具，不进仓库）
+.dsh/

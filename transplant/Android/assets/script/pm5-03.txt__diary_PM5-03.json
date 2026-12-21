@@ -1,0 +1,1 @@
+{"id":"pm5-03.txt|*diary_PM5-03","title":"「好友的回忆」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

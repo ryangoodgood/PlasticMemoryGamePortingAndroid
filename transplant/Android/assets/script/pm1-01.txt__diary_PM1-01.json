@@ -1,0 +1,1 @@
+{"id":"pm1-01.txt|*diary_PM1-01","title":"「关注艾拉的测试」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

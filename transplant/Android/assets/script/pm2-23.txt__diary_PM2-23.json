@@ -1,0 +1,1 @@
+{"id":"pm2-23.txt|*diary_PM2-23","title":"「房间、衬衫和纽扣」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

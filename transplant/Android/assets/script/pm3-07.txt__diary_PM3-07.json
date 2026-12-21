@@ -1,0 +1,1 @@
+{"id":"pm3-07.txt|*diary_PM3-07","title":"「遇到了吉祥物」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

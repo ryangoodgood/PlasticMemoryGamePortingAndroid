@@ -1,0 +1,1 @@
+{"id":"pm1-10.txt|*diary_PM1-10","title":"「同伴的心情」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

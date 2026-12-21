@@ -1,0 +1,1 @@
+{"id":"pm2-12.txt|*diary_PM2-12","title":"「充电装置出故障了」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

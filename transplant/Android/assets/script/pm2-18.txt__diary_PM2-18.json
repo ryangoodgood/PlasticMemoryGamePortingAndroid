@@ -1,0 +1,1 @@
+{"id":"pm2-18.txt|*diary_PM2-18","title":"「满・扎克的茶话会」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

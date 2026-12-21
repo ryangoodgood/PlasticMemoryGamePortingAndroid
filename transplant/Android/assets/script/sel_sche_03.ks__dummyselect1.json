@@ -1,0 +1,1 @@
+{"id":"sel_sche_03.ks|*dummyselect1","title":"「スケジュール選択 4日目」","st":"schedule","pre":[],"post":[],"sel":[{"t":"to_okigae","s":"","g":"*start","j":0},{"t":"to_next","s":"","g":"*start","j":0}],"next":[{"e":"","s":"","g":"*start","es":"f.schedule_next"}],"lines":[]}

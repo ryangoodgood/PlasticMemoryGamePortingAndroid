@@ -1,0 +1,1 @@
+{"id":"pm3-03.txt|*diary_PM3-03","title":"「尴尬的邮轮晚宴」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

@@ -1,0 +1,1 @@
+{"id":"pm3-06.txt|*diary_PM3-06","title":"「快乐的晚餐秀」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

@@ -1,0 +1,1 @@
+{"id":"pm_a5_04.txt|*diary_A5_04","title":"「你的眼泪」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.isla >= 21 && f.true_end == 1","s":"pm_a03_01.txt","g":"*start"},{"e":"f.isla >= 8","s":"pm_a02_01.txt","g":"*start"},{"e":"","s":"pm_a04_01.txt","g":"*start"}],"lines":[]}

@@ -1,0 +1,1 @@
+{"id":"pm3-19.txt|*diary_PM3-19","title":"「去洗海水浴吧」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}

@@ -1,0 +1,1 @@
+{"id":"pm2-21.txt|*diary_PM2-21","title":"「萌葱博士的礼物」","st":"","pre":[],"post":[],"sel":[],"next":[{"e":"f.schedule_day>=22","s":"pm_a5_04.txt","g":"*start"},{"e":"","s":"","g":"*start","es":"f.to_skinship"}],"lines":[]}
