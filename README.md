@@ -12,6 +12,8 @@
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
+> 提交与文档规则见 [docs/规则.md](docs/规则.md)。
+
 ## 特点
 
 - **双轨渲染**：角色 = 官方 E-mote 3.9（WebGL/wasm，透明 WebView）；背景/界面/文字 = 原生 GLES + overlay Canvas
