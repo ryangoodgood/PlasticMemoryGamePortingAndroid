@@ -13,7 +13,6 @@
 | 最新包 | `pm-player-lite-EX651.apk`（lite debug，**430,900,814 B**，MD5 `5D557676A2DA007B1BEC1E7EA3AB3423`，banner `build EX651 dialog-close-first`） |
 | 基线代码 | 应用代码 **EX651**（已提交）；文档基准见 [docs/必读/00-项目必读.md](docs/必读/00-项目必读.md) |
 | 最近完成 | **日程选择模块**（日历 → 六边形地图 → 确认 → 剧本），含：日历 23 天/今日标记/过去天气泡、点 today 先移焦点再进图（PC `decideCalender` 语义）、不可选节点 `シナリオ選択不可/ng` 弹窗、确认框收完再切场（对齐 PC 阻塞式 `confirm()`）、日历气泡位置/颜色对齐 PC（灰字 `0xFF818181`）、**拖拽 60fps**（空闲 59.7 / 拖拽 59.8 fps，avg 10–14ms，over32=0） |
-| 设备 | `设备A`（华为 平板 BAH3-W59，2000×1200，Android 10） |
 | 验收 | `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空（EX647/EX651 轮双验收） |
 
 ## 目录
