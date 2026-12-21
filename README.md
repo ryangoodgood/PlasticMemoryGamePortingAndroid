@@ -3,34 +3,48 @@
 把 PC 原版《Plastic Memories アイラの部屋》的剧本、E-mote 角色、界面**原样**跑在 Android 上。
 包名 `com.plamemo.player`。
 
-> 只想上手做事：读本页 5 分钟 → 再读 [docs/必读/00-项目必读.md](docs/必读/00-项目必读.md)（**三条铁律** + 出包/装机/验收命令）。
-> 完整目录说明：[README-目录.md](README-目录.md)。
+## 当前状态
 
-## 当前状态（2026-12-21）
+- 应用代码 **EX651**（2026-12-21）
+- 最新包 `pm-player-lite-EX651.apk`（lite debug，**430,900,814 B**，MD5 `5D557676A2DA007B1BEC1E7EA3AB3423`）
+- 验收：`accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空
+- 最近完成：**日程选择模块**（日历 → 六边形地图 → 确认 → 剧本）、地图/日历 **60fps**、多处对齐 PC
 
-| 项 | 值 |
+**完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
+
+## 特点
+
+- **双轨渲染**：角色 = 官方 E-mote 3.9（WebGL/wasm，透明 WebView）；背景/界面/文字 = 原生 GLES + overlay Canvas
+- 舞台固定 **960×544**（PC 逻辑尺寸），按设备分辨率等比缩放
+- 数据驱动：motion / 剧本 / 存档格式尽量与 PC 原版一致，**PC 存档可读可写**
+
+## 模块
+
+| 模块 | 状态 |
 |---|---|
-| 最新包 | `pm-player-lite-EX651.apk`（lite debug，**430,900,814 B**，MD5 `5D557676A2DA007B1BEC1E7EA3AB3423`，banner `build EX651 dialog-close-first`） |
-| 基线代码 | 应用代码 **EX651**（已提交）；文档基准见 [docs/必读/00-项目必读.md](docs/必读/00-项目必读.md) |
-| 最近完成 | **日程选择模块**（日历 → 六边形地图 → 确认 → 剧本），含：日历 23 天/今日标记/过去天气泡、点 today 先移焦点再进图（PC `decideCalender` 语义）、不可选节点 `シナリオ選択不可/ng` 弹窗、确认框收完再切场（对齐 PC 阻塞式 `confirm()`）、日历气泡位置/颜色对齐 PC（灰字 `0xFF818181`）、**拖拽 60fps**（空闲 59.7 / 拖拽 59.8 fps，avg 10–14ms，over32=0） |
-| 验收 | `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空（EX647/EX651 轮双验收） |
+| ADV 主线（文本/选项/语音/快进/自动） | ✅ 可玩 |
+| 标题界面 | ✅ |
+| 系统菜单 / CONFIG / HELP | ✅ |
+| SAVE / LOAD / QUICK | ✅ |
+| 弹窗（YESNO / NOTIFY） | ✅ |
+| EXTRA（ALBUM / MOVIE / MEMORY / DIARY） | 🟡 |
+| skinship（アイラの部屋） | 🟡 |
+| 日程选择（日历 / 六边形地图） | ✅ |
+| 音频 | 🟡 |
+| 存档兼容 | ✅ |
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `transplant/Android/` | **Android 工程**（`src/` Gradle 工程，`assets*` 素材，`eluna-jni/` Rust JNI，E-mote 渲染） |
-| `docs/` | 文档（必读 2 篇 / 参考 6 篇 / 历史 8 篇）→ 入口 [docs/README.md](docs/README.md) |
-| `work/` | 构建/校验脚本与历史工作区（gitignore）；`work/script_src/` = **PC 脚本原码（唯一语义依据）** |
-| `_shots/` | 验收截图证据（按 EX 号分目录） |
-| `game/` `sound/` `voice/` `test/` `out/` `口型*/` `字体(font)/` | PC 原版解包素材与中间产物（只读，gitignore） |
-| `_archive/` | 历史产物（旧 APK / 旧截图 / 探针输出），可按需删 |
-| `_tools/` | 外部工具（FreeMote、ghidra 等） |
-| `Plastic Memories.exe` | PC 原版 exe（反汇编 / 审计用） |
-| `工作记录.md` | 逐轮施工日志 |
+| `transplant/Android/` | **Android 工程**（`src/` Gradle 工程，`assets*` 素材，`eluna-jni/` Rust JNI） |
+| `docs/` | [进度.md](docs/进度.md)（当前进度）+ [README.md](docs/README.md)（索引） |
+| `work/` | 构建/校验脚本与工作区（gitignore）；`work/script_src/` = PC 脚本原码（语义依据） |
+| `game/` `sound/` `voice/` `test/` `out/` | PC 原版解包素材与中间产物（只读，gitignore） |
+| `_shots/` `_archive/` `_tools/` | 验收截图证据 / 历史产物 / 外部工具（gitignore） |
+| `Plastic Memories.exe` | PC 原版 exe（反汇编审计用） |
 
-> **已移出仓库的独立子项目**：`hifi/`（小屋网页版）、`GUI/`（剧本编辑器）、`tools/`（PC 侧工具）
-> → 现位于与仓库同级的 `../其他项目/`（`<父目录>\其他项目`）。文档里对它们的引用已改为纯文本说明，不再有失效链接。
+> 独立子项目（小屋网页版 hifi、剧本编辑器 GUI、PC 工具）与过程文档已移出本仓库。
 
 ## 构建（lite 调试包）
 
@@ -44,17 +58,7 @@ Set-Location '<工作区>\transplant\Android\src'
 
 - **切 lite / 全量之前必须删** `app/build/intermediates/assets*`，否则不会重新合并素材。
 - 装机三件套：本地 APK MD5 = 设备 `base.apk` MD5、`logcat -s Plamemo` 看到 banner、crash buffer 为空。
-- 验收：`transplant/Android/tools/accept_skinship.ps1 -Adb <adb>`、`transplant/Android/tools/verify_title_p1.ps1 -Adb <adb> -ExpectMd5 <MD5>`。
-- 更多（release 出包、调试开关、看日志/取证）：[docs/必读/00-项目必读.md](docs/必读/00-项目必读.md)。
-
-## 文档
-
-- [docs/README.md](docs/README.md) — 文档总目录
-- [docs/必读/00-项目必读.md](docs/必读/00-项目必读.md) — **先读这个**：项目是什么、当前基准、出包验收命令、三条铁律
-- [docs/必读/01-现状与差距.md](docs/必读/01-现状与差距.md) — 完成度、P0、与 PC 的差距
-- [docs/参考/](docs/参考/) — 引擎/剧本/存档/界面/对照审计等技术细节
-- [docs/历史/](docs/历史/) — 过程留档
-- [工作记录.md](工作记录.md) — 逐轮施工日志
+- 验收脚本：`transplant/Android/tools/accept_skinship.ps1`、`verify_title_p1.ps1`。
 
 ---
 
