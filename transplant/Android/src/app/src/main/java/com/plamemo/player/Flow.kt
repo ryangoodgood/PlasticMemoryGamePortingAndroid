@@ -99,7 +99,9 @@ object Flow {
         if (index < 0 || bits < 1 || bits > 16) return 0
         val count = 32 / bits
         val mask = (1 shl bits) - 1
-        val field = "%s_%02d".format(name, index / count)
+        // EX646：这是每帧数百次的热点，避免 String.format（等价 "%s_%02d"，base 恒 0..99）
+        val base = index / count
+        val field = if (base < 10) "$name" + "_0" + base else "$name" + "_" + base
         val old = (game[field] ?: 0.0).toInt()
         return (old shr (index % count * bits)) and mask
     }

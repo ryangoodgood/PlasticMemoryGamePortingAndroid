@@ -119,9 +119,12 @@ object ScheduleStore {
         return d[dir]
     }
 
+    /** EX646：正则编译是热点（iconParam 每帧调 ~276 次）—— 提成字段只编译一次 */
+    private val labelNumRe = Regex("^(\\d)-(\\d+)$")
+
     /** PC sceneLabel2Num："2-18" → [2,18]；失败返回 null */
     fun sceneLabel2Num(label: String): Pair<Int, Int>? {
-        val m = Regex("^(\\d)-(\\d+)$").find(label) ?: return null
+        val m = labelNumRe.find(label) ?: return null
         val a = m.groupValues[1].toIntOrNull() ?: return null
         val b = m.groupValues[2].toIntOrNull() ?: return null
         return a to b
@@ -172,6 +175,7 @@ object ScheduleStore {
             return pruned[y * 32 + x]
         }
         for (i in items.indices) {
+            if (iconParam(items[i].label, allSeen) == 0) { link[i] = 0; continue }   // EX634：隐藏节点自己不画连线
             var l = items[i].disp
             val x = items[i].posX; val y = items[i].posY
             val d = dd[y and 1]
@@ -187,11 +191,11 @@ object ScheduleStore {
         return link
     }
 
-    /** PC iconParam：::allSeen 时恒 3；否则读 sc<章>_<NN> 的 4-bit 值（0=不可见，3/5=已开） */
+    /** PC iconParam：::allSeen 时恒 3；否则读 sc<章>_<NN> 的 4-bit 原始值（0=不可见，3/5=已开）。
+     *  A2：司生日(2-22) 的 param=4 锁定态不在这里返回（PC 只在 getScheduleButton 对按钮做），
+     *  改由 StageRenderer 节点显示处套用，否则 2-22 在 sc=0 时会被误显示为锁定而非隐藏。 */
     fun iconParam(label: String, allSeen: Boolean): Int {
         if (allSeen) return 3
-        // PC getScheduleButton：司生日(2-22) 未到当天时 param=4（锁定态）
-        if (label == "2-22" && !isTukasaBirthday()) return 4
         val n = sceneLabel2Num(label) ?: return 0
         // PC dlcCheckTable（8401-8434）：3-25/2-25/2-24/2-23 是 DLC 日程；本移植内置全部 DLC（check_dlc 恒 true），不返回 0。
         return Flow.getGameArrayFlag("sc" + n.first, n.second, 4)

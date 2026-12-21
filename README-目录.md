@@ -1,4 +1,4 @@
-# 目录说明（2026-11-29 整理）
+# 目录说明（2026-12-21 整理）
 
 > 一句话：**根目录只留"还在用的"，历史产物一律进 `_archive/`**。
 > 构建命令、验收脚本、文档规范见 [docs/README.md](docs/README.md)。
@@ -8,19 +8,23 @@
 | 路径 | 是什么 | 备注 |
 |---|---|---|
 | `transplant/Android/` | Android 工程（`src/` 是 Gradle 工程，`assets*` 是素材） | 出包看 `docs/README.md` §0 |
-| `hifi/` | **小屋（アイラの部屋）网页版/HiFi**：`index.html` + `serve.js` + `build_single.js`（单文件打包，15 套内嵌）；`webgl/` 软链到 `transplant/Android/assets_eluna/webgl`（不占双份空间） | `node hifi/serve.js 8080` → http://127.0.0.1:8080/ ；说明见 `hifi/README.md` |
-| `GUI/` | **剧本编辑器（GUI 子项目）**：`剧本编辑器.html` + `资源/` + `备份/` + `doc/` | 编辑器文档 = `GUI/doc/编辑器.md` |
-| `docs/` | 文档，**共 17 篇**（进度总览 441 条） —— `必读/`（2 篇，先读）、`参考/`（6 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
-| `工作记录.md` | 逐轮施工日志（最新 **843**） | 每轮追加一行 |
+| `docs/` | 文档，**共 17 篇**（进度总览 451 条） —— `必读/`（2 篇，先读）、`参考/`（6 篇技术细节）、`历史/`（7 篇过程）；独立子项目文档在各自目录 | 入口 = `docs/README.md`；改动后跑 `node work/_docpipe2.js` + `_doclink.js` |
+| `工作记录.md` | 逐轮施工日志（最新 **853**） | 每轮追加一行 |
 | `work/` | 构建/校验脚本与历史工作区（gitignore） | `work/script_src` = PC 脚本原码；`work/_archive` = 旧证据 |
 | `_shots/` | 本轮及近几轮的证据截图（按 EX 号分目录） | 文档里引用的图都在这里 |
 | `Plastic Memories.exe` | PC 原版 exe（反汇编/审计用） | 审计报告都引它，别删 |
 | `transplant/_r26ev/gradle-home` | Gradle 依赖缓存（18 GB，构建必需） | 换机器要重建 |
 | `_tools/` | 外部工具（FreeMote、ghidra 等） | |
 
+## 一·补、已移出仓库的独立子项目（2026-12-21）
+
+`hifi/`（小屋网页版）、`GUI/`（剧本编辑器）、`tools/`（PC 侧工具：NutCracker / scn-tool / squirrel_dis / 口型与素材生成工具）已移出本仓库，
+现在与仓库同级：**`<工作区>\其他项目\`**（`../其他项目/`）。仓库只保留 Android 移植本体 + 文档 + 工作区。
+docs 里对它们的引用已改成纯文本，`_doclink.js` 坏链 0。
+
 ## 二、游戏原始素材（只读，不要动）
 
-`game/`、`GUI/`、`sound/`、`voice/`、`口型成果/`、`口型条目/`、`口型音频源/`、`字体(font)/`、`test/`、`out/`
+`game/`、`sound/`、`voice/`、`口型成果/`、`口型条目/`、`口型音频源/`、`字体(font)/`、`test/`、`out/`
 —— PC 版解包出来的素材与中间产物，`transplant/Android/assets*` 是从这里挑出来打包的。
 
 ## 三、`_archive/`（历史产物，可按需整目录删除）

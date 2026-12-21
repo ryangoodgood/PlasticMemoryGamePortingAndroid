@@ -530,6 +530,8 @@ class StageRenderer(
         blitUStage = GLES20.glGetUniformLocation(blitProgram, "uStage")
         blitUTex = GLES20.glGetUniformLocation(blitProgram, "uTex")
         blitUUV = GLES20.glGetUniformLocation(blitProgram, "uUV")
+        blitURot = GLES20.glGetUniformLocation(blitProgram, "uRot")
+        blitUPivot = GLES20.glGetUniformLocation(blitProgram, "uPivot")
         AppLog.i("Plamemo", "blit program=" + blitProgram)
         msgMaskTex = 0        // EX428：surface 重建后 GL 贴图全丢，遮罩要重烘
         aPos = GLES20.glGetAttribLocation(program, "aPos")
@@ -662,11 +664,19 @@ class StageRenderer(
         GLES20.glUseProgram(if (blitProgram != 0) blitProgram else program)
         // EX420（审查 I5）：`resetRot()` 只改全局变量，必须再把它喂给 shader（FBO 合成是全屏平面）
         resetRot()
-        GLES20.glUniform2f(uRot, 0f, 1f)
-        GLES20.glUniform2f(uPivot, 0f, 0f)
+        // EX645（FBO 黑屏修复）：blit 用的是共享顶点着色器（含 uRot/uPivot 变换），
+        // 但以前这里设的是**主 program** 的 location ⇒ blitProgram 的 uRot 保持默认 (0,0)，
+        // 于是 p = uPivot + (0,0) 塌成一点、整屏全黑。改成设 blit program 自己的。
+        if (blitProgram != 0) {
+            GLES20.glUniform2f(blitURot, 0f, 1f)
+            GLES20.glUniform2f(blitUPivot, 0f, 0f)
+        } else {
+            GLES20.glUniform2f(uRot, 0f, 1f)
+            GLES20.glUniform2f(uPivot, 0f, 0f)
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
-        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1i(if (blitProgram != 0) blitUTex else uTex, 0)
         GLES20.glUniform1f(uUseMask, 0f)
         GLES20.glUniform1f(uCut, 0f)
         GLES20.glUniform1f(uWedgeOn, 0f)
@@ -2353,6 +2363,48 @@ class StageRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
+    // EX628：几何六边形模板顶点（相对 base 图标原点 (44,44)，单位=贴图 px；base 贴图 alpha>100 凸包实测）
+    private val hexVerts = floatArrayOf(-39f, -2f, -21f, -33f, 18f, -34f, 37f, -2f, 20f, 33f, -19f, 33f)
+    private var hexVbo: java.nio.FloatBuffer? = null
+
+    /** 画六边形到当前模板（调用方已设 glColorMask=false + ALWAYS/REPLACE）。纯色，不按贴图 alpha discard。 */
+    private fun drawHexStencil(cx: Float, cy: Float, sx: Float, sy: Float, k: Float, dy: Float) {
+        var buf = hexVbo
+        if (buf == null) {
+            buf = java.nio.ByteBuffer.allocateDirect(hexVerts.size * 4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
+            hexVbo = buf
+        }
+        buf.clear()
+        for (i in 0 until 6) {
+            buf.put((cx + hexVerts[i * 2] * sx) * k)
+            buf.put((cy + hexVerts[i * 2 + 1] * sy) * k + dy)
+        }
+        buf.flip()
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1f(uMaskMul, 0f)
+        GLES20.glUniform1f(uUseMask, 0f)
+        GLES20.glUniform1f(uWedgeOn, 0f)
+        GLES20.glUniform1f(uCut, 0f)      // 纯色六边形，不按贴图 alpha discard
+        GLES20.glUniform1f(uCutRef, 0.02f)
+        GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
+        GLES20.glUniform2f(uPos, 0f, 0f)
+        GLES20.glUniform2f(uSize, 1f, 1f)
+        resetRot()
+        GLES20.glUniform2f(uRot, 0f, 1f)
+        GLES20.glUniform2f(uPivot, 0f, 0f)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform4f(uColor, 1f, 1f, 1f, 1f)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 8, buf)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glDisableVertexAttribArray(aUV)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, 0, 6)
+        GLES20.glDisableVertexAttribArray(aPos)
+    }
+
     private fun makeWhite(): Int {
         val bmp = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
         bmp.eraseColor(android.graphics.Color.WHITE)
@@ -3631,9 +3683,51 @@ class StageRenderer(
     @Volatile private var scheduleFade = 1f
     @Volatile private var scheduleNodeXs = FloatArray(0)
     @Volatile private var scheduleNodeYs = FloatArray(0)
+    /** A1：节点状态映射（--ei schedstt 0 回旧三态折叠映射，供 3 号上机对拍）。 */
+    @Volatile var schedSttNew = true
+    /** A5：相机 clamp（--ei schedclamp 0 回旧的 L/R、T/B 对反公式）。 */
+    @Volatile var schedClampNew = true
+    /** A11：已选节点变暗（PC 无此效果，默认关；--ei scheddim 1 打开仅作对照）。 */
+    @Volatile var schedDim = false
+    /** EX626：节点 icon1 白点(0010) 循环动画（--ei schedanim 0 固定 t=0 关掉）。 */
+    @Volatile var schedAnimOn = true
+    /** EX630：节点动画速度（0.1~2.0，默认 0.5=半速；--ei schedspd 100 回原速）。 */
+    @Volatile var schedAnimSpeed = 0.5f
 
-    /** 日程入场时重置淡入（openScheduleFallback 调用）。 */
-    fun scheduleFadeIn() { scheduleFade = 0f }
+    // A6：日历 7×5 格布局（§1 固定网格）：列/行 offset（相对窗口 WindowLayout coord [224,0]）
+    private val calColX = floatArrayOf(-200f, -131f, -62f, 7f, 76f, 146f, 215f)
+    private val calRowY = floatArrayOf(-115f, -40f, 35f, 110f, 185f)
+    /** EX634：日历焦点天（1..23），默认今天；点过去天只移动焦点，点今天进地图。 */
+    @Volatile var calFocusDay = 1
+    // EX636：日程屏缓存（main/normal 底图 + 日历面板；line 模板缓存见 drawSchedule 局部）
+    private var schedMainParts: List<MotionDoc.Part>? = null
+    private var schedCalCacheKey = ""
+    private var schedCalParts: List<MotionDoc.Part>? = null
+
+    /** A6：日历格命中（舞台坐标 → day 1..23，-1 = 无效/未命中）。 */
+    fun scheduleCalHitAt(x: Float, y: Float): Int {
+        for (row in 0..4) for (col in 0..6) {
+            val cx = 704f + calColX[col]
+            val cy = 272f + calRowY[row]
+            if (x >= cx - 28f && x < cx + 28f && y >= cy - 28f && y < cy + 28f) {
+                val nn = row * 7 + col
+                return if (nn in 1..23) nn else -1
+            }
+        }
+        return -1
+    }
+    /** EX627：镜面高光(0010) 用 0009 模板裁剪到六边形内（--ei schedgloss 0 关掉高光）。 */
+    @Volatile var schedGlossOn = true
+    /** 首次入场时打印一次 clamp + 各节点 stt 映射（供 3 号对拍）。 */
+    @Volatile private var schedDbgLogged = true
+
+    /** EX650：PC decide() 不可选时播「シナリオ選択不可/ng」（28 帧居中动画）——记录触发时的逻辑帧；<0 = 未在播。 */
+    @Volatile private var schedNgAt = -1
+    /** PC decide() 的 ng 弹窗入口（MainActivity 在 sc==3 / 2-22 非生日 / 未开放时调）。 */
+    fun scheduleNg() { schedNgAt = frameCount }
+
+    /** 日程入场时重置淡入 + 一次性日志（openScheduleFallback 调用）。 */
+    fun scheduleFadeIn() { scheduleFade = 0f; schedDbgLogged = false; schedNgAt = -1 }
 
     /** EX607：选中节点的舞台中心（overlay 画选中框用）。 */
     fun scheduleNodeCenter(idx: Int): FloatArray? {
@@ -3641,11 +3735,12 @@ class StageRenderer(
         return floatArrayOf(scheduleNodeXs[idx], scheduleNodeYs[idx])
     }
 
-    /** EX603：按舞台坐标命中最近的日程节点（-1 = 没点到）。 */
+    /** EX603：按舞台坐标命中最近的日程节点（-1 = 没点到）。隐藏节点坐标记 NaN，直接跳过（A9）。 */
     fun scheduleHitAt(x: Float, y: Float): Int {
         val xs = scheduleNodeXs; val ys = scheduleNodeYs
         var best = -1; var bestD = 34f * 34f
         for (i in xs.indices) {
+            if (xs[i].isNaN() || ys[i].isNaN()) continue
             val dx = x - xs[i]; val dy = y - ys[i]
             val d = dx * dx + dy * dy
             if (d < bestD) { bestD = d; best = i }
@@ -7696,15 +7791,88 @@ class StageRenderer(
             "count" to 0f, "title" to 0f, "page" to 0f, "value" to 0f
         )
         val parts = ArrayList<MotionDoc.Part>()
+        val nodeGlossGroups = ArrayList<Triple<ArrayList<MotionDoc.Part>, ArrayList<MotionDoc.Part>, ArrayList<MotionDoc.Part>>>()   // EX627：(stencilBase, plate, gloss) 每组一个节点
         var infoText = ""
-        val objs = if (schedulePhase == 0)
-            listOf("BG" to "show", "スケジュールカレンダー" to "normal")
-        else
-            listOf("BG" to "show", "main" to "normal")
-        for ((obj, stt) in objs) {
-            if (!mdoc.hasObject(obj)) continue
-            if (!mdoc.stateNames(obj).contains(stt)) continue
-            parts.addAll(mdoc.parts(obj, stt, 0f, prm))
+        var calInfo = ""
+        // BG 先画
+        if (mdoc.hasObject("BG") && mdoc.stateNames("BG").contains("show")) {
+            parts.addAll(mdoc.parts("BG", "show", 0f, prm))
+        }
+        if (schedulePhase == 0) {
+            // A6：日历 —— 35 格 cal_icon 回填 + today 标记
+            val day = ScheduleStore.currentDay()   // tempDay（1..23）
+            val layerVars = HashMap<String, Float>()
+            for (n in 1..23) {
+                val calIcon = if (n < day) {
+                    val idx = Flow.getGameArrayFlag("schedule_his", n - 1, 8)
+                    ScheduleStore.items.getOrNull(idx)?.type?.toFloat() ?: 0f
+                } else 0f
+                layerVars["icon%02d::cal_icon".format(n)] = calIcon
+            }
+            if (mdoc.hasObject("スケジュールカレンダー") && mdoc.stateNames("スケジュールカレンダー").contains("normal")) {
+                // EX636：日历面板 39 层 t=0 静态，只随 (day, 过去天 schedule_his) 变；按 key 缓存
+                val hisKey = StringBuilder()
+                for (n in 1 until day) {
+                    if (n > 1) hisKey.append(',')
+                    hisKey.append(Flow.getGameArrayFlag("schedule_his", n - 1, 8))
+                }
+                val calKey = "d" + day + ":" + hisKey
+                var cp = if (calKey == schedCalCacheKey) schedCalParts else null
+                if (cp == null) {
+                    cp = mdoc.partsWithVars("スケジュールカレンダー", "normal", 0f, prm, layerVars, emptyMap(), 0f, "")
+                    schedCalCacheKey = calKey
+                    schedCalParts = cp
+                }
+                parts.addAll(cp)
+            }
+            // today 标记（叠在 today 格，98 帧循环脉冲）
+            if (mdoc.hasObject("icon_today") && mdoc.stateNames("icon_today").contains("normal")) {
+                val calClock = (frameCount * schedAnimSpeed) % 98f
+                val tp = mdoc.partsWithVars("icon_today", "normal", calClock, emptyMap(), emptyMap(), emptyMap(), calClock, "")
+                val row = day / 7
+                val col = day % 7
+                for (p in tp) {
+                    p.cx += (224f + calColX[col])
+                    p.cy += calRowY[row]
+                    parts.add(p)
+                }
+            }
+            // EX634：焦点虚线框(cursor) + 过去天 info 气泡(cursor_popup)
+            val fDay = calFocusDay.coerceIn(1, 23)
+            val fRow = fDay / 7
+            val fCol = fDay % 7
+            val cursorClock = (frameCount * schedAnimSpeed) % 21f   // cursor lastTime=21 loop=0
+            val cst = if (fDay < day) "normal" else "normal_blank"
+            if (mdoc.hasObject("cursor") && mdoc.stateNames("cursor").contains(cst)) {
+                val cp = mdoc.partsWithVars("cursor", cst, cursorClock, emptyMap(), emptyMap(), emptyMap(), cursorClock, "")
+                for (p in cp) {
+                    p.cx += (224f + calColX[fCol])
+                    p.cy += calRowY[fRow]
+                    parts.add(p)
+                }
+            }
+            if (mdoc.hasObject("cursor_popup")) {
+                val pst = if (fDay < day) "normal" else "normal_blank"
+                if (mdoc.stateNames("cursor_popup").contains(pst)) {
+                    val pp = mdoc.partsWithVars("cursor_popup", pst, cursorClock, emptyMap(), emptyMap(), emptyMap(), cursorClock, "")
+                    for (p in pp) {
+                        p.cx += (224f + calColX[fCol])
+                        p.cy += calRowY[fRow]
+                        parts.add(p)
+                    }
+                }
+            }
+            calInfo = if (fDay < day) {
+                val idx = Flow.getGameArrayFlag("schedule_his", fDay - 1, 8)
+                ScheduleStore.items.getOrNull(idx)?.info ?: ""
+            } else ""
+        } else {
+            if (mdoc.hasObject("main") && mdoc.stateNames("main").contains("normal")) {
+                // EX636：main/normal 75 层 t=0 静态、不被修改，缓存一次（prm 恒为 6 个 0）
+                var mp = schedMainParts
+                if (mp == null) { mp = mdoc.parts("main", "normal", 0f, prm); schedMainParts = mp }
+                parts.addAll(mp)
+            }
         }
         // EX598：地图节点 + 六方向连线。
         // 节点/连线都从 motion 模板取部件；parts 原点为画布中心，按 bbox 缩放后整体平移。
@@ -7736,10 +7904,23 @@ class StageRenderer(
             val selIt = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             val selPos = if (selIt != null) ScheduleStore.hex2pos(selIt.posX, selIt.posY) else floatArrayOf(0f, 0f)
             val midX = selPos[0]; val midY = selPos[1]
-            scheduleClampL = (selPos[0] - minX) + 64f
-            scheduleClampR = (maxX - selPos[0]) + 64f
-            scheduleClampT = (selPos[1] - minY) + 64f
-            scheduleClampB = (maxY - selPos[1]) + 64f
+            if (schedClampNew) {
+                // A5：PC scrollClamp = l:-xmax+500-64 / r:-xmin+500+64（override.nut:9023-9026）。
+                //  Android 节点渲染锚在选中节点 midX（PC 的 500 ↔ midX），等价 clampL=maxX-midX+64、clampR=midX-minX+64。
+                //  旧代码 L/R、T/B 写反 → 拖动方向与边界对反，地图会飞屏。
+                scheduleClampL = (maxX - selPos[0]) + 64f
+                scheduleClampR = (selPos[0] - minX) + 64f
+                scheduleClampT = (maxY - selPos[1]) + 64f
+                scheduleClampB = (selPos[1] - minY) + 64f
+            } else {
+                scheduleClampL = (selPos[0] - minX) + 64f
+                scheduleClampR = (maxX - selPos[0]) + 64f
+                scheduleClampT = (selPos[1] - minY) + 64f
+                scheduleClampB = (maxY - selPos[1]) + 64f
+            }
+            if (!schedDbgLogged) AppLog.i("Plamemo", "schedule: clamp L=" + scheduleClampL.toInt() + " R=" + scheduleClampR.toInt() +
+                " T=" + scheduleClampT.toInt() + " B=" + scheduleClampB.toInt() +
+                " bbox=[" + minX.toInt() + "," + minY.toInt() + "]-[" + maxX.toInt() + "," + maxY.toInt() + "] mid=" + selPos[0].toInt() + "," + selPos[1].toInt() + " new=" + schedClampNew)
             fun nodeXY(it: ScheduleStore.Item): FloatArray {
                 val hp = ScheduleStore.hex2pos(it.posX, it.posY)
                 return floatArrayOf(480f + scheduleCamX + (hp[0] - midX) * scale, 272f + scheduleCamY + (hp[1] - midY) * scale)
@@ -7752,14 +7933,16 @@ class StageRenderer(
             )
             val hexLink = ScheduleStore.prunedHexLink(allSeen)
             var lines = 0
+            // EX636：line 模板 12 层只采样一次；每个有连线的节点 copyOf 后改坐标（828→12 层/帧）
+            val lineTpl = mdoc.parts("line", "normal", 0f, mapOf("ude" to 63f))
             for ((li, it) in items.withIndex()) {
                 val lk = hexLink[li]
                 if (lk == 0) continue
                 val xy = nodeXY(it)
-                val lineTpl = mdoc.parts("line", "normal", 0f, mapOf("ude" to 63f))
-                for (p in lineTpl) {
-                    val dir = dirOf[p.label] ?: continue
+                for (tp in lineTpl) {
+                    val dir = dirOf[tp.label] ?: continue
                     if ((lk shr dir) and 1 == 0) continue
+                    val p = tp.copyOf()
                     p.cx = xy[0] + (p.cx - 480f) * scale
                     p.cy = xy[1] + (p.cy - 272f) * scale
                     p.sx *= scale; p.sy *= scale
@@ -7769,57 +7952,110 @@ class StageRenderer(
             }
             var added = 0
             val alreadySel = ScheduleStore.alreadySelectedSet()
-            val nodeXs = FloatArray(items.size); val nodeYs = FloatArray(items.size)
+            val nodeXs = FloatArray(items.size) { Float.NaN }; val nodeYs = FloatArray(items.size) { Float.NaN }
             for ((ii, it) in items.withIndex()) {
                 val cat = when (it.type) { 1 -> "ストーリー"; 2 -> "仕事"; 3 -> "デート"; 4 -> "休憩"; else -> "仕事" }
-                val v = ScheduleStore.iconParam(it.label, allSeen)
-                if (v == 0) continue
-                val stt = when {
+                val sc = ScheduleStore.iconParam(it.label, allSeen)   // A2：原始 sc 值（0=隐藏）
+                if (sc == 0) {
+                    if (!schedDbgLogged) AppLog.i("Plamemo", "schedule: stt[" + ii + "] " + it.label + " sc=0 hidden")
+                    continue
+                }
+                // A2：司生日(2-22) 未到当天 → 显示锁定态 v=4（PC 只在 getScheduleButton 对按钮做，见 iconParam 注释）
+                val v = if (it.label == "2-22" && !ScheduleStore.isTukasaBirthday()) 4 else sc
+                // A1：sc → 视觉状态映射（v==4 锁定态用「未判別」对象，其余用 cat 节点）
+                val stt = if (schedSttNew) when {
+                    allSeen || v == 1 || v == 3 -> "既読"
+                    v == 2 -> if (mdoc.stateNames(cat).contains("NEW")) "NEW" else "未読"
+                    v == 5 -> "２週目既読"
+                    else -> "未読"
+                } else when {
                     allSeen || v == 3 || v == 5 -> "既読"
                     v == 2 -> "２週目既読"
                     v == 4 -> "未読"
                     else -> "未読"
                 }
-                val np = mdoc.parts(cat, stt, 0f)
+                if (!schedDbgLogged) AppLog.i("Plamemo", "schedule: stt[" + ii + "] " + it.label + " sc=" + sc + " v=" + v + " stt=" + stt)
+                // EX626：白点(0010) 关键帧 t=45/197/225，固定 t=0 永不出；传循环时间 0..266（既読 lastTime=266）。
+                val t = if (schedAnimOn) ((frameCount * schedAnimSpeed) % 267f) else 0f   // EX630：加速因子，默认半速
+                val np = if (schedSttNew && v == 4) mdoc.parts("未判別", "icon_未判別", t) else mdoc.parts(cat, stt, t)
                 if (np.isEmpty()) continue
                 val xy = nodeXY(it)
                 nodeXs[ii] = xy[0]; nodeYs[ii] = xy[1]
+                val stencilBase = ArrayList<MotionDoc.Part>()
+                val plate = ArrayList<MotionDoc.Part>()
+                val gloss = ArrayList<MotionDoc.Part>()
                 for (p in np) {
                     p.cx = xy[0] + (p.cx - 480f) * scale
                     p.cy = xy[1] + (p.cy - 272f) * scale
                     p.sx *= scale; p.sy *= scale
-                    if (alreadySel.contains(ii)) p.opa *= 0.35f
-                    parts.add(p)
+                    if (schedDim && alreadySel.contains(ii)) p.opa *= 0.35f   // A11：默认关（--ei scheddim 1）
+                    when (p.icon) {
+                        "0009" -> plate.add(p)
+                        "0010" -> gloss.add(p)
+                        else -> {
+                            parts.add(p)
+                            if (p.label == "base") stencilBase.add(p)   // EX627：base 面既画颜色又当模板
+                        }
+                    }
                 }
+                if (schedGlossOn && gloss.isNotEmpty()) nodeGlossGroups.add(Triple(stencilBase, plate, gloss))
                 added++
             }
-            // 选中光标（EX606：motion 的 cursor/normal 只剩一个黑色六边形，改成自绘白色角括号）
+
+            // EX630：选中节点只算 infoText；高亮角括号移到 drawMotionParts 之后画在最上层（否则被六边形盖住）。
             val sel = items.getOrNull(scheduleSelected.coerceIn(0, items.size - 1)) ?: items.firstOrNull()
             if (sel != null) {
-                val xy = nodeXY(sel)
                 infoText = sel.label + "\u3000\u3000" + sel.info  // PC _infoInd：label + 两个全角空格 + info
-                val r = 24f; val len = 9f; val th = 2f
-                // EX621（源码修正）：不做方波闪烁，恒定显示（PC pat=1/2 是选中/取消，真闪烁在 motion 数据里）。
-                val ca = 0.95f
-                drawSolid(xy[0] - r, xy[1] - r, len, th, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] - r, xy[1] - r, th, len, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] + r - len, xy[1] - r, len, th, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] + r - th, xy[1] - r, th, len, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] - r, xy[1] + r - th, len, th, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] - r, xy[1] + r - len, th, len, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] + r - len, xy[1] + r - th, len, th, 1f, 1f, 1f, ca)
-                drawSolid(xy[0] + r - th, xy[1] + r - len, th, len, 1f, 1f, 1f, ca)
-                AppLog.i("Plamemo", "schedule: cursor brackets sel=" + sel.label)
             }
             // 信息窗面板：window_シナリオ詳細 原样画（去掉 EX601 的 0.72/0.55 手调，位置/大小走 motion 数据）。
             // 面板根层 coord [0,220,0]（pm_schedule.json window_シナリオ詳細/normal）→ 舞台 (480,492)，与 PC 一致。
             val wp = mdoc.parts("window_シナリオ詳細", "normal", 0f)
             for (p in wp) parts.add(p)
-            AppLog.i("Plamemo", "schedule: info window=" + wp.size)
             scheduleNodeXs = nodeXs; scheduleNodeYs = nodeYs
-            AppLog.i("Plamemo", "schedule: nodes=" + added + " lines=" + lines + " scale=" + scale)
+            if (!schedDbgLogged) AppLog.i("Plamemo", "schedule: info window=" + wp.size + " nodes=" + added + " lines=" + lines + " scale=" + scale)
+            schedDbgLogged = true
         }
+        // EX646：批处理无收益（draw call 非瓶颈），恢复逐部件绘制；本行保留便于回归
         drawMotionParts("pm_schedule", parts, k, dy, 1f)
+        // EX628：镜面高光(0010) 用几何六边形（base 贴图 alpha>100 凸包实测）当模板裁剪，否则高光条甩到图外。每节点一次 stencil。
+        if (schedGlossOn && nodeGlossGroups.isNotEmpty()) {
+            for ((stencilBase, plate, gloss) in nodeGlossGroups) {
+                val bx = stencilBase[0].cx; val by = stencilBase[0].cy   // EX628：节点中心/缩放取 base
+                val bsx = stencilBase[0].sx; val bsy = stencilBase[0].sy
+                GLES20.glEnable(GLES20.GL_STENCIL_TEST)
+                GLES20.glStencilMask(0xFF)
+                GLES20.glClear(GLES20.GL_STENCIL_BUFFER_BIT)
+                GLES20.glColorMask(false, false, false, false)
+                GLES20.glStencilFunc(GLES20.GL_ALWAYS, 1, 0xFF)
+                GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_REPLACE)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                drawHexStencil(bx, by, bsx, bsy, k, dy)   // EX628：几何六边形写模板，不用贴图 alpha
+                GLES20.glColorMask(true, true, true, true)
+                GLES20.glBlendEquationSeparate(GLES20.GL_FUNC_ADD, GLES20.GL_FUNC_ADD)
+                GLES20.glStencilFunc(GLES20.GL_EQUAL, 1, 0xFF)
+                GLES20.glStencilOp(GLES20.GL_KEEP, GLES20.GL_KEEP, GLES20.GL_KEEP)
+                drawMotionParts("pm_schedule", gloss, k, dy, 1f)
+                GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+                GLES20.glStencilMask(0xFF)
+            }
+            resetRot(); setBlend(0)
+        }
+        // EX630：选中框画在最上层（每帧用 scheduleNodeXs/Ys 跟随相机，替代原 native overlay）。
+        if (schedulePhase == 1) {
+            val sp = scheduleNodeCenter(scheduleSelected)
+            if (sp != null && !sp[0].isNaN() && !sp[1].isNaN()) {
+                val r = 24f; val len = 9f; val th = 2f; val ca = 0.95f
+                resetRot(); setBlend(0)
+                drawSolid(sp[0] - r, sp[1] - r, len, th, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] - r, sp[1] - r, th, len, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] + r - len, sp[1] - r, len, th, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] + r - th, sp[1] - r, th, len, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] - r, sp[1] + r - th, len, th, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] - r, sp[1] + r - len, th, len, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] + r - len, sp[1] + r - th, len, th, 1f, 1f, 1f, ca)
+                drawSolid(sp[0] + r - th, sp[1] + r - len, th, len, 1f, 1f, 1f, ca)
+            }
+        }
         // 信息窗文字（对齐 PC override.nut:8481-8926，画在面板之上）：
         //   _infoInd = textfont24 白字、label + 两个全角空格 + info、居中（setCoord(-width/2, 190)）；
         //   _numInd  = textfont16、解放数、左对齐（drawText(148, 224)）。PC fontSize 18 用 16px 图集近似。
@@ -7831,6 +8067,26 @@ class StageRenderer(
             for (key in ScheduleStore.scFlagKeys) for (i in 0 until 32)
                 if (ScheduleStore.isOpened(Flow.getGameArrayFlag(key, i, 4))) opened++
             drawTextRun(fontCodes16, "textfont16", opened.toString(), 628f, 496f, 1f, 1f, 1f, 1f)
+        }
+        // EX634：日历 info 气泡文字（焦点在过去天时显示该天日程 info）
+        if (schedulePhase == 0 && calInfo.isNotEmpty()) {
+            val fd = calFocusDay.coerceIn(1, 23)
+            // EX647：行列索引原来写反了 —— fd%7 是列(0..6)、fd/7 是行(0..3)。
+            // 反着写时 fd%7==6（焦点 day 6/13/20 且在过去）会取 calRowY[6] ⇒ 越界崩溃；且文字整体落错格。
+            // EX648：位置/颜色对齐 PC —— PC calUpdateCurMot 是 drawText(shape.left + 8, shape.top + 8, info, 16, 4286677377)：
+            //   text_area 矩形（探针实测，舞台坐标）= (205, 323, 304, 32) ⇒ 文字左上 = (213, 331)，再叠格子偏移 224+calColX / calRowY；
+            //   颜色 4286677377 = 0xFF818181 ⇒ 灰 (129/255)，不是白。
+            drawTextRun(fontCodes16, "textfont16", calInfo,
+                437f + calColX[fd % 7], 331f + calRowY[fd / 7], 0.506f, 0.506f, 0.506f, 1f)
+        }
+        // EX650：PC decide() 的「シナリオ選択不可」ng 弹窗（28 帧居中动画，播完自动收）
+        if (schedulePhase == 1 && schedNgAt >= 0) {
+            val ngT = (frameCount - schedNgAt).toFloat()
+            if (ngT > 28f) schedNgAt = -1
+            else if (mdoc.hasObject("シナリオ選択不可") && mdoc.stateNames("シナリオ選択不可").contains("ng")) {
+                val ngp = mdoc.parts("シナリオ選択不可", "ng", ngT)
+                if (ngp.isNotEmpty()) drawMotionParts("pm_schedule", ngp, k, dy, 1f)
+            }
         }
         // 入场淡入（0=全黑 → 1=可见，20 逻辑帧 ≈ 333ms）
         if (scheduleFade < 1f) {
@@ -15660,6 +15916,20 @@ class StageRenderer(
      *         EX24 的撤黑判据就用它（见 [COVER_READY]）：贴图没上传（`motionPage` 返回 0）或
      *         被跳过的部件不计入 —— 这是"屏上已经有像素"的唯一可靠证据。
      */
+    // EX638：drawMotionParts 内的 GL 状态去重缓存（入口重置为无效，只在本函数内有效）
+    private var qBlend = Int.MIN_VALUE
+    private var qTex = -1
+    private var qMaskMul = -1f
+    private var qCut = -1f
+    private var qCutRef = -1f
+    private var qWedgeOn = -1f
+    private var qAlpha = -1f
+    private var qRotSin = Float.NaN
+    private var qRotCos = Float.NaN
+    private var qPivotX = Float.NaN
+    private var qPivotY = Float.NaN
+    private var qTex0 = false
+    private var qVerts = false
     private fun drawMotionParts(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float,
                                 alpha: Float, dy: Float = 0f): Float {
         if (alpha <= 0.004f) return 0f
@@ -15676,6 +15946,11 @@ class StageRenderer(
         // 于是 [onDrawFrame] 的"空帧兜底"没被触发。现在 `parts=T` 是要画、`screenParts=D` 是真画。
         screenPartsTried += parts.size
         val doc = motion(pkg) ?: return 0f
+        GLES20.glUseProgram(program)
+        // EX638：入口重置去重缓存（保证第一部件全设，别的绘制路径改过的状态不会被误用）
+        qBlend = Int.MIN_VALUE; qTex = -1; qMaskMul = -1f; qCut = -1f; qCutRef = -1f
+        qWedgeOn = -1f; qAlpha = -1f; qRotSin = Float.NaN; qRotCos = Float.NaN
+        qPivotX = Float.NaN; qPivotY = Float.NaN; qTex0 = false; qVerts = false
         var cover = 0f
         if (mpDbg++ < 24) {
             AppLog.i("Plamemo", "drawMotionParts " + pkg + " n=" + parts.size + " k=" + k + " dy=" + dyOff + " a=" + alpha)
@@ -15708,6 +15983,10 @@ class StageRenderer(
             val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
             val x = (p.cx - iox * p.sx) * k
             val y = (p.cy - ioy * p.sy) * k + dyOff + dy
+            // EX638：视口裁剪 —— x/y 恒为 960×544 舞台空间（uStage 固定），屏幕外部件直接跳过省 draw call
+            // 只裁「无旋转、无 mesh」的普通部件（旋转/mesh 的包围盒不准，保守照画）。
+            if (p.angle == 0f && p.mesh == null &&
+                (x + w < -8f || x > fboW + 8f || y + h < -8f || y > fboH + 8f)) continue
             cover += w * h * opa / (960f * 544f)          // EX24：撤黑判据的分子（真的画了才算）
             if (p.angle != 0f) {
                 val rad = Math.toRadians(p.angle.toDouble())
@@ -15721,7 +16000,8 @@ class StageRenderer(
                 rotPx = pxr * k
                 rotPy = pyr * k + dyOff + dy
             } else resetRot()
-            setBlend(blendFor(p))
+            val bm = blendFor(p)
+            if (bm != qBlend) { setBlend(bm); qBlend = bm }   // EX638：混合模式去重
             // EX401（用户："continue 子层的细线粗细不一致"）：那根线是 `line` 层（icon 0019）的**位图**，
             // 里面是 1px 括号线；整张 2.08× 放大时 GL_LINEAR 把 1px 插成 2/3px 交替 ⇒ 一段粗一段细。
             // 这一类用 NEAREST 画（见 drawQuad 的 nearest 参数）。
@@ -15794,11 +16074,153 @@ class StageRenderer(
             // （采样变成"本图标 50% + 邻居 50%"，沿胶囊外沿连成一条深灰线）。大图（≥32px，面板/胶囊/卡片这类）
             // 内缩 **1 整纹素**，小图标（页签圈 15×15 之类）保持 0.5，免得把图形明显缩掉。
             val ins = if (ic.w >= 32f) 1f else 0.5f
-            if (!meshDrawn) drawQuad(pg, pw.toFloat(), ph.toFloat(),
-                ic.left + ins * 0.5f, ic.top + ins * 0.5f, ic.w - ins, ic.h - ins,
-                qx, qy, qw, qh, cr, cg, cb, opa, nearest = nearestTex)
+            if (!meshDrawn) {
+                // EX638：内联 drawQuad + GL 状态去重（常量项相同就跳过，每部件不同的照常设）
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                if (pg != qTex) { GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pg); qTex = pg }
+                if (nearestTex) {
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+                }
+                if (!qTex0) { GLES20.glUniform1i(uTex, 0); qTex0 = true }
+                val mm = if (maskMulOn) 1f else 0f
+                if (mm != qMaskMul) { GLES20.glUniform1f(uMaskMul, mm); qMaskMul = mm }
+                if (rotSin != qRotSin || rotCos != qRotCos) { GLES20.glUniform2f(uRot, rotSin, rotCos); qRotSin = rotSin; qRotCos = rotCos }
+                if (rotPx != qPivotX || rotPy != qPivotY) { GLES20.glUniform2f(uPivot, rotPx, rotPy); qPivotX = rotPx; qPivotY = rotPy }
+                GLES20.glUniform4f(uUV, (ic.left + ins * 0.5f) / pw, (ic.top + ins * 0.5f) / ph, (ic.w - ins) / pw, (ic.h - ins) / ph)
+                GLES20.glUniform2f(uPos, qx, qy)
+                GLES20.glUniform2f(uSize, qw, qh)
+                val cutEff = if (forceCut > 0.5f) 1f else 0f
+                if (cutEff != qCut) { GLES20.glUniform1f(uCut, cutEff); qCut = cutEff }
+                val cutRefVal = if (cutEff > 0.5f) cutRefWrite else 0.02f
+                if (cutRefVal != qCutRef) { GLES20.glUniform1f(uCutRef, cutRefVal); qCutRef = cutRefVal }
+                if (qWedgeOn != 0f) { GLES20.glUniform1f(uWedgeOn, 0f); qWedgeOn = 0f }
+                if (qAlpha != 1f) { GLES20.glUniform1f(uAlpha, 1f); qAlpha = 1f }
+                GLES20.glUniform4f(uColor, cr, cg, cb, opa)
+                if (!qVerts) {
+                    quad.position(0)
+                    GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad)
+                    GLES20.glEnableVertexAttribArray(aPos)
+                    quad.position(2)
+                    GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, quad)
+                    GLES20.glEnableVertexAttribArray(aUV)
+                    qVerts = true
+                }
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                if (nearestTex) {
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                }
+            }
         }
         applyClip(null, k, dyOff + dy)
+        resetRot(); setBlend(0)
+        frameCover += minOf(cover, 1f)
+        return minOf(cover, 1f)
+    }
+    /** EX638：批处理顶点缓冲（复用，按需扩容）。顶点布局 (worldX,worldY,uvU,uvV) 16 字节/顶点。 */
+    private var batchVertsBuf: FloatBuffer = ByteBuffer.allocateDirect(65536 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    // EX645 临时诊断：批次外 fallback 计数（只打前 40 条，定位 fallback=54 的原因）
+    @Volatile private var fbDbg = 0
+
+    /**
+     * EX638：批处理版 drawMotionParts（只用于日程地图）。把「同贴图 + 同混合」的部件合并成一次 draw call，
+     * 用 uPos=0/uSize=1/uUV=(0,0,1,1) 直通逐顶点世界坐标/UV；同一 shader，不改着色器。
+     * 不可批处理（旋转/裁剪/mesh/翻转/颜色/非全不透明）→ fallback 走原 drawMotionParts。
+     */
+    private fun drawMotionPartsBatch(pkg: String, parts: List<MotionDoc.Part>, k: Float, dyOff: Float, alpha: Float): Float {
+        if (alpha <= 0.004f) return 0f
+        screenPartsTried += parts.size
+        val doc = motion(pkg) ?: return 0f
+        var cover = 0f
+        val groups = LinkedHashMap<Long, ArrayList<Float>>()
+        fun flushBatch() {
+            if (groups.isEmpty()) return
+            // 每次 flush 都要重设 uniforms（中间的 drawMotionParts 会改状态）
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            resetRot()
+            GLES20.glUniform2f(uRot, 0f, 1f)
+            GLES20.glUniform2f(uPivot, 0f, 0f)
+            GLES20.glUniform2f(uPos, 0f, 0f)
+            GLES20.glUniform2f(uSize, 1f, 1f)
+            GLES20.glUniform4f(uUV, 0f, 0f, 1f, 1f)
+            GLES20.glUniform1f(uAlpha, 1f)
+            GLES20.glUniform4f(uColor, 1f, 1f, 1f, 1f)
+            GLES20.glUniform1f(uMaskMul, 0f)
+            GLES20.glUniform1f(uUseMask, 0f)
+            GLES20.glUniform1f(uProgress, 0f)
+            GLES20.glUniform1f(uVague, 0f)
+            GLES20.glUniform1f(uCut, 0f)
+            GLES20.glUniform1f(uCutRef, 0.02f)
+            GLES20.glUniform1f(uWedgeOn, 0f)
+            for ((key, g) in groups) {
+                val pg2 = (key shr 32).toInt()
+                val bm2 = (key and 0xFFFFFFFFL).toInt()
+                setBlend(bm2)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pg2)
+                GLES20.glUniform1i(uTex, 0)
+                if (g.size > batchVertsBuf.capacity()) {
+                    var cap = batchVertsBuf.capacity()
+                    while (cap < g.size) cap *= 2
+                    batchVertsBuf = ByteBuffer.allocateDirect(cap * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                }
+                batchVertsBuf.clear()
+                for (f in g) batchVertsBuf.put(f)
+                batchVertsBuf.flip()
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, batchVertsBuf)
+                GLES20.glEnableVertexAttribArray(aPos)
+                batchVertsBuf.position(2)
+                GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 16, batchVertsBuf)
+                GLES20.glEnableVertexAttribArray(aUV)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, g.size / 4)
+            }
+            groups.clear()
+        }
+        for (p in parts) {
+            val opa = p.opa * alpha
+            if (opa <= 0.004f) continue
+            motionOnly?.let { if (!p.label.startsWith(it)) continue }
+            motionSkip?.let { if (p.label.startsWith(it)) continue }
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val pg = motionPage(pkg, p.tex); if (pg == 0) continue
+            screenParts++
+            val (pw, ph) = motionPageSize[pkg + "/" + p.tex] ?: (1024 to 1024)
+            val w = ic.w * p.sx * k
+            val h = ic.h * p.sy * k
+            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
+            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
+            val x = (p.cx - iox * p.sx) * k
+            val y = (p.cy - ioy * p.sy) * k + dyOff
+            if (p.angle == 0f && p.mesh == null &&
+                (x + w < -8f || x > fboW + 8f || y + h < -8f || y > fboH + 8f)) continue
+            val batchable = p.angle == 0f && p.clip == null && p.mesh == null && !p.flipX && !p.flipY && !p.hasColor && opa >= 0.999f
+            if (!batchable) {
+                flushBatch()                                      // 先冲掉已积累的批次（保序）
+                drawMotionParts(pkg, listOf(p), k, dyOff, alpha)   // 再按原路径画这一个
+                continue
+            }
+            cover += w * h * opa / (960f * 544f)
+            val ins = if (ic.w >= 32f) 1f else 0.5f
+            val u0 = (ic.left + ins * 0.5f) / pw
+            val v0 = (ic.top + ins * 0.5f) / ph
+            val u1 = (ic.left + ic.w - ins * 0.5f) / pw
+            val v1 = (ic.top + ic.h - ins * 0.5f) / ph
+            val bm = blendFor(p)
+            val key = (pg.toLong() shl 32) or (bm.toLong() and 0xFFFFFFFFL)
+            var g = groups[key]
+            if (g == null) { g = ArrayList(); groups[key] = g }
+            val xr = x + w; val yb = y + h
+            // 2 个三角形 6 顶点：(x,y)(x+w,y)(x+w,y+h)(x,y)(x+w,y+h)(x,y+h)
+            g.add(x); g.add(y); g.add(u0); g.add(v0)
+            g.add(xr); g.add(y); g.add(u1); g.add(v0)
+            g.add(xr); g.add(yb); g.add(u1); g.add(v1)
+            g.add(x); g.add(y); g.add(u0); g.add(v0)
+            g.add(xr); g.add(yb); g.add(u1); g.add(v1)
+            g.add(x); g.add(yb); g.add(u0); g.add(v1)
+        }
+        flushBatch()   // 收尾
+        applyClip(null, k, dyOff)
         resetRot(); setBlend(0)
         frameCover += minOf(cover, 1f)
         return minOf(cover, 1f)
@@ -16483,6 +16905,8 @@ class StageRenderer(
     // （exe @0x2A3AC8 / emotedriver.dll @0x1007DCF0：BLENDOP=3, DESTBLEND=1(ONE), SRCBLEND=5(SRCALPHA)）。
     // 默认改成 1（REVSUBTRACT + SRC_ALPHA/ONE）；0=alpha、2=dst*(1-a) 保留做 A/B。
     @Volatile var bm21Mode = 1
+    /** EX626：bm=4/20 的混合表 idx4 = ADD/ONE/INVDESTCOLOR（dst' = src·(1−dst) + dst）。--ei bmidx4 0 退回普通 alpha。 */
+    @Volatile var bmIdx4On = true
     /**
      * 环的明暗系数（直接乘进最终的 alpha）。`--ei ringlight 0..100`。
      *
@@ -16531,7 +16955,13 @@ class StageRenderer(
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
             19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                   else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            // EX626：bm=4/20 的混合表 idx4 = ADD/ONE/INVDESTCOLOR（dst' = src·(1−dst) + dst）。
+            // 黑板(0009) 黑色 src ⇒ dst'=dst 完全不可见；彩色 base ⇒ 加法提亮。--ei bmidx4 0 退回普通 alpha。
+            else -> if ((bm and 0x0F) == 4 && bmIdx4On) {
+                GLES20.glBlendFuncSeparate(GLES20.GL_ONE_MINUS_DST_COLOR, GLES20.GL_ONE, GLES20.GL_ZERO, GLES20.GL_ONE)
+            } else {
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            }
         }
     }
 
@@ -16618,6 +17048,8 @@ class StageRenderer(
     private var blitUSize = -1
     private var blitUStage = -1
     private var blitUTex = -1
+    private var blitURot = -1
+    private var blitUPivot = -1
     private var blitUUV = -1            // EX465：每帧纹理未命中次数（判"每帧重新解码/上传"）
     private fun texOf(file: String): Int? {
         texCache[file]?.let { return it }

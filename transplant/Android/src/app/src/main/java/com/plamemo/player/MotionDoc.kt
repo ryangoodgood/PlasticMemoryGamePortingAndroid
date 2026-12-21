@@ -296,6 +296,31 @@ class MotionDoc(src: String) {
         var ox = 0f
         var oy = 0f
         var hasOxy = false
+
+        /** EX636：逐字段复制（缓存模板用；可变数组/列表做浅拷贝，避免共享被改）。 */
+        fun copyOf(): Part {
+            val p = Part()
+            p.tex = tex; p.icon = icon
+            p.cx = cx; p.cy = cy
+            p.sx = sx; p.sy = sy
+            p.opa = opa; p.angle = angle; p.join = join
+            p.hasPivot = hasPivot; p.pivotX = pivotX; p.pivotY = pivotY
+            p.bm = bm; p.bmExplicit = bmExplicit; p.hasColor = hasColor; p.color = color
+            p.label = label; p.srcLayer = srcLayer
+            p.clip = clip?.copyOf()
+            p.flipX = flipX; p.flipY = flipY
+            p.emitter = emitter; p.srcObj = srcObj; p.srcState = srcState
+            p.pTrigger = pTrigger; p.pFmin = pFmin; p.pFmax = pFmax
+            p.pVmin = pVmin; p.pVmax = pVmax; p.pAmin = pAmin; p.pAmax = pAmax
+            p.pZmin = pZmin; p.pZmax = pZmax; p.eW = eW; p.eH = eH
+            p.pMotions = pMotions.toList()
+            p.pMax = pMax; p.pApplyZoomToVelocity = pApplyZoomToVelocity; p.pSpreadMode = pSpreadMode
+            p.pTriVolume = pTriVolume; p.pRange = pRange; p.pTriggerAt = pTriggerAt; p.pPeriod = pPeriod
+            p.pDeleteOutside = pDeleteOutside
+            p.mesh = mesh?.copyOf(); p.meshRect = meshRect?.copyOf(); p.meshOwn = meshOwn
+            p.ox = ox; p.oy = oy; p.hasOxy = hasOxy
+            return p
+        }
     }
 
     val w: Float

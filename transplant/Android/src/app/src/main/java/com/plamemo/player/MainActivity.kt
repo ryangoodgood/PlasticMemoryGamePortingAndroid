@@ -62,7 +62,6 @@ class MainActivity : AppCompatActivity() {
     private var schedLastDx = 0f
     private var schedLastDy = 0f
     private var schedLastMoveAt = 0L
-    private var scheduleCursorView: android.view.View? = null
 
     // ---- 音频：voice 与 sound 两套「索引 + body」，都是 PSV 的 ATRAC9 包 ----
     private val voiceIdx = HashMap<String, LongArray>()
@@ -570,7 +569,9 @@ class MainActivity : AppCompatActivity() {
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
                 // EX605：日程地图——拖动=平移相机，点按=选中/二次决定
-                if (scheduleFallbackScene != null && renderer.schedulePhase == 1) {
+                // A3：确认框开着时不进日程手势，让点击落到下面的 dialogOpen() 分支
+                if (scheduleFallbackScene != null && !renderer.dialogOpen()) {
+                    if (renderer.schedulePhase == 1) {
                     when (e.action) {
                         android.view.MotionEvent.ACTION_DOWN -> {
                             schedTouchX = e.x; schedTouchY = e.y; schedMoved = false
@@ -587,7 +588,6 @@ class MainActivity : AppCompatActivity() {
                             // 记录末帧位移与时刻：松手时按 dt 换算成 px/逻辑帧（帧时钟 ×16.67ms）
                             schedLastDx = dx; schedLastDy = dy
                             schedLastMoveAt = android.os.SystemClock.uptimeMillis()
-                            updateScheduleCursor()
                             schedTouchX = e.x; schedTouchY = e.y
                             view.requestRender()
                             return@setOnTouchListener true
@@ -603,13 +603,14 @@ class MainActivity : AppCompatActivity() {
                                         pickSchedule(idx)
                                     } else {
                                         renderer.scheduleSelected = idx
-                                        updateScheduleCursor()
+                                        // EX630：选中后立刻回中（瞬时，无缓动），否则拖动后选中不在中央
+                                        renderer.scheduleCamX = 0f; renderer.scheduleCamY = 0f
+                                        renderer.scheduleVelX = 0f; renderer.scheduleVelY = 0f
                                         log("schedule: tap select idx=" + idx)
                                         view.requestRender()
                                     }
                                 }
                             } else {
-                                // 松手惯性：末帧位移 ÷ 距今逻辑帧数 = px/逻辑帧（对齐 PC vec = 末帧位移，override.nut:8727-8728）。
                                 val dtFrames = if (schedLastMoveAt > 0L)
                                     ((android.os.SystemClock.uptimeMillis() - schedLastMoveAt) / 16.6667f).coerceAtLeast(0.5f)
                                 else 1f
@@ -618,6 +619,36 @@ class MainActivity : AppCompatActivity() {
                             }
                             schedMoved = false
                             return@setOnTouchListener true
+                        }
+                    }
+                    } else {
+                        // A6：日历（phase 0）—— 点今天格进地图
+                        when (e.action) {
+                            android.view.MotionEvent.ACTION_DOWN -> return@setOnTouchListener true
+                            android.view.MotionEvent.ACTION_MOVE -> return@setOnTouchListener true
+                            android.view.MotionEvent.ACTION_UP -> {
+                                val ps = renderer.screenToStage(e.x, e.y)
+                                val day = renderer.scheduleCalHitAt(ps[0], ps[1])
+                                val tempDay = ScheduleStore.currentDay()
+                                // EX649（PC decideCalender 语义，override.nut:10024-10055）：
+                                //   点中的格子 == 当前焦点 且 焦点是「今天」→ 才进入地图；
+                                //   否则只把焦点移过去（虚线框/气泡跟随），再点一次才进。
+                                //   以前少了「焦点已在那儿」这个条件 ⇒ 焦点在别天时点今天会直接进图、框没移过去。
+                                val focused = renderer.calFocusDay
+                                if (day >= 1 && day == tempDay && day == focused) {
+                                    log("schedule: cal tap today=" + day + " (focused) → 进地图")
+                                    renderer.schedulePhase = 1
+                                    renderer.scheduleFadeIn()
+                                } else if (day >= 1) {
+                                    log("schedule: cal tap day=" + day + "（今天=" + tempDay + "，焦点=" + focused + " → 移动焦点）")
+                                    renderer.calFocusDay = day
+                                    view.requestRender()
+                                } else {
+                                    log("schedule: cal tap miss")
+                                }
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
                         }
                     }
                 }
@@ -1535,7 +1566,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX623 schedall-hook")
+        log("build EX651 dialog-close-first")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2336,6 +2367,7 @@ class MainActivity : AppCompatActivity() {
         item("开始新游戏") {
             getSharedPreferences("save", 0).edit().clear().apply()
             Flow.resetSlot()
+            runCatching { ScheduleStore.initScFlags() }   // A8：新档即置 9 个起始日程 sc=15（PC initFlag0）
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
             pendingScene = "pm00_01.txt|*start"; pendingLi = -1
             ov.visibility = View.GONE
@@ -2524,6 +2556,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadScene(key: String) {
+        // A7：剧本尾 evalstorage(f.to_skinship) → sel_skin_XX.ks 是占位场景；直接进艾拉房间（fromAdv）
+        if (key.startsWith("sel_skin_")) {
+            Flow.str["to_skinship"] = ""
+            openSkinship(fromAdv = true)
+            log("skinship: loadScene " + key + " → 进房间 fromAdv")
+            return
+        }
         // EX541：刚读过一个带 history 的档 ⇒ 认领场景历史并重建回想行（同一次 loadScene 内完成）
         if (GameSave.historyDirty) {
             GameSave.historyDirty = false
@@ -2649,14 +2688,26 @@ class MainActivity : AppCompatActivity() {
             autoSavePc()
             log("schedule: schedall → 全通关档已写（" + ScheduleStore.items.size + " 个 sc=3）")
         }
+        // A1/A5/A11：日程调试开关（release 下 dbgInt 恒返回默认值，等价于「不解析 extra」）
+        renderer.schedSttNew = dbgInt("schedstt", 1) != 0
+        renderer.schedClampNew = dbgInt("schedclamp", 1) != 0
+        renderer.schedDim = dbgInt("scheddim", 0) != 0
+        renderer.schedAnimOn = dbgInt("schedanim", 1) != 0
+        renderer.schedGlossOn = dbgInt("schedgloss", 1) != 0
+        renderer.bmIdx4On = dbgInt("bmidx4", 1) != 0
+        renderer.schedAnimSpeed = (dbgInt("schedspd", 50)).coerceIn(10, 200) / 100f   // EX630：百分比，默认 50=半速
+        // A6：--ei schedday N 临时把今天设为第 N 天（1..23），便于验收多天日历
+        val schedday = dbgInt("schedday", 0)
+        if (schedday in 1..23) Flow.game["schedule_day"] = (schedday - 1).toDouble()
         runCatching { ScheduleStore.initScFlags() }       // PC initFlag0：新档把 9 个起始日程 sc 置 15
         runCatching { ScheduleStore.migrateScStates() }   // PC setupScreen()：sc 迁移 + clear_scn/openTree 解锁
         scheduleFallbackScene = o
         waitingChoice = true
-        // EX608：正式入口——直接进 pm_schedule 地图；点节点=选中，再点同节点=决定。
+        // EX608/A6：先到日历（phase 0），点「今天」格后才进地图（phase 1）
         choices.removeAllViews()
         choices.visibility = View.GONE
-        renderer.schedulePhase = 1
+        renderer.schedulePhase = 0
+        renderer.calFocusDay = ScheduleStore.currentDay()   // EX634：日历焦点初始=今天
         // PC createCursor（8481-8499）：初始选中 clear_scn，无则 1-01。
         val csLbl = Flow.str["clear_scn"]
         val initSel = if (!csLbl.isNullOrBlank()) ScheduleStore.label2index(csLbl) else -1
@@ -2668,65 +2719,51 @@ class MainActivity : AppCompatActivity() {
         renderer.scheduleFadeIn()
         renderer.setScreen("pm_schedule", "normal")
         log("schedule: open map n=" + ScheduleStore.items.size + " sel=" + renderer.scheduleSelected)
-        ui.postDelayed({ runCatching { updateScheduleCursor() } }, 400L)
         pacerKick(); view.requestRender()
     }
 
-    /** 离开日程：隐藏选中框 overlay（信息窗文字已改由 StageRenderer 在 GL 里画，不再用 native TextView）。 */
+    /** 离开日程：选中框已改由 StageRenderer 在 GL 里画，这里不再需要 native overlay（EX630 移除）。 */
     private fun hideScheduleInfo() {
-        scheduleCursorView?.visibility = android.view.View.GONE
-    }
-
-    /** EX607/608：选中框 overlay（GL cursor 只剩黑六边形，暂时用 overlay 四角括号）。 */
-    private fun updateScheduleCursor() {
-        if (scheduleFallbackScene == null || renderer.schedulePhase != 1) {
-            scheduleCursorView?.visibility = android.view.View.GONE
-            return
-        }
-        val c = renderer.scheduleNodeCenter(renderer.scheduleSelected) ?: return
-        var cv = scheduleCursorView
-        if (cv == null) {
-            cv = object : android.view.View(this) {
-                override fun onDraw(canvas: android.graphics.Canvas) {
-                    super.onDraw(canvas)
-                    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-                    p.color = android.graphics.Color.WHITE
-                    p.strokeWidth = 6f
-                    p.style = android.graphics.Paint.Style.STROKE
-                    val inset = 10f; val len = 26f
-                    val r = android.graphics.RectF(inset, inset, width - inset, height - inset)
-                    canvas.drawLine(r.left, r.top, r.left + len, r.top, p)
-                    canvas.drawLine(r.left, r.top, r.left, r.top + len, p)
-                    canvas.drawLine(r.right - len, r.top, r.right, r.top, p)
-                    canvas.drawLine(r.right, r.top, r.right, r.top + len, p)
-                    canvas.drawLine(r.left, r.bottom - len, r.left, r.bottom, p)
-                    canvas.drawLine(r.left, r.bottom, r.left + len, r.bottom, p)
-                    canvas.drawLine(r.right - len, r.bottom, r.right, r.bottom, p)
-                    canvas.drawLine(r.right, r.bottom - len, r.right, r.bottom, p)
-                }
-                override fun onTouchEvent(event: android.view.MotionEvent): Boolean = false
-            }
-            rootView.addView(cv, android.widget.FrameLayout.LayoutParams(170, 170))
-            scheduleCursorView = cv
-        }
-        val vw = view.width
-        val vh = view.height
-        val lp = cv.layoutParams as android.widget.FrameLayout.LayoutParams
-        lp.leftMargin = (c[0] * vw / 960f - 85f).toInt()
-        lp.topMargin = (c[1] * vh / 544f - 85f).toInt()
-        cv.layoutParams = lp
-        cv.visibility = android.view.View.VISIBLE
-        cv.bringToFront()
+        // no-op：GL 选中框随 schedulePhase 离开自动消失
     }
     /** PC ScheduleFunction.calDecideSchedule：写 schedule_his/next/okigae/to_skinship/sc，然后走 nexts */
     private fun pickSchedule(idx: Int) {
-        if (ScheduleStore.alreadySelectedSet().contains(idx)) { log("schedule: idx=" + idx + " 本周目已选，忽略"); return }
+        // A3：PC 无 alreadySelectedSet 硬拦截（hisList 只用于日历图标）；这里仅记日志，不再 return
+        if (ScheduleStore.alreadySelectedSet().contains(idx)) log("schedule: idx=" + idx + " 本周目已选（PC 无此拦截，仅记日志）")
         val o = scheduleFallbackScene ?: return
         val item = ScheduleStore.items.getOrNull(idx) ?: return
-        val ip = ScheduleStore.iconParam(item.label, renderer.isAllSeen())
-        if (ip == 0) { log("schedule: idx=" + idx + " 未开放，忽略"); return }
-        if (ip == 3) { log("schedule: idx=" + idx + " 已通关(sc=3)，拒绝"); return }   // PC decide 8834-8837
-        if (item.label == "2-22" && !ScheduleStore.isTukasaBirthday()) { log("schedule: idx=" + idx + " 2-22 非生日，拒绝"); return }   // PC decide 8839-8842
+        val n0 = ScheduleStore.sceneLabel2Num(item.label)
+        val sc = n0?.let { Flow.getGameArrayFlag("sc" + it.first, it.second, 4) } ?: 0   // A4：读原始 sc，别用 iconParam（allSeen 恒 3 会全拒）
+        // EX650：PC decide()（override.nut:8834-8858）——不可选时播「シナリオ選択不可/ng」弹窗（不再静默 return）
+        if (sc == 0) { log("schedule: idx=" + idx + " 未开放(sc=0) → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }
+        if (sc == 3) { log("schedule: idx=" + idx + " 已通关(sc=3) → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }   // PC decide 8834-8837
+        if (item.label == "2-22" && !ScheduleStore.isTukasaBirthday()) { log("schedule: idx=" + idx + " 2-22 非生日 → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }   // PC decide 8839-8842
+        // A3：PC decide()（override.nut:8860）confirm(YESNO_SCHEDULE_JUMP)，确认后才写档并跳转
+        renderer.setDialogYesNo("YESNO_SCHEDULE_JUMP", focusNo = false) { r ->
+            if (r != 1) { view.requestRender(); return@setDialogYesNo }
+            // EX651（用户："弹窗没消失的时候舞台就出来了"）：PC 的 confirm() 是阻塞的——hide 播完才返回、才走
+            //   calDecideSchedule/onExit。这里以前点「是」立刻 cb → decideSchedule（clearScreen+loadScene），
+            //   而弹窗 hide 才刚起步（60ms 后才 clearDialog、再淡出 ~0.5s）⇒ 舞台露在淡出的弹窗后面。
+            //   改成：等 renderer.dialogOpen() 变 false（hide 播完）再切剧本。
+            waitDialogClosedThen { decideSchedule(idx, o, item) }
+        }
+        view.requestRender()
+    }
+
+    /** EX651：等弹窗 hide 播完（dlgState 清空）再执行 action；最多等 ~2s 兜底。 */
+    private fun waitDialogClosedThen(action: () -> Unit) {
+        var tries = 0
+        val run = object : Runnable {
+            override fun run() {
+                if (!renderer.dialogOpen() || tries++ >= 60) { action(); return }
+                ui.postDelayed(this, 30L)
+            }
+        }
+        ui.postDelayed(run, 30L)
+    }
+
+    /** PC decide() 确认后的落点（原 pickSchedule 后半段：写档 + 跳转）。 */
+    private fun decideSchedule(idx: Int, o: JSONObject, item: ScheduleStore.Item) {
         val day = ScheduleStore.currentDay()
         val dayIdx = day - 1
         val next = "PM" + item.label + ".txt"
@@ -2745,6 +2782,12 @@ class MainActivity : AppCompatActivity() {
         log("schedule: pick idx=" + idx + " label=" + item.label + " type=" + item.type +
             " day=" + day + " next=" + next)
         autoSavePc()
+        // EX624（验收截图）：决定后必须清掉 pm_schedule 整屏面板 + 相位归零，否则 StageRenderer 整屏面板分支
+        // 一直 drawScreen 后 return、ADV 场景永远不渲染（截图左上角已跳 pm1-01、画面仍停在日程地图）。
+        // 转场安全：clearScreen 只清 screenStateName、不动 bgFiles/chars，loadScene 的 systemTransition(500)
+        // 仍用上一 ADV 舞台做淡出，不会黑闪；确认框由 ADV 分支继续画到 60ms 后 hide。
+        renderer.schedulePhase = 0
+        renderer.clearScreen()
         val nk = nextKeyOf(o)
         if (nk == null) { status.text = "END(schedule): " + o.optString("title", ""); return }
         if (nk.startsWith("|")) { status.text = "RETURN"; return }
@@ -4440,6 +4483,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit().clear().apply()
         // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
         Flow.resetSlot()
+        runCatching { ScheduleStore.initScFlags() }   // A8：新档即置 9 个起始日程 sc=15（PC initFlag0）
         // EX418：NEW GAME = 唯一需要"重新评估解锁"的时刻之一（换了一档），允许降级成禁用
         runCatching { renderer.refreshIslaEnabled() }
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -6363,11 +6407,12 @@ class MainActivity : AppCompatActivity() {
     private fun hasSkinLikability(): Boolean =
         Flow.sys.containsKey("sys_isla") || Flow.game.containsKey("isla")
 
-    private fun openSkinship() {
+    private fun openSkinship(fromAdv: Boolean = false) {
         // EX273：已经在房间里就别再来一次。实测（2026-11-12 22:35:14）连点两下 ISLA 会在 232ms 内
         // 触发两次 openSkinship：skinSessionGen/skinEnterGen 双递增、两套在途回调互相作废，
         // 之后画面上出现过"UI 缺块"（裁剪窗被算坏）。重复入口直接忽略。
         if (inSkinship) { log("skinship: 已在房间，忽略重复 openSkinship"); return }
+        inSkinshipFromAdv = fromAdv
         AudioPlayer.stopBgm(500)
         skinCamEaseGen++          // 作废上一轮换装缩放复位缓动
         skinCamScale = 1f
@@ -6633,6 +6678,8 @@ class MainActivity : AppCompatActivity() {
     /** 上一次把 move 事件转给页面（CSS px）的时间，用来把 60~120Hz 的 move 限到 ~60Hz。 */
     private var lastSkinPointerAt = 0L
     @Volatile private var inSkinship = false
+    /** A7：本次进房是否来自 ADV 剧本（fromAdv=true 时退出回日程，而非回标题）。 */
+    @Volatile private var inSkinshipFromAdv = false
     /** EX254：拖动拖尾用独立 Surface（setZOrderOnTop，透明） */
     private var skinDragFxView: SkinshipDragFxView? = null
     /** skinship 里角色是逐帧纹理轮播，必须持续重绘（否则停在最后一帧） */
@@ -8028,14 +8075,29 @@ class MainActivity : AppCompatActivity() {
         skinCamDyModel = 0f
         renderer.resetSkinshipCamera()
         ui.removeCallbacks(skinTick)
-        renderer.clearScreen()
-        // EX365（复核 P1-6）：PC `exitFunc` 的 m_next_focus = 5（ISLA 那一项）⇒ 粉线落在徽章上。
-        renderer.setTitle("menu", fromExtra = true, focusIndex = 5)
-        AudioPlayer.stopBgm(300)
-        startTitleBgm()
+        if (inSkinshipFromAdv) {
+            // A7：PC exitSkinship(fromAdv) —— 写 schedule_day=tempDay、skinship_next=sel_sche_%02d.ks，回日程日历
+            val day = ScheduleStore.currentDay()          // tempDay = schedule_day+1 (1..23)
+            Flow.game["schedule_day"] = day.toDouble()    // PC exitSkinship: setFlag("schedule_day", tempDay)
+            Flow.str["skinship_next"] = "sel_sche_%02d.ks".format(day)
+            Flow.str["costume"] = "0"
+            runCatching { autoSavePc() }   // EX633：schedule_day 落盘（否则 force-stop 重启回 day1）
+            inSkinshipFromAdv = false
+            renderer.clearScreen()
+            AudioPlayer.stopBgm(300)
+            runCatching { loadScene(Flow.keyOf(Flow.str["skinship_next"]!!, "")) }
+                .onFailure { renderer.setTitle("menu", fromExtra = true, focusIndex = 5); startTitleBgm() }
+            log("skinship: exit fromAdv -> back to schedule day=" + day)
+        } else {
+            renderer.clearScreen()
+            // EX365（复核 P1-6）：PC exitFunc 的 m_next_focus = 5（ISLA 那一项）⇒ 粉线落在徽章上。
+            renderer.setTitle("menu", fromExtra = true, focusIndex = 5)
+            AudioPlayer.stopBgm(300)
+            startTitleBgm()
+            log("skinship: back -> title menu (focus=5)")
+        }
         pacerKick()
         view.requestRender()
-        log("skinship: back -> title menu (focus=5)")
     }
 
     /**
