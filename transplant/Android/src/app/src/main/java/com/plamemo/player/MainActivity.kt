@@ -55,6 +55,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingScene: String? = null
     /** 冷启动时发现上次在游戏中未正常回标题（cleanTitle=false）：提示"继续上次"，不静默恢复。 */
     private var resumePromptPending = false
+    /** 房间内挂起用的伪场景键（sel_skin_XX.ks）；loadScene 看到它直接重进房间。null=不在房间。 */
+    private var skinRoomResumeKey: String? = null
+    /** WebView 失败后是否已经重建重试过一次；再次失败则体面退出房间（审查项 5）。 */
+    private var webRetryDone = false
     /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
     private var scheduleFallbackScene: JSONObject? = null
     private var schedTouchX = 0f
@@ -1581,9 +1585,9 @@ class MainActivity : AppCompatActivity() {
         pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
         pendingLi = sp.getInt("li", -1)
         pendingBgm = sp.getString("bgm", "") ?: ""
-        // 上次是在游戏中（onPause/show 写了 cleanTitle=false）就保留"继续上次"提示；
+        // "继续上次"弹窗只在调试构建显示（用户要求：正式包不弹）；上次在游戏中（cleanTitle=false）才保留。
         // 正常回标题/标题退出时 cleanTitle=true，不打扰。调试 extras 下面会关掉这个提示。
-        resumePromptPending = pendingScene != null && pendingLi >= 0 && !sp.getBoolean("cleanTitle", true)
+        resumePromptPending = debugBuild && pendingScene != null && pendingLi >= 0 && !sp.getBoolean("cleanTitle", true)
         // 调试入口（不影响正常流程）：
         //   adb shell am start -n com.plamemo.player/.MainActivity --es scene "pm01_01.txt|*start" --ei li 47
         // 调试入口（避开 shell 的 | 和 * —— 分两段传）：
@@ -2338,7 +2342,7 @@ class MainActivity : AppCompatActivity() {
         startTitleBgm()
         log("title: card")
         scheduleOp()
-        if (resumePromptPending) {
+        if (resumePromptPending && debugBuild) {
             resumePromptPending = false
             ui.postDelayed({ maybePromptResume() }, 900L)
         }
@@ -2346,10 +2350,13 @@ class MainActivity : AppCompatActivity() {
 
     /** 冷启动「继续上次」提示：默认焦点在否；是 → 用 SP 的当前行（onPause 已写 flags/bgm）恢复。 */
     private fun maybePromptResume() {
+        if (!debugBuild) return   // 正式包不弹"继续上次"（用户要求；仅调试构建保留）
         if (titleMode != true || renderer.titleStateName() == null) return
         val sp = getSharedPreferences("save", 0)
-        val sc = sp.getString("scene", "") ?: ""
-        if (sc.isBlank() || sp.getInt("li", -1) < 0) return
+        val rr = readResume()
+        val sc = rr?.first ?: sp.getString("scene", "") ?: ""
+        val liNow = rr?.second ?: sp.getInt("li", -1)
+        if (sc.isBlank() || liNow < 0) return
         runCatching {
             renderer.setDialogTestText("检测到上次未完成的进度。\n是否继续上次的位置？")
             renderer.setDialogYesNo("YESNO_INIT", focusNo = false) { r ->
@@ -2363,7 +2370,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun resumeFromSp() {
         val sp = getSharedPreferences("save", 0)
-        val sc = sp.getString("scene", "") ?: ""
+        val rr = readResume()
+        val sc = rr?.first ?: sp.getString("scene", "") ?: ""
         if (sc.isBlank()) return
         val fl = sp.getString("flags", null)
         if (fl != null) applyFlags(fl)
@@ -2371,8 +2379,8 @@ class MainActivity : AppCompatActivity() {
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
-        pendingBgm = sp.getString("bgm", "") ?: ""
-        pendingLi = sp.getInt("li", -1)
+        pendingBgm = rr?.third ?: (sp.getString("bgm", "") ?: "")
+        pendingLi = rr?.second ?: sp.getInt("li", -1)
         pendingScene = sc
         log("resume prompt → 继续上次 " + sc + "#" + pendingLi)
         beginGame()
@@ -4876,6 +4884,7 @@ class MainActivity : AppCompatActivity() {
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
         getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i)
             .putBoolean("cleanTitle", false).apply()
+        writeResume(sceneKey, i, curBgm, "line")
         val mv = o.optString("mv", "")
         if (mv.isNotEmpty()) { playMovie(mv); return }
         // 背景是【数组】：stage/layer 全部图层，已按 zpos 降序（老数据是字符串，兼容）
@@ -4894,23 +4903,7 @@ class MainActivity : AppCompatActivity() {
         val text = o.optString("t", "")
         val who = o.optString("s", "")
         // 退场的立绘：上一行还在、这一行没了 —— 按 (1−t) 淡出，别让它「啪」地消失
-        val goneArr = o.optJSONArray("gone")
-        val gone = ArrayList<CharSpec>(goneArr?.length() ?: 0)
-        if (goneArr != null) for (k in 0 until goneArr.length()) {
-            val e = goneArr.getJSONArray(k)
-            gone.add(CharSpec(
-                e.getString(0), e.getString(1),
-                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
-                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
-                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
-                e.optString(8, ""),
-                (e.optDouble(9, 100.0) / 100.0).toFloat(),
-                if (fadeOverride > 0) fadeOverride else e.optInt(14, 300),
-                e.optDouble(11, e.getDouble(2)).toFloat(),
-                e.optInt(12, 0),
-                true
-            ))
-        }
+        val gone = parseGone(o.optJSONArray("gone"))
         // 情绪符号（汗滴/问号/闪电）：[[motion 名, xpos, ypos], …]
         val emoArr = o.optJSONArray("emo")
         val emos = ArrayList<EmoSpec>(emoArr?.length() ?: 0)
@@ -5154,6 +5147,28 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()
     }
 
+    /** 立绘退场快照（gone 元组与 c 同布局 + 第 14 位淡出时长）；行与 delayrun 的 dv 共用。 */
+    private fun parseGone(a: JSONArray?): ArrayList<CharSpec> {
+        val out = ArrayList<CharSpec>(a?.length() ?: 0)
+        if (a == null) return out
+        for (k in 0 until a.length()) {
+            val e = a.getJSONArray(k)
+            out.add(CharSpec(
+                e.getString(0), e.getString(1),
+                e.getDouble(2).toFloat(), e.getDouble(3).toFloat(),
+                e.getDouble(4).toFloat(), e.getDouble(5).toFloat(),
+                e.getDouble(6).toFloat(), e.getDouble(7).toFloat(),
+                e.optString(8, ""),
+                (e.optDouble(9, 100.0) / 100.0).toFloat(),
+                if (fadeOverride > 0) fadeOverride else e.optInt(14, 300),
+                e.optDouble(11, e.getDouble(2)).toFloat(),
+                e.optInt(12, 0),
+                true
+            ))
+        }
+        return out
+    }
+
     private fun parseEmos(a: JSONArray?): ArrayList<EmoSpec> {
         val out = ArrayList<EmoSpec>(a?.length() ?: 0)
         if (a == null) return out
@@ -5203,6 +5218,7 @@ class MainActivity : AppCompatActivity() {
             val bgF = fadeArr(e, "bgt", bg.size)
             val cgF = fadeArr(e, "cgt", cg.size)
             val emos = parseEmos(e.optJSONArray("emo"))
+            val gone = parseGone(e.optJSONArray("gone"))
             val bgXY = readXY(e, "bgxy", bg.size)
             val cgXY = readXY(e, "cgxy", cg.size)
             val bgAnimY = parseAnims(e.optJSONArray("bgay"))
@@ -5213,7 +5229,7 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({
                 if (g != dvGen) return@postDelayed
                 renderer.applyEventStage(bg, bgF, cs, cg, cgF, emos, bgXY, cgXY,
-                    bgAnimY = bgAnimY, cgAnimY = cgAnimY)
+                    bgAnimY = bgAnimY, cgAnimY = cgAnimY, gone = gone)
                 if (bgmStop) {
                     val sf = if (skipMode && !autoMode) 0 else e.optInt("bgmSF", 0)
                     curBgm = ""
@@ -5228,6 +5244,7 @@ class MainActivity : AppCompatActivity() {
                 playSeEvents(se)
                 pacerKick(); view.requestRender(); animateFor(900L)
                 log("dv: at=" + at + "ms c=" + cs.size + " bg=" + bg.size +
+                    (if (gone.isNotEmpty()) " gone=" + gone.size else "") +
                     (if (se != null) " se=" + se.length() else ""))
             }, at)
         }
@@ -5548,17 +5565,22 @@ class MainActivity : AppCompatActivity() {
     private fun txNow(): Int = runCatching { lines.getJSONObject(li).optInt("tx", -1) }.getOrDefault(-1)
 
     /** PC point 反解出的文本下标 -> 本移植的 lines 下标（tx 单调） */
-    private fun liForTx(tx: Int): Int {
-        if (lines.length() == 0) return 0
+    /** tx → 行下标；读档时必须传**目标场景**的 lines（以前用当前旧场景，跨场景读档会指错行）。 */
+    private fun liForTx(tx: Int, ls: JSONArray? = lines): Int {
+        val arr = ls ?: lines
+        if (arr.length() == 0) return 0
         var best = 0
-        for (i in 0 until lines.length()) {
-            val t = lines.optJSONObject(i)?.optInt("tx", -1) ?: -1
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i)?.optInt("tx", -1) ?: -1
             if (t < 0) continue
             if (t <= tx) best = i
             if (t >= tx) return i
         }
         return best
     }
+
+    private fun targetLi(key: String, tx: Int): Int =
+        liForTx(tx, runCatching { getScene(key)?.optJSONArray("lines") }.getOrNull() ?: lines)
 
     private fun saveCfg(): GameSave.Cfg = GameSave.Cfg(
         setVolBgm.toDouble(), setVolSe.toDouble(), setVolVoice.toDouble(),
@@ -5774,9 +5796,10 @@ class MainActivity : AppCompatActivity() {
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""
-        pendingLi = liForTx(tx)
+        pendingLi = targetLi(key, tx)
+        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave quick load page=" + s.page + " idx=" + s.index +
-                " " + key + " point=" + s.point + " tx=" + tx)
+                " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
     }
 
@@ -5800,7 +5823,7 @@ class MainActivity : AppCompatActivity() {
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""
-        pendingLi = liForTx(tx)
+        pendingLi = targetLi(key, tx)
         val point = (qd["point"] as? Number)?.toInt() ?: 0
         log("PcSave quick load quickdata " + key + " point=" + point + " tx=" + tx)
         loadScene(key)
@@ -5892,6 +5915,44 @@ class MainActivity : AppCompatActivity() {
         log("title → game（读档入口）")
     }
 
+    /**
+     * 独立 resume 档（审查项 4）：filesDir/session/resume.json，与 PC 的 save/0000+0001 完全分离。
+     * 只存"上次行位置 + BGM + 时间/原因"；完整 flags 仍在 SP/自动档里，冷启动提示优先读它。
+     */
+    private fun sessionFile() = java.io.File(filesDir, "session/resume.json")
+
+    private fun writeResume(scene: String, line: Int, bgm: String, reason: String) {
+        if (scene.isBlank() || line < 0) return
+        runCatching {
+            val f = sessionFile()
+            f.parentFile?.mkdirs()
+            val o = org.json.JSONObject()
+                .put("version", 1).put("scene", scene).put("li", line).put("bgm", bgm)
+                .put("savedAt", System.currentTimeMillis()).put("reason", reason)
+            val tmp = java.io.File(f.parentFile, "resume.json.tmp")
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
+        }
+    }
+
+    private fun readResume(): Triple<String, Int, String>? = runCatching {
+        val f = sessionFile()
+        if (!f.exists() || f.length() == 0L) return@runCatching null
+        val o = org.json.JSONObject(f.readText())
+        val sc = o.optString("scene", "")
+        val li2 = o.optInt("li", -1)
+        if (o.optInt("version", 0) != 1 || sc.isBlank() || li2 < 0) return@runCatching null
+        Triple(sc, li2, o.optString("bgm", ""))
+    }.getOrNull()
+
+    /** 读档后立刻把"当前行指针 + flags"写进 SP：读档后马上被杀也不会回到旧档（审查项 4）。 */
+    private fun markLoadedPointer(key: String, p: Int) {
+        getSharedPreferences("save", 0).edit()
+            .putString("scene", key).putInt("li", p).putString("bgm", "")
+            .putBoolean("cleanTitle", false).apply()
+        saveFlags()
+    }
+
     private fun loadSlot(i: Int) {
         if (i == 0) { if (loadAutoFromPc()) return; loadSlotSp(0); return }
         val s = runCatching { saveStore.readSlot(0, i - 1) }.getOrNull()
@@ -5906,7 +5967,8 @@ class MainActivity : AppCompatActivity() {
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""                 // [G] PC 格式里没有 BGM 字段，loadScene 用 bgmBefore(li) 回扫
-        pendingLi = liForTx(tx)
+        pendingLi = targetLi(key, tx)
+        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
     }
@@ -5926,7 +5988,8 @@ class MainActivity : AppCompatActivity() {
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""
-        pendingLi = liForTx(tx)
+        pendingLi = targetLi(key, tx)
+        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load page=" + page + " slot=" + slot + " " + key + " point=" + s.point + " tx=" + tx)
         loadScene(key)
     }
@@ -5942,7 +6005,8 @@ class MainActivity : AppCompatActivity() {
             if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
             pendingBgm = ""
-            pendingLi = liForTx(tx)
+            pendingLi = targetLi(key, tx)
+            runCatching { markLoadedPointer(key, pendingLi) }
             log("PcSave load auto " + key + " point=" + s.point + " tx=" + tx)
             loadScene(key)
             true
@@ -5975,6 +6039,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = bgm
         pendingLi = li2
+        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", false).apply()
         log("load slot(SP) " + i + " " + sc + "#" + li2)
         loadScene(sc)
     }
@@ -6568,7 +6633,14 @@ class MainActivity : AppCompatActivity() {
         // 触发两次 openSkinship：skinSessionGen/skinEnterGen 双递增、两套在途回调互相作废，
         // 之后画面上出现过"UI 缺块"（裁剪窗被算坏）。重复入口直接忽略。
         if (inSkinship) { log("skinship: 已在房间，忽略重复 openSkinship"); return }
+        // 每次进房先尝试官方 WebView；--ei webfallback 1 可强制 native 后备（但 native 素材 eluna/ 当前包内没有时仍走 WebView）
+        webRetryDone = false
+        USE_WEBGL_CHARACTER = if (intent?.getIntExtra("webfallback", 0) == 1) {
+            if (hasNativeSkinAssets()) false else { log("skinship: --ei webfallback 但 assets/eluna 缺失，改用 WebView"); true }
+        } else true
         inSkinshipFromAdv = fromAdv
+        // 房间内被挂起/杀进程：SP 里写 sel_skin_XX.ks，冷启动"继续上次"由 loadScene 重进房间
+        skinRoomResumeKey = "sel_skin_%02d.ks".format(ScheduleStore.currentDay() - 1)
         AudioPlayer.stopBgm(500)
         skinCamEaseGen++          // 作废上一轮换装缩放复位缓动
         skinCamScale = 1f
@@ -6714,8 +6786,8 @@ class MainActivity : AppCompatActivity() {
             else -> { skinFrameS = 0.720f; skinFrameDy = 205 }
         }
     }
-    /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何那条老路 */
-    private val USE_WEBGL_CHARACTER = true
+    /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何/PNG 那条老路（WebView 失败时降级） */
+    @Volatile private var USE_WEBGL_CHARACTER = true
     /** 页面 CSS px ↔ 物理 px 的换算（WebView 报的 dpr；平板是 2） */
     @Volatile private var skinWebDpr = 2f
     /** 好感度档位 0=bad/1=normal/2=good，触摸台词按它选组。 */
@@ -6855,6 +6927,7 @@ class MainActivity : AppCompatActivity() {
      * 换成舞台 px 要除以"舞台→CSS"的系数 k = min(cssW/960, cssH/544)。
      */
     private fun pollFukiOffset() {
+        if (!USE_WEBGL_CHARACTER) return
         val w = skinWeb ?: return
         try {
             w.evaluateJavascript("(function(){ if(!window.__native||!__native.charOffset) return ''; " +
@@ -6871,6 +6944,45 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (t: Throwable) {}
     }
+    /**
+     * WebView 失败降级（审查项 5）：渲染进程丢失 / ready 超时 / 主文档二次失败 ⇒ 切 eluna 原生几何/PNG 后备。
+     * 不退出房间；保留 pm_skinship 的 UI overlay，角色由 loadSkinshipCharacter() 接管绘制。
+     */
+    private fun hasNativeSkinAssets(): Boolean =
+        runCatching { assets.open("eluna/body.psb").use { true } }.getOrDefault(false)
+
+    private fun fallbackSkinshipToNative(reason: String) {
+        if (!inSkinship) return
+        if (!hasNativeSkinAssets()) {
+            // 当前全量包没有 assets/eluna（native 几何/PNG 后备素材）⇒ 先重建 WebView 重试一次；
+            // 再失败就带提示退出房间，不把玩家留在黑房里（审查项 5）。
+            if (!webRetryDone) {
+                webRetryDone = true
+                AppLog.w("PMEmote", "skinship: WebView 不可用（" + reason + "）；native 素材缺失 → 重建 WebView 重试")
+                runCatching { destroySkinWeb() }
+                showSkinWeb(true, visible = false)
+                val gen = ++skinEnterGen
+                waitPageReadyThenEnter(gen, 0)
+            } else {
+                AppLog.e("PMEmote", "skinship: WebView 二次失败（" + reason + "）→ 退出房间")
+                ui.post {
+                    if (!inSkinship) return@post
+                    android.widget.Toast.makeText(this, "房间角色加载失败，已退出", android.widget.Toast.LENGTH_LONG).show()
+                    closeSkinship()
+                }
+            }
+            return
+        }
+        if (USE_WEBGL_CHARACTER) {
+            USE_WEBGL_CHARACTER = false
+            AppLog.w("PMEmote", "skinship: WebView 不可用（" + reason + "）→ 降级 native 几何/PNG 后备")
+        }
+        runCatching { showSkinWeb(false) }
+        if (!renderer.skinshipOpen()) enterRoomNow(skinEnterGen)
+        loadSkinshipCharacter()
+        pacerKick(); view.requestRender()
+    }
+
     private fun loadSkinshipCharacter() {
         if (skinCharLoading || renderer.hasSkinshipCharacter()) return
         skinCharLoading = true
@@ -7077,9 +7189,12 @@ class MainActivity : AppCompatActivity() {
                     val poseNames5 = (0 until 5).map { posePrefix + "待機ポーズ0" + it }
                     val cacheDir = java.io.File(dir, "geo_cache")
                     cacheDir.mkdirs()
-                    val cacheKey = "blink_" + geoCount + "_" + posePrefix + "_" +
-                        java.io.File(dir, "body.psb").length() + "_" +
-                        java.io.File(dir, "head.psb").length()
+                    // 缓存键含 大小+mtime+EMG2 版本：只查 length>0 会把旧产物/升级格式后的空帧当命中（审查项 5）
+                    val bodyF = java.io.File(dir, "body.psb")
+                    val headF = java.io.File(dir, "head.psb")
+                    val cacheKey = "emg2_" + geoCount + "_" + posePrefix + "_" +
+                        bodyF.length() + "_" + bodyF.lastModified() + "_" +
+                        headF.length() + "_" + headF.lastModified()
                     val loopTicks = 181f
                     val step = loopTicks / geoCount
                     val msPerFrame = step * 1000f / 60f
@@ -7634,17 +7749,19 @@ class MainActivity : AppCompatActivity() {
      */
     private fun waitPageReadyThenEnter(gen: Int, tries: Int) {
         if (gen != skinEnterGen || !inSkinship) return
+        if (!USE_WEBGL_CHARACTER) { enterRoomNow(gen); return }   // 已决定走 native 后备（--ei webfallback 1 或降级后）
         val w = skinWeb
-        if (w == null) { enterRoomNow(gen); return }
+        if (w == null) { fallbackSkinshipToNative("webview null"); return }
         try {
             w.evaluateJavascript("(window.__native && window.__native.ready && window.__native.ready()) ? 1 : 0") { r ->
                 ui.post {
                     if (gen != skinEnterGen || !inSkinship) return@post
-                    if (r == "1" || tries >= 75) enterRoomNow(gen)
+                    if (r == "1") enterRoomNow(gen)
+                    else if (tries >= 75) fallbackSkinshipToNative("ready timeout")
                     else ui.postDelayed({ waitPageReadyThenEnter(gen, tries + 1) }, 80)
                 }
             }
-        } catch (t: Throwable) { enterRoomNow(gen) }
+        } catch (t: Throwable) { fallbackSkinshipToNative("ready probe exception") }
     }
 
     /** 真正的"进房"：关标题 → 画房间 → 显示角色 → 开始跑 UI 快照 */
@@ -7679,6 +7796,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {
         val web = skinWeb
+        if (!USE_WEBGL_CHARACTER) { web?.visibility = android.view.View.GONE; return }
         if (!show) {
             web?.visibility = android.view.View.GONE
             return
@@ -7751,6 +7869,9 @@ class MainActivity : AppCompatActivity() {
                             lastReloadAt = now
                             log("skinship: 主文档加载失败 → 自动重载一次")
                             v.postDelayed({ if (inSkinship && skinWeb === v) v.reload() }, 400)
+                        } else {
+                            // 15s 内第二次主文档失败：不再无限重载，切 native 后备（审查项 5）
+                            v.post { if (inSkinship && skinWeb === v) fallbackSkinshipToNative("main frame error") }
                         }
                     }
                 }
@@ -7759,8 +7880,8 @@ class MainActivity : AppCompatActivity() {
                     v: android.webkit.WebView,
                     detail: android.webkit.RenderProcessGoneDetail?,
                 ): Boolean {
-                    log("skinship: 渲染进程丢失 didCrash=" + (detail?.didCrash() ?: false) + " → 退出房间并重建")
-                    v.post { if (inSkinship && skinWeb === v) { closeSkinship() } }
+                    log("skinship: 渲染进程丢失 didCrash=" + (detail?.didCrash() ?: false) + " → 降级 native 后备")
+                    v.post { if (inSkinship && skinWeb === v) fallbackSkinshipToNative("render process gone") }
                     return true
                 }
             }
@@ -8116,6 +8237,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pollSkinWebBounds(w: android.webkit.WebView, tries: Int, gen: Int = skinSessionGen) {
+        if (!USE_WEBGL_CHARACTER) return   // 已降级 native 后备，不再轮询死掉的 WebView
         // 2026-11-09（交叉检查·可疑 9）：WebView 销毁/重进之间，上一会话的在途回调可能把旧 transform
         // 写回（和 resetSkinshipTransientState 的 skinMScale=0 互相覆盖）。用会话号丢弃过期回调。
         if (gen != skinSessionGen) return
@@ -8237,6 +8359,7 @@ class MainActivity : AppCompatActivity() {
         skinCamDyModel = 0f
         renderer.resetSkinshipCamera()
         ui.removeCallbacks(skinTick)
+        skinRoomResumeKey = null
         if (inSkinshipFromAdv) {
             // A7：PC exitSkinship(fromAdv) —— 写 schedule_day=tempDay、skinship_next=sel_sche_%02d.ks，回日程日历
             val day = ScheduleStore.currentDay()          // tempDay = schedule_day+1 (1..23)
@@ -8274,6 +8397,7 @@ class MainActivity : AppCompatActivity() {
         // 再 QUICK LOAD 只能回到旧检查点（审查项 4）。
         runCatching { autoSavePc(advance = false) }
         runCatching { writeSystemData() }
+        writeResume(sceneKey, li, curBgm, "backToTitle")
         getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
         AudioPlayer.stopVoice()
         AudioPlayer.stopBgm(300)
@@ -8621,8 +8745,16 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         // onPause 之后再用 onStop 兜一次（部分机型/进程回收只保证走到 onStop）；同一槽覆盖，不推进 autopoint。
-        if (!titleMode && sceneKey.isNotBlank() && lines.length() > 0) {
-            runCatching { saveFlags(); autoSavePc(advance = false) }
+        if (!titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
+            runCatching { saveFlags(); autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "stop") }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+            !titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
+            runCatching { saveFlags(); autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "trim") }
         }
     }
 
@@ -8638,13 +8770,21 @@ class MainActivity : AppCompatActivity() {
         }
         if (titleMode) {
             getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
+        } else if (inSkinship && skinRoomResumeKey != null) {
+            // 房间内挂起：不写旧 ADV 场景的自动档（否则恢复会回到进房前的旧行）；
+            // SP 指针写房间伪键，冷启动"继续上次"重进房间（审查项 4）。
+            getSharedPreferences("save", 0).edit()
+                .putString("scene", skinRoomResumeKey).putInt("li", 0).putString("bgm", "")
+                .putBoolean("cleanTitle", false).apply()
+            writeResume(skinRoomResumeKey!!, 0, "", "room")
         } else {
             getSharedPreferences("save", 0).edit()
                 .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm)
                 .putBoolean("cleanTitle", false).apply()
+            writeResume(sceneKey, li, curBgm, "pause")
         }
         saveFlags()
-        autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转（审查项 4）
+        if (!inSkinship) autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转（审查项 4）
         // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
         PerfMode.setPlaying(this, false)
         // EX467：进后台就停节拍器（不再每帧 requestRender），PC 也是 suspend 冻结

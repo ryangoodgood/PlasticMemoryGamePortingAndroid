@@ -150,6 +150,8 @@ class StageRenderer(
     /** 立绘自己的动画起点（淡入 / xpos MoveAction）。与 bg/CG 的 animStart 分开：
      *  同角色同 ax 的连续行保留起点（PC moving 不重启），bg/CG 换图仍按本行重新淡入。 */
     @Volatile private var charAnimStart = 0L
+    /** 退场残影自己的淡出起点（delayrun 的 dv gone 不能用角色进场时钟，否则会瞬间消失）。 */
+    @Volatile private var goneAnimStart = 0L
     /* 消息窗「弹出来」的动画起点。PC 版是 pm_main 里 MSGWIN/show 的 E-mote 时间线
        （mes_ring1/mes_ring2 两个环形子动效），完全照搬要跑 E-mote 插值；
        这里先做一个同调性的近似：整窗淡入 + 上移 10px，名字板再晚 60ms 淡入。 */
@@ -249,6 +251,7 @@ class StageRenderer(
         // EX578：新台词进来 = PC tag_msgon（if !msgWinState → msgon）；取消上一句之间的 hide
         if (body.isNotEmpty() || who.isNotEmpty()) msgWinHideT0 = 0L
         revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
+        goneAnimStart = if (gone.isNotEmpty()) revealStart else 0L
         animStart = if (animT0 > 0L) animT0 else revealStart
         // 同角色同 ax（cs 相同）：保留正在跑的立绘动画；否则从 preview/本行起点重播
         charAnimStart = if (sameChars && charAnimStart > 0L) charAnimStart
@@ -296,7 +299,8 @@ class StageRenderer(
         emo: List<EmoSpec>, bgXY: List<FloatArray>, cgXY: List<FloatArray>,
         trMs: Int = 0, trRule: String = "", trVague: Int = 64,
         bgAnimY: List<FloatArray?> = emptyList(), bgAnimX: List<FloatArray?> = emptyList(),
-        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList()
+        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList(),
+        gone: List<CharSpec>? = null
     ) {
         if (trMs > 0) {
             prevStageBgs = bgFiles; prevStageChars = chars; prevStageCgs = cgFiles
@@ -321,8 +325,14 @@ class StageRenderer(
         bgFiles = bg; bgFade = bgF; chars = cs; cgFiles = cg; cgFade = cgF
         emos = emo
         // 事件里的新立绘从「事件这一拍」开始播淡入/位移（PC 是 envupdate 当场生效）；同角色则保留 moving
-        animStart = android.os.SystemClock.uptimeMillis()
+        val evNow = android.os.SystemClock.uptimeMillis()
+        animStart = evNow
         if (!sameChars || charAnimStart <= 0L) charAnimStart = animStart
+        // delayrun 的退场残影：这一拍才消失的立绘从 evNow 开始淡出
+        if (gone != null) {
+            goneChars = gone
+            goneAnimStart = if (gone.isNotEmpty()) evNow else 0L
+        }
         val nk = emo.joinToString(",") { it.name }
         if (nk != emoKey) { emoKey = nk; emoStart = android.os.SystemClock.uptimeMillis() }
     }
@@ -342,7 +352,7 @@ class StageRenderer(
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
         revealStart = s(revealStart); winStart = s(winStart); waitEpoch = s(waitEpoch)
-        animStart = s(animStart); emoStart = s(emoStart); charAnimStart = s(charAnimStart)
+        animStart = s(animStart); emoStart = s(emoStart); charAnimStart = s(charAnimStart); goneAnimStart = s(goneAnimStart)
         if (transMs > 0) transStart = s(transStart)
         if (btMs > 0) btStart = s(btStart)
         if (bgAnimT0 > 0L) bgAnimT0 = s(bgAnimT0)
@@ -2012,14 +2022,15 @@ class StageRenderer(
     private fun drawChar(c: CharSpec) {
         val m = meta.optJSONObject(c.file) ?: return
         val now = android.os.SystemClock.uptimeMillis()
-        val tt = if (c.animMs > 0) ((now - charAnimStart).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
+        val animT0 = if (c.fadeOut) goneAnimStart else charAnimStart
+        val tt = if (c.animMs > 0) ((now - animT0).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
         val ease = tt * tt * (3f - 2f * tt)
         val alpha = (if (c.fadeOut) (1f - ease) * c.alpha else ease * c.alpha) * globalAlpha
         if (alpha <= 0.01f) return
         // 小幅移动（xpos MoveAction）：按播放头在相邻关键点之间插值
         var animDx = 0f
         c.ax?.let { a ->
-            val el = (android.os.SystemClock.uptimeMillis() - charAnimStart).toFloat()
+            val el = (android.os.SystemClock.uptimeMillis() - animT0).toFloat()
             var i = 0
             while (i + 3 < a.size && el >= a[i + 2]) i += 2
             if (i + 3 < a.size) {
@@ -4304,7 +4315,7 @@ class StageRenderer(
      * 场景首行本来就该是"黑 + 文字"（pm00_01 前 5 行 `bg=[]`），清干净后首帧就是黑。
      */
     fun resetStage() {
-        charAnimStart = 0L
+        charAnimStart = 0L; goneAnimStart = 0L
         bgFiles = emptyList(); bgFade = IntArray(0)
         prevBgs = emptyList(); prevCgs = emptyList()
         chars = emptyList(); goneChars = emptyList(); emos = emptyList(); emoKey = ""
