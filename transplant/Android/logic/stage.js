@@ -196,7 +196,23 @@ function applyCmd(v, st, rowIdx, delayThreshold) {
   if (v[0] === "sysmovie") { st.movie = v[2]; st.msgoff = true; return; }
   if (v[0] === "msgoff") { st.msgoff = true; return; }
   if (v[0] === "msgon") { st.msgoff = false; return; }
-  if (v[0] === "stopaction") { for (const nm in st.objs) st.objs[nm].anims = {}; return; }
+  if (v[0] === "stopaction") {
+    // PC action.nut:552-566 Action.stopAction：startValue → doFirst → endValue → doComplete，
+    // 即**跳到终点值再停**（settle），不是清掉动画后留在中途/回基准。审查项 3-F。
+    for (const nm in st.objs) {
+      const o = st.objs[nm];
+      if (!o || !o.anims) continue;
+      for (const pn in o.anims) {
+        const an = o.anims[pn];
+        if (!an || !Array.isArray(an.list)) continue;
+        const base = typeof o.action[pn] === "number" ? o.action[pn] : 0;
+        const fin = evalAnim(an.list, 1e9, base);
+        if (isFinite(fin)) o.action[pn] = fin;
+      }
+      o.anims = {};
+    }
+    return;
+  }
   if (v[0] !== "envupdate") return;
   let i = 1;
   while (i < v.length) {

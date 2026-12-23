@@ -701,11 +701,15 @@ pub fn seq_begin(step: f32) {
     SEQ_ON.with(|c| c.set(true));
     SEQ_STEP.with(|c| c.set(step));
     SEQ_RT.with(|m| m.borrow_mut().clear());
+    // 审查项 5：上一段序列残留的驱动变量不能污染新序列（池化线程复用）
+    DRV_VARS.with(|c| *c.borrow_mut() = None);
 }
 
 pub fn seq_end() {
     SEQ_ON.with(|c| c.set(false));
     SEQ_RT.with(|m| m.borrow_mut().clear());
+    // 审查项 5：序列结束清掉 DRV_VARS；否则同一个池化线程下次独立导出会读到旧驱动变量
+    DRV_VARS.with(|c| *c.borrow_mut() = None);
 }
 fn build_part_scene(spec: &PartSpec, ticks: f32, driver_vars: Option<&std::collections::BTreeMap<String, f32>>) -> Result<PartScene, String> {
     let force_runtime = std::env::var("E0_RUNTIME").is_ok();

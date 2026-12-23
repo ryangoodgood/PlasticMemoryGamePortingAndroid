@@ -22,8 +22,11 @@ object EmoteNative {
         loaded = try {
             System.loadLibrary("eluna_jni")
             val a = abi()
-            if (!a.contains("big_stack_mb=64")) throw IllegalStateException("unexpected abi: " + a)
+            // 硬校验：大栈 64MB + JNI 协议 2 + EMG 几何格式 2；任何一项不符就在 init 拒绝加载
+            if (!a.contains("big_stack_mb=64") || !a.contains("proto=2") || !a.contains("emg=2"))
+                throw IllegalStateException("unexpected abi: " + a)
             abiInfo = a
+            AppLog.i("PMEmote", "eluna jni handshake: " + a)
             true
         } catch (t: Throwable) {
             loadError = t.toString()

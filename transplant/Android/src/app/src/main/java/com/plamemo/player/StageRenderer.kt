@@ -152,6 +152,8 @@ class StageRenderer(
     @Volatile private var charAnimStart = 0L
     /** 退场残影自己的淡出起点（delayrun 的 dv gone 不能用角色进场时钟，否则会瞬间消失）。 */
     @Volatile private var goneAnimStart = 0L
+    /** 每个立绘自己的动画起点：同角色同 ax 跨行保留，列表变化（有人进/出）也不重启其他在飞动画。 */
+    @Volatile private var charT0: Map<String, Long> = emptyMap()
     /* 消息窗「弹出来」的动画起点。PC 版是 pm_main 里 MSGWIN/show 的 E-mote 时间线
        （mes_ring1/mes_ring2 两个环形子动效），完全照搬要跑 E-mote 插值；
        这里先做一个同调性的近似：整窗淡入 + 上移 10px，名字板再晚 60ms 淡入。 */
@@ -200,6 +202,9 @@ class StageRenderer(
         val sameBgFiles = bg == bgFiles
         val sameCgFiles = cg == cgFiles
         val sameChars = cs == chars
+        // 必须在 chars = cs 覆盖之前按旧角色算每个立绘的动画起点
+        val charBase = if (animT0 > 0L) animT0 else android.os.SystemClock.uptimeMillis()
+        val newCharT0 = nextCharT0(cs, charBase)
         bgOff = bgXY; cgOff = cgXY
         // 同一张 bg 的平移动画跨台词继续（pm01_01 扫大楼那段要 3 秒，期间会翻好几句话）
         val bgKey = bgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" } + "#" +
@@ -253,9 +258,9 @@ class StageRenderer(
         revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
         goneAnimStart = if (gone.isNotEmpty()) revealStart else 0L
         animStart = if (animT0 > 0L) animT0 else revealStart
-        // 同角色同 ax（cs 相同）：保留正在跑的立绘动画；否则从 preview/本行起点重播
-        charAnimStart = if (sameChars && charAnimStart > 0L) charAnimStart
-                        else if (animT0 > 0L) animT0 else revealStart
+        // 同角色同 ax：保留正在跑的立绘动画；列表变化时也只重启新出现/换了 ax 的那个（审查项 3-B）
+        charAnimStart = if (sameChars && charAnimStart > 0L) charAnimStart else charBase
+        charT0 = newCharT0
         lipCues = emptyList()
         // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
         winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
@@ -308,6 +313,8 @@ class StageRenderer(
             maskName = trRule; maskVague = if (trVague > 0) trVague else 64
         }
         val sameChars = cs == chars
+        val evNow = android.os.SystemClock.uptimeMillis()
+        val newCharT0 = nextCharT0(cs, evNow)
         bgOff = bgXY; cgOff = cgXY
         // delayrun 快照里的位置动画：直接从这一拍开始
         if (bgAnimY.any { it != null } || bgAnimX.any { it != null }) {
@@ -325,9 +332,9 @@ class StageRenderer(
         bgFiles = bg; bgFade = bgF; chars = cs; cgFiles = cg; cgFade = cgF
         emos = emo
         // 事件里的新立绘从「事件这一拍」开始播淡入/位移（PC 是 envupdate 当场生效）；同角色则保留 moving
-        val evNow = android.os.SystemClock.uptimeMillis()
         animStart = evNow
         if (!sameChars || charAnimStart <= 0L) charAnimStart = animStart
+        charT0 = newCharT0
         // delayrun 的退场残影：这一拍才消失的立绘从 evNow 开始淡出
         if (gone != null) {
             goneChars = gone
@@ -353,6 +360,7 @@ class StageRenderer(
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
         revealStart = s(revealStart); winStart = s(winStart); waitEpoch = s(waitEpoch)
         animStart = s(animStart); emoStart = s(emoStart); charAnimStart = s(charAnimStart); goneAnimStart = s(goneAnimStart)
+        charT0 = charT0.mapValues { if (it.value > 0L) it.value + pausedMs else it.value }
         if (transMs > 0) transStart = s(transStart)
         if (btMs > 0) btStart = s(btStart)
         if (bgAnimT0 > 0L) bgAnimT0 = s(bgAnimT0)
@@ -2019,10 +2027,26 @@ class StageRenderer(
         return pen
     }
 
+    /** 为每个立绘算本行动画起点：同 name 且同 ax 的沿用旧起点；新角色/换 ax 用 fallback。 */
+    private fun nextCharT0(cs: List<CharSpec>, fallback: Long): Map<String, Long> {
+        val prev = HashMap<String, Pair<FloatArray?, Long>>()
+        for (c in chars) prev[c.name] = c.ax to (charT0[c.name] ?: charAnimStart)
+        val m = HashMap<String, Long>()
+        for (c in cs) {
+            val o = prev[c.name]
+            val sameAx = o != null && (
+                (o.first == null && c.ax == null) ||
+                (o.first != null && c.ax != null && o.first.contentEquals(c.ax))
+            )
+            m[c.name] = if (o != null && sameAx && o.second > 0L) o.second else fallback
+        }
+        return m
+    }
+
     private fun drawChar(c: CharSpec) {
         val m = meta.optJSONObject(c.file) ?: return
         val now = android.os.SystemClock.uptimeMillis()
-        val animT0 = if (c.fadeOut) goneAnimStart else charAnimStart
+        val animT0 = if (c.fadeOut) goneAnimStart else (charT0[c.name] ?: charAnimStart)
         val tt = if (c.animMs > 0) ((now - animT0).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
         val ease = tt * tt * (3f - 2f * tt)
         val alpha = (if (c.fadeOut) (1f - ease) * c.alpha else ease * c.alpha) * globalAlpha
@@ -4315,7 +4339,7 @@ class StageRenderer(
      * 场景首行本来就该是"黑 + 文字"（pm00_01 前 5 行 `bg=[]`），清干净后首帧就是黑。
      */
     fun resetStage() {
-        charAnimStart = 0L; goneAnimStart = 0L
+        charAnimStart = 0L; goneAnimStart = 0L; charT0 = emptyMap()
         bgFiles = emptyList(); bgFade = IntArray(0)
         prevBgs = emptyList(); prevCgs = emptyList()
         chars = emptyList(); goneChars = emptyList(); emos = emptyList(); emoKey = ""

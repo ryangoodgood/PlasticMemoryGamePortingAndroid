@@ -353,7 +353,7 @@ pub extern "system" fn Java_com_plamemo_player_EmoteNative_abi<'local>(
     _class: JClass<'local>,
 ) -> jstring {
     let s = format!(
-        "arch={} os={} big_stack_mb={}",
+        "arch={} os={} big_stack_mb={} proto=2 emg=2",
         std::env::consts::ARCH,
         std::env::consts::OS,
         model::BIG_STACK_BYTES / (1024 * 1024)
