@@ -53,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private var waitingChoice = false
     private var pendingLi = -1
     private var pendingScene: String? = null
+    /** 冷启动时发现上次在游戏中未正常回标题（cleanTitle=false）：提示"继续上次"，不静默恢复。 */
+    private var resumePromptPending = false
     /** EX590 M3：日程选择占位列表（正式 UI 接上前的临时入口） */
     private var scheduleFallbackScene: JSONObject? = null
     private var schedTouchX = 0f
@@ -1579,6 +1581,9 @@ class MainActivity : AppCompatActivity() {
         pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
         pendingLi = sp.getInt("li", -1)
         pendingBgm = sp.getString("bgm", "") ?: ""
+        // 上次是在游戏中（onPause/show 写了 cleanTitle=false）就保留"继续上次"提示；
+        // 正常回标题/标题退出时 cleanTitle=true，不打扰。调试 extras 下面会关掉这个提示。
+        resumePromptPending = pendingScene != null && pendingLi >= 0 && !sp.getBoolean("cleanTitle", true)
         // 调试入口（不影响正常流程）：
         //   adb shell am start -n com.plamemo.player/.MainActivity --es scene "pm01_01.txt|*start" --ei li 47
         // 调试入口（避开 shell 的 | 和 * —— 分两段传）：
@@ -1588,10 +1593,12 @@ class MainActivity : AppCompatActivity() {
             val lb = intent.getStringExtra("lbl") ?: ""
             pendingScene = s + "|" + (if (lb.isEmpty()) "*start" else "*" + lb)
             pendingLi = intent.getIntExtra("li", -1)
+            resumePromptPending = false
         }
         intent?.getStringExtra("scene")?.let { sc ->
             pendingScene = sc
             pendingLi = intent.getIntExtra("li", -1)
+            resumePromptPending = false
         }
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
@@ -2186,6 +2193,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun beginGame() {
+        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", false).apply()
         // 进游戏前把标题 BGM 停掉（场景里没有 bgm 事件时它会一直留着）
         runCatching { renderer.cancelDialog() }
         AudioPlayer.stopBgm()
@@ -2330,6 +2338,44 @@ class MainActivity : AppCompatActivity() {
         startTitleBgm()
         log("title: card")
         scheduleOp()
+        if (resumePromptPending) {
+            resumePromptPending = false
+            ui.postDelayed({ maybePromptResume() }, 900L)
+        }
+    }
+
+    /** 冷启动「继续上次」提示：默认焦点在否；是 → 用 SP 的当前行（onPause 已写 flags/bgm）恢复。 */
+    private fun maybePromptResume() {
+        if (titleMode != true || renderer.titleStateName() == null) return
+        val sp = getSharedPreferences("save", 0)
+        val sc = sp.getString("scene", "") ?: ""
+        if (sc.isBlank() || sp.getInt("li", -1) < 0) return
+        runCatching {
+            renderer.setDialogTestText("检测到上次未完成的进度。\n是否继续上次的位置？")
+            renderer.setDialogYesNo("YESNO_INIT", focusNo = false) { r ->
+                runCatching { renderer.setDialogTestText(null) }
+                if (r == 1) ui.post { resumeFromSp() }
+                else log("resume prompt → 否（留在标题）")
+            }
+            view.requestRender()
+        }
+    }
+
+    private fun resumeFromSp() {
+        val sp = getSharedPreferences("save", 0)
+        val sc = sp.getString("scene", "") ?: ""
+        if (sc.isBlank()) return
+        val fl = sp.getString("flags", null)
+        if (fl != null) applyFlags(fl)
+        exitTitleForGame()
+        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
+        curBgm = ""
+        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
+        pendingBgm = sp.getString("bgm", "") ?: ""
+        pendingLi = sp.getInt("li", -1)
+        pendingScene = sc
+        log("resume prompt → 继续上次 " + sc + "#" + pendingLi)
+        beginGame()
     }
 
     /** PC playTitleBgm()：起 pm_bgm048，并 setFileReaded(TITLEBGM)；卡片/菜单共用，幂等 */
@@ -4828,7 +4874,8 @@ class MainActivity : AppCompatActivity() {
         // 在影片 early-return 之前消费：否则 previewStage 的时刻会留到影片后的下一句
         val previewT0 = stagePreviewT0; stagePreviewT0 = 0L
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
-        getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i).apply()
+        getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i)
+            .putBoolean("cleanTitle", false).apply()
         val mv = o.optString("mv", "")
         if (mv.isNotEmpty()) { playMovie(mv); return }
         // 背景是【数组】：stage/layer 全部图层，已按 zpos 降序（老数据是字符串，兼容）
@@ -8227,6 +8274,7 @@ class MainActivity : AppCompatActivity() {
         // 再 QUICK LOAD 只能回到旧检查点（审查项 4）。
         runCatching { autoSavePc(advance = false) }
         runCatching { writeSystemData() }
+        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
         AudioPlayer.stopVoice()
         AudioPlayer.stopBgm(300)
         renderer.clearScreen()
@@ -8588,8 +8636,13 @@ class MainActivity : AppCompatActivity() {
             gapPausedLeft = (gapEndAt - android.os.SystemClock.uptimeMillis()).coerceAtLeast(1L)
             ui.removeCallbacks(gapRunnable)
         }
-        getSharedPreferences("save", 0).edit()
-            .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
+        if (titleMode) {
+            getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
+        } else {
+            getSharedPreferences("save", 0).edit()
+                .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm)
+                .putBoolean("cleanTitle", false).apply()
+        }
         saveFlags()
         autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转（审查项 4）
         // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
