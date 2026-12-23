@@ -248,6 +248,8 @@ class MainActivity : AppCompatActivity() {
     private var hzCharging = false
     private var hzBatteryPct = -1
     private var hzBatteryTempC = -1f
+    /** 电池温度保护阈值：40°C 太容易达到，按用户要求改为 60°C；系统热状态 >= MODERATE 仍兜底 */
+    private val hzHighTempC = 60f
     private var hzThermalBad = false
     private var hzPolicyHigh = false
     /** 调试：--ei hzlow 1 强制按低电策略跑 60Hz，验收用 */
@@ -277,7 +279,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 充电中或电量 > 阈值才允许高刷；另外温控保护：热状态 >= MODERATE 或电池 >= 40°C 时也锁 60。
+     * 充电中或电量 > 阈值才允许高刷；另外温控保护：热状态 >= MODERATE 或电池 >= 60°C 时也锁 60。
      * 未知电量/温度按低电处理（锁 60，最保守）。
      */
     private fun refreshBatteryPolicy() {
@@ -301,7 +303,7 @@ class MainActivity : AppCompatActivity() {
                 (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
             } else false
         } catch (t: Throwable) { false }
-        val hot = hzThermalBad || (hzBatteryTempC >= 40f)
+        val hot = hzThermalBad || (hzBatteryTempC >= hzHighTempC)
         // 调试 --ei hzlow 1 强制按低电策略（仍保留真实电量/充电日志，便于验收）
         hzPolicyHigh = !hzForceLow && !hot && (hzCharging || hzBatteryPct > hzHighBattery)
     }
