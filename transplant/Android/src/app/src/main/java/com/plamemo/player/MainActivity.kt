@@ -243,6 +243,13 @@ class MainActivity : AppCompatActivity() {
     private val hzFailed = HashMap<Float, Long>()
     /** EX476：是否让程序自动挑刷新率（--ei nohz 1 关） */
     private var autoHz = true
+    /** 高刷新策略：充电中或电量 > 此阈值才取设备最高档，否则锁 60Hz（--ei hzmin N 调试阈值） */
+    private var hzHighBattery = 50
+    private var hzCharging = false
+    private var hzBatteryPct = -1
+    private var hzPolicyHigh = false
+    /** 调试：--ei hzlow 1 强制按低电策略跑 60Hz，验收用 */
+    private var hzForceLow = false
 
     /** 列出设备支持的模式（按当前分辨率过滤，刷新率降序） */
     private fun loadHzModes() {
@@ -258,12 +265,34 @@ class MainActivity : AppCompatActivity() {
         log("hz: 可选模式 " + hzModes.joinToString(", ") { it.id.toString() + "@" + String.format(java.util.Locale.US, "%.0f", it.hz) })
     }
 
+    /** 60Hz 档（低于/等于 60 里最高的一档；设备没有 60 就回退 60）。 */
+    private fun capHz(): Float {
+        val m = hzModes.filter { it.hz <= 60.5f }.maxByOrNull { it.hz }
+        return m?.hz ?: 60f
+    }
+
+    /** 充电中或电量 > 阈值才允许高刷；未知电量按低电处理（锁 60，最保守）。 */
+    private fun refreshBatteryPolicy() {
+        try {
+            val bm = getSystemService(android.os.BatteryManager::class.java)
+            hzCharging = bm?.isCharging ?: false
+            hzBatteryPct = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        } catch (t: Throwable) {
+            hzCharging = false; hzBatteryPct = -1
+        }
+        // 调试 --ei hzlow 1 强制按低电策略（仍保留真实电量/充电日志，便于验收）
+        hzPolicyHigh = !hzForceLow && (hzCharging || hzBatteryPct > hzHighBattery)
+    }
+
     /**
      * 选一个"撑得住"的最高档：帧预算 = 1000/hz，要求 工作量 ≤ 预算 × 0.9（留 10% 余量）。
      * 工作量还没测出来（<2ms 或 0）时先按 60 走。
+     * 充电中或电量 > hzHighBattery 才允许超过 60Hz；否则锁 60Hz。
      */
     private fun pickTargetHz(optimistic: Boolean = false): Float {
         if (hzModes.isEmpty()) return 0f
+        refreshBatteryPolicy()
+        if (!hzPolicyHigh) return capHz()
         val now = android.os.SystemClock.uptimeMillis()
         // 拉黑过期（60 秒）后重新允许尝试
         hzFailed.entries.removeIf { now - it.value > 60_000L }
@@ -296,7 +325,9 @@ class MainActivity : AppCompatActivity() {
         }
         hzApplied = hz; hzLastChange = android.os.SystemClock.uptimeMillis()
         log("hz: 目标 " + String.format(java.util.Locale.US, "%.0f", hz) + "Hz（工作量 " +
-            renderer.workMsAvg + "ms，预算 " + String.format(java.util.Locale.US, "%.1f", 1000f / hz) + "ms）" )
+            renderer.workMsAvg + "ms，预算 " + String.format(java.util.Locale.US, "%.1f", 1000f / hz) +
+            "ms；电池 " + hzBatteryPct + "%" + (if (hzCharging) " 充电中" else "") +
+            "，阈值 " + hzHighBattery + "% → " + (if (hzPolicyHigh) "可高刷" else "锁60") + "）" )
     }
 
     /** 每 3 秒复核一次：呈现帧率明显低于目标 → 降一档；工作量大余量 → 升一档 */
@@ -319,7 +350,8 @@ class MainActivity : AppCompatActivity() {
             }
             val want = pickTargetHz()
             if (want != hzApplied && work > 0.5f) {
-                if (want > hzApplied || now - hzLastChange > 8000L) applyHz(want)
+                // 策略从"可高刷"切到"低电锁60"时立即降；其余维持原来的延迟/升档规则
+                if (want > hzApplied || now - hzLastChange > 8000L || !hzPolicyHigh) applyHz(want)
             }
         }
     }
@@ -394,7 +426,7 @@ class MainActivity : AppCompatActivity() {
             log("display modes: " + modes.joinToString(", ") { m ->
                 "id=" + m.modeId + " " + m.physicalWidth + "x" + m.physicalHeight +
                     "@" + String.format(java.util.Locale.US, "%.2f", m.refreshRate) })
-            if ((intent?.getIntExtra("maxhz", 0) ?: 0) == 1 && modes.isNotEmpty()) {
+            if (debugBuild && (intent?.getIntExtra("maxhz", 0) ?: 0) == 1 && modes.isNotEmpty()) {
                 val best = modes.maxByOrNull { it.refreshRate }
                 if (best != null) {
                     window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
@@ -420,9 +452,15 @@ class MainActivity : AppCompatActivity() {
             // 等 6 秒再测（避开启动/首次解码，测稳态）
             android.os.Handler(mainLooper).postDelayed({ runCatching { cho.postFrameCallback(cb) } }, 6000L)
         }
-        hzOverride = intent?.getIntExtra("hz", 0) ?: 0
+        hzOverride = if (debugBuild) intent?.getIntExtra("hz", 0) ?: 0 else 0
         // EX476：刷新率自适应。--ei nohz 1 关掉（对照用）；--ei hz N 固定档位
-        autoHz = (intent?.getIntExtra("nohz", 0) ?: 0) == 0
+        autoHz = !(debugBuild && (intent?.getIntExtra("nohz", 0) ?: 0) == 1)
+        // 充电/高电量才取最高刷新率，否则 60Hz；--ei hzmin N 调试阈值、--ei hzlow 1 强制低电策略
+        hzHighBattery = if (debugBuild) (intent?.getIntExtra("hzmin", 50) ?: 50).coerceIn(0, 100) else 50
+        hzForceLow = debugBuild && (intent?.getIntExtra("hzlow", 0) ?: 0) == 1
+        refreshBatteryPolicy()
+        log("hz: 策略 充电=" + hzCharging + " 电量=" + hzBatteryPct + "% 阈值=" + hzHighBattery +
+            "% → " + (if (hzPolicyHigh) "可高刷" else "60Hz"))
         val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
         val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
         // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
@@ -572,11 +610,19 @@ class MainActivity : AppCompatActivity() {
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
             // EX460：表面建好后告诉合成器"我们想按这个刷新率出图"（API 30+）。
             // 光设 preferredDisplayModeId 只改显示模式，不改这个应用的出图节奏。
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                holder.addCallback(object : android.view.SurfaceHolder.Callback {
+            // EX460：preferredDisplayModeId 从 API 23 就可用；只有 Surface.setFrameRate 需要 API 30+。
+            // 低电/未充电的 60Hz 策略在 Android 10（API 29）平板上也要生效。
+            holder.addCallback(object : android.view.SurfaceHolder.Callback {
                     override fun surfaceCreated(h: android.view.SurfaceHolder) {
                         // EX476：先列出模式，再在"工作量测出来之后"挑档位
                         loadHzModes()
+                        refreshBatteryPolicy()
+                        if (autoHz && !hzPolicyHigh) {
+                            // 低电/未充电：进 surface 就立刻锁 60，不等 3.5s 的测工作量
+                            val cap = capHz()
+                            hzTarget = cap
+                            if (cap > 0f) applyHz(cap)
+                        }
                         ui.postDelayed({
                             if (!autoHz) return@postDelayed
                             hzTarget = pickTargetHz(optimistic = true)
@@ -591,20 +637,23 @@ class MainActivity : AppCompatActivity() {
                         }, 6500L)
                         val best = pickHz()
                         if (best > 0f) {
-                            // API 30+：Surface.setFrameRate 才是"按这个刷新率出图"的开关
-                            // EX475：用 FIXED_SOURCE —— 明确告诉系统"我要固定这个帧率的显示模式"，
-                            // DEFAULT 只是"期望"，很多机型会继续用"智能切换"给的 90Hz。
-                            runCatching {
-                                h.surface.setFrameRate(
-                                    best, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                                // API 30+：Surface.setFrameRate 才是"按这个刷新率出图"的开关
+                                // EX475：用 FIXED_SOURCE —— 明确告诉系统"我要固定这个帧率的显示模式"，
+                                // DEFAULT 只是"期望"，很多机型会继续用"智能切换"给的 90Hz。
+                                runCatching {
+                                    h.surface.setFrameRate(
+                                        best, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                                }
+                                log("display: setFrameRate " + best)
+                            } else {
+                                log("display: preferred mode " + best + "Hz（API<30 无 setFrameRate）")
                             }
-                            log("display: setFrameRate " + best)
                         }
                     }
                     override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {}
                     override fun surfaceDestroyed(h: android.view.SurfaceHolder) {}
-                })
-            }
+            })
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
                 // EX605：日程地图——拖动=平移相机，点按=选中/二次决定
@@ -5065,14 +5114,19 @@ class MainActivity : AppCompatActivity() {
     /** 取与图层数组等长的转场时长数组（缺席填 0） */
     /** EX460：这台设备能给的最高刷新率（0 = 取不到） */
     private fun pickHz(): Float {
-        // --ei hz 120 可以指定要多少帧；不给就取设备支持的最高档
-        val want = intent?.getIntExtra("hz", 0) ?: 0
+        // --ei hz 120 可以指定要多少帧（仅调试）；不给就按充电/电量策略取最高档或 60Hz
+        val want = hzOverride
         log("display: pickHz want=" + want + " (extras=" + intent?.extras?.keySet()?.joinToString(",") + ")")
         if (want > 0) return want.toFloat()
         return try {
             @Suppress("DEPRECATION")
             val modes = windowManager.defaultDisplay.supportedModes
-            modes.maxOfOrNull { it.refreshRate } ?: 0f
+            refreshBatteryPolicy()
+            if (!hzPolicyHigh) {
+                modes.filter { it.refreshRate <= 60.5f }.maxByOrNull { it.refreshRate }?.refreshRate ?: 60f
+            } else {
+                modes.maxOfOrNull { it.refreshRate } ?: 0f
+            }
         } catch (t: Throwable) { 0f }
     }
 
