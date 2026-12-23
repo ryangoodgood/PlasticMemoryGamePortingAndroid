@@ -683,7 +683,11 @@ function preloadSuitPlayer(code){
 function startSuitPreload(){
   if (_suitPreloadStarted) return;
   _suitPreloadStarted = true;
-  var list = SUIT_CODES.filter(function(c){ return c !== currentSuit; });
+  var limit = parseInt(qs("pl", "14"), 10);
+  if (!isFinite(limit) || limit < 0) limit = 14;
+  var list = SUIT_CODES.filter(function(c){ return c !== currentSuit; }).slice(0, limit);
+  console.log("suitpreload limit=" + limit + " list=" + list.join(","));
+  if (!list.length) return;
   var i = 0;
   function next(){
     if (i >= list.length) { console.log("suitpreload all done"); return; }

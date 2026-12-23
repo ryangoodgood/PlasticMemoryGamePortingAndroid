@@ -6858,15 +6858,6 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #1") }, 3500L)
             ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #2") }, 9000L)
         }
-        // 调试：--ei suitpreload N 预加载除当前外的 N 套（探测多 player 并存/内存，正常不启用）
-        val preloadN = if (debugBuild) intent?.getIntExtra("suitpreload", 0) ?: 0 else 0
-        if (preloadN > 0) {
-            val codes = PACKAGED_SUITS.filter { it != skinSuit }.take(preloadN)
-            ui.postDelayed({
-                if (inSkinship) skinWeb?.evaluateJavascript(
-                    "window.__preloadSuitPlayers && window.__preloadSuitPlayers(['" + codes.joinToString("','") + "'])", null)
-            }, 4000L)
-        }
         // 角色改用官方引擎（WebView）后，就不再跑 eluna 的逐帧几何导出/播放，
         // 否则会叠出两个人物。
         if (!USE_WEBGL_CHARACTER) loadSkinshipCharacter()
@@ -7093,6 +7084,31 @@ class MainActivity : AppCompatActivity() {
      * WebView 失败降级（审查项 5）：渲染进程丢失 / ready 超时 / 主文档二次失败 ⇒ 切 eluna 原生几何/PNG 后备。
      * 不退出房间；保留 pm_skinship 的 UI overlay，角色由 loadSkinshipCharacter() 接管绘制。
      */
+    /**
+     * 换装后台预加载上限（原 PSB player，内存占用约 1.1GB / 15 套）：
+     * 8GB+ 设备全预载 14 套；4–6GB 预载 8 套；低内存/4GB 以下 4 套；剩余按需加载。
+     * 调试：--ei nopreload 1 关闭；--ei plimit N 指定上限。
+     */
+    private fun skinPreloadLimit(): Int {
+        if (debugBuild) {
+            if ((intent?.getIntExtra("nopreload", 0) ?: 0) == 1) return 0
+            val force = intent?.getIntExtra("plimit", -1) ?: -1
+            if (force >= 0) return force.coerceIn(0, PACKAGED_SUITS.size - 1)
+        }
+        return try {
+            val am = getSystemService(android.app.ActivityManager::class.java)
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            val gb = mi.totalMem / (1024L * 1024L * 1024L)
+            when {
+                am.isLowRamDevice -> 4
+                gb >= 6 -> 14
+                gb >= 4 -> 8
+                else -> 4
+            }
+        } catch (t: Throwable) { 6 }
+    }
+
     private fun hasNativeSkinAssets(): Boolean =
         runCatching { assets.open("eluna/body.psb").use { true } }.getOrDefault(false)
 
@@ -8058,7 +8074,8 @@ class MainActivity : AppCompatActivity() {
             // 2026-11-04：默认走原版 4 件（ems4/，引擎自己装配，脸随头俯仰）。
             // 合并包 merge_full.psb 已移出 APK；桌面 A/B 用 work/merge_full + ?model=（不再随包）。
             w.loadUrl("https://appassets.local/webgl/index.html?s=" + skinFrameS + "&dx=0&dy=" + skinFrameDy +
-                "&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier + "&cb=" + System.currentTimeMillis())
+                "&loop=1&pf=0&blink=0&rot=1" + webParams + "&tier=" + poseTier +
+                "&pl=" + skinPreloadLimit() + "&cb=" + System.currentTimeMillis())
             log("skinship: webgl poseTier=" + poseTier + " affectionTier=" + tierNow + " (isla=" + likeNow + ")")
             // 全屏透明 WebView 会把触摸全吃掉（2026-11-03 实测：点 R 后 logcat 无 tap 日志、换装也打不开）。
             // 原样转给下面的 GLSurfaceView —— 房间的 R/L、换装 15 格、close 都挂在它的 OnTouchListener 上。
