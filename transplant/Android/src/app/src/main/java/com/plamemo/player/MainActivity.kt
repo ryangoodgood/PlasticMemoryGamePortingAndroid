@@ -482,6 +482,10 @@ class MainActivity : AppCompatActivity() {
     private fun dbgHas(key: String): Boolean =
         debugBuild && intent?.hasExtra(key) == true
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (debugBuild && (intent?.getIntExtra("flatprobe", 0) ?: 0) == 1) {
+            val code = intent?.getStringExtra("flatcode") ?: "ab"
+            Thread { FlatProbe.run(applicationContext, code) }.start()
+        }
         super.onCreate(savedInstanceState)
         // EX276：日志同时落盘到 cacheDir/app.log（偶发问题事后也能取，不用一直连着 adb）
         try {
