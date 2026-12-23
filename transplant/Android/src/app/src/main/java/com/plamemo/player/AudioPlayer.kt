@@ -20,11 +20,13 @@ import kotlin.math.min
  *  ⑤ 写线程提到 AUDIO 优先级，避免被 GL/解码线程抢 CPU 导致欠载。
  */
 object AudioPlayer {
-    /** EX577：PC 同一句台词可以有 2–5 条 voice 同时播（envplayer.nut:2033-2100 playVoice 遍历全部，并发上限 3） */
-    private val voices = ArrayList<AudioTrack>()
+    /** PC 场景语音 EnvVoiceBase(this, 5, "voice")（envplayer.nut:1153）：同一句最多 5 条，按 5 槽池轮转。
+     *  注意：application.nut:456 的 AppVoiceBase(3) 是菜单/App 语音，不是场景语音。 */
+    private val voices = ArrayList<VoiceTrack>()
 
-    /** PC AppVoiceBase(count=3, "voice")（application.nut:456）—— 语音并发上限 3 */
-    private const val VOICE_CONCURRENCY = 3
+    /** 场景语音 5 槽 / 场景 SE 5 槽（classlist.scn.m.json 的 track:5） */
+    private const val VOICE_CONCURRENCY = 5
+    private const val SE_CONCURRENCY = 5
 
     /**
      * 一条 BGM 轨 + 它的世代号（EX48-②）。
@@ -59,17 +61,15 @@ object AudioPlayer {
      *  所以 BGM/SE 整体留 15% 余量（0.6 → 0.51），听感差别很小，但 BGM+SE 同时响时不削顶。 */
     private val headroom = 0.85f
 
-    /** PC 语音有效音量 = 组音量 voiceVolume(0.6) × 角色音量 voiceMainChar(2/3) = 0.40
-     *  （savesystem.nut:2089 setGroupVolume("voice", 0.6) + 参考/11 config 默认 voiceMainChar=0.6667）。
-     *  我们 setVolVoice 存的其实是**组音量**(cfg.voiceVolume=0.6)，这里补乘**角色音量** voiceMainChar(2/3) 得 0.40 —— 不再走 headroom。 */
-    private val voiceMainChar = 2f / 3f
-
+    /** PC 语音有效音量 = 组音量 voiceVolume × 角色音量（voiceMainCharN / voiceSubMChar / voiceSubFChar）。
+     *  组音量在 setVolumes 里存；角色音量由 MainActivity.voiceGain() 算进每个 VoiceClip.gain。 */
     fun setVolumes(bgmVolume: Float, seVolume: Float, voiceVolume: Float) {
         volBgm = (bgmVolume * headroom).coerceIn(0f, 1f)
         volSe = (seVolume * headroom).coerceIn(0f, 1f)
-        volVoice = (voiceVolume * voiceMainChar).coerceIn(0f, 1f)
+        // 场景语音的音量口径：组音量 voiceVolume × 每个角色自己的 voiceMainCharN/voiceSub*（由 MainActivity 算进 VoiceClip.gain）
+        volVoice = voiceVolume.coerceIn(0f, 1f)
         runCatching { bgm?.t?.setVolume(volBgm * bgmGain) }
-        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ", voiceMainChar=" + voiceMainChar + ")")
+        AppLog.i("Plamemo", "audio buses bgm=" + volBgm + " se=" + volSe + " voice=" + volVoice + " (headroom=" + headroom + ")")
     }
 
     fun underrunCount(): Int = bgmUnderruns
@@ -157,9 +157,15 @@ object AudioPlayer {
     /** 语音还在播吗（AUTO 等待用）。到点后自动视为结束，不依赖回调。 */
     fun isVoicePlaying(): Boolean = voices.isNotEmpty() && android.os.SystemClock.uptimeMillis() < voiceEndAt
 
-    /** EX577：一条待播语音 —— 同一句里的 2–5 条一起起播（PC playVoice 是 foreach voices） */
+    /** 一条正在播的语音轨：track + 角色名 + 60fps 口型包络；口型按 AudioTrack 实际播放头取帧。 */
+    private class VoiceTrack(val t: AudioTrack, val name: String, val who: String,
+                             val vols: IntArray?, val sr: Int, val frames: Int, val gain: Float)
+
+    /** EX577：一条待播语音 —— 同一句里的 2–5 条一起起播（PC playVoice 是 foreach voices）。
+     *  gain 是角色音量（PC voiceMainCharN / voiceSubMChar / voiceSubFChar），组音量由 AudioPlayer.volVoice 乘。 */
     class VoiceClip(val pcm: ShortArray, val sampleRate: Int, val channels: Int,
-                    val gain: Float = 1f, val name: String = "")
+                    val gain: Float = 2f / 3f, val name: String = "",
+                    val who: String = "", val vols: IntArray? = null)
 
     /** 播一组语音，返回最长时长（毫秒；口型/重绘窗口用） */
     @Synchronized
@@ -167,12 +173,18 @@ object AudioPlayer {
         stopVoice()
         val now = android.os.SystemClock.uptimeMillis()
         var end = now
-        for (c in clips.take(VOICE_CONCURRENCY)) {
+        // PC EnvVoiceBase 是 5 槽池：超过 5 条时复用最旧的槽（先停旧轨），不是 take(3) 丢弃；
+        // 当前数据最多 5 条（pm01_04），正好全部进槽。
+        for (c in clips) {
+            while (voices.size >= VOICE_CONCURRENCY) {
+                val old = voices.removeAt(0)
+                fadeOutAndRelease(old.t, 0, (volVoice * old.gain).coerceIn(0f, 1f))
+            }
             val pcm = faded(c.pcm, c.channels)
             val t = staticTrack(pcm, c.sampleRate, c.channels, AudioAttributes.USAGE_MEDIA,
                 (volVoice * c.gain).coerceIn(0f, 1f)) ?: continue
-            voices.add(t)
             val frames = pcm.size / maxOf(1, c.channels)
+            voices.add(VoiceTrack(t, c.name, c.who, c.vols, c.sampleRate, frames, c.gain))
             val dur = frames * 1000L / maxOf(1, c.sampleRate)
             if (now + dur > end) end = now + dur
         }
@@ -182,8 +194,10 @@ object AudioPlayer {
 
     /** 返回时长（毫秒）—— 口型要按这段时间跑播放头。EX48-②：加锁（voices/ses 是共享字段） */
     @Synchronized
-    fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1): Int =
-        playVoices(listOf(VoiceClip(src, sampleRate, channels, 1f, "")))
+    fun playVoice(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1,
+                  name: String = "", who: String = "", vols: IntArray? = null,
+                  gain: Float = 2f / 3f): Int =
+        playVoices(listOf(VoiceClip(src, sampleRate, channels, gain, name, who, vols)))
 
     /** EX577（PC VOICESTOPFADE=100，envplayer.nut:1127/2039）：语音停止淡出 100 ms */
     @Synchronized
@@ -192,7 +206,29 @@ object AudioPlayer {
         if (voices.isEmpty()) return
         val old = ArrayList(voices)
         voices.clear()
-        for (t in old) fadeOutAndRelease(t, 100, volVoice)
+        for (vt in old) fadeOutAndRelease(vt.t, 100, (volVoice * vt.gain).coerceIn(0f, 1f))
+    }
+
+    /**
+     * 口型取帧：返回 60fps 包络的索引（调用方负责 coerce 到 vols.size-1）；-1 = 当前没有该角色语音轨。
+     * 用 AudioTrack.playbackHeadPosition（实际播放帧）而不是 setLip 后的墙钟：
+     * 暂停/解码延迟/后台冻结都不会漂移；语音播完返回 0（闭嘴），避免卡在最后一个口型。
+     */
+    @Synchronized
+    fun voiceLipFrame(who: String): Int {
+        var pick: VoiceTrack? = null
+        for (vt in voices) if (vt.vols != null && vt.vols.isNotEmpty()) {
+            if (who.isNotEmpty() && vt.who == who) { pick = vt; break }
+            if (pick == null) pick = vt
+        }
+        if (pick == null) return -1
+        if (who.isNotEmpty() && pick.who != who && voices.size > 1) {
+            // 多人同句：名字对不上就不抢别人的嘴型
+            return -1
+        }
+        val pos = runCatching { pick.t.playbackHeadPosition }.getOrDefault(0)
+        if (pos >= pick.frames) return 0
+        return ((pos.toLong() * 60L) / maxOf(1, pick.sr).toLong()).toInt()
     }
 
     // ===== EX458（P0-1）：循环音效（PC 的 lse / lse2，world.nut:1849-1863 的 loop:1 + state）=====
@@ -247,10 +283,10 @@ object AudioPlayer {
         for (k in loopSes.keys.toList()) stopLoopSe(k)
     }
 
-    /** 音效：允许最多 4 条同时（脚步 + 门 这种叠在一起的场合）。EX48-②：加锁 */
+    /** 音效：PC 场景 se 池 5 槽（classlist.scn.m.json track:5）；超过时复用最旧轨。EX48-②：加锁 */
     @Synchronized
     fun playSe(src: ShortArray, sampleRate: Int = 48000, channels: Int = 1, gain: Float = 1f) {
-        if (ses.size >= 4) {
+        if (ses.size >= SE_CONCURRENCY) {
             ses.removeAt(0)?.let { fadeOutAndRelease(it, 40, volSe) }
         }
         staticTrack(faded(src, channels), sampleRate, channels, AudioAttributes.USAGE_GAME,
@@ -410,7 +446,8 @@ object AudioPlayer {
         bgmGen++
         if (cur == null) return
         cur.released = true
-        fadeOutAndRelease(cur.t, fadeMs, volBgm)
+        // 淡出从当前实际音量（volBgm × bgmGain）起降；以前用 volBgm 会让 gain<1 的曲子瞬间跳高再降
+        fadeOutAndRelease(cur.t, fadeMs, (volBgm * bgmGain).coerceIn(0f, 1f))
     }
 
     @Synchronized

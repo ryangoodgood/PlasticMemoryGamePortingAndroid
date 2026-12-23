@@ -173,6 +173,10 @@ object GameSave {
         config["seVolume"] = cfg.seVolume
         config["sysseVolume"] = cfg.seVolume
         config["voiceVolume"] = cfg.voiceVolume
+        config["movieVolume"] = cfg.movieVolume
+        config["voiceSubMChar"] = cfg.voiceLevels["voiceSubMChar"] ?: (2.0 / 3.0)
+        config["voiceSubFChar"] = cfg.voiceLevels["voiceSubFChar"] ?: (2.0 / 3.0)
+        for (i in 1..9) config["voiceMainChar$i"] = cfg.voiceLevels["voiceMainChar$i"] ?: (2.0 / 3.0)
         config["textSpeed"] = cfg.textSpeed
         config["autoSpeed"] = cfg.autoSpeed
         sys["config"] = config
@@ -229,14 +233,16 @@ object GameSave {
                         bits[(f.name.removePrefix("scn_end_").toIntOrNull() ?: 0).coerceIn(0, 3)] or (live ?: 0)
                     }
                     f.name == "costume_00" -> {
-                        var v = (Flow.game["costume_00"]?.toLong() ?: 0L) or cur.toLong() or (live?.toLong() ?: 0L)
+                        // 系统 costume 位图只来自跨周目 sys（applySystem/mergeSysFlag）；不能把本局 game["costume_00"] 并进来，
+                        // 否则每次写 systemdata 都会提前跨周目解锁（PC 在结局 mergeSysFlag 才合并）。
+                        var v = cur.toLong() or (live?.toLong() ?: 0L)
                         for ((k, x) in Flow.sys) if (k.startsWith("costume_") && x != 0.0) {
                             val n = k.removePrefix("costume_").toIntOrNull() ?: continue
                             if (n in 0..31) v = v or (1L shl n)
                         }
                         v
                     }
-                    f.name == "isla" -> maxOf(cur, live ?: 0, (Flow.game["isla"] ?: 0.0).toInt())
+                    f.name == "isla" -> maxOf(cur, live ?: 0)
                     // Flow 里 -1 = 还没设过；PC 的 route_end 是 int8，未设时存 0（不是 0xFF）
                     f.name == "route_end" -> if (Flow.routeEnd < 0) 0 else Flow.routeEnd
                     live != null -> live
@@ -369,7 +375,12 @@ object GameSave {
     }
 
     /** 当前设置 -> config 字段（textSpeed 与 MainActivity 的 msPerChar 是同一公式，见 applyConfigValue） */
-    class Cfg(val bgmVolume: Double, val seVolume: Double, val voiceVolume: Double, val textSpeed: Double, val autoSpeed: Double)
+    class Cfg(
+        val bgmVolume: Double, val seVolume: Double, val voiceVolume: Double,
+        val textSpeed: Double, val autoSpeed: Double,
+        val movieVolume: Double = 0.6,
+        val voiceLevels: Map<String, Double> = emptyMap()
+    )
 
     @Suppress("UNCHECKED_CAST")
     private fun nested(m: MutableMap<String, Any?>, key: String): MutableMap<String, Any?> {

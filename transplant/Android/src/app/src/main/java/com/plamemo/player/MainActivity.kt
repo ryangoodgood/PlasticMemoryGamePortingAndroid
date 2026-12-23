@@ -113,7 +113,40 @@ class MainActivity : AppCompatActivity() {
     private var setMsPerChar = 20L
     private var setVolBgm = 0.6f
     private var setVolSe = 0.6f
-    private var setVolVoice = 0.667f
+    private var setVolVoice = 0.6f       // PC config 默认 voiceVolume=0.6；角色音量另乘 voiceMainCharN/voiceSub*
+    private var setVolMovie = 0.6f       // PC movieVolume 独立总线，默认 0.6
+    /** 角色音量表：voiceMainChar1..9 / voiceSubMChar / voiceSubFChar，默认 2/3（PC config 默认） */
+    private val voiceLevels = HashMap<String, Float>().apply {
+        for (i in 1..9) put("voiceMainChar$i", 2f / 3f)
+        put("voiceSubMChar", 2f / 3f); put("voiceSubFChar", 2f / 3f)
+    }
+    private val voiceKeyByCode = mapOf(
+        "tsu" to "voiceMainChar1", "isl" to "voiceMainChar2", "mic" to "voiceMainChar3",
+        "zac" to "voiceMainChar4", "kad" to "voiceMainChar5", "con" to "voiceMainChar6",
+        "yas" to "voiceMainChar7", "she" to "voiceMainChar8", "eru" to "voiceMainChar9",
+        "tak" to "voiceSubMChar", "etl" to "voiceSubFChar"
+    )
+    private fun voiceKey(voiceId: String, who: String): String {
+        val code = voiceId.lowercase().substringAfterLast('_').take(3)
+        voiceKeyByCode[code]?.let { return it }
+        val w = who.trim()
+        return when {
+            w.contains("司") || w.contains("ツカサ") -> "voiceMainChar1"
+            w.contains("艾拉") || w.contains("アイラ") -> "voiceMainChar2"
+            w.contains("满") || w.contains("ミチル") -> "voiceMainChar3"
+            w.contains("扎克") || w.contains("札克") || w.contains("ザック") -> "voiceMainChar4"
+            w.contains("香月") || w.contains("カヅキ") -> "voiceMainChar5"
+            w.contains("康斯坦") || w.contains("コンスタンス") -> "voiceMainChar6"
+            w.contains("康隆") || w.contains("ヤスタカ") -> "voiceMainChar7"
+            w.contains("雪莉") || w.contains("谢莉") || w.contains("シェリー") -> "voiceMainChar8"
+            w.contains("艾露") || w.contains("艾尔") || w.contains("エル") -> "voiceMainChar9"
+            w.contains("接待") || w.contains("受付") || w.contains("其他女性") || w.contains("女孩") || w.contains("少女") || w.contains("妇人") -> "voiceSubFChar"
+            else -> "voiceSubMChar"
+        }
+    }
+    private fun voiceGain(voiceId: String, who: String): Float =
+        (voiceLevels[voiceKey(voiceId, who)] ?: (2f / 3f)).coerceIn(0f, 1f)
+    private fun applyMovieVolume() { runCatching { exo?.volume = setVolMovie.coerceIn(0f, 1f) } }
     /** 调试：把「退场淡出」拉长到 N 毫秒，方便肉眼/截图确认（--ei fadems 2500） */
     private var fadeOverride = 0
     /* 语音代数：连点/快进时，上一条的解码可能还没跑完就轮到了下一条。
@@ -2367,7 +2400,7 @@ class MainActivity : AppCompatActivity() {
         item("开始新游戏") {
             getSharedPreferences("save", 0).edit().clear().apply()
             Flow.resetSlot()
-            runCatching { ScheduleStore.initScFlags() }   // A8：新档即置 9 个起始日程 sc=15（PC initFlag0）
+            runCatching { ScheduleStore.initFlag0() }   // PC initFlag0：sys sc/costume 拷回本局 + 9 根置 15
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
             pendingScene = "pm00_01.txt|*start"; pendingLi = -1
             ov.visibility = View.GONE
@@ -2461,7 +2494,11 @@ class MainActivity : AppCompatActivity() {
                 // 音量：不按 PC 配置设会削波（语音+BGM+SE 叠加），听起来就是爆音
                 val vb = cfg.optDouble("bgmVolume", 0.6).toFloat()
                 val vs = cfg.optDouble("seVolume", 0.6).toFloat()
-                val vv = cfg.optDouble("voiceVolume", 0.667).toFloat()
+                val vv = cfg.optDouble("voiceVolume", 0.6).toFloat()
+                setVolMovie = cfg.optDouble("movieVolume", 0.6).toFloat()
+                for (i in 1..9) voiceLevels["voiceMainChar$i"] = cfg.optDouble("voiceMainChar$i", 2.0 / 3.0).toFloat()
+                voiceLevels["voiceSubMChar"] = cfg.optDouble("voiceSubMChar", 2.0 / 3.0).toFloat()
+                voiceLevels["voiceSubFChar"] = cfg.optDouble("voiceSubFChar", 2.0 / 3.0).toFloat()
                 // F2-4：CONFIG（save data）是音量的唯一权威。PC 音量只存 CONFIG（存档），
                 // 不应被 Android「settings」prefs 覆盖 —— 旧调试对话框写过 volBgm/volSe/volVoice，
                 // 会把 cfg 值盖掉（EX614：voice 被盖成 0.6 ⇒ 0.6×0.6=0.36）。
@@ -2699,8 +2736,9 @@ class MainActivity : AppCompatActivity() {
         // A6：--ei schedday N 临时把今天设为第 N 天（1..23），便于验收多天日历
         val schedday = dbgInt("schedday", 0)
         if (schedday in 1..23) Flow.game["schedule_day"] = (schedday - 1).toDouble()
-        runCatching { ScheduleStore.initScFlags() }       // PC initFlag0：新档把 9 个起始日程 sc 置 15
+        // 不能在每次开日程时重种 9 个根（会覆盖旧档）：根初始化只在 initFlag0 做一次。
         runCatching { ScheduleStore.migrateScStates() }   // PC setupScreen()：sc 迁移 + clear_scn/openTree 解锁
+        runCatching { ScheduleStore.onScheduleOpen() }    // PC setupScreen() 的 md12 / md14-17（按已开日程数）
         scheduleFallbackScene = o
         waitingChoice = true
         // EX608/A6：先到日历（phase 0），点「今天」格后才进地图（phase 1）
@@ -2737,7 +2775,7 @@ class MainActivity : AppCompatActivity() {
         // EX650：PC decide()（override.nut:8834-8858）——不可选时播「シナリオ選択不可/ng」弹窗（不再静默 return）
         if (sc == 0) { log("schedule: idx=" + idx + " 未开放(sc=0) → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }
         if (sc == 3) { log("schedule: idx=" + idx + " 已通关(sc=3) → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }   // PC decide 8834-8837
-        if (item.label == "2-22" && !ScheduleStore.isTukasaBirthday()) { log("schedule: idx=" + idx + " 2-22 非生日 → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }   // PC decide 8839-8842
+        if (item.label == "2-22" && !(renderer.isAllSeen() || ScheduleStore.isTukasaBirthday())) { log("schedule: idx=" + idx + " 2-22 非生日 → ng 弹窗"); renderer.scheduleNg(); view.requestRender(); return }   // PC decide 8839-8842 / isTukasaBirthday 的 ::allSeen
         // A3：PC decide()（override.nut:8860）confirm(YESNO_SCHEDULE_JUMP)，确认后才写档并跳转
         renderer.setDialogYesNo("YESNO_SCHEDULE_JUMP", focusNo = false) { r ->
             if (r != 1) { view.requestRender(); return@setDialogYesNo }
@@ -4483,7 +4521,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit().clear().apply()
         // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
         Flow.resetSlot()
-        runCatching { ScheduleStore.initScFlags() }   // A8：新档即置 9 个起始日程 sc=15（PC initFlag0）
+        runCatching { ScheduleStore.initFlag0() }   // PC initFlag0：sys sc/costume 拷回本局 + 9 根置 15
         // EX418：NEW GAME = 唯一需要"重新评估解锁"的时刻之一（换了一档），允许降级成禁用
         runCatching { renderer.refreshIslaEnabled() }
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -4914,6 +4952,9 @@ class MainActivity : AppCompatActivity() {
         val v = o.optString("v", "")
         val g = ++voiceGen
         val vsArr = o.optJSONArray("vs")
+        // PC envplayer.nut:2039：新行 playVoice 入口先 this.voice.stop(this.VOICESTOPFADE=100ms)。
+        // 必须在这里同步停旧语音，不能等异步解码完才在 playVoices() 里停：解码失败/慢时旧语音会续播。
+        if (v.isNotEmpty() || (vsArr != null && vsArr.length() > 0)) AudioPlayer.stopVoice()
         if (vsArr != null && vsArr.length() > 1) {
             // EX577：群戏/多人同时说话 —— PC playVoice 遍历全部 voice（并发 3），旧数据只取第一条
             val specs = ArrayList<VoiceSpec>(vsArr.length())
@@ -5169,6 +5210,8 @@ class MainActivity : AppCompatActivity() {
             "bgmVolume" -> { setVolBgm = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
             "seVolume", "sysseVolume" -> { setVolSe = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
             "voiceVolume" -> { setVolVoice = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
+            "movieVolume" -> { setVolMovie = v; applyMovieVolume() }
+            else -> if (voiceLevels.containsKey(k)) voiceLevels[k] = v.coerceIn(0f, 1f)
         }
     }
 
@@ -5206,7 +5249,7 @@ class MainActivity : AppCompatActivity() {
         syncMovieRect()
         movieDone = false
         val p = ExoPlayer.Builder(this).build()
-        p.volume = 0.6f      // EX582（R7）：PC movieVolume 默认 0.6（sound.nut getMovieVolume / config）
+        p.volume = setVolMovie.coerceIn(0f, 1f)   // PC 独立 movie 总线：movieVolume（默认 0.6）
         exo = p
         playerView.player = p
         playerView.visibility = View.VISIBLE
@@ -5252,7 +5295,7 @@ class MainActivity : AppCompatActivity() {
         bootPreHide = preHide
         bootOnEnd = onEnd
         val p = ExoPlayer.Builder(this).build()
-        p.volume = 0.6f      // EX582（R7）：PC movieVolume 默认 0.6（sound.nut getMovieVolume / config）
+        p.volume = setVolMovie.coerceIn(0f, 1f)   // PC 独立 movie 总线：movieVolume（默认 0.6）
         exo = p
         playerView.player = p
         playerView.visibility = View.VISIBLE
@@ -5427,7 +5470,9 @@ class MainActivity : AppCompatActivity() {
     private fun saveCfg(): GameSave.Cfg = GameSave.Cfg(
         setVolBgm.toDouble(), setVolSe.toDouble(), setVolVoice.toDouble(),
         (1f - setMsPerChar / 50f).coerceIn(0f, 1f).toDouble(),
-        (1f - autoWaitMs / 2000f).coerceIn(0f, 1f).toDouble()
+        (1f - autoWaitMs / 2000f).coerceIn(0f, 1f).toDouble(),
+        setVolMovie.toDouble(),
+        voiceLevels.mapValues { it.value.toDouble() }
     )
 
     private var sysSaveGen = 0
@@ -8080,7 +8125,7 @@ class MainActivity : AppCompatActivity() {
             val day = ScheduleStore.currentDay()          // tempDay = schedule_day+1 (1..23)
             Flow.game["schedule_day"] = day.toDouble()    // PC exitSkinship: setFlag("schedule_day", tempDay)
             Flow.str["skinship_next"] = "sel_sche_%02d.ks".format(day)
-            Flow.str["costume"] = "0"
+            Flow.game["costume"] = 0.0   // PC exitSkinship: setFlag("costume", 0) 是数值标志，不是字符串
             runCatching { autoSavePc() }   // EX633：schedule_day 落盘（否则 force-stop 重启回 day1）
             inSkinshipFromAdv = false
             renderer.clearScreen()
@@ -8283,27 +8328,24 @@ class MainActivity : AppCompatActivity() {
     /** EX577：同一句里的多条语音（角色名、口型、是否 noplay） */
     private data class VoiceSpec(val voice: String, val vols: IntArray?, val who: String)
 
-    /** EX577：多语音并发（PC playVoice 是 foreach voices）；口型先绑第一条带 vols 的 */
+    /** EX577：多语音并发（PC 场景语音 EnvVoiceBase 5 槽；口型按角色各自一条，取 AudioTrack 播放头） */
     private fun playVoicesMulti(specs: List<VoiceSpec>, gen: Int) {
         try {
             val clips = ArrayList<AudioPlayer.VoiceClip>(specs.size)
-            var leadVols: IntArray? = null
-            var leadWho = ""
+            val cues = ArrayList<Pair<String, IntArray>>(specs.size)
             for (s in specs) {
                 val pcm = decodeEntry(voiceIdx, voiceCh, voiceBase, s.voice) ?: continue
                 if (gen != voiceGen) return          // 解码期间又翻页了 ⇒ 别开口
-                clips.add(AudioPlayer.VoiceClip(pcm, Atrac9.sampleRate(), Atrac9.channels(), 1f, s.voice))
-                if (leadVols == null && s.vols != null && s.vols.isNotEmpty()) {
-                    leadVols = s.vols; leadWho = s.who
-                }
+                clips.add(AudioPlayer.VoiceClip(pcm, Atrac9.sampleRate(), Atrac9.channels(),
+                    voiceGain(s.voice, s.who), s.voice, s.who, s.vols))
+                if (s.vols != null && s.vols.isNotEmpty()) cues.add((s.who) to s.vols)
             }
             if (clips.isEmpty()) return
             val dur = AudioPlayer.playVoices(clips)
             log("playVoices n=" + clips.size + " dur=" + dur + " " + specs.joinToString(",") { it.voice })
-            val lv = leadVols
-            if (lv != null) ui.post {
-                renderer.setLip(lv, leadWho)
-                animateFor(maxOf(dur.toLong(), 300L))
+            if (cues.isNotEmpty()) ui.post {
+                renderer.setLips(cues)
+                animateFor(maxOf(dur.toLong(), 300L))    // 多角色口型各按自己 AudioTrack 播放头
             }
         } catch (e: Throwable) { }
     }
@@ -8314,8 +8356,9 @@ class MainActivity : AppCompatActivity() {
             if (gen != voiceGen) return          // 解码期间又翻页了 ⇒ 别开口
             val sr = Atrac9.sampleRate()
             val cn = Atrac9.channels()
-            val dur = AudioPlayer.playVoice(pcm, sr, cn)
-            log("playVoice " + name + " sr=" + sr + " ch=" + cn + " dur=" + dur)
+            val gain = voiceGain(name, vn)
+            val dur = AudioPlayer.playVoice(pcm, sr, cn, name, vn, vols, gain)
+            log("playVoice " + name + " sr=" + sr + " ch=" + cn + " dur=" + dur + " gain=" + gain)
             ui.post {
                 if (vols != null && vols.isNotEmpty()) {
                     renderer.setLip(vols, vn)

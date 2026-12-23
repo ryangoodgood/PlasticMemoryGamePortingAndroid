@@ -152,11 +152,10 @@ class StageRenderer(
        这里先做一个同调性的近似：整窗淡入 + 上移 10px，名字板再晚 60ms 淡入。 */
     @Volatile private var winStart = 0L
 
-    /* 口型（lip-sync）：vols 是 60fps 逐帧的 0/1/2，vn 是这条语音的角色名。
-       引擎给「带 voice 的那个角色」换嘴型（见编辑器 lipFaceOf，实测覆盖 99.7%）。 */
-    @Volatile private var lipWho = ""
-    @Volatile private var lipVols: IntArray? = null
-    @Volatile private var lipStart = 0L
+    /* 口型（lip-sync）：vols 是 60fps 逐帧的 0/1/2，who 是这条语音的角色名。
+       多人同句时每条语音各有一条 (who, vols)；取帧用 AudioPlayer 的 AudioTrack 实际播放头，
+       不用墙钟，也不再用单一 lipVols/lipWho（否则只有第一个人动嘴、语音结束还卡最后帧）。 */
+    @Volatile private var lipCues: List<Pair<String, IntArray>> = emptyList()
 
     /** 正文与人名固定 24 / 16（pm_main 的 motioninfo 写死；字库按同尺寸烘焙，倍率恒 1） */
     private val bodySize = 24
@@ -244,7 +243,7 @@ class StageRenderer(
         if (body.isNotEmpty() || who.isNotEmpty()) msgWinHideT0 = 0L
         revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
         animStart = revealStart
-        lipVols = null; lipWho = ""
+        lipCues = emptyList()
         // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
         winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
         // EX441（用户："沙漏转速不对"）：等待标记的相位**跟窗走，不跟句子走**。
@@ -263,11 +262,14 @@ class StageRenderer(
         return t.coerceIn(0f, 1f)
     }
 
-    /** 语音真正开始播时调用：vols 与角色名，之后按 60fps 自己算帧 */
+    /** 单条语音：vols 与角色名；取帧按 AudioPlayer 的实际播放头。 */
     fun setLip(vols: IntArray?, who: String) {
-        lipVols = vols
-        lipWho = who ?: ""
-        lipStart = android.os.SystemClock.uptimeMillis()
+        lipCues = if (vols == null || vols.isEmpty()) emptyList() else listOf((who ?: "") to vols)
+    }
+
+    /** 多语音同句：每个角色各自一条口型（PC playVoice 是 foreach voices）。 */
+    fun setLips(cues: List<Pair<String, IntArray>>) {
+        lipCues = cues.filter { it.second.isNotEmpty() }
     }
 
     /**
@@ -328,7 +330,7 @@ class StageRenderer(
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
         revealStart = s(revealStart); winStart = s(winStart); waitEpoch = s(waitEpoch)
-        animStart = s(animStart); emoStart = s(emoStart); lipStart = s(lipStart)
+        animStart = s(animStart); emoStart = s(emoStart)
         if (transMs > 0) transStart = s(transStart)
         if (btMs > 0) btStart = s(btStart)
         if (bgAnimT0 > 0L) bgAnimT0 = s(bgAnimT0)
@@ -359,13 +361,6 @@ class StageRenderer(
         if (body.isNotEmpty() || speaker.isNotEmpty()) return true
         return false
     }
-    private fun lipFrame(): Int {
-        val v = lipVols ?: return -1
-        if (v.isEmpty()) return -1
-        val ms = android.os.SystemClock.uptimeMillis() - lipStart
-        return ((ms * 60L) / 1000L).toInt().coerceIn(0, v.size - 1)
-    }
-
     fun revealNow() { revealAll = true }
 
     /**
@@ -2055,13 +2050,21 @@ class StageRenderer(
      * 台上只有一个人时，名字对不上也认他（与编辑器 lipFaceOf 的三条判据一致）。
      */
     private fun lipFace(c: CharSpec, m: JSONObject): String {
-        val vols = lipVols ?: return c.face
-        val fr = lipFrame()
+        if (lipCues.isEmpty()) return c.face
+        val solo = chars.size == 1
+        var vols: IntArray? = null
+        var fr = -1
+        for ((who, v) in lipCues) {
+            if (v.isEmpty()) continue
+            val mine = (who.isNotEmpty() && c.name == who) || (solo && who.isNotEmpty())
+            if (!mine) continue
+            val pos = AudioPlayer.voiceLipFrame(who)
+            if (pos < 0) continue
+            vols = v; fr = pos; break
+        }
+        val vv = vols ?: return c.face
         if (fr < 0) return c.face
-        val who = lipWho
-        val mine = (who.isNotEmpty() && c.name == who) || (chars.size == 1 && who.isNotEmpty())
-        if (!mine) return c.face
-        val vol = vols[fr]
+        val vol = vv[fr.coerceIn(0, vv.size - 1)]
         val parts = c.face.split(":")
         val mouth = parts.getOrNull(1) ?: return c.face
         if (mouth.isEmpty()) return c.face
@@ -7961,10 +7964,13 @@ class StageRenderer(
                     continue
                 }
                 // A2：司生日(2-22) 未到当天 → 显示锁定态 v=4（PC 只在 getScheduleButton 对按钮做，见 iconParam 注释）
-                val v = if (it.label == "2-22" && !ScheduleStore.isTukasaBirthday()) 4 else sc
+                val v = if (it.label == "2-22" && !(allSeen || ScheduleStore.isTukasaBirthday())) 4 else sc
                 // A1：sc → 视觉状态映射（v==4 锁定态用「未判別」对象，其余用 cat 节点）
                 val stt = if (schedSttNew) when {
-                    allSeen || v == 1 || v == 3 -> "既読"
+                    // PC icon_ストーリー 的 param 语义：1=未読 / 2=NEW / 3=既読 / 4=未判別 / 5=２週目既読
+                    // （override.nut:9508-9525；此前把 v==1 误并进“既読”，未选节点会显示成已读）
+                    allSeen || v == 3 -> "既読"
+                    v == 1 -> "未読"
                     v == 2 -> if (mdoc.stateNames(cat).contains("NEW")) "NEW" else "未読"
                     v == 5 -> "２週目既読"
                     else -> "未読"

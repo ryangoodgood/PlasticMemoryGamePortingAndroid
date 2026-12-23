@@ -201,8 +201,8 @@ object ScheduleStore {
         return Flow.getGameArrayFlag("sc" + n.first, n.second, 4)
     }
 
-    /** PC NUM_TUKASA_BD=18：schedule_day+1==18 那天是司的生日 */
-    fun isTukasaBirthday(): Boolean = currentDay() == 18
+    /** PC NUM_TUKASA_BD=18：schedule_day+1==18 那天是司的生日；::allSeen 调试态恒真（override.nut:8519-8527）。 */
+    fun isTukasaBirthday(allSeen: Boolean = false): Boolean = allSeen || currentDay() == 18
 
     /** PC calInitParams.hisList：本周目已选过的日程下标集合（schedule_his[0..day-2]） */
     fun alreadySelectedSet(): Set<Int> {
@@ -218,6 +218,85 @@ object ScheduleStore {
     fun currentDay(): Int {
         val d = (Flow.game["schedule_day"] ?: 0.0).toInt() + 1
         return max(1, min(23, d))
+    }
+
+    /**
+     * PC initFlag0（override.nut:6909-7009）的日程/服装部分：
+     *  1) 本局 costume 位图 = 系统 costume 位图，第 0/3 件固定开；costume 数值归 0
+     *  2) 系统 sc1_00 非 0 时，把 sys 的 sc1..sc5 原始字段拷回本局
+     *  3) 9 个起始根节点：sys 里为 0 的，本局置 15
+     *  4) 清本局字符串标志、日程历史、好感、结局标志
+     */
+    fun initFlag0() {
+        Flow.game.clear(); Flow.str.clear()
+        for (i in 0 until 15) {
+            val sysBit = Flow.getSysArrayFlag("costume", i, 1)
+            Flow.setGameArrayFlag("costume", i, if (i == 0 || i == 3) 1 else sysBit, 1)
+        }
+        Flow.game["costume"] = 0.0
+        // PC 判据是原始字段 getSystemFlag("sc1_00") != 0（任意一位），不是 getArraySystemFlag("sc1",0)
+        if ((Flow.sys["sys_sc1_00"] ?: 0.0).toInt() != 0) {
+            for (key in scFlagKeys) for (i in 0..3) {
+                val field = key + "_%02d".format(i)
+                Flow.game[field] = (Flow.sys["sys_" + field] ?: 0.0).toDouble()
+            }
+        }
+        val roots = mapOf(
+            "sc1" to intArrayOf(1, 4, 14),
+            "sc2" to intArrayOf(6, 12, 23, 24, 25),
+            "sc3" to intArrayOf(25)
+        )
+        for ((key, idxs) in roots) for (idx in idxs) {
+            if (Flow.getSysArrayFlag(key, idx, 4) == 0) Flow.setGameArrayFlag(key, idx, 15, 4)
+        }
+        Flow.game["schedule_day"] = 0.0
+        Flow.game["isla"] = 0.0
+        Flow.game["michiru"] = 0.0; Flow.game["sherry"] = 0.0; Flow.game["eru"] = 0.0
+        Flow.game["kaduki"] = 0.0; Flow.game["true_end"] = 0.0
+    }
+
+    /**
+     * PC mergeSysFlag（override.nut:7013-7082）：只在三个 Isla 结局调用。
+     *  - costume：sys 位 = 本局位 OR 既有 sys 位
+     *  - sc：本局 3/5 → sys 5；其余非 0 且 sys 为 0 → sys 1
+     *  - isla：sys = max(sys, 本局)
+     */
+    fun mergeSysFlag() {
+        for (i in 0 until 15) {
+            val b = if (Flow.getGameArrayFlag("costume", i, 1) > 0 || Flow.getSysArrayFlag("costume", i, 1) > 0) 1 else 0
+            Flow.setSysArrayFlag("costume", i, b, 1)
+            if (b == 1) Flow.sys["costume_" + i] = 1.0 else Flow.sys.remove("costume_" + i)
+        }
+        val maxMap = mapOf("sc1" to 16, "sc2" to 25, "sc3" to 25, "sc5" to 3)
+        for ((key, maxIdx) in maxMap) {
+            for (j in 1..maxIdx) {
+                val v = Flow.getGameArrayFlag(key, j, 4)
+                if (v != 0) {
+                    if (v == 3 || v == 5) Flow.setSysArrayFlag(key, j, 5, 4)
+                    else if (Flow.getSysArrayFlag(key, j, 4) == 0) Flow.setSysArrayFlag(key, j, 1, 4)
+                }
+            }
+        }
+        val curIsla = (Flow.sys["sys_isla"] ?: 0.0).toInt()
+        val gameIsla = (Flow.game["isla"] ?: 0.0).toInt()
+        if (gameIsla >= curIsla) Flow.sys["sys_isla"] = gameIsla.toDouble()
+    }
+
+    /** PC getOpenedScenarioCount（override.nut:9472-9505）：四组 sc 的 32 个槽中 3/5 的个数；DLC 全开。 */
+    fun openedCount(): Int {
+        var c = 0
+        for (key in scFlagKeys) for (i in 0 until 32) if (isOpened(Flow.getGameArrayFlag(key, i, 4))) c++
+        return c
+    }
+
+    /** PC ScheduleFunction.setupScreen 里的 md12 / md14-17（override.nut:8502-8514），每次打开日程都会检查。 */
+    fun onScheduleOpen() {
+        Flow.medals.add("md12")
+        val n = openedCount()
+        if (n >= 1) Flow.medals.add("md14")
+        if (n >= 10) Flow.medals.add("md15")
+        if (n >= 30) Flow.medals.add("md16")
+        if (n >= 50) Flow.medals.add("md17")
     }
 
     /** PC setupScreen() 的状态迁移：sc 值 2→1、15→2，随后 clear_scn→3、openTree→2 */
