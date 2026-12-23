@@ -308,6 +308,11 @@ var bag = [], bagBase = 0, bagCt = 0, prevBagIdx = -1, nextPoseAt = 0;
 
 // 2026-11-09：角色画布裁剪开关（--ei charclip 0 = 不裁到 16:9 舞台，整屏绘制）
 var _clipOn = true;
+// 调试：按指定列表预加载（--ei suitpreload N，仅供探测/复现；正常流程自动 startSuitPreload）
+window.__preloadSuitPlayers = async function(codes){
+  for (var i = 0; i < codes.length; i++) await preloadSuitPlayer(codes[i]);
+  return "ok";
+};
 window.__native = {
   setClip: function(on){
     _clipOn = !!on;
@@ -593,6 +598,9 @@ function poseLabel(n){ return tierName + POSE_SUFFIX + ("0" + n); }
 // ---------------- 真实换装：共用 driver + 按套加载 body/head/diff ----------------
 // aa 的资产名没有前缀（body_ems/head_ems/diff_ems），ab..ao 是 <code>_body_ems 等。
 var currentSuit = "aa";
+var SUIT_CODES = ["aa","ab","ac","ad","ae","af","ag","ah","ai","aj","ak","al","am","ao","an"];
+var _preloadPlayers = {};
+var _suitPreloadStarted = false;
 function suitUrls(code){
   if (code === "aa") return ["data/ems4/driver_ems.psb", "data/ems4/body_ems.psb",
                              "data/ems4/head_ems.psb", "data/ems4/diff_ems.psb"];
@@ -606,6 +614,7 @@ function detectSuit(parts){
 function swapSuit(code){
   if (!player || !ready || !code || code === currentSuit) return Promise.resolve(false);
   var urls = suitUrls(code);
+  var oldSuit = currentSuit;
   ready = false;
   var ld = document.getElementById("loading");
   if (ld) ld.style.display = "flex";
@@ -615,6 +624,8 @@ function swapSuit(code){
   console.log("suit loading " + code);
   return player.promiseLoadDataFromURL(urls).then(function(){
     currentSuit = code;
+    delete _preloadPlayers[oldSuit];
+    _preloadPlayers[code] = player;
     ready = true;
     var ld2 = document.getElementById("loading");
     if (ld2) ld2.style.display = "none";
@@ -634,6 +645,54 @@ function swapSuit(code){
     return false;
   });
 }
+/**
+ * 后台预加载一套 EmotePlayer（多 player 共存实测可用；原 PSB 无损）。
+ * 第一套已显示后才开始；预加载失败只记日志，不影响正常换装。
+ */
+function preloadSuitPlayer(code){
+  if (!code || code === currentSuit || _preloadPlayers[code]) return Promise.resolve();
+  var c = document.getElementById("canvas");
+  return new Promise(function(resolve){
+    var t0 = performance.now();
+    var p = null;
+    try {
+      p = new EmotePlayer(c);
+      p.hide = true;
+      p._mainTimelineLabel = poseLabel(curPose);
+      p._diffTimelineSlot[0] = LOOP_LABEL;
+    } catch(e) { console.log("suitpreload " + code + " create err " + e); resolve(); return; }
+    p.promiseLoadDataFromURL(suitUrls(code)).then(function(){
+      try {
+        // 新 player 默认 coord/scale；套用当前画面变换，切过去才不会跳位
+        var cur = player;
+        player = p;
+        applyFrame();
+        player = cur;
+        p.hide = true;
+        _preloadPlayers[code] = p;
+        console.log("suitpreload " + code + " ok " + Math.round(performance.now() - t0) + "ms");
+      } catch(e) { console.log("suitpreload " + code + " post err " + e); }
+      resolve();
+    }).catch(function(e){
+      console.log("suitpreload " + code + " err " + e);
+      resolve();
+    });
+  });
+}
+/** 首套显示后在后台依次预加载其余 14 套；用户切到未加载的套时仍走 swapSuit 并按优先级 */
+function startSuitPreload(){
+  if (_suitPreloadStarted) return;
+  _suitPreloadStarted = true;
+  var list = SUIT_CODES.filter(function(c){ return c !== currentSuit; });
+  var i = 0;
+  function next(){
+    if (i >= list.length) { console.log("suitpreload all done"); return; }
+    var code = list[i++];
+    if (code === currentSuit || _preloadPlayers[code]) { setTimeout(next, 100); return; }
+    preloadSuitPlayer(code).then(function(){ setTimeout(next, 250); });
+  }
+  setTimeout(next, 300);
+}
 function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 // PC override.nut:11590-11643：curtain.show（20 帧）→ 换模型 → curtain.hide（21 帧）。
 // 中间按住的时间由模型加载决定；这里最少停 0.9s，加载慢就自然多停。
@@ -647,7 +706,24 @@ async function changeSuitInner(code){
   // 与 PC 帘子同拍：show 20 帧 0.33s；模型加载后停 0.10s 再开始 hide（21 帧 0.35s 由原生 overlay 接管）
   await sleep(330);
   var ok = false;
-  try { ok = await swapSuit(code); } catch(e) { console.log("changeSuit err " + e); }
+  var pre = _preloadPlayers[code];
+  if (pre && pre !== player) {
+    // 后台已预加载：只切显示/隐藏并套用当前坐标缩放，不再重新解析 18MB PSB
+    try {
+      player.hide = true;
+      pre.hide = false;
+      player = pre;
+      currentSuit = code;
+      ready = true;
+      _scanCache = null; _scanAt = 0;
+      nextPoseAt = performance.now() + 7000;
+      try { playPose(curPose); } catch(e) {}
+      console.log("suit swap " + code + " preloaded");
+      ok = true;
+    } catch(e) { console.log("suit swap err " + e); }
+  } else {
+    try { ok = await swapSuit(code); } catch(e) { console.log("changeSuit err " + e); }
+  }
   await sleep(100);
   // PC changeCostume case3：新模型就绪、帘子开始 hide 的同一拍 sysse.play("curtain")
   try { console.log("curtain:se"); } catch(e) {}
@@ -1496,6 +1572,8 @@ function start(){
                    " bounds=" + JSON.stringify(window.__native.bounds()));
       try { console.log("timelines main=" + player.mainTimelineLabels.length + " diff=" + player.diffTimelineLabels.length); } catch (e) {}
       if (usingParts) currentSuit = detectSuit(parts);
+      _preloadPlayers[currentSuit] = player;
+      setTimeout(startSuitPreload, 1800);
       if (rotOn){
         var wi = Math.floor(Math.random() * POSE_WAIT_MS.length);
         nextPoseAt = performance.now() + POSE_WAIT_MS[wi];

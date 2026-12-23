@@ -6858,6 +6858,15 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #1") }, 3500L)
             ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #2") }, 9000L)
         }
+        // 调试：--ei suitpreload N 预加载除当前外的 N 套（探测多 player 并存/内存，正常不启用）
+        val preloadN = if (debugBuild) intent?.getIntExtra("suitpreload", 0) ?: 0 else 0
+        if (preloadN > 0) {
+            val codes = PACKAGED_SUITS.filter { it != skinSuit }.take(preloadN)
+            ui.postDelayed({
+                if (inSkinship) skinWeb?.evaluateJavascript(
+                    "window.__preloadSuitPlayers && window.__preloadSuitPlayers(['" + codes.joinToString("','") + "'])", null)
+            }, 4000L)
+        }
         // 角色改用官方引擎（WebView）后，就不再跑 eluna 的逐帧几何导出/播放，
         // 否则会叠出两个人物。
         if (!USE_WEBGL_CHARACTER) loadSkinshipCharacter()
