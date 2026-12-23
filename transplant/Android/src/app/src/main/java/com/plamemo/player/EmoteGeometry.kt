@@ -52,20 +52,27 @@ object EmoteGeometry {
         if (version != 2) return null
         val parts = buf.int
         val union = FloatArray(4) { buf.float }
+        if (parts < 0 || parts > 1_000_000) return null
         val nMask = buf.int
+        // 范围校验（审查项 5）：count/长度不信任文件头，避免负 count 或越界读把解析器打崩
+        if (nMask < 0 || nMask > buf.remaining() / 12) return null
         val masks = ArrayList<Batch>(nMask)
         for (i in 0 until nMask) {
             val part = buf.int
             val owner = buf.int
             val n = buf.int
+            if (n < 0 || n.toLong() * 24 > buf.remaining() / 4) return null
             masks.add(Batch(part, owner, n, sliceVerts(buf, n)))
         }
+        if (buf.remaining() < 4) return null
         val nDraw = buf.int
+        if (nDraw < 0 || nDraw > buf.remaining() / 12) return null
         val draws = ArrayList<Batch>(nDraw)
         for (i in 0 until nDraw) {
             val part = buf.int
             val owner = buf.int
             val n = buf.int
+            if (n < 0 || n.toLong() * 24 > buf.remaining() / 4) return null
             draws.add(Batch(part, owner, n, sliceVerts(buf, n)))
         }
         AppLog.i(

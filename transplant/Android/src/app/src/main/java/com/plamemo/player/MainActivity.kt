@@ -2606,6 +2606,7 @@ class MainActivity : AppCompatActivity() {
             adoptSceneHistory()
         }
         var k = key
+        stagePreviewT0 = 0L
         var guard = 0
         while (guard++ < 100) {
             val o = getScene(k)
@@ -2621,7 +2622,25 @@ class MainActivity : AppCompatActivity() {
             lines = o.optJSONArray("lines") ?: JSONArray()
             li = 0
             if (lines.length() > 0) {
-                if (pendingLi >= 0) { val p = pendingLi; pendingLi = -1; show(p.coerceIn(0, lines.length() - 1)) }
+                if (pendingLi >= 0) {
+                    // 读档/跳转落到第 p 行：和普通翻行一样执行本行前置的 w/ew/mo（以前直接 show 跳过）
+                    val p = pendingLi.coerceIn(0, lines.length() - 1); pendingLi = -1
+                    val rp = lines.optJSONObject(p)
+                    val rawW = (rp?.optInt("w", 0) ?: 0) + (rp?.optInt("ew", 0) ?: 0)
+                    val w = if (skipMode && !autoMode) 0 else rawW
+                    val mop = rp?.optInt("mo", 0) == 1
+                    if (w > 0) {
+                        val canPreview = rp != null && sceneEntryTransMs <= 0L &&
+                            (rp.optInt("bt", 0) == 0 && rp.optInt("tr", 0) == 0 || rp.has("bgay") || rp.has("cgay")) &&
+                            (rp.has("bg") || rp.has("c") || rp.has("cg") || rp.has("bgay") || rp.has("cgay"))
+                        if (canPreview) previewStage(rp!!)
+                        enterGap(p, w, mop)
+                    } else if (mop && !(skipMode && !autoMode)) {
+                        val trp = (rp?.optInt("bt", 0) ?: 0) + (rp?.optInt("tr", 0) ?: 0)
+                        if (trp > 0 || !renderer.msgWinVisible()) { renderer.beginGapHide(); show(p) }
+                        else enterGap(p, 500, true)
+                    } else show(p)
+                }
                 else {
                     // EX583（R8 实机发现）：场景第一行自己的 pre 等待/关窗（@wait/envupdate wait/msgoff）
                     // 以前 loadScene 直接 show(0)，把 R3 烘的 w/ew/mo 丢了。首行也要先走 gap。
@@ -2630,7 +2649,12 @@ class MainActivity : AppCompatActivity() {
                     val w = if (skipMode && !autoMode) 0 else rawW
                     val mo0 = r0?.optInt("mo", 0) == 1
                     if (w > 0) {
-                        if (r0?.has("bgay") == true || r0?.has("cgay") == true) r0?.let { previewStage(it) }
+                        // PC：draw 先应用舞台，wait 等对象动画跑完，say 才出字。首行无上一行可比 ⇒ 有等待且非整屏转场就先应用。
+                        val canPreview = r0 != null && sceneEntryTransMs <= 0L &&
+                            (r0.optInt("bt", 0) == 0 && r0.optInt("tr", 0) == 0 ||
+                            r0.has("bgay") || r0.has("cgay")) &&
+                            (r0.has("bg") || r0.has("c") || r0.has("cg") || r0.has("bgay") || r0.has("cgay"))
+                        if (canPreview) previewStage(r0!!)
                         enterGap(0, w, mo0)
                     }
                     else if (mo0 && !(skipMode && !autoMode)) {
@@ -4674,8 +4698,14 @@ class MainActivity : AppCompatActivity() {
             val w = if (skipMode && !autoMode) 0 else rawW      // PC waitTime × actSkipSpeed（SKIP=0）
             val mo = row?.optInt("mo", 0) == 1
             if (w > 0) {
-                // EX587：有位置动画 + 等待 ⇒ 先切舞台让动画在等待期间跑（pm01_01 扫大楼）
-                if (row?.has("bgay") == true || row?.has("cgay") == true) previewStage(row)
+                // PC：draw 先应用舞台，wait 等对象动画跑完，say 才出字。
+                // 以前只有 bgay/cgay 才 preview ⇒ 普通 bg 淡入/立绘动作会先空等再开始；
+                // 同一舞台快照则不重放，避免把正在跑的 moving 动画重启。
+                val prev = lines.optJSONObject(li)
+                if (row != null && stageChanged(row, prev) &&
+                    (row.optInt("bt", 0) == 0 && row.optInt("tr", 0) == 0 || row.has("bgay") || row.has("cgay"))) {
+                    previewStage(row)
+                }
                 enterGap(j, w, mo); return
             }
             // EX584：只有 msgoff 没有 wait 时，PC 也要播 500ms 的关窗（MSGFADETIME，envplayer.nut:2537）。
@@ -4795,6 +4825,8 @@ class MainActivity : AppCompatActivity() {
         val o = lines.getJSONObject(i)
         li = i
         dvGen++      // EX579：换句 ⇒ 上一句的 delayrun 定时全部作废
+        // 在影片 early-return 之前消费：否则 previewStage 的时刻会留到影片后的下一句
+        val previewT0 = stagePreviewT0; stagePreviewT0 = 0L
         // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
         getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i).apply()
         val mv = o.optString("mv", "")
@@ -4880,7 +4912,7 @@ class MainActivity : AppCompatActivity() {
         // EX576：blacktrans 拆成「begin/end + 颜色」；PC 总时长 = begin.time + end.time（envenv.nut:659-698）
         renderer.setLine(bgs, bgF, cs, text, who, cgs, cgF, gone, emos, trMs,
             trRule, trVague, btTotal, btBegin, btColor, bgXY, cgXY,
-            bgAnimY, bgAnimX, cgAnimY, cgAnimX)
+            bgAnimY, bgAnimX, cgAnimY, cgAnimX, previewT0)
         // EX579（R4）：delayrun —— 在本句显示期间按毫秒应用延迟 envupdate
         scheduleDelayedEvents(o)
         // 预取：当前行 + 下一行要用到的图，让解码在下一帧之前完成（否则新立绘出现时会顿一下）
@@ -5046,7 +5078,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** EX587：下一句有 bg/CG 位置动画 + 等待时，先把舞台切过去让动画在「等待」期间就跑完 */
+    /** wait 前已应用舞台的起始时刻；show() 消费后清 0（见 StageRenderer.setLine 的 animT0）。 */
+    private var stagePreviewT0 = 0L
+
+    /** 下一行舞台是否与当前行不同（baked 每行都是完整快照；相同则不必提前重置动画）。 */
+    private fun stageChanged(o: JSONObject, prev: JSONObject?): Boolean {
+        if (prev == null) return true
+        for (k in arrayOf("bg", "c", "cg", "emo")) {
+            if (o.optJSONArray(k)?.toString() != prev.optJSONArray(k)?.toString()) return true
+        }
+        return o.has("bgay") || o.has("cgay") || o.has("bgax") || o.has("cgax")
+    }
+
     private fun previewStage(o: JSONObject) {
+        stagePreviewT0 = android.os.SystemClock.uptimeMillis()
         val bgs = jsonStrings(o.optJSONArray("bg"))
         val cgs = jsonStrings(o.optJSONArray("cg"))
         val cs = parseChars(o.optJSONArray("c"))
@@ -5385,7 +5430,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (exo == null) return
         hideMovie()
-        if (li + 1 < lines.length()) { li++; show(li) } else endScene()
+        // 影片后的下一行也要执行前置 w/ew/mo（以前直接 show(li+1) 跳过）；next() 自己处理尾行
+        next()
     }
 
     private fun hideMovie() {
@@ -5886,27 +5932,34 @@ class MainActivity : AppCompatActivity() {
         loadScene(sc)
     }
 
-    /** 自动存档（10 页 × 6 = 60 个轮转槽；PC doAutoSave no = autopoint，见 savesystem.nut:3219-3269） */
-    private fun autoSavePc(thumb: ByteArray? = lastThumbRgb) {
+    /**
+     * 自动存档（10 页 × 6 = 60 个轮转槽；PC doAutoSave no = autopoint，见 savesystem.nut:3219-3269）。
+     * advance=false：只覆盖当前 autopoint 槽、不推进轮转 —— onPause / 回标题 / onStop 的"挂起"写入用它，
+     * 否则每切一次后台就吃掉一个自动存档位，60 次覆盖整圈（审查项 4）。
+     */
+    private fun autoSavePc(thumb: ByteArray? = lastThumbRgb, advance: Boolean = true) {
         if (titleMode || sceneKey.isBlank() || lines.length() == 0) return
         runCatching {
             val sys = saveStore.readSystem()
             val t0 = sys?.get("title0") as? Map<*, *>
             var ap = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
             if (ap !in 0 until 60) ap = 0
-            val no = PcSave.AUTO_START + ap
+            // advance=true：写 autopoint 指向的下一槽并推进；advance=false：覆盖上一槽（最近写入的档），
+            // 让 autopoint 的语义仍是"下一个待写槽"，latestAutoPageOffset() 用 (autopoint-1) 才能定位到挂起档。
+            val slotNo = if (advance) ap else (ap - 1 + 60) % 60
+            val no = PcSave.AUTO_START + slotNo
             val page = no / 6; val idx = no % 6
             val gd = makeGamedata(thumb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
             saveStore.putSlot(page, idx, gd)
             // EX441：自动存档**只写轮转槽 + autopoint**（PC `doAutoSave`，savesystem.nut:3219-3269）。
             // 以前这里顺手把 quickdata 也写了 ⇒ 自动存档会把用户的"快速存档"覆盖掉；
             // 现在 quickdata 只由 `quickSavePc()`（PC `cmdQuickSave`）写。
-            writeSystemData(autopoint = (ap + 1) % 60)
+            writeSystemData(autopoint = if (advance) (ap + 1) % 60 else ap)
             // EX445：记下这一笔落在**面板的第几页**（面板一页 = 一个文件 savedata_10..19），
             // 打开"快速读档"时直接翻到这一页 —— 否则刚存的槽可能在 10 页里的某一页，用户看不到。
             lastQuickPageOffset = (no / 6) - 10
             log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) +
-                " pageOffset=" + lastQuickPageOffset + " scene=" + sceneKey)
+                " pageOffset=" + lastQuickPageOffset + " advance=" + advance + " scene=" + sceneKey)
         }.onFailure { log("PcSave auto fail: " + it) }
     }
 
@@ -6202,9 +6255,20 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ applyLoadPage(10 + page) }, 400L)
     }
 
+    /** 从 save/0000 的 autopoint（指向下一个槽）反推最近写入的自动存档页；冷启动也能定位最新档。 */
+    private fun latestAutoPageOffset(): Int? {
+        val sys = runCatching { saveStore.readSystem() }.getOrNull() ?: return null
+        val t0 = sys["title0"] as? Map<*, *>
+        val apNext = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
+        if (apNext !in 0 until 60) return null
+        val lastNo = PcSave.AUTO_START + ((apNext - 1 + 60) % 60)
+        return ((lastNo / 6) - 10).coerceIn(0, 9)
+    }
+
     private fun openQuickLoadPanel() {
-        // EX445：直接翻到上次"快速保存"写的那一页（PC 的面板开在最后一笔的位置更符合"我刚存的那条"）
-        val off = lastQuickPageOffset.coerceIn(0, 9)
+        // 优先按 save/0000 的 autopoint 定位最近写入页（冷启动时 lastQuickPageOffset 还是 0）；
+        // 无系统档才退回上次快速保存记录的偏移。
+        val off = (latestAutoPageOffset() ?: lastQuickPageOffset).coerceIn(0, 9)
         loadPage = 10 + off
         loadPanelClosing = false
         val overMenu = panelFromMenu()
@@ -6827,7 +6891,9 @@ class MainActivity : AppCompatActivity() {
                 fun exportGeoFrame(gi: Int, tlBody: String, tlHead: String, drvTl: String, tagName: String = "", varsSpec: String = "", ticks: Float = gi * 1f): EmoteGeometry.Frame? {
                     return try {
                         val p = java.io.File(dir, "geo_" + tagName + gi + ".bin").absolutePath
-                        EmoteNative.exportGeometry(
+                        // 先删旧目标：JNI 返回 ERROR 时不能把上次残留的 geo_*.bin 当本次成功
+                        runCatching { java.io.File(p).delete() }
+                        val log = EmoteNative.exportGeometry(
                             java.io.File(dir, "body.psb").absolutePath,
                             java.io.File(dir, "head.psb").absolutePath,
                             java.io.File(dir, "body_tex.png").absolutePath,
@@ -6838,6 +6904,10 @@ class MainActivity : AppCompatActivity() {
                             java.io.File(dir, "diff_tex.png").absolutePath,
                             varsSpec,
                         )
+                        if (!log.contains("GEOM=OK")) {
+                            AppLog.e(tag, "geo frame " + gi + " failed: " + log.take(300))
+                            return null
+                        }
                         EmoteGeometry.load(p)
                     } catch (e: Throwable) {
                         AppLog.e(tag, "geo frame " + gi + " failed", e)
@@ -8153,6 +8223,9 @@ class MainActivity : AppCompatActivity() {
         // EX418：游戏内 → 回标题 = 另一个"需要重算解锁"的时刻（剧情可能刚 setScnEnd 通关）。
         // 放在写档**之前**读表：此时 `Flow.sys` 是本局结算后的值，不受写档后的半更新影响。
         runCatching { renderer.refreshIslaEnabled() }
+        // 回标题前把当前行写进当前 autopoint 槽（不推进轮转），否则当前行只剩 SP、标题不读 SP，
+        // 再 QUICK LOAD 只能回到旧检查点（审查项 4）。
+        runCatching { autoSavePc(advance = false) }
         runCatching { writeSystemData() }
         AudioPlayer.stopVoice()
         AudioPlayer.stopBgm(300)
@@ -8497,6 +8570,14 @@ class MainActivity : AppCompatActivity() {
         if (hasFocus) hideSystemBars()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // onPause 之后再用 onStop 兜一次（部分机型/进程回收只保证走到 onStop）；同一槽覆盖，不推进 autopoint。
+        if (!titleMode && sceneKey.isNotBlank() && lines.length() > 0) {
+            runCatching { saveFlags(); autoSavePc(advance = false) }
+        }
+    }
+
     override fun onPause() {
         // EX577：PC 是帧驱动 —— 后台时时间不走、AUTO/SKIP 不推进。这里摘掉轮询回调并记录暂停时刻。
         pausedAt = android.os.SystemClock.uptimeMillis()
@@ -8510,7 +8591,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("save", 0).edit()
             .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm).apply()
         saveFlags()
-        autoSavePc()      // PC 侧 onPause 等价：写自动存档页 + systemdata
+        autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转（审查项 4）
         // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
         PerfMode.setPlaying(this, false)
         // EX467：进后台就停节拍器（不再每帧 requestRender），PC 也是 suspend 冻结

@@ -147,6 +147,9 @@ class StageRenderer(
     /** 调试/验收：把当前生效值打出来用 */
     fun msPerCharNow(): Long = msPerChar
     @Volatile private var animStart = 0L
+    /** 立绘自己的动画起点（淡入 / xpos MoveAction）。与 bg/CG 的 animStart 分开：
+     *  同角色同 ax 的连续行保留起点（PC moving 不重启），bg/CG 换图仍按本行重新淡入。 */
+    @Volatile private var charAnimStart = 0L
     /* 消息窗「弹出来」的动画起点。PC 版是 pm_main 里 MSGWIN/show 的 E-mote 时间线
        （mes_ring1/mes_ring2 两个环形子动效），完全照搬要跑 E-mote 插值；
        这里先做一个同调性的近似：整窗淡入 + 上移 10px，名字板再晚 60ms 淡入。 */
@@ -187,10 +190,14 @@ class StageRenderer(
         bgXY: List<FloatArray> = emptyList(), cgXY: List<FloatArray> = emptyList(),
         // EX587：位置动画（MoveAction 链，null=不动）
         bgAnimY: List<FloatArray?> = emptyList(), bgAnimX: List<FloatArray?> = emptyList(),
-        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList()
+        cgAnimY: List<FloatArray?> = emptyList(), cgAnimX: List<FloatArray?> = emptyList(),
+        // EX587 续：previewStage 在 wait 前已应用本行舞台；show 时传入 preview 时刻，
+        // 让淡入/位移动画从 preview 起算（否则等待结束后又会从头播一遍）
+        animT0: Long = 0L
     ) {
         val sameBgFiles = bg == bgFiles
         val sameCgFiles = cg == cgFiles
+        val sameChars = cs == chars
         bgOff = bgXY; cgOff = cgXY
         // 同一张 bg 的平移动画跨台词继续（pm01_01 扫大楼那段要 3 秒，期间会翻好几句话）
         val bgKey = bgAnimY.joinToString("|") { it?.joinToString(",") ?: "-" } + "#" +
@@ -242,7 +249,10 @@ class StageRenderer(
         // EX578：新台词进来 = PC tag_msgon（if !msgWinState → msgon）；取消上一句之间的 hide
         if (body.isNotEmpty() || who.isNotEmpty()) msgWinHideT0 = 0L
         revealStart = android.os.SystemClock.uptimeMillis(); revealAll = false
-        animStart = revealStart
+        animStart = if (animT0 > 0L) animT0 else revealStart
+        // 同角色同 ax（cs 相同）：保留正在跑的立绘动画；否则从 preview/本行起点重播
+        charAnimStart = if (sameChars && charAnimStart > 0L) charAnimStart
+                        else if (animT0 > 0L) animT0 else revealStart
         lipCues = emptyList()
         // 窗口动画只在「从没有到有」时播一次；连续对话每句都重播会看到框在抖
         winStart = if (hadWindow) 0L else android.os.SystemClock.uptimeMillis()
@@ -293,6 +303,7 @@ class StageRenderer(
             transMs = trMs; transStart = android.os.SystemClock.uptimeMillis()
             maskName = trRule; maskVague = if (trVague > 0) trVague else 64
         }
+        val sameChars = cs == chars
         bgOff = bgXY; cgOff = cgXY
         // delayrun 快照里的位置动画：直接从这一拍开始
         if (bgAnimY.any { it != null } || bgAnimX.any { it != null }) {
@@ -309,8 +320,9 @@ class StageRenderer(
         prevCgs = if (cgF.any { it > 0 }) cgFiles else emptyList()
         bgFiles = bg; bgFade = bgF; chars = cs; cgFiles = cg; cgFade = cgF
         emos = emo
-        // 事件里的新立绘从「事件这一拍」开始播淡入/位移（PC 是 envupdate 当场生效）
+        // 事件里的新立绘从「事件这一拍」开始播淡入/位移（PC 是 envupdate 当场生效）；同角色则保留 moving
         animStart = android.os.SystemClock.uptimeMillis()
+        if (!sameChars || charAnimStart <= 0L) charAnimStart = animStart
         val nk = emo.joinToString(",") { it.name }
         if (nk != emoKey) { emoKey = nk; emoStart = android.os.SystemClock.uptimeMillis() }
     }
@@ -330,7 +342,7 @@ class StageRenderer(
         if (pausedMs <= 0L) return
         fun s(v: Long) = if (v > 0L) v + pausedMs else v
         revealStart = s(revealStart); winStart = s(winStart); waitEpoch = s(waitEpoch)
-        animStart = s(animStart); emoStart = s(emoStart)
+        animStart = s(animStart); emoStart = s(emoStart); charAnimStart = s(charAnimStart)
         if (transMs > 0) transStart = s(transStart)
         if (btMs > 0) btStart = s(btStart)
         if (bgAnimT0 > 0L) bgAnimT0 = s(bgAnimT0)
@@ -2000,14 +2012,14 @@ class StageRenderer(
     private fun drawChar(c: CharSpec) {
         val m = meta.optJSONObject(c.file) ?: return
         val now = android.os.SystemClock.uptimeMillis()
-        val tt = if (c.animMs > 0) ((now - animStart).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
+        val tt = if (c.animMs > 0) ((now - charAnimStart).toFloat() / c.animMs).coerceIn(0f, 1f) else 1f
         val ease = tt * tt * (3f - 2f * tt)
         val alpha = (if (c.fadeOut) (1f - ease) * c.alpha else ease * c.alpha) * globalAlpha
         if (alpha <= 0.01f) return
         // 小幅移动（xpos MoveAction）：按播放头在相邻关键点之间插值
         var animDx = 0f
         c.ax?.let { a ->
-            val el = (android.os.SystemClock.uptimeMillis() - animStart).toFloat()
+            val el = (android.os.SystemClock.uptimeMillis() - charAnimStart).toFloat()
             var i = 0
             while (i + 3 < a.size && el >= a[i + 2]) i += 2
             if (i + 3 < a.size) {
@@ -4292,6 +4304,7 @@ class StageRenderer(
      * 场景首行本来就该是"黑 + 文字"（pm00_01 前 5 行 `bg=[]`），清干净后首帧就是黑。
      */
     fun resetStage() {
+        charAnimStart = 0L
         bgFiles = emptyList(); bgFade = IntArray(0)
         prevBgs = emptyList(); prevCgs = emptyList()
         chars = emptyList(); goneChars = emptyList(); emos = emptyList(); emoKey = ""

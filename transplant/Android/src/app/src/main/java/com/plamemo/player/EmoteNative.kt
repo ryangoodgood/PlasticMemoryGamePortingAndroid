@@ -14,10 +14,16 @@ package com.plamemo.player
 object EmoteNative {
     private var loadError: String? = null
     private var loaded = false
+    private var abiInfo: String? = null
 
     init {
+        // 握手（审查项 5）：不只是 loadLibrary；立刻调一次 abi()，确认 so 的四个 external 入口
+        // 都能解析、大栈标记符合预期。签名/ABI 漂移会在 init 这里变成 loaded=false，而不是首次解析时崩。
         loaded = try {
             System.loadLibrary("eluna_jni")
+            val a = abi()
+            if (!a.contains("big_stack_mb=64")) throw IllegalStateException("unexpected abi: " + a)
+            abiInfo = a
             true
         } catch (t: Throwable) {
             loadError = t.toString()
@@ -29,6 +35,9 @@ object EmoteNative {
     fun loadError(): String? = loadError
 
     fun isLoaded(): Boolean = loaded
+
+    /** init 握手通过后的 abi 串（arch/os/big_stack_mb），加载失败为 null。 */
+    fun abiInfo(): String? = abiInfo
 
     external fun abi(): String
 
