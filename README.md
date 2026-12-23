@@ -14,6 +14,12 @@
 
 > 提交与文档规则见 [docs/规则.md](docs/规则.md)。
 
+## 发布
+
+- **v0.1 全量包**（2026-12-24）：[GitHub Releases v0.1](https://github.com/ryangoodgood/PlasticMemoryGamePortingAndroid/releases/tag/v0.1)
+  - `pm-player-full-v0.1.apk`：全量 release，**1,612,660,105 B**，MD5 `D2D2D261DF2A45C7103520F774DD02BF`
+  - 基于 EX651；含全部 20 个影片与完整语音/音效；release 变体使用本地调试签名，可直接覆盖同签名测试包
+
 ## 特点
 
 - **双轨渲染**：角色 = 官方 E-mote 3.9（WebGL/wasm，透明 WebView）；背景/界面/文字 = 原生 GLES + overlay Canvas
