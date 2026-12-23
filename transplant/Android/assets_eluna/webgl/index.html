@@ -605,7 +605,7 @@ function detectSuit(parts){
 }
 function swapSuit(code){
   if (!player || !ready || !code || code === currentSuit) return Promise.resolve(false);
-  var urls = suitUrls(code).map(function(u){ return u + "?cb=" + Date.now(); });
+  var urls = suitUrls(code);
   ready = false;
   var ld = document.getElementById("loading");
   if (ld) ld.style.display = "flex";
@@ -644,13 +644,13 @@ async function changeSuit(code){
 }
 async function changeSuitInner(code){
   if (!player || !ready) return false;
-  await sleep(520);
+  // 与 PC 帘子同拍：show 20 帧 0.33s；模型加载后停 0.10s 再开始 hide（21 帧 0.35s 由原生 overlay 接管）
+  await sleep(330);
   var ok = false;
   try { ok = await swapSuit(code); } catch(e) { console.log("changeSuit err " + e); }
-  await sleep(900);
+  await sleep(100);
   // PC changeCostume case3：新模型就绪、帘子开始 hide 的同一拍 sysse.play("curtain")
   try { console.log("curtain:se"); } catch(e) {}
-  await sleep(600);
   return ok;
 }
 var _fukiTimer = 0, _fukiRaf = 0, _fukiTagRaf = 0;
@@ -1482,8 +1482,8 @@ function start(){
   player._mainTimelineLabel = hasMain ? poseLabel(initial) : "";
   if (qs("loop", "1") === "1") player._diffTimelineSlot[0] = LOOP_LABEL;
   var urls = usingParts
-    ? parts.split(",").map(function(p){ return "data/" + p + "?cb=" + Date.now(); })
-    : ["data/" + model + "?cb=" + Date.now()];
+    ? parts.split(",").map(function(p){ return "data/" + p; })
+    : ["data/" + model];
 
   player.promiseLoadDataFromURL(urls)
     .then(function(){

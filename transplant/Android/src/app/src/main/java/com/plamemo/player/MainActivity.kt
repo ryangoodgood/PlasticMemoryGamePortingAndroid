@@ -7950,8 +7950,8 @@ class MainActivity : AppCompatActivity() {
             w.settings.javaScriptEnabled = true
             w.settings.mediaPlaybackRequiresUserGesture = false
             w.settings.allowFileAccess = true
-            w.settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-            w.clearCache(true)
+            // 静态资产在 APK 内；不要每次重建 WebView 都清缓存/禁缓存（换装会重复读 18MB）
+            w.settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
             w.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
             // 透明度：WebView 默认白底，必须显式置空才能看到 GL 背景
             w.setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -8351,8 +8351,8 @@ class MainActivity : AppCompatActivity() {
                 ) { js ->
                     val busy = js != null && js.contains("true")
                     tries++
-                    if (busy && tries < 70) {
-                        ui.postDelayed(this, 250)
+                    if (busy && tries < 180) {
+                        ui.postDelayed(this, 100)
                     } else {
                         renderer.setSkinshipChanging(false)
                         view.requestRender()

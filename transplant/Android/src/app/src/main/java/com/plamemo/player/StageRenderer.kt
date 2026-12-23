@@ -14107,7 +14107,8 @@ class StageRenderer(
         val cdt = ((cnow - curtainT0) / 1000f).coerceIn(0f, 0.1f)
         curtainT0 = cnow
         if (curtainProg != curtainTarget) {
-            val speed = if (curtainTarget > curtainProg) 1f / 0.5f else 1f / 0.55f
+            // PC override.nut:11590-11643：curtain.show 20 帧 (0.33s)、hide 21 帧 (0.35s)
+            val speed = if (curtainTarget > curtainProg) 1f / 0.33f else 1f / 0.35f
             val step = speed * cdt
             curtainProg = if (curtainTarget > curtainProg)
                 (curtainProg + step).coerceAtMost(curtainTarget)
