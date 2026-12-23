@@ -244,12 +244,17 @@ class MainActivity : AppCompatActivity() {
     /** EX476：是否让程序自动挑刷新率（--ei nohz 1 关） */
     private var autoHz = true
     /** 高刷新策略：充电中或电量 > 此阈值才取设备最高档，否则锁 60Hz（--ei hzmin N 调试阈值） */
-    private var hzHighBattery = 50
+    private var hzHighBattery = 60
     private var hzCharging = false
     private var hzBatteryPct = -1
+    private var hzBatteryTempC = -1f
+    private var hzThermalBad = false
     private var hzPolicyHigh = false
     /** 调试：--ei hzlow 1 强制按低电策略跑 60Hz，验收用 */
     private var hzForceLow = false
+    /** 电池/充电/温度广播接收（比 3 秒轮询立即；API 33+ 用 NOT_EXPORTED） */
+    private var hzReceiver: android.content.BroadcastReceiver? = null
+    private var hzReceiverOn = false
 
     /** 列出设备支持的模式（按当前分辨率过滤，刷新率降序） */
     private fun loadHzModes() {
@@ -271,7 +276,10 @@ class MainActivity : AppCompatActivity() {
         return m?.hz ?: 60f
     }
 
-    /** 充电中或电量 > 阈值才允许高刷；未知电量按低电处理（锁 60，最保守）。 */
+    /**
+     * 充电中或电量 > 阈值才允许高刷；另外温控保护：热状态 >= MODERATE 或电池 >= 40°C 时也锁 60。
+     * 未知电量/温度按低电处理（锁 60，最保守）。
+     */
     private fun refreshBatteryPolicy() {
         try {
             val bm = getSystemService(android.os.BatteryManager::class.java)
@@ -280,8 +288,72 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             hzCharging = false; hzBatteryPct = -1
         }
+        // 电池温度（粘性广播；失败保留上次/未知）
+        runCatching {
+            val i = registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            val t = i?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            if (t != null && t != Int.MIN_VALUE) hzBatteryTempC = t / 10f
+        }
+        // 热状态（API 29+）：MODERATE 及以上视作热，充电也锁 60
+        hzThermalBad = try {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                (pm?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+            } else false
+        } catch (t: Throwable) { false }
+        val hot = hzThermalBad || (hzBatteryTempC >= 40f)
         // 调试 --ei hzlow 1 强制按低电策略（仍保留真实电量/充电日志，便于验收）
-        hzPolicyHigh = !hzForceLow && (hzCharging || hzBatteryPct > hzHighBattery)
+        hzPolicyHigh = !hzForceLow && !hot && (hzCharging || hzBatteryPct > hzHighBattery)
+    }
+
+    /** 充电器插拔/电量/温度变化：广播到达即刻重算；低电立即锁 60，回到可高刷时按工作量规则升档 */
+    private fun onPowerStateChanged(action: String?) {
+        val before = hzPolicyHigh
+        refreshBatteryPolicy()
+        log("hz: " + (action ?: "battery") + " → 充电=" + hzCharging + " 电量=" + hzBatteryPct +
+            "% 温度=" + hzBatteryTempC + "°C 热=" + hzThermalBad + " 阈值=" + hzHighBattery +
+            "% → " + (if (hzPolicyHigh) "可高刷" else "锁60"))
+        if (!autoHz) return
+        if (!hzPolicyHigh) {
+            val cap = capHz()
+            if (cap > 0f && hzApplied != cap) applyHz(cap)
+        } else if (!before) {
+            // 刚插电/回到高电量：若工作量已测出就按自适应档升回去；没测出等 hzTick
+            val want = pickTargetHz()
+            if (want > 0f && want != hzApplied && renderer.workMsAvg > 0.5f) applyHz(want)
+        }
+        view.requestRender()
+    }
+
+    private fun registerBatteryReceiver() {
+        if (hzReceiverOn) return
+        runCatching {
+            val r = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                    if (i == null) return
+                    val t = i.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                    if (t != Int.MIN_VALUE) hzBatteryTempC = t / 10f
+                    onPowerStateChanged(i.action)
+                }
+            }
+            val f = android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_BATTERY_CHANGED)
+                addAction(android.content.Intent.ACTION_POWER_CONNECTED)
+                addAction(android.content.Intent.ACTION_POWER_DISCONNECTED)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(r, f, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(r, f)
+            }
+            hzReceiver = r; hzReceiverOn = true
+        }
+    }
+
+    private fun unregisterBatteryReceiver() {
+        if (!hzReceiverOn) return
+        runCatching { hzReceiver?.let { unregisterReceiver(it) } }
+        hzReceiver = null; hzReceiverOn = false
     }
 
     /**
@@ -456,11 +528,11 @@ class MainActivity : AppCompatActivity() {
         // EX476：刷新率自适应。--ei nohz 1 关掉（对照用）；--ei hz N 固定档位
         autoHz = !(debugBuild && (intent?.getIntExtra("nohz", 0) ?: 0) == 1)
         // 充电/高电量才取最高刷新率，否则 60Hz；--ei hzmin N 调试阈值、--ei hzlow 1 强制低电策略
-        hzHighBattery = if (debugBuild) (intent?.getIntExtra("hzmin", 50) ?: 50).coerceIn(0, 100) else 50
+        hzHighBattery = if (debugBuild) (intent?.getIntExtra("hzmin", 60) ?: 60).coerceIn(0, 100) else 60
         hzForceLow = debugBuild && (intent?.getIntExtra("hzlow", 0) ?: 0) == 1
         refreshBatteryPolicy()
-        log("hz: 策略 充电=" + hzCharging + " 电量=" + hzBatteryPct + "% 阈值=" + hzHighBattery +
-            "% → " + (if (hzPolicyHigh) "可高刷" else "60Hz"))
+        log("hz: 策略 充电=" + hzCharging + " 电量=" + hzBatteryPct + "% 温度=" + hzBatteryTempC +
+            "°C 热=" + hzThermalBad + " 阈值=" + hzHighBattery + "% → " + (if (hzPolicyHigh) "可高刷" else "60Hz"))
         val meta = JSONObject(assets.open("image_meta.json").bufferedReader().use { it.readText() })
         val fontJson = JSONObject(assets.open("font_meta.json").bufferedReader().use { it.readText() })
         // 字库 key 直接用 JSON 的键（1 个 BMP 字符，或代理对合成的 2 个码元）
@@ -8775,6 +8847,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        registerBatteryReceiver()
+        refreshBatteryPolicy()
         // EX577：冻结语义 —— 把渲染器时钟后移暂停时长（打字机/转场/黑幕/口型/等待三角都停住）
         if (pausedAt > 0L) {
             val d = android.os.SystemClock.uptimeMillis() - pausedAt
@@ -8821,6 +8895,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        unregisterBatteryReceiver()
         // EX577：PC 是帧驱动 —— 后台时时间不走、AUTO/SKIP 不推进。这里摘掉轮询回调并记录暂停时刻。
         pausedAt = android.os.SystemClock.uptimeMillis()
         ui.removeCallbacks(autoRunnable)
