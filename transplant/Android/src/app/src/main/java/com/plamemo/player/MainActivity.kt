@@ -6724,6 +6724,12 @@ class MainActivity : AppCompatActivity() {
         ui.removeCallbacks(skinTick)
         val gen = ++skinEnterGen
         waitPageReadyThenEnter(gen, 0)
+        // 调试：--ei webfail 1 在进房后人为触发两次 WebView 失败，验收重建重试 / 体面退出路径
+        // （当前包无 assets/eluna 时：第一次重建 WebView 重试，第二次带提示退出房间）
+        if (intent?.getIntExtra("webfail", 0) == 1) {
+            ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #1") }, 3500L)
+            ui.postDelayed({ if (inSkinship) fallbackSkinshipToNative("debug webfail #2") }, 9000L)
+        }
         // 角色改用官方引擎（WebView）后，就不再跑 eluna 的逐帧几何导出/播放，
         // 否则会叠出两个人物。
         if (!USE_WEBGL_CHARACTER) loadSkinshipCharacter()
