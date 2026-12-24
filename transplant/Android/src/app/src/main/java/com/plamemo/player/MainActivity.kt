@@ -578,8 +578,12 @@ class MainActivity : AppCompatActivity() {
             val fcode = intent?.getStringExtra("flatcode") ?: "ab"
             val fpose = intent?.getIntExtra("flatpose", 0) ?: 0
             val fbg = (intent?.getIntExtra("flatbg", 0) ?: 0).coerceIn(0, 255)
-            renderer.setFlatView(applicationContext, fcode, fpose, fbg)
-            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " (solid gray bg + flat character)")
+            // --ei flattick N：从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；--ei flatmillis M = 毫秒（tick=round(M*60/1000)）
+            val ftick: Int = if (intent?.hasExtra("flattick") == true) (intent?.getIntExtra("flattick", 0) ?: 0)
+            else if (intent?.hasExtra("flatmillis") == true) Math.round((intent?.getIntExtra("flatmillis", 0) ?: 0) * 60.0 / 1000.0).toInt()
+            else 0
+            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0))
+            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " (solid bg + flat character)")
         }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)

@@ -637,12 +637,13 @@ class StageRenderer(
     @Volatile private var fboOn = false
     fun setFboEnabled(b: Boolean) { fboOn = b }
 
-    // ===== 扁平 E-mote 运行时（S1 调试入口）=====
-    // --ei flatview 1 --es flatcode ab --ei flatpose 0：GL 只画纯黑底 + flat 角色（不做房间背景/UI/WebView），
-    // 坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze 参考帧对拍。详见 work/flat_impl/S1_NOTES.md。
+    // ===== 扁平 E-mote 运行时（S1/S2.1 调试入口）=====
+    // --ei flatview 1 --es flatcode ab --ei flatpose 0 [--ei flattick N] [--ei flatbg N]：GL 只画纯色底 + flat 角色
+    // （不做房间背景/UI/WebView），坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze/seek 参考帧对拍。
+    // flattick N = 从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；0 = S1 冻结首帧。详见 work/flat_impl/S2_NOTES.md。
     private var flatView: FlatEmoteRenderer? = null
-    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0) {
-        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray)
+    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0) {
+        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick)
     }
     fun flatViewActive(): Boolean = flatView != null
     private var fboId = 0

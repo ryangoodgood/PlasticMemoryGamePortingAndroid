@@ -1552,6 +1552,11 @@ function start(){
   CLAMP_HEAD = qs("clamp", usingParts ? "0" : "1") === "1";
   // 冻结参考帧：?freeze=1 关闭自动换姿势/眨眼并把引擎时间速度置 0，供 flat 运行时同帧 A/B
   var FREEZE = qs("freeze", "0") === "1";
+  // S2.1 只读 seek 调试：?freeze=1&seek=N → load 后把引擎按 60fps 单 tick 推进 N 次
+  // （每 tick = EmotePlayer_Update(player.playerId, 1.0)；T=0 即原冻结帧）。仅 freeze=1 生效，正常播放路径不变。
+  var SEEK = parseInt(qs("seek", "0"), 10);
+  if (!isFinite(SEEK) || SEEK < 0) SEEK = 0;
+  if (SEEK > 0 && !FREEZE) { console.log("seek ignored (need freeze=1)"); SEEK = 0; }
   rotOn = !FREEZE && qs("rot", usingParts ? "1" : "0") === "1";
   blinkOn = !FREEZE && qs("blink", "0") === "1";
   // PC createEmtObj（override.nut:12316）是**随机**取一个待机姿势，不是固定 0
@@ -1568,6 +1573,20 @@ function start(){
     ? parts.split(",").map(function(p){ return "data/" + p; })
     : ["data/" + model];
 
+  // 只读 seek 调试（evaluateJavascript 用，仅 freeze=1 有效）：重载当前数据 → 按 60fps 单 tick 推进 N 次。
+  // 不改变正常播放路径（非 freeze 调用直接返回 disabled）。
+  window.__seekTick = function(n){
+    n = parseInt(n, 10); if (!isFinite(n) || n < 0) n = 0;
+    if (!FREEZE) return "disabled (freeze=1 only)";
+    if (!player || !player.initialized) return "not ready";
+    return player.promiseLoadDataFromURL(urls).then(function(){
+      player.speed = 0;
+      for (var i = 0; i < n; i++) EmotePlayer_Update(player.playerId, 1.0);
+      console.log("seek tick=" + n + " (reload+per-tick, freeze)");
+      return n;
+    }).catch(function(e){ console.log("seek err " + e); return -1; });
+  };
+
   player.promiseLoadDataFromURL(urls)
     .then(function(){
       ready = true;
@@ -1580,6 +1599,13 @@ function start(){
       try { console.log("timelines main=" + player.mainTimelineLabels.length + " diff=" + player.diffTimelineLabels.length); } catch (e) {}
       if (usingParts) currentSuit = detectSuit(parts);
       if (FREEZE) { try { player.speed = 0; console.log("freeze frame pose=" + curPose); } catch(e) {} }
+      if (FREEZE && SEEK > 0) {
+        // 逐 tick 推进（不要单次 Update(SEEK)：跨帧命令的 command_time 必须是目标 tick，逐 tick 才与正常 60fps 播放同口径）
+        try {
+          for (var _st = 0; _st < SEEK; _st++) EmotePlayer_Update(player.playerId, 1.0);
+          console.log("seek tick=" + SEEK + " (per-tick EmotePlayer_Update(1.0) x" + SEEK + ", 1 tick=1/60s) freeze=1 pose=" + curPose);
+        } catch (e) { console.log("seek err " + e); }
+      }
       if (qs("flatprobe", "") === "1" && window.__flatProbe) {
         setTimeout(function(){ window.__flatProbe(qs("flatcode", "ab")); }, 1500);
       }
