@@ -157,6 +157,24 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var physScaleNow = 1f
     private var physCoordXNow = 0f
     private var physCoordYNow = 0f
+    // ---- S2.3：eyeControl 眨眼（eluna 4391-4487；ab graph=0 → face_eye_open = blink_frame）----
+    private var blinkOn = true
+    private var physLogFull = false
+    private var eyeState = 0           // 0 Idle 1 Closing 2 ClosedHold 3 Opening
+    private var eyeFrame = 0f
+    private var eyeTimer = 0f
+    private var eyeTimerIdx = 1
+    private var eyeBegin = 0f
+    private var eyeEnd = 10f
+    private var eyeCount = 16f
+    private var eyeLabel = "face_eye_open"
+    private var eyeEnabled = true
+    private var eyeBlinkEnabled = true
+    // 官方固定种子 RNG 的实测眨眼间隔（每次 fresh load 确定；CDP 单次加载 sweep 0..360 两次 fresh load 逐项一致）：
+    //   首眨 T1=114（114:1.5625 … 120/121/122=10.0 全闭 … 128:0.625），第二眨 T2=220 → R2∈(91,92] → 取 92.0。
+    private var eyeTimers = floatArrayOf(114f, 92f)
+    private var ctrlEyebrows: List<String> = emptyList()
+    private var ctrlMouths: List<Pair<String, String>> = emptyList()
     private var mainLabel = ""
     private var diffLabel = ""
     private var tickNow = 0
@@ -279,12 +297,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         var cur = fl.optJSONObject(idx) ?: return null
         val curType = ii(cur, "type", 3)
         if (curType == 0) {
-            bump("frame_hold")
-            var j = idx
-            while (j >= 0 && fl.optJSONObject(j)?.optJSONObject("content") == null) j--
-            if (j < 0) return null
-            cur = fl.optJSONObject(j) ?: return null
-            val st = stateFrom(cur.optJSONObject("content"))
+            // S2.3（reviewer 实测修正）：type0 帧 = 清空/默认（无 content、无几何通道）——不是"回退到更早 content"，也不是 hold 上一 tick。
+            // 证据：官方 t=121 闭眼时 shirome(t=20 type0) 无白眼/虹膜（清空 eye 区 1.278/88 vs 回退/hold 7.66/2520）；
+            // 涙(t=0/3 type0) 冷启动/进入即隐藏。S1/S2.1 的"回退上一 content"对非眨眼冷启动层等价于 null，仅眨眼场景有差。
+            bump("frame_clear")
+            val st = stateFrom(null)
             st.curIdx = idx
             st.curTime = ff(cur, "time", 0f)
             return st
@@ -503,9 +520,105 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
     }
 
+    // ---- S2.3：控制器（eyeControl 眨眼 / eyebrow / mouth；ab graph 恒 0、无 talk/SetVariable 命令）----
+    private fun setupControls() {
+        eyeState = 0
+        eyeFrame = 0f
+        eyeTimer = 0f
+        eyeTimerIdx = 1
+        eyeEnabled = true
+        eyeBlinkEnabled = true
+        eyeBegin = 0f
+        eyeEnd = 10f
+        eyeCount = 16f
+        eyeLabel = "face_eye_open"
+        eyeTimers = floatArrayOf(114f, 92f)
+        val ec = meta.optJSONArray("eyeControl")
+        if (ec != null && ec.length() > 0) {
+            val c = ec.optJSONObject(0) ?: EMPTY
+            eyeLabel = c.optString("label", eyeLabel)
+            eyeEnabled = ii(c, "enabled", 1) != 0
+            eyeBlinkEnabled = ii(c, "blinkEnabled", 1) != 0
+            eyeBegin = ff(c, "beginFrame", 0f)
+            eyeEnd = ff(c, "endFrame", 10f)
+            eyeCount = ff(c, "blinkFrameCount", 16f)
+        }
+        eyeFrame = eyeBegin
+        eyeTimer = eyeTimers[0]
+        val ebs = ArrayList<String>()
+        val eb = meta.optJSONArray("eyebrowControl")
+        if (eb != null) for (i in 0 until eb.length()) {
+            val c = eb.optJSONObject(i) ?: continue
+            if (ii(c, "enabled", 1) != 0) ebs.add(c.optString("label", "face_eyebrow"))
+        }
+        ctrlEyebrows = ebs
+        val ms = ArrayList<Pair<String, String>>()
+        val mc = meta.optJSONArray("mouthControl")
+        if (mc != null) for (i in 0 until mc.length()) {
+            val c = mc.optJSONObject(i) ?: continue
+            if (ii(c, "enabled", 1) != 0) ms.add(c.optString("label", "face_mouth") to c.optString("talkLabel", "face_talk"))
+        }
+        ctrlMouths = ms
+    }
+
+    /** eluna evaluate_eye_control（4391-4487）：graph 恒 0（ab 无命令）→ 输出 = begin + (blink_frame-begin)*(end-graph)/(end-begin)。 */
+    private fun eyeStep(delta: Float): Float {
+        if (!blinkOn || !eyeEnabled) return ev[eyeLabel] ?: 0f
+        if (eyeBlinkEnabled) {
+            for (rep in 0 until 8) {
+                when (eyeState) {
+                    0 -> {
+                        if (eyeFrame.toInt() == eyeBegin.toInt()) {
+                            eyeTimer -= delta
+                            if (eyeTimer <= 0f) { eyeState = 1; continue }
+                        }
+                    }
+                    1 -> {
+                        if (abs(eyeCount) > 1e-7f) eyeFrame += (eyeEnd - eyeBegin) * (2.5f * delta / eyeCount)
+                        else eyeFrame = eyeEnd
+                        if (eyeFrame >= eyeEnd) {
+                            eyeFrame = eyeEnd
+                            eyeTimer = eyeCount / 5f
+                            eyeState = 2
+                            continue
+                        }
+                    }
+                    2 -> {
+                        eyeTimer -= delta
+                        if (eyeTimer <= 0f) {
+                            eyeState = 3
+                            eyeTimer = if (eyeTimerIdx < eyeTimers.size) eyeTimers[eyeTimerIdx++] else 92f
+                            continue
+                        }
+                    }
+                    3 -> {
+                        if (abs(eyeCount) > 1e-7f) eyeFrame -= (eyeEnd - eyeBegin) * (2.5f * delta / eyeCount)
+                        else eyeFrame = eyeBegin
+                        if (eyeFrame <= eyeBegin) {
+                            eyeFrame = eyeBegin
+                            eyeState = 0
+                            continue
+                        }
+                    }
+                }
+                break
+            }
+        }
+        val graph = 0f // ab：graph.current（无命令）恒 0
+        return if (graph < eyeBegin || eyeEnd < graph || abs(eyeEnd - eyeBegin) <= 1e-7f) graph
+        else graph + (eyeFrame - eyeBegin) * (eyeEnd - graph) / (eyeEnd - eyeBegin)
+    }
+
+    /** 每 tick 控制器输出写入 vars（set_evaluated_variable；eye/eyebrow/mouth 在 timeline 后、physics 前）。 */
+    private fun applyControls(delta: Float) {
+        if (blinkOn) vars[eyeLabel] = eyeStep(delta)
+        for (n in ctrlEyebrows) vars[n] = 0f
+        for ((m, t) in ctrlMouths) { vars[m] = 0f; vars[t] = 0f }
+    }
+
     /**
-     * S2.2 每 tick 顺序（sdk.rs 370-433）：
-     * timeline/controls/普通 targets → 刷新 ev → [物理开启时] scene#1 锚点（post-mesh type1）→ physics.step →
+     * 每 tick 顺序（sdk.rs 370-433 + S2.3 controls）：
+     * timeline → 普通 targets → controls(eye/eyebrow/mouth) → 刷新 ev → selector → [物理开启时] scene#1 锚点 → physics.step →
      * 物理输出覆盖 physVals → 刷新 ev。最终场景由 evaluate() 用 ev 求值。
      */
     private fun initVars(pose: Int, tick: Int, phys: FlatPhysics?, physScale: Float, cx: Float, cy: Float): String {
@@ -527,6 +640,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         lastPhysAnchors.clear()
         anchorKeysBuilt = false
         anchorKeys.clear()
+        setupControls()
         // main 的普通变量写入 vars；diff 写入自己的 diffVals（加性叠加）
         val main = buildTimeline(mainLabel, false, vars)
         val diff = buildTimeline(diffLabel, true, HashMap())
@@ -536,6 +650,8 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (diff == null) notes.append("diff_missing;")
         if (main != null) seekOrdinary(main, 0f)
         if (diff != null) seekTimeline(diff, 0f)
+        refreshEv()
+        applyControls(0f)
         refreshEv()
         applySelector()
         refreshEv()
@@ -548,6 +664,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             if (main != null) progressTimeline(main, 1f)
             if (diff != null) progressTimeline(diff, 1f)
             progressOrdinaryTargets(1f)
+            applyControls(1f)
             refreshEv()
             applySelector()
             refreshEv()
@@ -560,13 +677,17 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 val outs = phys.step(cur, anchors, physScale, cx, cy, 1f)
                 for ((k, v) in outs) physVals[k] = v
                 refreshEv()
-                physLines.add(phys.tickLog(cur, anchors, outs, physScale, cx, cy))
+                // 日志降噪：默认只打 init + t=1 + 每 30 tick + 末 tick；--ei flatphyslog 1 时逐 tick 全打
+                if (physLogFull || cur == 1 || cur == tick || cur % 30 == 0) {
+                    physLines.add(phys.tickLog(cur, anchors, outs, physScale, cx, cy))
+                }
             }
         }
         val nz = ev.entries.filter { it.value != 0f }.sortedBy { it.key }.joinToString(",") { it.key + "=" + String.format("%.4f", it.value) }
         return "tick=" + tick + " main=" + mainLabel + "@t=0 diff=" + diffLabel +
             "(loop " + (diff?.loopBegin ?: -1f).toInt() + ".." + (diff?.loopEnd ?: -1f).toInt() + ")" +
-            " phys=" + (if (phys != null) "on" else "off") + " vars={" + nz + "}" + notes
+            " phys=" + (if (phys != null) "on" else "off") + " blink=" + (if (blinkOn) "on" else "off") +
+            " physlog=" + (if (physLogFull) "full" else "condensed") + " vars={" + nz + "}" + notes
     }
 
     /** 锚点（post-mesh type1 shape world position，模型坐标）。首次走整树收集路径键，之后按锚点路径剪枝。 */
@@ -901,8 +1022,10 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         return if (abs(end - begin) > 1e-9f) (s - begin) * div / (end - begin) else 0f
     }
 
-    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f): Result {
+    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false): Result {
         val t0 = System.nanoTime()
+        blinkOn = blink
+        this.physLogFull = physLogFull
         buildRelInfo()
         val varLog = initVars(pose, tick, phys, physScale, physCoordX, physCoordY)
         val base = meta.optJSONObject("base")

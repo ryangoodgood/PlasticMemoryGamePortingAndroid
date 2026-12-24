@@ -585,8 +585,11 @@ class MainActivity : AppCompatActivity() {
             // S2.2：--ei flatphys 0/1（默认 tick>0 开启；0=S2.1 行为用于 A/B）；--ei flatpscale N（物理锚点 scale 覆盖 N/100，0=layout scale）
             val fphys = if (intent?.hasExtra("flatphys") == true) (intent?.getIntExtra("flatphys", 0) ?: 0) != 0 else ftick > 0
             val fpscale = intent?.getIntExtra("flatpscale", 0) ?: 0
-            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale)
-            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " (solid bg + flat character)")
+            // S2.3：--ei flatblink 0/1（默认 tick>0 开启；0=S2.2 睁眼回归）；--ei flatphyslog 0/1（默认 0=降噪：init+每30tick+末tick；1=逐 tick 全打）
+            val fblink = if (intent?.hasExtra("flatblink") == true) (intent?.getIntExtra("flatblink", 0) ?: 0) != 0 else ftick > 0
+            val flog = (intent?.getIntExtra("flatphyslog", 0) ?: 0) != 0
+            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog)
+            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " (solid bg + flat character)")
         }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)

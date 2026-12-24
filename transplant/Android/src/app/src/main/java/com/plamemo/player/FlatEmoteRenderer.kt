@@ -22,6 +22,7 @@ import java.nio.FloatBuffer
 class FlatEmoteRenderer(
     private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0, tick: Int = 0,
     private val physOn: Boolean = true, private val physScalePct: Int = 0,
+    private val blinkOn: Boolean = true, private val physLogFull: Boolean = false,
 ) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
@@ -158,7 +159,8 @@ class FlatEmoteRenderer(
             phys = ph
             physUsed = usePhys
             physScaleUsed = pScale
-            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f)
+            val useBlink = tick > 0 && blinkOn
+            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull)
             val t2 = SystemClock.uptimeMillis()
             scene = res
             all = res.all
@@ -189,7 +191,8 @@ class FlatEmoteRenderer(
                 "ms texDecodeUpload=" + decMs + "ms glInit=" + (SystemClock.uptimeMillis() - t3) +
                 "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
                 bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
-                " phys=" + (if (usePhys) "on(anchor=model,scale=" + String.format("%.4f", pScale) + (if (physScalePct > 0) ",flatpscale=" + physScalePct else "") + ")" else "off"))
+                " phys=" + (if (usePhys) "on(anchor=model,scale=" + String.format("%.4f", pScale) + (if (physScalePct > 0) ",flatpscale=" + physScalePct else "") + ")" else "off") +
+                " blink=" + (if (useBlink) "on(T1=114,T2=220)" else "off") + " physlog=" + (if (physLogFull) "full" else "condensed"))
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
             AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
