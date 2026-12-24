@@ -5,11 +5,11 @@
 
 ## 当前状态
 
-- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S2.2 时间线/差分/mesh/物理通过，未合并）
+- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S2.3 时间线/差分/mesh/物理/眨眼通过，未合并）
 - EX652 基线包：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
-- 工作分支最新构建：`app-debug.apk`（lite debug，**439,973,962 B**，MD5 `CB2DADADDAC5D811ABD9F7F2FB98E1E9`；S2.2 A/B 用，未发布）
-- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S2.2 逐 tick（t=0/10/41/121/180/181，`ab`，模拟器 2400×1080）：物理输出 vs 独立 oracle <1e-3；物理区 native vs 官方 **0.720–1.011**（t=0 基线 0.740），非物理区不退化，native↔oracle 全帧 0.133–0.183；残差仅 t=121 眨眼（S2.3）；分支全量包未重建，未重跑 7/7/10/10
-- 最近完成：房间扁平运行时 **S2.2**（hair×4/bust×2/parts×2 物理 + type1 post-mesh 锚点，物理区到噪声底，提交 `3c4cfce`）；S2.1 时间线/差分 loop/mesh（`3af8669`）；S1 静态首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
+- 工作分支最新构建：`app-debug.apk`（lite debug，**439,976,318 B**，MD5 `68CD4451896B5A1EBB3E5FDC1FC80EFE`；S2.3 A/B 用，未发布）
+- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S2.3 眼区（`ab`，模拟器 2400×1080）：t120/121/122 全闭 **0.319/0.344**、t0/10/41/113/181 睁眼 0.379–1.045；调度 T1=114/T2=220 与官方 fresh-load 一致；半闭过渡 114/118/119 = 2.86/9.94/11.16（S3-1）；t0/t41/t181 帧 MD5 与 S1/S2.2 相同；物理/非眼区回归同 S2.2；分支全量包未重建，未重跑 7/7/10/10
+- 最近完成：房间扁平运行时 **S2.3**（eyeControl 眨眼/T1=114/T2=220、type0 清空、物理日志降噪，提交 `025d23f`）；S2.2 物理/锚点（`3c4cfce`）；S2.1 时间线/差分 loop/mesh（`3af8669`）；S1 静态首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
@@ -37,7 +37,7 @@
 | SAVE / LOAD / QUICK | ✅ |
 | 弹窗（YESNO / NOTIFY） | ✅ |
 | EXTRA（ALBUM / MOVIE / MEMORY / DIARY） | 🟡 |
-| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S2.2：时间线/差分/mesh/物理通过（ab t=0..181），眨眼/口型/房间接入未完成 |
+| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S2.3：时间线/差分/mesh/物理/眨眼通过（ab t=0..181；半闭 S3-1），口型/房间接入/15 套未完成 |
 | 日程选择（日历 / 六边形地图） | ✅ |
 | 音频 | 🟡 |
 | 存档兼容 | ✅ |
