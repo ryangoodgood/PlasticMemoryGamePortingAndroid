@@ -5,11 +5,11 @@
 
 ## 当前状态
 
-- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S1 静态首帧通过，未合并）
+- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S2.1 时间线/差分 loop/mesh 通过，未合并）
 - EX652 基线包：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
-- 工作分支最新构建：`app-debug.apk`（lite debug，**439,950,574 B**，MD5 `21563FB52C3E87FB294A837F1D5C4D23`；S1 A/B 用，未发布）
-- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S1 静态首帧（`ab` pose=0，模拟器 2400×1080）对独立 oracle：全帧 MAE **0.368/255**、前景 **0.643**、bbox 一致、IoU **0.9964**；分支全量包未重建，未重跑 7/7/10/10
-- 最近完成：房间扁平运行时 **S1**（`FlatEval` + `FlatEmoteRenderer`，ab pose=0 静态首帧通过，提交 `e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
+- 工作分支最新构建：`app-debug.apk`（lite debug，**439,959,067 B**，MD5 `4298C5C66C97BBB3120CC634CF99AB4E`；S2.1 A/B 用，未发布）
+- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S2.1 逐 tick（t=0/10/41/121/181，`ab`，模拟器 2400×1080）native vs 独立 oracle：全帧 MAE **0.127–0.138/255**、>24 仅 1.1–1.4k 边缘、IoU **0.997**；官方非物理区 MAE 0.27–0.70；残差=物理（侧发/胸/パーツ）+ t=121 眨眼，留 S2.2；分支全量包未重建，未重跑 7/7/10/10
+- 最近完成：房间扁平运行时 **S2.1**（时间线命令流/差分 loop/easing/type3 插值/body_UD mesh，t=0/10/41/121/181 对拍通过，提交 `3af8669`）；S1 静态首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
@@ -37,7 +37,7 @@
 | SAVE / LOAD / QUICK | ✅ |
 | 弹窗（YESNO / NOTIFY） | ✅ |
 | EXTRA（ALBUM / MOVIE / MEMORY / DIARY） | 🟡 |
-| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S1 静态首帧通过（ab pose=0），时间线/物理/房间接入未完成 |
+| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S2.1：时间线/差分 loop/body_UD mesh 通过（ab t=0..181），物理/眨眼/口型/房间接入未完成 |
 | 日程选择（日历 / 六边形地图） | ✅ |
 | 音频 | 🟡 |
 | 存档兼容 | ✅ |
