@@ -23,7 +23,7 @@ class FlatEmoteRenderer(
     private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0, tick: Int = 0,
     private val physOn: Boolean = true, private val physScalePct: Int = 0,
     private val blinkOn: Boolean = true, private val physLogFull: Boolean = false, private val exp: Int = 0,
-    private val room: Boolean = false,
+    private val room: Boolean = false, private val live: Boolean = false,
 ) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
@@ -38,6 +38,9 @@ class FlatEmoteRenderer(
     private var inited = false
     private var initErr: String? = null
     private var errLogged = false
+    // 18e：roomLive 增量状态机（每帧 1 tick：stepOne → evaluateScene → rebuildGeometry + mask 重画）
+    private var eval: FlatEvaluator? = null
+    private var evTick = 0
     fun failed(): Boolean = initErr != null
     fun loaded(): Boolean = inited
     fun failReason(): String = initErr ?: ""
@@ -164,13 +167,23 @@ class FlatEmoteRenderer(
             // eluna 2159-2183 把 player.scale 乘进锚点与官方页实际行为不符（×1.3708 会整体偏大）。
             // --ei flatpscale N 可覆盖为 N/100（0/缺省=100→模型单位 1.0；1370 可复现 eluna 式 ×1.3708 对照）。
             val pScale = if (physScalePct > 0) physScalePct / 100f else 1f
-            val usePhys = tick > 0 && physOn
+            val usePhys = live || (tick > 0 && physOn)
+            val useBlink = live || (tick > 0 && blinkOn)
             val ph = if (usePhys) FlatPhysics(bundle.model) else null
             phys = ph
             physUsed = usePhys
             physScaleUsed = pScale
-            val useBlink = tick > 0 && blinkOn
-            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
+            val res: FlatEvaluator.Result
+            if (live) {
+                // 18e：增量初始化到 tick0（C00 live 从 t0 开始逐帧推进；物理/眨眼开启）
+                val ev0 = FlatEvaluator(bundle)
+                ev0.begin(pose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
+                eval = ev0
+                evTick = 0
+                res = ev0.evaluateScene(0, true)
+            } else {
+                res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
+            }
             val t2 = SystemClock.uptimeMillis()
             scene = res
             all = res.all
@@ -203,7 +216,7 @@ class FlatEmoteRenderer(
                 bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
                 " phys=" + (if (usePhys) "on(anchor=model,scale=" + String.format("%.4f", pScale) + (if (physScalePct > 0) ",flatpscale=" + physScalePct else "") + ")" else "off") +
                 " blink=" + (if (useBlink) "on(T1=114,T2=220)" else "off") + " physlog=" + (if (physLogFull) "full" else "condensed") +
-                " exp=" + exp)
+                " exp=" + exp + (if (live) " live=1" else ""))
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
             AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
@@ -493,6 +506,26 @@ class FlatEmoteRenderer(
                 " geom=" + geom.size + " build=" + buildMs + "ms masks=" + masks.size + " maskReady=" + maskReady +
                 " bg=" + Math.round(bg * 255f) + (if (room) " room=1(noClear)" else ""))
         }
+        // 18e roomLive：每帧推进 1 tick（stepOne）→ 重求场景 → 重建几何（tick 变）→ mask 每 tick 重画（FBO 复用）
+        var liveEvalMs = 0L
+        var liveGeomMs = 0L
+        if (live) {
+            val ev = eval
+            if (ev != null) {
+                val te0 = System.nanoTime()
+                ev.stepOne()
+                evTick++
+                val res = ev.evaluateScene(evTick, false)
+                scene = res; all = res.all; drawOrder = res.draw
+                masks = res.masks
+                liveEvalMs = (System.nanoTime() - te0) / 1_000_000L
+                val tg0 = System.nanoTime()
+                rebuildGeometry()
+                if (masks.size != maskFbo.size || masks.size != maskTex.size) setupMasks()
+                masksDrawn = false
+                liveGeomMs = (System.nanoTime() - tg0) / 1_000_000L
+            }
+        }
         frames++
         val vp = IntArray(4)
         GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
@@ -547,6 +580,11 @@ class FlatEmoteRenderer(
         }
         GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
         val ms = (System.nanoTime() - t0) / 1_000_000.0
+        if (live && (frames <= 3 || frames % 60 == 0)) {
+            AppLog.i(tag, "flat: live frame=" + frames + " tick=" + evTick + " eval=" + liveEvalMs + "ms geom=" + liveGeomMs +
+                "ms draw=" + String.format("%.2f", ms) + " sprites=" + drawOrder.size + " masked=" + masked +
+                " masks=" + masks.size + " maskReady=" + maskReady + " phys=" + (eval != null))
+        }
         if (frames <= 2 || frames % 120 == 0) {
             AppLog.i(tag, "flat: draw #" + frames + " sprites=" + drawOrder.size + " masked=" + masked +
                 " batches=" + drawCalls + " verts=" + verts + " tris=" + (verts / 3) +

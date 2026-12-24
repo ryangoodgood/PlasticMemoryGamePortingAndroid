@@ -596,8 +596,10 @@ class MainActivity : AppCompatActivity() {
             if (froomReq && !fviewReq) {
                 flatRoomOn = true
                 flatRoomFallback = false
-                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink, fphys, fexp)
-                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink) 1 else 0) + " flatphys=" + (if (fphys) 1 else 0) + " flatexp=" + fexp + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
+                // 18e：--ei flatlive 1 → roomLive 增量（每帧 1 tick；先 C00 ab/aa）；0 = 18a 静态 C00 帧
+                val flive = (intent?.getIntExtra("flatlive", 0) ?: 0) != 0
+                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive)
+                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
             } else {
                 renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp)
                 log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")

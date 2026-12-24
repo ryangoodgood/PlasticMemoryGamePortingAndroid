@@ -157,6 +157,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var physScaleNow = 1f
     private var physCoordXNow = 0f
     private var physCoordYNow = 0f
+    // ---- 18e：增量状态机（begin/stepOne/evaluateScene；evaluate 仍 = begin+stepTo+scene）----
+    private var physNow: FlatPhysics? = null
+    private var notesNow = StringBuilder()
+    private var lastStepAnchors = HashMap<String, FloatArray>()
+    private var lastStepOuts = LinkedHashMap<String, Float>()
+    private var relInfoBuilt = false
     // ---- S2.3：eyeControl 眨眼（eluna 4391-4487；ab graph=0 → face_eye_open = blink_frame）----
     private var blinkOn = true
     private var physLogFull = false
@@ -619,12 +625,30 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     }
 
     /**
-     * 每 tick 顺序（sdk.rs 370-433 + S2.3 controls）：
-     * timeline → 普通 targets → controls(eye/eyebrow/mouth) → 刷新 ev → selector → [物理开启时] scene#1 锚点 → physics.step →
-     * 物理输出覆盖 physVals → 刷新 ev。最终场景由 evaluate() 用 ev 求值。
+     * 18e 增量状态机：begin(pose, phys...) 初始化到 tick0（默认变量/时间线 seek(0)/controls/物理初始态）；
+     * stepOne() 推进 1 tick（与旧 while 循环体同序：timeline→普通 targets→controls→refreshEv→selector→[物理] scene#1 锚点→phys→physVals→refreshEv）；
+     * stepTo(tick) 连推；evaluateScene(tick) 用当前 ev 求最终场景（不改状态）。evaluate(...) = begin + stepTo + evaluateScene（与旧版逐字节等价）。
      */
-    private fun initVars(pose: Int, tick: Int, phys: FlatPhysics?, physScale: Float, cx: Float, cy: Float): String {
-        val notes = StringBuilder()
+    fun begin(
+        pose: Int, phys: FlatPhysics?, physScale: Float, cx: Float, cy: Float,
+        blink: Boolean, physLogFull: Boolean, exp: Int,
+    ) {
+        blinkOn = blink
+        this.physLogFull = physLogFull
+        expFlags = exp
+        physScaleNow = physScale
+        physCoordXNow = cx
+        physCoordYNow = cy
+        physNow = phys
+        if (!relInfoBuilt) { buildRelInfo(); relInfoBuilt = true }
+        // 重置全部运行态（同一 evaluator 可反复 begin）
+        vars.clear(); ev.clear(); physVals.clear()
+        ordinaryTargets = HashMap()
+        physLines = ArrayList()
+        lastPhysAnchors.clear(); lastStepAnchors.clear(); lastStepOuts.clear()
+        anchorKeysBuilt = false; anchorKeys.clear(); keyStack.clear()
+        all.clear(); owners.clear(); stats.clear(); meshHits.clear(); finalAnchors.clear()
+        notesNow = StringBuilder()
         val vl = meta.optJSONArray("variableList")
         if (vl != null) for (i in 0 until vl.length()) {
             val v = vl.optJSONObject(i) ?: continue
@@ -632,24 +656,15 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         mainLabel = "好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
         diffLabel = "待機ループ02"
-        tickNow = tick
-        physScaleNow = physScale
-        physCoordXNow = cx
-        physCoordYNow = cy
-        ordinaryTargets = HashMap()
-        physVals.clear()
-        physLines = ArrayList()
-        lastPhysAnchors.clear()
-        anchorKeysBuilt = false
-        anchorKeys.clear()
+        tickNow = 0
         setupControls()
         // main 的普通变量写入 vars；diff 写入自己的 diffVals（加性叠加）
         val main = buildTimeline(mainLabel, false, vars)
         val diff = buildTimeline(diffLabel, true, HashMap())
         mainState = main
         diffState = diff
-        if (main == null) notes.append("main_missing;")
-        if (diff == null) notes.append("diff_missing;")
+        if (main == null) notesNow.append("main_missing;")
+        if (diff == null) notesNow.append("diff_missing;")
         if (main != null) seekOrdinary(main, 0f)
         if (diff != null) seekTimeline(diff, 0f)
         refreshEv()
@@ -661,36 +676,46 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             phys.reset()
             physLines.add(phys.initLog())
         }
-        var cur = 0
-        while (cur < tick) {
-            if (main != null) progressTimeline(main, 1f)
-            if (diff != null) progressTimeline(diff, 1f)
-            progressOrdinaryTargets(1f)
-            applyControls(1f)
+    }
+
+    /** 推进 1 tick（tickNow++）。 */
+    fun stepOne() {
+        val main = mainState
+        val diff = diffState
+        if (main != null) progressTimeline(main, 1f)
+        if (diff != null) progressTimeline(diff, 1f)
+        progressOrdinaryTargets(1f)
+        applyControls(1f)
+        refreshEv()
+        applySelector()
+        refreshEv()
+        tickNow++
+        val cur = tickNow
+        val ph = physNow
+        if (ph != null) {
+            // scene#1 锚点：只含 timeline/mesh（不含物理输出）；post-mesh type1 position
+            val anchors = computeAnchors()
+            lastPhysAnchors.clear()
+            lastPhysAnchors.putAll(anchors)
+            lastStepAnchors.clear()
+            lastStepAnchors.putAll(anchors)
+            val outs = ph.step(cur, anchors, physScaleNow, physCoordXNow, physCoordYNow, 1f)
+            lastStepOuts.clear()
+            lastStepOuts.putAll(outs)
+            for ((k, v) in outs) physVals[k] = v
             refreshEv()
-            applySelector()
-            refreshEv()
-            cur++
-            if (phys != null) {
-                // scene#1 锚点：只含 timeline/mesh（不含物理输出）；post-mesh type1 position
-                val anchors = computeAnchors()
-                lastPhysAnchors.clear()
-                lastPhysAnchors.putAll(anchors)
-                val outs = phys.step(cur, anchors, physScale, cx, cy, 1f)
-                for ((k, v) in outs) physVals[k] = v
-                refreshEv()
-                // 日志降噪：默认只打 init + t=1 + 每 30 tick + 末 tick；--ei flatphyslog 1 时逐 tick 全打
-                if (physLogFull || cur == 1 || cur == tick || cur % 30 == 0) {
-                    physLines.add(phys.tickLog(cur, anchors, outs, physScale, cx, cy))
-                }
+            // 日志降噪：默认 init + t=1 + 每 30 tick 全打不逐 tick；flatview 的末 tick 由 evaluate() 补一行
+            if (physLogFull || cur == 1 || cur % 30 == 0) {
+                physLines.add(ph.tickLog(cur, anchors, outs, physScaleNow, physCoordXNow, physCoordYNow))
             }
         }
-        val nz = ev.entries.filter { it.value != 0f }.sortedBy { it.key }.joinToString(",") { it.key + "=" + String.format("%.4f", it.value) }
-        return "tick=" + tick + " main=" + mainLabel + "@t=0 diff=" + diffLabel +
-            "(loop " + (diff?.loopBegin ?: -1f).toInt() + ".." + (diff?.loopEnd ?: -1f).toInt() + ")" +
-            " phys=" + (if (phys != null) "on" else "off") + " blink=" + (if (blinkOn) "on" else "off") +
-            " physlog=" + (if (physLogFull) "full" else "condensed") + " vars={" + nz + "}" + notes
     }
+
+    fun stepTo(tick: Int) {
+        while (tickNow < tick) stepOne()
+    }
+
+    fun currentTick(): Int = tickNow
 
     /** 锚点（post-mesh type1 shape world position，模型坐标）。首次走整树收集路径键，之后按锚点路径剪枝。 */
     private fun computeAnchors(): HashMap<String, FloatArray> {
@@ -1055,13 +1080,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         return if (abs(end - begin) > 1e-9f) (s - begin) * div / (end - begin) else 0f
     }
 
-    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false, exp: Int = 0): Result {
+    /** 18e：用当前 ev 求最终场景（不改时间线/控制/物理状态；roomLive 每帧调用；withOrderLog=false 省 order 字符串）。 */
+    fun evaluateScene(tick: Int = tickNow, withOrderLog: Boolean = true): Result {
         val t0 = System.nanoTime()
-        blinkOn = blink
-        this.physLogFull = physLogFull
-        expFlags = exp
-        buildRelInfo()
-        val varLog = initVars(pose, tick, phys, physScale, physCoordX, physCoordY)
         val base = meta.optJSONObject("base")
         val chara = base?.optString("chara", "all_parts") ?: "all_parts"
         val motion = base?.optString("motion", "タイムライン構造") ?: "タイムライン構造"
@@ -1107,7 +1128,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val bud = ev["body_UD"] ?: 0f
         val meshDbg = if (meshHits.isEmpty()) "" else " meshHits=" + (stats["mesh_nonidentity"] ?: 0) + " [" + meshHits.joinToString(" ; ") + "]"
         var anchorNote = ""
-        if (phys != null && tick > 0) {
+        if (physNow != null && tick > 0) {
             var mm = 0
             var worst = 0f
             for (n in ANCHOR_NAMES) {
@@ -1120,18 +1141,34 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             }
             anchorNote = " anchorMismatch=" + mm + "(" + String.format("%.3f", worst) + ")"
         }
+        val nz = ev.entries.filter { it.value != 0f }.sortedBy { it.key }.joinToString(",") { it.key + "=" + String.format("%.4f", it.value) }
+        val varLog = "tick=" + tick + " main=" + mainLabel + "@t=0 diff=" + diffLabel +
+            "(loop " + (diffState?.loopBegin ?: -1f).toInt() + ".." + (diffState?.loopEnd ?: -1f).toInt() + ")" +
+            " phys=" + (if (physNow != null) "on" else "off") + " blink=" + (if (blinkOn) "on" else "off") +
+            " physlog=" + (if (physLogFull) "full" else "condensed") + " vars={" + nz + "}" + notesNow
         val log = "eval " + String.format("%.1f", ms) + "ms " + varLog + " body_UD=" + String.format("%.4f", bud) +
             " sampleT=" + String.format("%.3f", bud + 30f) + anchorNote +
             " sprites=" + all.size + " tex=" + texIdx.size + " masks=" + masks.size + " [" + st + "] owners=" + owners.size +
             dbg + meshDbg
-        val orderLog = draw.mapIndexed { i, idx ->
+        val orderLog = if (withOrderLog) draw.mapIndexed { i, idx ->
             val s = all[idx]
             val zs = if (s.z == s.z.toInt().toFloat()) s.z.toInt().toString() else String.format("%.1f", s.z)
             i.toString() + " z=" + zs + " " + s.motion + "|" + s.label + "|" + s.icon + "|" + s.slot +
                 " @" + String.format("%.1f", s.world[4]) + "," + String.format("%.1f", s.world[5]) +
                 (if (s.opacity <= 0f) "|op0" else "") + (if (s.maskIndex >= 0) "|mask" + s.maskIndex else "")
-        }
+        } else emptyList()
         return Result(all, draw.toIntArray(), masks, log, orderLog, physLines)
+    }
+
+    /** 静态/调试入口（flatview）：begin + stepTo(tick) + evaluateScene；与旧实现逐字节等价。 */
+    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false, exp: Int = 0): Result {
+        begin(pose, phys, physScale, physCoordX, physCoordY, blink, physLogFull, exp)
+        stepTo(tick)
+        val ph = physNow
+        if (ph != null && !physLogFull && tick > 0 && tick != 1 && tick % 30 != 0) {
+            physLines.add(ph.tickLog(tick, lastStepAnchors, lastStepOuts, physScaleNow, physCoordXNow, physCoordYNow))
+        }
+        return evaluateScene(tick, true)
     }
 
     companion object {
