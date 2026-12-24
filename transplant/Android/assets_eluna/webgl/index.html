@@ -1550,8 +1550,10 @@ function start(){
   var parts = qs("parts", model ? "" : "ems4/driver_ems.psb,ems4/body_ems.psb,ems4/head_ems.psb,ems4/diff_ems.psb");
   var usingParts = !!parts;
   CLAMP_HEAD = qs("clamp", usingParts ? "0" : "1") === "1";
-  rotOn = qs("rot", usingParts ? "1" : "0") === "1";
-  blinkOn = qs("blink", "0") === "1";
+  // 冻结参考帧：?freeze=1 关闭自动换姿势/眨眼并把引擎时间速度置 0，供 flat 运行时同帧 A/B
+  var FREEZE = qs("freeze", "0") === "1";
+  rotOn = !FREEZE && qs("rot", usingParts ? "1" : "0") === "1";
+  blinkOn = !FREEZE && qs("blink", "0") === "1";
   // PC createEmtObj（override.nut:12316）是**随机**取一个待机姿势，不是固定 0
   var initial = parseInt(qs("pose", "r"), 10);
   if (isNaN(initial) || initial < 0 || initial > 4) initial = Math.floor(Math.random() * 5);
@@ -1577,6 +1579,7 @@ function start(){
                    " bounds=" + JSON.stringify(window.__native.bounds()));
       try { console.log("timelines main=" + player.mainTimelineLabels.length + " diff=" + player.diffTimelineLabels.length); } catch (e) {}
       if (usingParts) currentSuit = detectSuit(parts);
+      if (FREEZE) { try { player.speed = 0; console.log("freeze frame pose=" + curPose); } catch(e) {} }
       if (qs("flatprobe", "") === "1" && window.__flatProbe) {
         setTimeout(function(){ window.__flatProbe(qs("flatcode", "ab")); }, 1500);
       }
