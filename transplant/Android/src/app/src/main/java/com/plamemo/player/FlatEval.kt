@@ -142,6 +142,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private val owners = ArrayList<Owner>()
     private val stats = LinkedHashMap<String, Int>()
     private val meshHits = ArrayList<String>()
+    // 18e-opt：层帧状态/帧表缓存（stateFrom 是 content 的纯函数；帧表按 JSONArray 身份缓存）+ live 轻量日志模式
+    private var lightMode = false
+    private val stateCache = java.util.IdentityHashMap<JSONObject, FrameState>()
+    private val frameCache = java.util.IdentityHashMap<JSONArray, ParsedFrames>()
+    private class ParsedFrames(val times: FloatArray, val types: IntArray, val contents: Array<JSONObject?>)
     // ---- S2.2：物理（ev=ordinary+diff+物理覆盖；锚点取自 scene#1 的 post-mesh type1 position）----
     private val ev = HashMap<String, Float>()
     private val physVals = HashMap<String, Float>()
@@ -190,7 +195,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var diffState: Timeline? = null
     private var mainState: Timeline? = null
 
-    private fun bump(k: String) { stats[k] = (stats[k] ?: 0) + 1 }
+    private fun bump(k: String) { if (lightMode) return; stats[k] = (stats[k] ?: 0) + 1 }
 
     private fun ff(o: JSONObject, k: String, d: Float): Float =
         if (o.has(k) && !o.isNull(k)) o.getDouble(k).toFloat() else d
@@ -268,24 +273,39 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         return cp
     }
 
+    private fun copyState(p: FrameState): FrameState {
+        val s = FrameState()
+        s.content = p.content
+        s.coord = p.coord?.copyOf()
+        s.angle = p.angle; s.zx = p.zx; s.zy = p.zy; s.sx = p.sx; s.sy = p.sy
+        s.fx = p.fx; s.fy = p.fy; s.opa = p.opa
+        s.mesh = p.mesh
+        return s
+    }
+
     private fun stateFrom(c: JSONObject?): FrameState {
+        if (c == null) return FrameState()
+        val hit = stateCache[c]
+        if (hit != null) return copyState(hit)
         val s = FrameState()
         s.content = c
-        if (c == null) return s
-        val coord = c.optJSONArray("coord")
-        if (coord != null && coord.length() >= 2) {
-            s.coord = floatArrayOf(coord.getDouble(0).toFloat(), coord.getDouble(1).toFloat(),
-                if (coord.length() >= 3) coord.getDouble(2).toFloat() else 0f)
+        if (true) {
+            val coord = c.optJSONArray("coord")
+            if (coord != null && coord.length() >= 2) {
+                s.coord = floatArrayOf(coord.getDouble(0).toFloat(), coord.getDouble(1).toFloat(),
+                    if (coord.length() >= 3) coord.getDouble(2).toFloat() else 0f)
+            }
+            if (c.has("angle") && !c.isNull("angle")) s.angle = ff(c, "angle", 0f)
+            if (c.has("zx") && !c.isNull("zx")) s.zx = ff(c, "zx", 1f)
+            if (c.has("zy") && !c.isNull("zy")) s.zy = ff(c, "zy", 1f)
+            if (c.has("sx") && !c.isNull("sx")) s.sx = ff(c, "sx", 0f)
+            if (c.has("sy") && !c.isNull("sy")) s.sy = ff(c, "sy", 0f)
+            if (c.has("fx") && !c.isNull("fx")) s.fx = ff(c, "fx", 0f) != 0f
+            if (c.has("fy") && !c.isNull("fy")) s.fy = ff(c, "fy", 0f) != 0f
+            if (c.has("opa") && !c.isNull("opa")) s.opa = ff(c, "opa", 255f)
+            s.mesh = parseMesh(c)
+            stateCache[c] = copyState(s)
         }
-        if (c.has("angle") && !c.isNull("angle")) s.angle = ff(c, "angle", 0f)
-        if (c.has("zx") && !c.isNull("zx")) s.zx = ff(c, "zx", 1f)
-        if (c.has("zy") && !c.isNull("zy")) s.zy = ff(c, "zy", 1f)
-        if (c.has("sx") && !c.isNull("sx")) s.sx = ff(c, "sx", 0f)
-        if (c.has("sy") && !c.isNull("sy")) s.sy = ff(c, "sy", 0f)
-        if (c.has("fx") && !c.isNull("fx")) s.fx = ff(c, "fx", 0f) != 0f
-        if (c.has("fy") && !c.isNull("fy")) s.fy = ff(c, "fy", 0f) != 0f
-        if (c.has("opa") && !c.isNull("opa")) s.opa = ff(c, "opa", 255f)
-        s.mesh = parseMesh(c)
         return s
     }
 
@@ -295,35 +315,52 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * 取 t 时刻的层帧状态。type3 且下一帧非 type0 → 插值到下一帧；
      * type0 = HOLD：冷启动无历史状态时回退到更早一帧的 content（S1 近似；S2.1 ab 不触发层 HOLD）。
      */
+    /** 18e-opt：帧表按 JSONArray 身份缓存（times/types/content），避免每 tick 重复扫描 JSON。 */
+    private fun parsedFrames(fl: JSONArray): ParsedFrames {
+        frameCache[fl]?.let { return it }
+        val n = fl.length()
+        val times = FloatArray(n)
+        val types = IntArray(n)
+        val contents = arrayOfNulls<JSONObject>(n)
+        for (i in 0 until n) {
+            val fr = fl.optJSONObject(i)
+            if (fr == null) { times[i] = Float.POSITIVE_INFINITY; types[i] = 3 } else {
+                times[i] = ff(fr, "time", 0f)
+                types[i] = ii(fr, "type", 3)
+                contents[i] = fr.optJSONObject("content")
+            }
+        }
+        val p = ParsedFrames(times, types, contents)
+        frameCache[fl] = p
+        return p
+    }
+
     private fun evalFrames(fl: JSONArray, t: Float): FrameState? {
+        val pf = parsedFrames(fl)
         var idx = -1
-        for (i in 0 until fl.length()) {
-            val fr = fl.optJSONObject(i) ?: continue
-            if (ff(fr, "time", 0f) <= t + 1e-6f) idx = i
+        for (i in pf.times.indices) {
+            if (pf.times[i] <= t + 1e-6f) idx = i
         }
         if (idx < 0) return null
-        var cur = fl.optJSONObject(idx) ?: return null
-        val curType = ii(cur, "type", 3)
+        val curType = pf.types[idx]
+        val curTime = pf.times[idx]
         if (curType == 0) {
             // S2.3（reviewer 实测修正）：type0 帧 = 清空/默认（无 content、无几何通道）——不是"回退到更早 content"，也不是 hold 上一 tick。
-            // 证据：官方 t=121 闭眼时 shirome(t=20 type0) 无白眼/虹膜（清空 eye 区 1.278/88 vs 回退/hold 7.66/2520）；
-            // 涙(t=0/3 type0) 冷启动/进入即隐藏。S1/S2.1 的"回退上一 content"对非眨眼冷启动层等价于 null，仅眨眼场景有差。
             bump("frame_clear")
             val st = stateFrom(null)
             st.curIdx = idx
-            st.curTime = ff(cur, "time", 0f)
+            st.curTime = curTime
             return st
         }
-        val st = stateFrom(cur.optJSONObject("content"))
+        val st = stateFrom(pf.contents[idx])
         st.curIdx = idx
-        st.curTime = ff(cur, "time", 0f)
-        val next = if (idx + 1 < fl.length()) fl.optJSONObject(idx + 1) else null
-        if (curType == 3 && next != null && ii(next, "type", 3) != 0) {
-            val nc = next.optJSONObject("content")
-            if (nc != null) {
-                val span = ff(next, "time", 0f) - st.curTime
+        st.curTime = curTime
+        if (curType == 3 && idx + 1 < pf.times.size) {
+            val nc = pf.contents[idx + 1]
+            if (nc != null && pf.types[idx + 1] != 0) {
+                val span = pf.times[idx + 1] - curTime
                 if (span > 1e-6f) {
-                    val tt = ((t - st.curTime) / span).coerceIn(0f, 1f)
+                    val tt = ((t - curTime) / span).coerceIn(0f, 1f)
                     val ns = stateFrom(nc)
                     interpolate(st, ns, tt)
                     st.nextIdx = idx + 1
@@ -962,7 +999,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                     if (fallbackDom) ownMeshSprite = true
                     if (!anchorPass && dev > 1e-4f) {
                         bump("mesh_nonidentity")
-                        if (meshHits.size < 16) {
+                        if (!lightMode && meshHits.size < 16) {
                             val fr = "f" + fs.curIdx + (if (fs.nextIdx >= 0) "->" + fs.nextIdx + "@" + String.format("%.3f", fs.meshTt) else "")
                             meshHits.add(label + ":" + fr + ":dev=" + String.format("%.4f", dev))
                         }
@@ -1083,6 +1120,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     /** 18e：用当前 ev 求最终场景（不改时间线/控制/物理状态；roomLive 每帧调用；withOrderLog=false 省 order 字符串）。 */
     fun evaluateScene(tick: Int = tickNow, withOrderLog: Boolean = true): Result {
         val t0 = System.nanoTime()
+        lightMode = !withOrderLog   // live：跳过 stats/bump/meshHits/日志字符串/order（仍做相同 walk 与 mask 解析）
         val base = meta.optJSONObject("base")
         val chara = base?.optString("chara", "all_parts") ?: "all_parts"
         val motion = base?.optString("motion", "タイムライン構造") ?: "タイムライン構造"
@@ -1097,9 +1135,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val ownerPaths = owners.map { it.path }
         val dbg = StringBuilder()
         for (o in owners) {
-            if (o.sources.isEmpty()) { dbg.append("|O:" + o.path.takeLast(18) + ":nosrcpath"); continue }
+            if (o.sources.isEmpty()) { if (!lightMode) dbg.append("|O:" + o.path.takeLast(18) + ":nosrcpath"); continue }
             val masked = texIdx.filter { all[it].full.startsWith(o.path + "/") }
-            if (masked.isEmpty()) { dbg.append("|O:" + o.path.takeLast(18) + ":m0"); continue }
+            if (masked.isEmpty()) { if (!lightMode) dbg.append("|O:" + o.path.takeLast(18) + ":m0"); continue }
             val srcs = ArrayList<Int>()
             for ((srcPath, srcType) in o.sources) {
                 if (srcType == 0) {
@@ -1114,16 +1152,19 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             }
             if (srcs.isEmpty()) {
                 bump("mask_no_src")
-                dbg.append("|O:" + o.path.takeLast(18) + ":s0")
+                if (!lightMode) dbg.append("|O:" + o.path.takeLast(18) + ":s0")
                 continue
             }
             val mi = masks.size
             masks.add(Mask(o.path, srcs.toIntArray()))
             for (idx in masked) all[idx].maskIndex = mi
             bump("mask")
-            dbg.append("|M:" + o.path.takeLast(14) + ":src=" + srcs.size + ":masked=" + masked.size)
+            if (!lightMode) dbg.append("|M:" + o.path.takeLast(14) + ":src=" + srcs.size + ":masked=" + masked.size)
         }
         val ms = (System.nanoTime() - t0) / 1_000_000.0
+        if (lightMode) {
+            return Result(all, draw.toIntArray(), masks, "", emptyList(), physLines)
+        }
         val st = stats.entries.joinToString(",") { it.key + "=" + it.value }
         val bud = ev["body_UD"] ?: 0f
         val meshDbg = if (meshHits.isEmpty()) "" else " meshHits=" + (stats["mesh_nonidentity"] ?: 0) + " [" + meshHits.joinToString(" ; ") + "]"

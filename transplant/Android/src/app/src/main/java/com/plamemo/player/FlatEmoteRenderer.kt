@@ -41,6 +41,20 @@ class FlatEmoteRenderer(
     // 18e：roomLive 增量状态机（每帧 1 tick：stepOne → evaluateScene → rebuildGeometry + mask 重画）
     private var eval: FlatEvaluator? = null
     private var evTick = 0
+    // 18e-opt：几何增量（签名复用）+ mask 按需 + 分段计时
+    private val geomSig = HashMap<Int, Long>()
+    private var lastMaskKey = 0L
+    private var maskKeyValid = false
+    private var liveFrames = 0
+    private var liveStepMs = 0L
+    private var liveSceneMs = 0L
+    private var liveGeomMs = 0L
+    private var liveMaskMs = 0L
+    private var liveMainMs = 0L
+    private var liveRebuilt = 0
+    private var liveMaskRedraw = 0
+    /** 18e-opt：live 模式降细分（ab 20×20 → 8×8）；static/flatview 保持原细分以逐字节回归。 */
+    private val liveMaxDiv = 8
     fun failed(): Boolean = initErr != null
     fun loaded(): Boolean = inited
     fun failReason(): String = initErr ?: ""
@@ -267,7 +281,8 @@ class FlatEmoteRenderer(
     private fun buildGeom(i: Int): FloatArray? {
         val s = all[i]
         val chain = s.chain
-        val div = if (chain.isEmpty()) 1 else chain.maxOf { it.division }.coerceIn(1, 20)
+        val rawDiv = if (chain.isEmpty()) 1 else chain.maxOf { it.division }
+        val div = (if (live) minOf(rawDiv, liveMaxDiv) else rawDiv).coerceIn(1, 20)
         val stride = div + 1
         val tw = (texW[s.slot] ?: 1).toFloat()
         val th = (texH[s.slot] ?: 1).toFloat()
@@ -374,21 +389,98 @@ class FlatEmoteRenderer(
         return arr
     }
 
+    /** 18e-opt：几何签名（变换/quad/UV/颜色/链 patch+domain+division）；相同则复用上帧顶点，不重建。 */
+    private fun geomSigOf(s: FlatEvaluator.Sprite): Long {
+        var h = 1469598103934665603L
+        fun mix(f: Float) {
+            h = (h xor (java.lang.Float.floatToRawIntBits(f).toLong() and 0xffffffffL)) * 1099511628211L
+        }
+        for (k in 0..5) mix(s.world[k])
+        mix(s.cx); mix(s.cy); mix(s.w); mix(s.h)
+        for (k in 0..3) mix(s.uv[k])
+        for (k in 0..3) mix(s.color[k])
+        mix(s.opacity)
+        val ch = s.chain
+        h = (h xor ch.size.toLong()) * 1099511628211L
+        for (e in ch) {
+            for (k in 0..5) mix(e.transform[k])
+            val d = e.patch.domain
+            if (d != null) for (k in 0..3) mix(d[k]) else { mix(0f); mix(0f); mix(0f); mix(0f) }
+            for (k in 0..31) mix(e.patch.cp[k])
+            h = (h xor e.division.toLong()) * 1099511628211L
+        }
+        return h
+    }
+
+    /**
+     * 18e-opt：只构建真正用到的 sprite（drawOrder ∪ mask sources；605 个 blank 形状大多不画也不入 mask → 原先白建）。
+     * live：签名不变则复用上帧顶点（增量）；static/flatview：全量重建（路径不变，逐字节回归）。
+     */
     private fun rebuildGeometry() {
         val t0 = SystemClock.uptimeMillis()
-        geom.clear()
-        geomN.clear()
-        var maxFloats = 0
+        val need = BooleanArray(all.size)
+        for (i in drawOrder) if (i >= 0 && i < need.size) need[i] = true
+        for (m in masks) for (si in m.sources) if (si >= 0 && si < need.size) need[si] = true
+        var rebuilt = 0
+        if (!live) {
+            geom.clear(); geomN.clear(); geomSig.clear()
+            var maxFloats = 0
+            for (i in all.indices) {
+                if (!need[i]) continue
+                val a = buildGeom(i) ?: continue
+                geom[i] = a
+                geomN[i] = a.size / 8
+                if (a.size > maxFloats) maxFloats = a.size
+            }
+            if (maxFloats > 0) {
+                vbuf = ByteBuffer.allocateDirect(maxFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            }
+            liveRebuilt = rebuilt
+            buildMs = SystemClock.uptimeMillis() - t0
+            return
+        }
+        var cap = vbuf?.capacity() ?: 0
+        var maxFloats = cap
         for (i in all.indices) {
+            if (!need[i]) continue
+            val s = all[i]
+            val sig = geomSigOf(s)
+            val old = geom[i]
+            if (old != null && geomSig[i] == sig) continue
             val a = buildGeom(i) ?: continue
             geom[i] = a
             geomN[i] = a.size / 8
+            geomSig[i] = sig
+            rebuilt++
             if (a.size > maxFloats) maxFloats = a.size
         }
-        if (maxFloats > 0) {
+        if (maxFloats > cap) {
             vbuf = ByteBuffer.allocateDirect(maxFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         }
+        liveRebuilt = rebuilt
         buildMs = SystemClock.uptimeMillis() - t0
+    }
+
+    /** 18e-opt：mask 依赖签名（源 sprite + 被遮 sprite 的几何签名）→ 不变则复用 masksDrawn。 */
+    private fun computeMaskKey(): Long {
+        var h = 1469598103934665603L
+        fun mix(v: Long) { h = (h xor v) * 1099511628211L }
+        mix(masks.size.toLong())
+        for (mi in masks.indices) {
+            val m = masks[mi]
+            mix(m.sources.size.toLong())
+            for (si in m.sources) {
+                mix(si.toLong())
+                mix(geomSig[si] ?: 0L)
+            }
+            for (i in all.indices) {
+                if (all[i].maskIndex == mi) {
+                    mix(i.toLong())
+                    mix(geomSig[i] ?: 0L)
+                }
+            }
+        }
+        return h
     }
 
     private fun releaseMasks() {
@@ -515,14 +607,23 @@ class FlatEmoteRenderer(
                 val te0 = System.nanoTime()
                 ev.stepOne()
                 evTick++
+                val te1 = System.nanoTime()
                 val res = ev.evaluateScene(evTick, false)
                 scene = res; all = res.all; drawOrder = res.draw
                 masks = res.masks
-                liveEvalMs = (System.nanoTime() - te0) / 1_000_000L
+                val te2 = System.nanoTime()
+                liveStepMs = (te1 - te0) / 1_000_000L
+                liveSceneMs = (te2 - te1) / 1_000_000L
                 val tg0 = System.nanoTime()
                 rebuildGeometry()
                 if (masks.size != maskFbo.size || masks.size != maskTex.size) setupMasks()
-                masksDrawn = false
+                // 18e-opt：mask 按需——源/被遮 sprite 几何签名不变则复用上帧 mask（C00 idle 可跳过；blink/身体 mesh 变则重画）
+                val mk = computeMaskKey()
+                if (!maskKeyValid || mk != lastMaskKey || !maskReady) {
+                    masksDrawn = false
+                    lastMaskKey = mk
+                    maskKeyValid = true
+                }
                 liveGeomMs = (System.nanoTime() - tg0) / 1_000_000L
             }
         }
@@ -546,7 +647,9 @@ class FlatEmoteRenderer(
         GLES20.glUniform1i(uMask, 1)
         var drawCalls = 0
         var verts = 0
-        if (maskReady && masks.isNotEmpty() && !masksDrawn) {
+        val tm0 = System.nanoTime()
+        val doMask = maskReady && masks.isNotEmpty() && !masksDrawn
+        if (doMask) {
             for (mi in masks.indices) {
                 val fbo = maskFbo[mi]
                 if (fbo == 0) continue
@@ -563,8 +666,10 @@ class FlatEmoteRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, w, h)
             GLES20.glUniform2f(uSurface, w.toFloat(), h.toFloat())
-            masksDrawn = true // 静态 S1：mask 只渲染一次（后续动画需按帧失效）
+            masksDrawn = true // 静态 S1：mask 只渲染一次；live 由 mask 签名按需失效
         }
+        liveMaskMs = if (doMask) (System.nanoTime() - tm0) / 1_000_000L else 0L
+        val tm1 = System.nanoTime()
         GLES20.glUniform1f(uMode, 0f)
         var masked = 0
         for (idx in drawOrder) {
@@ -579,11 +684,16 @@ class FlatEmoteRenderer(
             if (ok) { drawCalls++; verts += geomN[idx] ?: 0 }
         }
         GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+        liveMainMs = (System.nanoTime() - tm1) / 1_000_000L
+        var liveGeomWait = 0L
         val ms = (System.nanoTime() - t0) / 1_000_000.0
-        if (live && (frames <= 3 || frames % 60 == 0)) {
-            AppLog.i(tag, "flat: live frame=" + frames + " tick=" + evTick + " eval=" + liveEvalMs + "ms geom=" + liveGeomMs +
-                "ms draw=" + String.format("%.2f", ms) + " sprites=" + drawOrder.size + " masked=" + masked +
-                " masks=" + masks.size + " maskReady=" + maskReady + " phys=" + (eval != null))
+        liveFrames++
+        if (live && (frames <= 3 || frames % 30 == 0)) {
+            AppLog.i(tag, "flat: live frame=" + frames + " tick=" + evTick +
+                " step=" + liveStepMs + "ms scene=" + liveSceneMs + "ms geom=" + liveGeomMs + "ms(rebuilt=" + liveRebuilt + ")" +
+                " mask=" + liveMaskMs + "ms(" + (if (doMask) "redraw" else "reuse") + ")" +
+                " main=" + liveMainMs + "ms draw=" + String.format("%.1f", ms) + "ms" +
+                " sprites=" + drawOrder.size + " masked=" + masked + " masks=" + masks.size + " tris=" + (verts / 3))
         }
         if (frames <= 2 || frames % 120 == 0) {
             AppLog.i(tag, "flat: draw #" + frames + " sprites=" + drawOrder.size + " masked=" + masked +
