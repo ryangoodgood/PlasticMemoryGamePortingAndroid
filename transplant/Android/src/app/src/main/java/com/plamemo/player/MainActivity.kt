@@ -571,10 +571,13 @@ class MainActivity : AppCompatActivity() {
         }
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, fontCodes12, uiData)
-        // 扁平运行时调试入口（S1）：--ei flatview 1 --es flatcode ab --ei flatpose 0
-        // flatview=1 时 GL 只画纯黑底 + flat 角色（不画房间背景/UI、不进房间、不建 WebView 角色），
-        // 角色坐标系与官方 WebView 相同（全屏物理像素），用于和官方 freeze 参考帧对拍。
-        if (debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1) {
+        // 扁平运行时入口：
+        //  - flatview=1：GL 只画纯色底 + flat 角色（不画房间背景/UI、不进房间、不建 WebView 角色），用于和官方 freeze 参考帧对拍。
+        //  - flatroom=1（S3-2 18a）：正常 GL 房间/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层），隐藏 WebView；
+        //    flat 缺包/解析/GL 失败 → 自动恢复 WebView 角色并记录日志；flatview 仍优先。
+        val fviewReq = debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1
+        val froomReq = debugBuild && (intent?.getIntExtra("flatroom", 0) ?: 0) == 1
+        if (fviewReq || froomReq) {
             val fcode = intent?.getStringExtra("flatcode") ?: "ab"
             val fpose = intent?.getIntExtra("flatpose", 0) ?: 0
             val fbg = (intent?.getIntExtra("flatbg", 0) ?: 0).coerceIn(0, 255)
@@ -588,8 +591,17 @@ class MainActivity : AppCompatActivity() {
             // S2.3：--ei flatblink 0/1（默认 tick>0 开启；0=S2.2 睁眼回归）；--ei flatphyslog 0/1（默认 0=降噪：init+每30tick+末tick；1=逐 tick 全打）
             val fblink = if (intent?.hasExtra("flatblink") == true) (intent?.getIntExtra("flatblink", 0) ?: 0) != 0 else ftick > 0
             val flog = (intent?.getIntExtra("flatphyslog", 0) ?: 0) != 0
-            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog)
-            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " (solid bg + flat character)")
+            // S3-1 实验位：--ei flatexp N（bit0 eye_pos 不作用子层；bit1 shirome/add_mask 不随 mabuta；bit2 目影 不随 mabuta；默认 0 = mabuta own+child）
+            val fexp = intent?.getIntExtra("flatexp", 0) ?: 0
+            if (froomReq && !fviewReq) {
+                flatRoomOn = true
+                flatRoomFallback = false
+                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink, fphys, fexp)
+                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink) 1 else 0) + " flatphys=" + (if (fphys) 1 else 0) + " flatexp=" + fexp + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
+            } else {
+                renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp)
+                log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
+            }
         }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
@@ -7076,6 +7088,9 @@ class MainActivity : AppCompatActivity() {
     /** 上一次把 move 事件转给页面（CSS px）的时间，用来把 60~120Hz 的 move 限到 ~60Hz。 */
     private var lastSkinPointerAt = 0L
     @Volatile private var inSkinship = false
+    /** S3-2（18a）：flatroom 开关与回退状态（flat 失败 → 恢复 WebView 角色层）。 */
+    private var flatRoomOn = false
+    private var flatRoomFallback = false
     /** A7：本次进房是否来自 ADV 剧本（fromAdv=true 时退出回日程，而非回标题）。 */
     @Volatile private var inSkinshipFromAdv = false
     /** EX254：拖动拖尾用独立 Surface（setZOrderOnTop，透明） */
@@ -7983,10 +7998,31 @@ class MainActivity : AppCompatActivity() {
             renderer.setScreenParam(0)
             view.requestRender()
             showSkinWeb(true)
+            if (flatRoomOn) ui.postDelayed({ checkFlatRoomFallback(0) }, 450)
             pollSkinWebBounds(skinWeb ?: return@postDelayed, 0)
             ui.removeCallbacks(skinTick)
             ui.postDelayed(skinTick, 90)
         }, 34)
+    }
+
+    /** S3-2（18a）：flatroom 状态检查/失败回退——flat 就绪则保持 WebView 隐藏；flat 失败则恢复 WebView 角色层并记录。 */
+    private fun checkFlatRoomFallback(tries: Int) {
+        if (!flatRoomOn || flatRoomFallback || !inSkinship) return
+        if (renderer.flatRoomFailed()) {
+            flatRoomFallback = true
+            log("flatroom: flat init failed → fallback to WebView (reason=" + renderer.flatRoomFailReason() + ")")
+            try {
+                skinWeb?.visibility = android.view.View.VISIBLE
+                skinWeb?.bringToFront()
+                skinOverlay?.bringToFront()
+            } catch (t: Throwable) { log("flatroom: fallback show web err " + t.message) }
+            return
+        }
+        if (!renderer.flatRoomLoaded() && tries < 40) {
+            ui.postDelayed({ checkFlatRoomFallback(tries + 1) }, 150)
+            return
+        }
+        log("flatroom: flat " + (if (renderer.flatRoomLoaded()) "ready" else "not-loaded") + " → WebView hidden; GL room + flat character")
     }
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {
@@ -8381,7 +8417,9 @@ class MainActivity : AppCompatActivity() {
         }
         // 复用分支（退出再进）也必须重扫：原来只在创建时 poll 一次，重进/换姿势后命中矩形是旧的。
         val shown = skinWeb
-        shown?.visibility = if (visible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+        // S3-2（18a）：flatroom 下隐藏 WebView 角色层（flat 失败回退后才恢复显示）
+        val showWeb = visible && !(flatRoomOn && !flatRoomFallback)
+        shown?.visibility = if (showWeb) android.view.View.VISIBLE else android.view.View.INVISIBLE
         shown?.bringToFront()
         // 每次进房 skinWeb 都会 bringToFront（顶到最上层），overlay 必须跟着再顶上去
         if (shown != null) skinOverlay?.bringToFront()

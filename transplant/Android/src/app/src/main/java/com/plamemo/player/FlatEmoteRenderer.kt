@@ -22,7 +22,8 @@ import java.nio.FloatBuffer
 class FlatEmoteRenderer(
     private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0, tick: Int = 0,
     private val physOn: Boolean = true, private val physScalePct: Int = 0,
-    private val blinkOn: Boolean = true, private val physLogFull: Boolean = false,
+    private val blinkOn: Boolean = true, private val physLogFull: Boolean = false, private val exp: Int = 0,
+    private val room: Boolean = false,
 ) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
@@ -37,6 +38,15 @@ class FlatEmoteRenderer(
     private var inited = false
     private var initErr: String? = null
     private var errLogged = false
+    fun failed(): Boolean = initErr != null
+    fun loaded(): Boolean = inited
+    fun failReason(): String = initErr ?: ""
+    /** S3-2（18a）：flatroom 预热——进房前在 GL 线程把模型/贴图/几何就绪（不画）。 */
+    fun prepare(w: Int, h: Int) {
+        if (inited || initErr != null || w <= 0 || h <= 0) return
+        updateLayout(w, h)
+        init()
+    }
     private var scene: FlatEvaluator.Result? = null
     private var all: List<FlatEvaluator.Sprite> = emptyList()
     private var drawOrder: IntArray = IntArray(0)
@@ -160,7 +170,7 @@ class FlatEmoteRenderer(
             physUsed = usePhys
             physScaleUsed = pScale
             val useBlink = tick > 0 && blinkOn
-            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull)
+            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
             val t2 = SystemClock.uptimeMillis()
             scene = res
             all = res.all
@@ -192,7 +202,8 @@ class FlatEmoteRenderer(
                 "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
                 bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
                 " phys=" + (if (usePhys) "on(anchor=model,scale=" + String.format("%.4f", pScale) + (if (physScalePct > 0) ",flatpscale=" + physScalePct else "") + ")" else "off") +
-                " blink=" + (if (useBlink) "on(T1=114,T2=220)" else "off") + " physlog=" + (if (physLogFull) "full" else "condensed"))
+                " blink=" + (if (useBlink) "on(T1=114,T2=220)" else "off") + " physlog=" + (if (physLogFull) "full" else "condensed") +
+                " exp=" + exp)
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
             AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
@@ -456,8 +467,11 @@ class FlatEmoteRenderer(
     fun draw(w: Int, h: Int) {
         if (initErr != null) {
             if (!errLogged) { errLogged = true; AppLog.e(tag, "flat: draw skipped initErr=" + initErr) }
-            GLES20.glClearColor(bg, bg, bg, 1f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            // flatroom：失败时不碰房间画面（保留 GL 房间；由宿主回退显示 WebView 角色）
+            if (!room) {
+                GLES20.glClearColor(bg, bg, bg, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            }
             return
         }
         if (w <= 0 || h <= 0) return
@@ -477,7 +491,7 @@ class FlatEmoteRenderer(
                 " dpr=" + dpr + " scale=" + String.format("%.4f", scalePx) +
                 " origin=(" + String.format("%.1f", ox) + "," + String.format("%.1f", oy) + ")" +
                 " geom=" + geom.size + " build=" + buildMs + "ms masks=" + masks.size + " maskReady=" + maskReady +
-                " bg=" + Math.round(bg * 255f))
+                " bg=" + Math.round(bg * 255f) + (if (room) " room=1(noClear)" else ""))
         }
         frames++
         val vp = IntArray(4)
@@ -489,8 +503,10 @@ class FlatEmoteRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glViewport(0, 0, w, h)
-        GLES20.glClearColor(bg, bg, bg, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (!room) {
+            GLES20.glClearColor(bg, bg, bg, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        }
         GLES20.glUseProgram(prog)
         GLES20.glUniform2f(uSurface, w.toFloat(), h.toFloat())
         GLES20.glUniform1i(uTex, 0)

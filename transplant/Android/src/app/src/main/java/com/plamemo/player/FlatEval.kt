@@ -175,6 +175,8 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var eyeTimers = floatArrayOf(114f, 92f)
     private var ctrlEyebrows: List<String> = emptyList()
     private var ctrlMouths: List<Pair<String, String>> = emptyList()
+    // S3-1 实验开关（--ei flatexp N 位掩码）：bit0 eye_pos 不作用于子层(eye_L/hi)；bit1 shirome/add_mask 不随 mabuta；bit2 目影 不随 mabuta
+    private var expFlags = 0
     private var mainLabel = ""
     private var diffLabel = ""
     private var tickNow = 0
@@ -886,6 +888,64 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             owners.add(Owner(full, srcs))
         }
 
+        // S3-1 实验位：shirome/add_mask/目影 不随 mabuta warp（从继承链里去掉 label=="mabuta" 的段）
+        val skipMabuta = ((expFlags and 2) != 0 && (label == "shirome" || label == "add_mask")) ||
+            ((expFlags and 4) != 0 && (label == "目影L" || label == "目影R"))
+        val layerChain = if (skipMabuta && chain.any { it.label == "mabuta" }) chain.filter { it.label != "mabuta" } else chain
+
+        // 网格链（含插值后的 patch；meshCombine 位移相加）——先算链，本层 sprite 可带自身 mesh（mabuta）
+        var childChain = layerChain
+        val patch0 = fs?.mesh
+        var ownMeshSprite = false
+        if (patch0 != null) {
+            val sync = ii(layer, "meshSyncChildMask", 0)
+            if ((sync and 8) != 0 && ii(layer, "meshTransform", 0) == 1) {
+                val mdiv = max(1, ii(layer, "meshDivision", 0))
+                var patch: Patch = patch0
+                var fallbackDom = false
+                // S3-1：domain=null 的 meshT=1 可绘制层（mabuta 0046/47/48、眉 0030.. 等）→ 回退 domain = 自身 icon 尺寸 [-iw/2,-ih/2,iw,ih]
+                if (!anchorPass && patch.domain == null) {
+                    val src0 = c.optString("src", "")
+                    val icon0 = c.optString("icon", "")
+                    val slot0 = resolveSlot(src0, part, motion)
+                    val ic0 = if (slot0 != null && icon0.isNotEmpty()) iconsBySlot[slot0]?.optJSONObject(icon0) else null
+                    if (ic0 != null && src0 != "blank") {
+                        val iw0 = ff(ic0, "width", 0f)
+                        val ih0 = ff(ic0, "height", 0f)
+                        if (iw0 > 0f && ih0 > 0f) {
+                            patch = Patch(patch.cp.copyOf(), floatArrayOf(-iw0 * 0.5f, -ih0 * 0.5f, iw0, ih0))
+                            fallbackDom = true
+                        }
+                    }
+                }
+                val dev = patch.deviation()
+                // 回退 domain 层：identity patch（眨眼睁开/全闭帧、眉 local=0）不 append → 非眨眼几何与 S2.2 逐字节一致
+                val skipIdentity = fallbackDom && dev <= 1e-5f
+                val skipEyePos = (expFlags and 1) != 0 && label == "eye_pos"
+                if (!skipIdentity && !skipEyePos) {
+                    val last = childChain.lastOrNull()
+                    if (ii(layer, "meshCombine", 0) != 0 && last != null &&
+                        sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld)
+                    ) {
+                        val lp = Patch(patch.cp.copyOf(), patch.domain).combinedWith(last.patch)
+                        childChain = childChain.dropLast(1) + Chain(lp, ownWorld, label, max(mdiv, last.division))
+                        if (!anchorPass) bump("chain_combine")
+                    } else {
+                        childChain = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
+                        if (!anchorPass) bump("chain_append")
+                    }
+                    if (fallbackDom) ownMeshSprite = true
+                    if (!anchorPass && dev > 1e-4f) {
+                        bump("mesh_nonidentity")
+                        if (meshHits.size < 16) {
+                            val fr = "f" + fs.curIdx + (if (fs.nextIdx >= 0) "->" + fs.nextIdx + "@" + String.format("%.3f", fs.meshTt) else "")
+                            meshHits.add(label + ":" + fr + ":dev=" + String.format("%.4f", dev))
+                        }
+                    }
+                }
+            }
+        }
+
         // 可绘制精灵 / blank 形状（遮罩源）
         if (!anchorPass && lt == 0 && fs != null && c.has("src") && !c.isNull("src")) {
             val src = c.optString("src", "")
@@ -894,7 +954,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 val dom = parseBlankIcon(icon)
                 if (dom != null) {
                     all.add(Sprite(1, label, full, part, motion, "", icon, dom[0] + dom[2] * 0.5f, dom[1] + dom[3] * 0.5f,
-                        dom[2], dom[3], ownWorld, ownZ, chain, ZERO_UV, baseOp, ONES, ownerPath))
+                        dom[2], dom[3], ownWorld, ownZ, layerChain, ZERO_UV, baseOp, ONES, ownerPath))
                     bump("shape")
                 } else bump("skip_blank")
             } else {
@@ -905,39 +965,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                     val ox = ff(ic, "originX", 0f); val oy = ff(ic, "originY", 0f)
                     val cx: Float; val cy: Float
                     if (ii(layer, "meshTransform", 0) == 0) { cx = -ox + iw * 0.5f; cy = -oy + ih * 0.5f } else { cx = 0f; cy = 0f }
-                    all.add(Sprite(0, label, full, part, motion, slot, icon, cx, cy, iw, ih, ownWorld, ownZ, chain,
+                    // S3-1：本层自身 mesh（mabuta）→ 自身 sprite 的链 = 含 own 段的 childChain
+                    val spriteChain = if (ownMeshSprite) childChain else layerChain
+                    all.add(Sprite(0, label, full, part, motion, slot, icon, cx, cy, iw, ih, ownWorld, ownZ, spriteChain,
                         floatArrayOf(ff(ic, "left", 0f), ff(ic, "top", 0f), iw, ih), baseOp, colorOf(c), ownerPath))
                     bump("sprite")
                 } else bump(if (slot == null) "skip_noslot_" + src else "skip_unresolved")
-            }
-        }
-
-        // 网格链（含插值后的 patch；meshCombine 位移相加）
-        var childChain = chain
-        val patch = fs?.mesh
-        if (patch != null) {
-            val sync = ii(layer, "meshSyncChildMask", 0)
-            if ((sync and 8) != 0 && ii(layer, "meshTransform", 0) == 1) {
-                val mdiv = max(1, ii(layer, "meshDivision", 0))
-                val dev = patch.deviation()
-                val last = childChain.lastOrNull()
-                if (ii(layer, "meshCombine", 0) != 0 && last != null &&
-                    sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld)
-                ) {
-                    val lp = Patch(patch.cp.copyOf(), patch.domain).combinedWith(last.patch)
-                    childChain = childChain.dropLast(1) + Chain(lp, ownWorld, label, max(mdiv, last.division))
-                    if (!anchorPass) bump("chain_combine")
-                } else {
-                    childChain = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
-                    if (!anchorPass) bump("chain_append")
-                }
-                if (!anchorPass && dev > 1e-4f) {
-                    bump("mesh_nonidentity")
-                    if (meshHits.size < 16) {
-                        val fr = "f" + fs.curIdx + (if (fs.nextIdx >= 0) "->" + fs.nextIdx + "@" + String.format("%.3f", fs.meshTt) else "")
-                        meshHits.add(label + ":" + fr + ":dev=" + String.format("%.4f", dev))
-                    }
-                }
             }
         }
 
@@ -1022,10 +1055,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         return if (abs(end - begin) > 1e-9f) (s - begin) * div / (end - begin) else 0f
     }
 
-    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false): Result {
+    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false, exp: Int = 0): Result {
         val t0 = System.nanoTime()
         blinkOn = blink
         this.physLogFull = physLogFull
+        expFlags = exp
         buildRelInfo()
         val varLog = initVars(pose, tick, phys, physScale, physCoordX, physCoordY)
         val base = meta.optJSONObject("base")

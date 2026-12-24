@@ -375,6 +375,7 @@ class StageRenderer(
      */
     fun isAnimating(): Boolean {
         if (flatView != null) return true                   // flatview 调试：持续出帧（静态帧仍按 vsync 重画）
+        if (flatRoom != null) return true                   // flatroom：房间角色由 GL 绘制，持续出帧
         val now = android.os.SystemClock.uptimeMillis()
         if (!revealed()) return true                        // 打字机在走
         if (btMs > 0 || transMs > 0) return true            // blacktrans / 整帧转场
@@ -642,10 +643,21 @@ class StageRenderer(
     // （不做房间背景/UI/WebView），坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze/seek 参考帧对拍。
     // flattick N = 从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；0 = S1 冻结首帧。详见 work/flat_impl/S2_NOTES.md。
     private var flatView: FlatEmoteRenderer? = null
-    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0, physOn: Boolean = true, physScalePct: Int = 0, blinkOn: Boolean = true, physLogFull: Boolean = false) {
-        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick, physOn, physScalePct, blinkOn, physLogFull)
+    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0, physOn: Boolean = true, physScalePct: Int = 0, blinkOn: Boolean = true, physLogFull: Boolean = false, exp: Int = 0) {
+        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick, physOn, physScalePct, blinkOn, physLogFull, exp)
     }
     fun flatViewActive(): Boolean = flatView != null
+    // S3-2（18a）：flatroom——在 GL 房间背景/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层）；失败由宿主回退 WebView。
+    private var flatRoom: FlatEmoteRenderer? = null
+    private var flatRoomPrepared = false
+    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0) {
+        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true)
+        flatRoomPrepared = false
+    }
+    fun flatRoomSet(): Boolean = flatRoom != null
+    fun flatRoomLoaded(): Boolean = flatRoom?.loaded() ?: false
+    fun flatRoomFailed(): Boolean = flatRoom?.failed() ?: false
+    fun flatRoomFailReason(): String = flatRoom?.failReason() ?: ""
     private var fboId = 0
     private var fboTex = 0
     private val fboW = 960
@@ -1013,6 +1025,15 @@ class StageRenderer(
         // 只有这一个入口能保证每条分支都推进。
         advanceFrameClock(t0)
         basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
+        // S3-2（18a）：flatroom 预热——趁启动/标题/进房黑幕期间在 GL 线程把 flat 模型就绪（不画）
+        if (flatRoom != null && !flatRoomPrepared) {
+            val p0 = android.os.SystemClock.uptimeMillis()
+            try { flatRoom?.prepare(surfW, surfH) } catch (t: Throwable) { AppLog.e("PMEmote", "flatroom: prepare err " + t.message, t) }
+            flatRoomPrepared = true
+            AppLog.i("PMEmote", "flatroom: prepare surf=" + surfW + "x" + surfH + " take=" + (android.os.SystemClock.uptimeMillis() - p0) +
+                "ms loaded=" + (flatRoom?.loaded() ?: false) + " failed=" + (flatRoom?.failed() ?: false) +
+                (if (flatRoom?.failed() == true) " reason=" + flatRoom?.failReason() else ""))
+        }
         // flatview 调试：只画纯黑底 + flat 角色（不画房间背景/UI/标题；与官方角色同坐标系）
         flatView?.let { fv ->
             try { fv.draw(surfW, surfH) } catch (t: Throwable) { AppLog.e("PMEmote", "flat: draw err " + t.message, t) }
@@ -1070,6 +1091,11 @@ class StageRenderer(
             // 弹窗状态在、画面却不画（点得到、看不到）。放在 drawScreen 之后、黑罩之前。
             // EX550：整屏面板这一支同样**所有弹窗都画**（以前非 saveload 面板会把 NOTIFY 丢掉）
             if (dlgState != null) drawDialog()
+            // S3-2（18a）：flatroom——GL 房间背景/UI 已由 drawScreen() 画完；在 GL 同表面画 flat 角色（替代 WebView 角色层），
+            // 黑罩（drawFadeOverlay）仍盖在最上；overlay Canvas/SkinshipDragFxView 是更上层的 View，自然在角色之上。
+            if (flatRoom != null && skinshipOpen() && !flatRoomFailed()) {
+                try { flatRoom?.draw(surfW, surfH) } catch (t: Throwable) { AppLog.e("PMEmote", "flatroom: draw err " + t.message, t) }
+            }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             if (lineDbgOn) linePixelProbe()          // EX28-③：本帧画完后沿选中行读一次像素
             if (flickDbgOn) screenLuminance()        // EX29：开/关容器闪烁的逐帧均值
