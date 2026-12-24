@@ -5,10 +5,11 @@
 
 ## 当前状态
 
-- 应用代码 **EX651**（2026-12-21）
-- 最新包 `pm-player-lite-EX651.apk`（lite debug，**430,900,814 B**，MD5 `5D557676A2DA007B1BEC1E7EA3AB3423`）
-- 验收：`accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空
-- 最近完成：**日程选择模块**（日历 → 六边形地图 → 确认 → 剧本）、地图/日历 **60fps**、多处对齐 PC
+- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，原型/blocked，未合并）
+- EX652 基线包：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
+- 工作分支最新构建：`app-debug.apk`（debug，**1,625,260,615 B**，MD5 `032300B36936B99F3D7991E0F53F1BAF`；未发布）
+- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；最新分支冻结参考帧未真机复测
+- 最近完成：帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；房间扁平运行时完成无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
