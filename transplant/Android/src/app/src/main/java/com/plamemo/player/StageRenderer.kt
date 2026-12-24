@@ -374,6 +374,7 @@ class StageRenderer(
      * 只有明确静止（面板/对话框/标题都没开、没有转场、没有打字、message 窗不在等待）时返回 false。
      */
     fun isAnimating(): Boolean {
+        if (flatView != null) return true                   // flatview 调试：持续出帧（静态帧仍按 vsync 重画）
         val now = android.os.SystemClock.uptimeMillis()
         if (!revealed()) return true                        // 打字机在走
         if (btMs > 0 || transMs > 0) return true            // blacktrans / 整帧转场
@@ -635,6 +636,15 @@ class StageRenderer(
      */
     @Volatile private var fboOn = false
     fun setFboEnabled(b: Boolean) { fboOn = b }
+
+    // ===== 扁平 E-mote 运行时（S1 调试入口）=====
+    // --ei flatview 1 --es flatcode ab --ei flatpose 0：GL 只画纯黑底 + flat 角色（不做房间背景/UI/WebView），
+    // 坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze 参考帧对拍。详见 work/flat_impl/S1_NOTES.md。
+    private var flatView: FlatEmoteRenderer? = null
+    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0) {
+        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray)
+    }
+    fun flatViewActive(): Boolean = flatView != null
     private var fboId = 0
     private var fboTex = 0
     private val fboW = 960
@@ -892,7 +902,7 @@ class StageRenderer(
         // EX326：默认先画到 960×544 的 FBO（与 PC 同构的 1:1），最后一次性放大；`--ei fbo 0` 退回直画。
         // **小屋（skinship）不动**（用户 2026-11-14："小屋先不动，动其他的就行了"）：
         // 那一屏是 GL 背景 + 透明 WebView 角色 + overlay Canvas 三层合成，先保持原来的直画路径。
-        val useFbo = fboOn && !skinshipOpen()
+        val useFbo = fboOn && !skinshipOpen() && flatView == null
         if (!useFbo) {
             tgtS = viewS; tgtX = viewX; tgtY = viewY
             sceneFbId = 0
@@ -1002,6 +1012,12 @@ class StageRenderer(
         // 只有这一个入口能保证每条分支都推进。
         advanceFrameClock(t0)
         basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
+        // flatview 调试：只画纯黑底 + flat 角色（不画房间背景/UI/标题；与官方角色同坐标系）
+        flatView?.let { fv ->
+            try { fv.draw(surfW, surfH) } catch (t: Throwable) { AppLog.e("PMEmote", "flat: draw err " + t.message, t) }
+            recordFrame(t0)
+            return
+        }
         uploadReady()
         // 2026-10-28：**舞台之外必须是纯黑**（用户要求左右黑边保持黑色）。
         // 以前标题卡 clear 白、菜单 clear 深蓝，是为了铺满整屏避免"阴影"；

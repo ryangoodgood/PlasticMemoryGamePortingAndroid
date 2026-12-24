@@ -1,0 +1,512 @@
+package com.plamemo.player
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.os.SystemClock
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+
+/**
+ * 扁平 E-mote 运行时 · S1 静态首帧 GLES 渲染器（全屏物理像素，与官方 WebView 角色同坐标系）。
+ *
+ * 由 StageRenderer 在 GL 线程每帧调用 draw(surfW, surfH)。flatview=1 时画面=纯黑底 + 角色。
+ * 布局（官方 index.html 同式）：css = floor(surf/density)，canvas = round(css*density)，
+ *   k = min(cssW/960, cssH/544)，_screenScale = k/(1000/960)，
+ *   scale = 0.72*_screenScale*1.0*dpr，coord = (0, 205*_screenScale*dpr)，
+ *   screen = canvas/2 + coord + model*scale（y 向下）。
+ * 遮罩（ALPHA mask）：每个有效 owner 先把源层画进全屏 FBO 取 alpha 并集；主 pass 再乘到被遮罩精灵上。
+ */
+class FlatEmoteRenderer(private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0) {
+    private val tag = "PMEmote"
+    // 清屏灰度 0..255（--ei flatbg N；默认 0=纯黑。A/B 用 128 可让纯黑描边可见；mask FBO 仍按 alpha 合成）
+    private val bg = bgLevel.coerceIn(0, 255) / 255f
+    private var inited = false
+    private var initErr: String? = null
+    private var errLogged = false
+    private var scene: FlatEvaluator.Result? = null
+    private var all: List<FlatEvaluator.Sprite> = emptyList()
+    private var drawOrder: IntArray = IntArray(0)
+    private var masks: List<FlatEvaluator.Mask> = emptyList()
+
+    private val texId = HashMap<String, Int>()
+    private val texW = HashMap<String, Int>()
+    private val texH = HashMap<String, Int>()
+
+    private var prog = 0
+    private var aPos = -1
+    private var aUV = -1
+    private var aColor = -1
+    private var uTex = -1
+    private var uMask = -1
+    private var uSurface = -1
+    private var uMode = -1
+    private var uUseMask = -1
+    private var whiteTex = 0
+    private var maskFbo = IntArray(0)
+    private var maskTex = IntArray(0)
+    private var maskReady = false
+    private var masksDrawn = false // 静态帧：mask FBO 只画一次（动画阶段每帧重画）
+
+    private var surfW = 0
+    private var surfH = 0
+    private var canvasW = 0f
+    private var canvasH = 0f
+    private var scalePx = 1f
+    private var ox = 0f
+    private var oy = 0f
+    private var dpr = 2f
+    private var geomKey = ""
+    private val geom = HashMap<Int, FloatArray>()
+    private val geomN = HashMap<Int, Int>()
+    private var vbuf: FloatBuffer? = null
+    private var frames = 0
+    private var buildMs = 0L
+
+    private val vs = "precision mediump float; attribute vec2 aPos; attribute vec2 aUV; attribute vec4 aColor;" +
+        "varying vec2 vUV; varying vec4 vColor; uniform vec2 uSurface;" +
+        "void main(){ vUV = aUV; vColor = aColor;" +
+        " float x = aPos.x / uSurface.x * 2.0 - 1.0;" +
+        " float y = 1.0 - aPos.y / uSurface.y * 2.0;" +
+        " gl_Position = vec4(x, y, 0.0, 1.0); }"
+
+    private val fs = "precision mediump float;" +
+        "varying vec2 vUV; varying vec4 vColor;" +
+        "uniform sampler2D uTex; uniform sampler2D uMask; uniform vec2 uSurface;" +
+        "uniform float uMode; uniform float uUseMask;" +
+        "void main(){ vec4 t = texture2D(uTex, vUV); float a = t.a * vColor.a;" +
+        " if (uMode > 0.5) { gl_FragColor = vec4(a, a, a, a); }" +
+        " else { if (uUseMask > 0.5) { a *= texture2D(uMask, gl_FragCoord.xy / uSurface).a; }" +
+        " gl_FragColor = vec4(t.rgb * vColor.rgb * a, a); } }"
+
+    private fun compile(type: Int, src: String): Int {
+        val sh = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(sh, src)
+        GLES20.glCompileShader(sh)
+        val ok = IntArray(1)
+        GLES20.glGetShaderiv(sh, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            val log = GLES20.glGetShaderInfoLog(sh)
+            GLES20.glDeleteShader(sh)
+            throw IllegalStateException("shader compile fail: " + log)
+        }
+        return sh
+    }
+
+    private fun buildProgram() {
+        val v = compile(GLES20.GL_VERTEX_SHADER, vs)
+        val f = compile(GLES20.GL_FRAGMENT_SHADER, fs)
+        val p = GLES20.glCreateProgram()
+        GLES20.glAttachShader(p, v)
+        GLES20.glAttachShader(p, f)
+        GLES20.glLinkProgram(p)
+        val ok = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) throw IllegalStateException("program link fail: " + GLES20.glGetProgramInfoLog(p))
+        GLES20.glDeleteShader(v)
+        GLES20.glDeleteShader(f)
+        prog = p
+        aPos = GLES20.glGetAttribLocation(p, "aPos")
+        aUV = GLES20.glGetAttribLocation(p, "aUV")
+        aColor = GLES20.glGetAttribLocation(p, "aColor")
+        uTex = GLES20.glGetUniformLocation(p, "uTex")
+        uMask = GLES20.glGetUniformLocation(p, "uMask")
+        uSurface = GLES20.glGetUniformLocation(p, "uSurface")
+        uMode = GLES20.glGetUniformLocation(p, "uMode")
+        uUseMask = GLES20.glGetUniformLocation(p, "uUseMask")
+        if (prog == 0 || aPos < 0 || aUV < 0 || aColor < 0) throw IllegalStateException("program locations bad")
+    }
+
+    private fun makeWhite(): Int {
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        px.put(255.toByte()); px.put(255.toByte()); px.put(255.toByte()); px.put(255.toByte())
+        px.position(0)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px)
+        return id[0]
+    }
+
+    private fun init() {
+        val t0 = SystemClock.uptimeMillis()
+        try {
+            val bundle = FlatBundle.load(ctx, code)
+            val t1 = SystemClock.uptimeMillis()
+            val res = FlatEvaluator(bundle).evaluate(pose)
+            val t2 = SystemClock.uptimeMillis()
+            scene = res
+            all = res.all
+            drawOrder = res.draw
+            masks = res.masks
+            var decMs = 0L
+            for ((slot, info) in bundle.textures) {
+                val d0 = SystemClock.uptimeMillis()
+                val bmp = bundle.decodeTexture(ctx, slot) ?: throw IllegalStateException("decode fail " + slot)
+                val id = IntArray(1)
+                GLES20.glGenTextures(1, id, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+                texId[slot] = id[0]
+                texW[slot] = info.width
+                texH[slot] = info.height
+                decMs += SystemClock.uptimeMillis() - d0
+            }
+            val t3 = SystemClock.uptimeMillis()
+            buildProgram()
+            whiteTex = makeWhite()
+            AppLog.i(tag, "flat: load code=" + code + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
+                "ms texDecodeUpload=" + decMs + "ms glInit=" + (SystemClock.uptimeMillis() - t3) +
+                "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
+                bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() })
+            AppLog.i(tag, "flat: " + res.log)
+            AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
+                "@t=0 diff=待機ループ02@t=0(diffInc=0) speed=0(freeze) pose=" + pose)
+            // 绘制顺序（z 升序）：分块打日志，便于与 reviewer 的 expected_ab_pose0_order.txt 对账
+            val ol = res.orderLog
+            var oi = 0
+            while (oi < ol.size) {
+                val e = minOf(oi + 16, ol.size)
+                AppLog.i(tag, "flat: order [" + oi + ".." + (e - 1) + "] " + ol.subList(oi, e).joinToString(" ; "))
+                oi = e
+            }
+            inited = true
+        } catch (t: Throwable) {
+            initErr = t.javaClass.simpleName + ": " + t.message
+            AppLog.e(tag, "flat: init fail " + initErr, t)
+        }
+    }
+
+    private fun updateLayout(w: Int, h: Int) {
+        surfW = w
+        surfH = h
+        dpr = ctx.resources.displayMetrics.density
+        val cssW = Math.floor(w / dpr.toDouble()).toFloat()
+        val cssH = Math.floor(h / dpr.toDouble()).toFloat()
+        canvasW = Math.round(cssW * dpr).toFloat()
+        canvasH = Math.round(cssH * dpr).toFloat()
+        val k = Math.min(cssW / 960f, cssH / 544f)
+        val screenScale = k / (1000f / 960f)
+        val baseScale = 0.72f
+        val frameY = 205f
+        scalePx = baseScale * screenScale * 1f * dpr
+        ox = canvasW * 0.5f
+        oy = canvasH * 0.5f + frameY * screenScale * dpr
+    }
+
+    private fun invMat(a: FloatArray): FloatArray? {
+        val det = a[0] * a[3] - a[1] * a[2]
+        if (Math.abs(det) < 1e-12f) return null
+        val i0 = a[3] / det
+        val i1 = -a[1] / det
+        val i2 = -a[2] / det
+        val i3 = a[0] / det
+        return floatArrayOf(i0, i1, i2, i3, -(i0 * a[4] + i1 * a[5]), -(i2 * a[4] + i3 * a[5]))
+    }
+
+    private fun buildGeom(i: Int): FloatArray? {
+        val s = all[i]
+        val chain = s.chain
+        val div = if (chain.isEmpty()) 1 else chain.maxOf { it.division }.coerceIn(1, 20)
+        val stride = div + 1
+        val tw = (texW[s.slot] ?: 1).toFloat()
+        val th = (texH[s.slot] ?: 1).toFloat()
+        val u0 = s.uv[0] / tw
+        val v0 = s.uv[1] / th
+        val u1 = (s.uv[0] + s.uv[2]) / tw
+        val v1 = (s.uv[1] + s.uv[3]) / th
+        val cr = s.color[0]
+        val cg = s.color[1]
+        val cb = s.color[2]
+        // 透明度：层 opacity（含父级继承与 opa）× 颜色 alpha；blank 形状同式（add_mask opa=0 → 遮罩不贡献）
+        val ca = (s.opacity * s.color[3]).coerceIn(0f, 1f)
+        val invs = arrayOfNulls<FloatArray>(chain.size)
+        for (k in chain.indices) {
+            val e = chain[k]
+            if (e.patch.domain != null) invs[k] = invMat(e.transform)
+        }
+        val grid = FloatArray(stride * stride * 4)
+        val w0 = s.world[0]
+        val w1 = s.world[1]
+        val w2 = s.world[2]
+        val w3 = s.world[3]
+        val w4 = s.world[4]
+        val w5 = s.world[5]
+        for (iy in 0 until stride) {
+            val v = iy.toFloat() / div
+            for (ix in 0 until stride) {
+                val u = ix.toFloat() / div
+                val lx = s.cx + (u - 0.5f) * s.w
+                val ly = s.cy + (v - 0.5f) * s.h
+                var wx = w0 * lx + w1 * ly + w4
+                var wy = w2 * lx + w3 * ly + w5
+                for (k in chain.indices.reversed()) {
+                    val e = chain[k]
+                    val dom = e.patch.domain ?: continue
+                    val inv = invs[k] ?: continue
+                    val clx = inv[0] * wx + inv[1] * wy + inv[4]
+                    val cly = inv[2] * wx + inv[3] * wy + inv[5]
+                    val su = (clx - dom[0]) / dom[2]
+                    val sv = (cly - dom[1]) / dom[3]
+                    val a = 1f - su
+                    val bu0 = a * a * a
+                    val bu1 = 3f * a * a * su
+                    val bu2 = 3f * a * su * su
+                    val bu3 = su * su * su
+                    val b = 1f - sv
+                    val bv0 = b * b * b
+                    val bv1 = 3f * b * b * sv
+                    val bv2 = 3f * b * sv * sv
+                    val bv3 = sv * sv * sv
+                    val cp = e.patch.cp
+                    var qx = 0f
+                    var qy = 0f
+                    // 行 0
+                    var wgt = bv0 * bu0; qx += cp[0] * wgt; qy += cp[1] * wgt
+                    wgt = bv0 * bu1; qx += cp[2] * wgt; qy += cp[3] * wgt
+                    wgt = bv0 * bu2; qx += cp[4] * wgt; qy += cp[5] * wgt
+                    wgt = bv0 * bu3; qx += cp[6] * wgt; qy += cp[7] * wgt
+                    // 行 1
+                    wgt = bv1 * bu0; qx += cp[8] * wgt; qy += cp[9] * wgt
+                    wgt = bv1 * bu1; qx += cp[10] * wgt; qy += cp[11] * wgt
+                    wgt = bv1 * bu2; qx += cp[12] * wgt; qy += cp[13] * wgt
+                    wgt = bv1 * bu3; qx += cp[14] * wgt; qy += cp[15] * wgt
+                    // 行 2
+                    wgt = bv2 * bu0; qx += cp[16] * wgt; qy += cp[17] * wgt
+                    wgt = bv2 * bu1; qx += cp[18] * wgt; qy += cp[19] * wgt
+                    wgt = bv2 * bu2; qx += cp[20] * wgt; qy += cp[21] * wgt
+                    wgt = bv2 * bu3; qx += cp[22] * wgt; qy += cp[23] * wgt
+                    // 行 3
+                    wgt = bv3 * bu0; qx += cp[24] * wgt; qy += cp[25] * wgt
+                    wgt = bv3 * bu1; qx += cp[26] * wgt; qy += cp[27] * wgt
+                    wgt = bv3 * bu2; qx += cp[28] * wgt; qy += cp[29] * wgt
+                    wgt = bv3 * bu3; qx += cp[30] * wgt; qy += cp[31] * wgt
+                    val l2x = dom[0] + qx * dom[2]
+                    val l2y = dom[1] + qy * dom[3]
+                    val t = e.transform
+                    wx = t[0] * l2x + t[1] * l2y + t[4]
+                    wy = t[2] * l2x + t[3] * l2y + t[5]
+                }
+                val o = (iy * stride + ix) * 4
+                grid[o] = ox + wx * scalePx
+                grid[o + 1] = oy + wy * scalePx
+                grid[o + 2] = u0 + (u1 - u0) * u
+                grid[o + 3] = v0 + (v1 - v0) * v
+            }
+        }
+        val arr = FloatArray(div * div * 6 * 8)
+        var p = 0
+        fun emit(g: Int) {
+            arr[p] = grid[g]; arr[p + 1] = grid[g + 1]; arr[p + 2] = grid[g + 2]; arr[p + 3] = grid[g + 3]
+            arr[p + 4] = cr; arr[p + 5] = cg; arr[p + 6] = cb; arr[p + 7] = ca
+            p += 8
+        }
+        for (iy in 0 until div) {
+            for (ix in 0 until div) {
+                val tl = (iy * stride + ix) * 4
+                val tr = tl + 4
+                val bl = ((iy + 1) * stride + ix) * 4
+                val br = bl + 4
+                emit(tl); emit(bl); emit(tr)
+                emit(tr); emit(bl); emit(br)
+            }
+        }
+        return arr
+    }
+
+    private fun rebuildGeometry() {
+        val t0 = SystemClock.uptimeMillis()
+        geom.clear()
+        geomN.clear()
+        var maxFloats = 0
+        for (i in all.indices) {
+            val a = buildGeom(i) ?: continue
+            geom[i] = a
+            geomN[i] = a.size / 8
+            if (a.size > maxFloats) maxFloats = a.size
+        }
+        if (maxFloats > 0) {
+            vbuf = ByteBuffer.allocateDirect(maxFloats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        }
+        buildMs = SystemClock.uptimeMillis() - t0
+    }
+
+    private fun releaseMasks() {
+        for (i in maskFbo.indices) if (maskFbo[i] != 0) GLES20.glDeleteFramebuffers(1, maskFbo, i)
+        for (i in maskTex.indices) if (maskTex[i] != 0) GLES20.glDeleteTextures(1, maskTex, i)
+        maskFbo = IntArray(0)
+        maskTex = IntArray(0)
+        maskReady = false
+        masksDrawn = false
+    }
+
+    private fun setupMasks() {
+        releaseMasks()
+        if (masks.isEmpty()) { maskReady = true; return }
+        val fb = IntArray(masks.size)
+        val tx = IntArray(masks.size)
+        var ok = true
+        for (i in masks.indices) {
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, surfW, surfH, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            val f = IntArray(1)
+            GLES20.glGenFramebuffers(1, f, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, f[0])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, id[0], 0)
+            val st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+            if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                AppLog.w(tag, "flat: mask FBO incomplete st=0x" + Integer.toHexString(st) + " size=" + surfW + "x" + surfH)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                ok = false
+                break
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            fb[i] = f[0]
+            tx[i] = id[0]
+        }
+        if (!ok) {
+            for (i in fb.indices) if (fb[i] != 0) GLES20.glDeleteFramebuffers(1, fb, i)
+            for (i in tx.indices) if (tx[i] != 0) GLES20.glDeleteTextures(1, tx, i)
+            maskReady = false
+            AppLog.w(tag, "flat: masks disabled (FBO unavailable)")
+            return
+        }
+        maskFbo = fb
+        maskTex = tx
+        maskReady = true
+    }
+
+    private fun bindAndDraw(idx: Int, useMask: Boolean, maskUnitTex: Int): Boolean {
+        val arr = geom[idx] ?: return false
+        val n = geomN[idx] ?: return false
+        val b = vbuf ?: return false
+        if (arr.size > b.capacity()) return false
+        val s = all[idx]
+        val tex = if (s.kind == 1) whiteTex else (texId[s.slot] ?: whiteTex)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(uTex, 0)
+        if (useMask) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskUnitTex)
+            GLES20.glUniform1i(uMask, 1)
+            GLES20.glUniform1f(uUseMask, 1f)
+        } else {
+            GLES20.glUniform1f(uUseMask, 0f)
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        b.clear()
+        b.put(arr)
+        b.position(0)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 32, b)
+        GLES20.glEnableVertexAttribArray(aPos)
+        b.position(2)
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 32, b)
+        GLES20.glEnableVertexAttribArray(aUV)
+        b.position(4)
+        GLES20.glVertexAttribPointer(aColor, 4, GLES20.GL_FLOAT, false, 32, b)
+        GLES20.glEnableVertexAttribArray(aColor)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, n)
+        return true
+    }
+
+    /** 在 StageRenderer 的 GL 线程调用；surfW/surfH 为 GLSurfaceView 的物理像素尺寸。 */
+    fun draw(w: Int, h: Int) {
+        if (initErr != null) {
+            if (!errLogged) { errLogged = true; AppLog.e(tag, "flat: draw skipped initErr=" + initErr) }
+            GLES20.glClearColor(bg, bg, bg, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            return
+        }
+        if (!inited) init()
+        if (!inited || scene == null) return
+        if (w <= 0 || h <= 0) return
+        val t0 = System.nanoTime()
+        if (w != surfW || h != surfH || geomKey.isEmpty()) {
+            updateLayout(w, h)
+            geomKey = w.toString() + "x" + h
+            rebuildGeometry()
+            setupMasks()
+            AppLog.i(tag, "flat: layout surf=" + w + "x" + h + " canvas=" + canvasW + "x" + canvasH +
+                " dpr=" + dpr + " scale=" + String.format("%.4f", scalePx) +
+                " origin=(" + String.format("%.1f", ox) + "," + String.format("%.1f", oy) + ")" +
+                " geom=" + geom.size + " build=" + buildMs + "ms masks=" + masks.size + " maskReady=" + maskReady +
+                " bg=" + Math.round(bg * 255f))
+        }
+        frames++
+        val vp = IntArray(4)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glClearColor(bg, bg, bg, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(prog)
+        GLES20.glUniform2f(uSurface, w.toFloat(), h.toFloat())
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1i(uMask, 1)
+        var drawCalls = 0
+        var verts = 0
+        if (maskReady && masks.isNotEmpty() && !masksDrawn) {
+            for (mi in masks.indices) {
+                val fbo = maskFbo[mi]
+                if (fbo == 0) continue
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+                GLES20.glViewport(0, 0, w, h)
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                GLES20.glUniform1f(uMode, 1f)
+                GLES20.glUniform1f(uUseMask, 0f)
+                for (si in masks[mi].sources) {
+                    if (bindAndDraw(si, false, 0)) { drawCalls++; verts += geomN[si] ?: 0 }
+                }
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glUniform2f(uSurface, w.toFloat(), h.toFloat())
+            masksDrawn = true // 静态 S1：mask 只渲染一次（后续动画需按帧失效）
+        }
+        GLES20.glUniform1f(uMode, 0f)
+        var masked = 0
+        for (idx in drawOrder) {
+            val s = all[idx]
+            if (s.kind != 0) continue
+            if (s.opacity * s.color[3] <= 0f) continue // opacity 0 的层不画（如 fade_b..e 隐藏的手臂）
+            val mi = s.maskIndex
+            val ok = if (mi >= 0 && maskReady && mi < maskTex.size) {
+                masked++
+                bindAndDraw(idx, true, maskTex[mi])
+            } else bindAndDraw(idx, false, 0)
+            if (ok) { drawCalls++; verts += geomN[idx] ?: 0 }
+        }
+        GLES20.glViewport(vp[0], vp[1], vp[2], vp[3])
+        val ms = (System.nanoTime() - t0) / 1_000_000.0
+        if (frames <= 2 || frames % 120 == 0) {
+            AppLog.i(tag, "flat: draw #" + frames + " sprites=" + drawOrder.size + " masked=" + masked +
+                " batches=" + drawCalls + " verts=" + verts + " tris=" + (verts / 3) +
+                " masks=" + masks.size + " maskReady=" + maskReady +
+                " drawMs=" + String.format("%.2f", ms))
+        }
+    }
+}

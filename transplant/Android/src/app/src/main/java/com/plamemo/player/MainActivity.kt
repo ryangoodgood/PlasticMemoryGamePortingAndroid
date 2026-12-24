@@ -571,6 +571,16 @@ class MainActivity : AppCompatActivity() {
         }
         val uiData = JSONObject(assets.open("ui_meta.json").bufferedReader().use { it.readText() })
         renderer = StageRenderer(assets, meta, fontCodes, fontCodes16, fontCodes12, uiData)
+        // 扁平运行时调试入口（S1）：--ei flatview 1 --es flatcode ab --ei flatpose 0
+        // flatview=1 时 GL 只画纯黑底 + flat 角色（不画房间背景/UI、不进房间、不建 WebView 角色），
+        // 角色坐标系与官方 WebView 相同（全屏物理像素），用于和官方 freeze 参考帧对拍。
+        if (debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1) {
+            val fcode = intent?.getStringExtra("flatcode") ?: "ab"
+            val fpose = intent?.getIntExtra("flatpose", 0) ?: 0
+            val fbg = (intent?.getIntExtra("flatbg", 0) ?: 0).coerceIn(0, 255)
+            renderer.setFlatView(applicationContext, fcode, fpose, fbg)
+            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " (solid gray bg + flat character)")
+        }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)
         if ((intent?.getIntExtra("lbldbg", 0) ?: 0) == 1) renderer.setLblDbg(true)
@@ -1667,6 +1677,14 @@ class MainActivity : AppCompatActivity() {
         root.addView(status)
         setContentView(root)
         rootView = root
+        if (renderer.flatViewActive()) {
+            // flatview 调试：藏掉叠在 GL 上的系统 View（≡ 按钮 / 状态文字 / 影片层），截图只有 GL 画面
+            playerView.visibility = View.GONE
+            sysBtn?.visibility = View.GONE
+            status.visibility = View.GONE
+            choices.visibility = View.GONE
+            log("flatview: overlays hidden")
+        }
         positionSysBtn()
         // EX566：应用内自助性能模式（不依赖厂商游戏空间）
         PerfMode.enabled = (intent?.getIntExtra("perf", 1) ?: 1) != 0
@@ -2129,6 +2147,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 loadAudioIndex()
                 runOnUiThread {
+                    // flatview 调试：不启动 boot/标题/直达入口（GL 只画 flat 角色），让 pacer 按 vsync 持续出帧
+                    if (renderer.flatViewActive()) { pacerKick(); return@runOnUiThread }
                     // 调试跳转（scn/scene/emoname/skip）或 --ei notitle 1 时跳过标题
                     val dbg = intent?.getStringExtra("scn") != null || intent?.getStringExtra("scene") != null ||
                             intent?.hasExtra("emoname") == true || dbgInt("skip", 0) == 1 ||
