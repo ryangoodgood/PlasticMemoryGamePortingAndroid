@@ -5,11 +5,11 @@
 
 ## 当前状态
 
-- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S3-2b 半闭/房间合成/15 套静态/18e 最小实时通过，性能待优化，未合并）
+- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S3-2c 半闭/房间合成/15 套静态/18e 优化第一版通过，性能仍待达标，未合并）
 - EX652 基线包：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
-- 工作分支最新构建：`app-debug.apk`（lite debug，**439,982,456 B**，MD5 `A7E37C3AF3629CB97365E646A114260B`；S3-2b 18e 用，未发布）
-- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S3-1 半闭眼 0.30–0.50；S3-2a flatroom ab 整帧 0.199、aa 0.767；15 套静态全出图；S3-2b 18e：C00 5/5 逐字节回归、flatroom 静态逐字节、live tick=frame 且与 flatview 同 tick 对齐；**性能未达标**（SwiftShader ≈208ms/帧，eval 65–124/geom 67–125/mask+draw 194–544ms），优化中；分支全量包未重建，未重跑 7/7/10/10
-- 最近完成：房间扁平运行时 **S3-2b**（18e 最小实时增量 `roomLive`：begin/stepOne/evaluateScene，C00 逐字节回归、live tick 对齐，提交 `5229f2c`；性能优化中）；S3-1/S3-2a（`1365548`）；S2.3 眨眼/type0（`025d23f`）；S2.2 物理（`3c4cfce`）；S2.1 时间线/差分/mesh（`3af8669`）；S1 首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
+- 工作分支最新构建：`app-debug.apk`（lite debug，**439,985,277 B**，MD5 `7D09EC50CC166FC62AACCAF57BBF0F2C`；S3-2c 18e-opt 用，未发布）
+- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S3-1 半闭眼 0.30–0.50；S3-2a flatroom ab 0.199、aa 0.767；15 套静态全出图；S3-2c：C00 5/5 逐字节、flatroom 静态逐字节、live↔flatview 对齐；live tris 54,624→12,928、geom 100→1–8ms；**总帧 ~79–90ms（SwiftShader，12–13fps），60fps 未达标**；分支全量包未重建，未重跑 7/7/10/10
+- 最近完成：房间扁平运行时 **S3-2c**（18e-opt：自适应细分/几何增量/mask 复用/eval 轻量，geom 100→1–8ms，总 208→~79ms/帧，提交 `a4b1cce`）；S3-2b 18e 最小增量（`5229f2c`）；S3-1/S3-2a（`1365548`）；S2.3 眨眼/type0（`025d23f`）；S2.2 物理（`3c4cfce`）；S2.1 时间线/差分/mesh（`3af8669`）；S1 首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
@@ -37,7 +37,7 @@
 | SAVE / LOAD / QUICK | ✅ |
 | 弹窗（YESNO / NOTIFY） | ✅ |
 | EXTRA（ALBUM / MOVIE / MEMORY / DIARY） | 🟡 |
-| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S3-2b：半闭/房间合成/15 套静态/18e 最小实时通过；A/B/C 档控制、性能（60fps）、触摸/相机、换装、7/7+10/10 未完成 |
+| skinship（アイラの部屋） | 🟡 官方 WebGL 可用 + 多 player 预载 0.655s；扁平 native S3-2c：半闭/房间合成/15 套静态/18e-opt 第一版；A/B/C 档控制、性能（~79–90ms/帧）、触摸/相机、换装、7/7+10/10 未完成 |
 | 日程选择（日历 / 六边形地图） | ✅ |
 | 音频 | 🟡 |
 | 存档兼容 | ✅ |
