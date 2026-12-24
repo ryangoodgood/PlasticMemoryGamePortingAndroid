@@ -30,7 +30,15 @@ object FlatProbe {
         return out.toByteArray()
     }
 
+    private val CODES = arrayOf("aa","ab","ac","ad","ae","af","ag","ah","ai","aj","ak","al","am","ao","an")
+
     fun run(ctx: Context, code: String) {
+        if (code == "all") {
+            val t0 = SystemClock.uptimeMillis()
+            for (c in CODES) run(ctx, c)
+            Log.i(TAG, "flat: native all 15 suits total=${SystemClock.uptimeMillis() - t0}ms")
+            return
+        }
         val t0 = SystemClock.uptimeMillis()
         try {
             val base = "flat/$code/"
