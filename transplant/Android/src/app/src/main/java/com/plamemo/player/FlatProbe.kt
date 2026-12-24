@@ -39,6 +39,22 @@ object FlatProbe {
             Log.i(TAG, "flat: native all 15 suits total=${SystemClock.uptimeMillis() - t0}ms")
             return
         }
+        if (code == "models") {
+            // 架构用：15 套模型全量常驻（只解压/解析，不解码贴图）
+            val t0 = SystemClock.uptimeMillis()
+            val bundles = ArrayList<FlatBundle>()
+            for (c in CODES) {
+                val b0 = SystemClock.uptimeMillis()
+                val b = FlatBundle.load(ctx, c)
+                bundles.add(b)
+                Log.i(TAG, "flat: model $c ${b.model.toString().length}B bundle=${b.textures.size} tex ${SystemClock.uptimeMillis() - b0}ms")
+            }
+            val t1 = SystemClock.uptimeMillis()
+            val rt = Runtime.getRuntime()
+            Log.i(TAG, "flat: models 15 resident total=${t1 - t0}ms heaps=${(rt.totalMemory() - rt.freeMemory()) / 1024 / 1024}MB kept=${bundles.size}")
+            bundles.clear()
+            return
+        }
         val t0 = SystemClock.uptimeMillis()
         try {
             val base = "flat/$code/"
