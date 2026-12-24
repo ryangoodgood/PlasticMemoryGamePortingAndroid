@@ -598,8 +598,11 @@ class MainActivity : AppCompatActivity() {
                 flatRoomFallback = false
                 // 18e：--ei flatlive 1 → roomLive 增量（每帧 1 tick；先 C00 ab/aa）；0 = 18a 静态 C00 帧
                 val flive = (intent?.getIntExtra("flatlive", 0) ?: 0) != 0
-                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive)
-                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
+                // 18e-opt：--ei flatlivestop T（live 推进到 tick=T 后冻结，做精确 tick 对拍）；--ei flatclock 1（墙钟 60fps 兜底；默认 tick=frame）
+                val fliveStop = intent?.getIntExtra("flatlivestop", 0) ?: 0
+                val fclock = (intent?.getIntExtra("flatclock", 0) ?: 0) != 0
+                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock)
+                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
             } else {
                 renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp)
                 log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
@@ -8024,7 +8027,18 @@ class MainActivity : AppCompatActivity() {
             ui.postDelayed({ checkFlatRoomFallback(tries + 1) }, 150)
             return
         }
-        log("flatroom: flat " + (if (renderer.flatRoomLoaded()) "ready" else "not-loaded") + " → WebView hidden; GL room + flat character")
+        if (!renderer.flatRoomLoaded()) {
+            // 18e-opt（reviewer）：not-loaded 超时也回退 WebView（不再走 "WebView hidden"）
+            flatRoomFallback = true
+            log("flatroom: flat not loaded (timeout) → fallback to WebView")
+            try {
+                skinWeb?.visibility = android.view.View.VISIBLE
+                skinWeb?.bringToFront()
+                skinOverlay?.bringToFront()
+            } catch (t: Throwable) { log("flatroom: fallback show web err " + t.message) }
+            return
+        }
+        log("flatroom: flat ready → WebView hidden; GL room + flat character")
     }
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {

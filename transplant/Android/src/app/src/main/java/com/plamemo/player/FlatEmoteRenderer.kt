@@ -24,6 +24,7 @@ class FlatEmoteRenderer(
     private val physOn: Boolean = true, private val physScalePct: Int = 0,
     private val blinkOn: Boolean = true, private val physLogFull: Boolean = false, private val exp: Int = 0,
     private val room: Boolean = false, private val live: Boolean = false,
+    private val liveStop: Int = 0, private val clockOn: Boolean = false,
 ) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
@@ -53,6 +54,10 @@ class FlatEmoteRenderer(
     private var liveMainMs = 0L
     private var liveRebuilt = 0
     private var liveMaskRedraw = 0
+    private var liveFails = 0
+    private var liveMaskPathKey = ""
+    private var liveStartMs = 0L
+    private var liveSteps = 0
     /** 18e-opt：live 模式降细分（ab 20×20 → 8×8）；static/flatview 保持原细分以逐字节回归。 */
     private val liveMaxDiv = 8
     fun failed(): Boolean = initErr != null
@@ -604,27 +609,64 @@ class FlatEmoteRenderer(
         if (live) {
             val ev = eval
             if (ev != null) {
-                val te0 = System.nanoTime()
-                ev.stepOne()
-                evTick++
-                val te1 = System.nanoTime()
-                val res = ev.evaluateScene(evTick, false)
-                scene = res; all = res.all; drawOrder = res.draw
-                masks = res.masks
-                val te2 = System.nanoTime()
-                liveStepMs = (te1 - te0) / 1_000_000L
-                liveSceneMs = (te2 - te1) / 1_000_000L
-                val tg0 = System.nanoTime()
-                rebuildGeometry()
-                if (masks.size != maskFbo.size || masks.size != maskTex.size) setupMasks()
-                // 18e-opt：mask 按需——源/被遮 sprite 几何签名不变则复用上帧 mask（C00 idle 可跳过；blink/身体 mesh 变则重画）
-                val mk = computeMaskKey()
-                if (!maskKeyValid || mk != lastMaskKey || !maskReady) {
-                    masksDrawn = false
-                    lastMaskKey = mk
-                    maskKeyValid = true
+                try {
+                    val te0 = System.nanoTime()
+                    liveSteps = 0
+                    if (liveStop <= 0 || evTick < liveStop) {
+                        if (clockOn) {
+                            // 18e-opt：--ei flatclock 1 墙钟兜底（60fps 目标，单帧最多追 4 tick）；默认 tick=frame 保持确定性
+                            val nowMs = SystemClock.uptimeMillis()
+                            if (liveStartMs == 0L) liveStartMs = nowMs
+                            val target = ((nowMs - liveStartMs) * 60L / 1000L).toInt()
+                            var steps = (target - evTick).coerceIn(0, 4)
+                            if (liveStop > 0) steps = minOf(steps, liveStop - evTick)
+                            while (steps-- > 0) { ev.stepOne(); evTick++; liveSteps++ }
+                        } else {
+                            var steps = 1
+                            if (liveStop > 0) steps = minOf(steps, liveStop - evTick)
+                            while (steps-- > 0) { ev.stepOne(); evTick++; liveSteps++ }
+                        }
+                    }
+                    val te1 = System.nanoTime()
+                    // 18e-opt：liveStop 冻结/墙钟无步进帧（steps=0 且已到 stop）→ 复用上帧场景，不重算 walk/几何/mask
+                    val frozen = liveSteps == 0 && liveStop > 0 && evTick >= liveStop && scene != null
+                    if (!frozen) {
+                        val res = ev.evaluateScene(evTick, false)
+                        scene = res; all = res.all; drawOrder = res.draw
+                        masks = res.masks
+                    }
+                    val te2 = System.nanoTime()
+                    liveStepMs = (te1 - te0) / 1_000_000L
+                    liveSceneMs = (te2 - te1) / 1_000_000L
+                    val tg0 = System.nanoTime()
+                    if (!frozen) rebuildGeometry()
+                    // 18e-opt：mask FBO 按 key（owner 路径）重建，不只按数量；mask 按需（源/被遮 sprite 几何签名不变复用）
+                    if (liveSteps > 0 && !frozen) {
+                        val pathKey = masks.joinToString("|") { it.owner }
+                        if (pathKey != liveMaskPathKey || masks.size != maskFbo.size || masks.size != maskTex.size) {
+                            if (masks.size != maskFbo.size || masks.size != maskTex.size) setupMasks()
+                            liveMaskPathKey = pathKey
+                            masksDrawn = false
+                            maskKeyValid = false
+                        }
+                        val mk = computeMaskKey()
+                        if (!maskKeyValid || mk != lastMaskKey || !maskReady) {
+                            masksDrawn = false
+                            lastMaskKey = mk
+                            maskKeyValid = true
+                        }
+                    }
+                    liveGeomMs = (System.nanoTime() - tg0) / 1_000_000L
+                    liveFails = 0
+                } catch (t: Throwable) {
+                    // 18e-opt P1（reviewer）：live 连续异常 ≥3 帧 → failed → 宿主回退 WebView
+                    liveFails++
+                    if (liveFails <= 3) AppLog.e(tag, "flat: live err #" + liveFails + " " + t.javaClass.simpleName + ": " + t.message, t)
+                    if (liveFails >= 3 && initErr == null) {
+                        initErr = "live: " + t.javaClass.simpleName + ": " + t.message
+                        AppLog.e(tag, "flat: live fail x" + liveFails + " → failed → fallback WebView")
+                    }
                 }
-                liveGeomMs = (System.nanoTime() - tg0) / 1_000_000L
             }
         }
         frames++
@@ -689,11 +731,12 @@ class FlatEmoteRenderer(
         val ms = (System.nanoTime() - t0) / 1_000_000.0
         liveFrames++
         if (live && (frames <= 3 || frames % 30 == 0)) {
-            AppLog.i(tag, "flat: live frame=" + frames + " tick=" + evTick +
+            AppLog.i(tag, "flat: live frame=" + frames + " tick=" + evTick + " steps=" + liveSteps +
                 " step=" + liveStepMs + "ms scene=" + liveSceneMs + "ms geom=" + liveGeomMs + "ms(rebuilt=" + liveRebuilt + ")" +
                 " mask=" + liveMaskMs + "ms(" + (if (doMask) "redraw" else "reuse") + ")" +
                 " main=" + liveMainMs + "ms draw=" + String.format("%.1f", ms) + "ms" +
-                " sprites=" + drawOrder.size + " masked=" + masked + " masks=" + masks.size + " tris=" + (verts / 3))
+                " sprites=" + drawOrder.size + " masked=" + masked + " masks=" + masks.size + " tris=" + (verts / 3) +
+                " | " + (eval?.timings() ?: ""))
         }
         if (frames <= 2 || frames % 120 == 0) {
             AppLog.i(tag, "flat: draw #" + frames + " sprites=" + drawOrder.size + " masked=" + masked +

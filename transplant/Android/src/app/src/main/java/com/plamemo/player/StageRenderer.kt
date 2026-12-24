@@ -650,8 +650,8 @@ class StageRenderer(
     // S3-2（18a）：flatroom——在 GL 房间背景/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层）；失败由宿主回退 WebView。
     private var flatRoom: FlatEmoteRenderer? = null
     private var flatRoomPrepared = false
-    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false) {
-        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live)
+    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false) {
+        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn)
         flatRoomPrepared = false
     }
     fun flatRoomSet(): Boolean = flatRoom != null

@@ -147,6 +147,25 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private val stateCache = java.util.IdentityHashMap<JSONObject, FrameState>()
     private val frameCache = java.util.IdentityHashMap<JSONArray, ParsedFrames>()
     private class ParsedFrames(val times: FloatArray, val types: IntArray, val contents: Array<JSONObject?>)
+    // 18e-opt P1：分段计时（ms，最近一次调用）
+    var tWalkMs = 0L
+    var tMaskMs = 0L
+    var tAnchMs = 0L
+    var tPhysMs = 0L
+    var tStepRestMs = 0L
+    var tCopyMs = 0L
+    // walk 内部细分（ns 累计；每 evaluateScene 清零）：evalFrames/local、mesh 链、sprite/形状块；其余=misc（children 递归/JSON/字符串）
+    var tFsNs = 0L
+    var tMeshNs = 0L
+    var tSprNs = 0L
+    var cntLayers = 0
+    var cntShapes = 0
+    var cntSprites = 0
+    var cntType1 = 0
+    var cntCombine = 0
+    fun timings(): String = "walk=" + tWalkMs + " mask=" + tMaskMs + " anch=" + tAnchMs + " phys=" + tPhysMs + " rest=" + tStepRestMs +
+        " | fs=" + String.format("%.1f", tFsNs / 1e6) + " mesh=" + String.format("%.1f", tMeshNs / 1e6) +
+        " spr=" + String.format("%.1f", tSprNs / 1e6) + " L=" + cntLayers + " shp=" + cntShapes + " tex=" + cntSprites + " t1=" + cntType1 + " comb=" + cntCombine
     // ---- S2.2：物理（ev=ordinary+diff+物理覆盖；锚点取自 scene#1 的 post-mesh type1 position）----
     private val ev = HashMap<String, Float>()
     private val physVals = HashMap<String, Float>()
@@ -205,7 +224,61 @@ class FlatEvaluator(private val bundle: FlatBundle) {
 
     private fun key(part: String, motion: String) = part + "\u0000" + motion
 
+    private val blankIconCache = HashMap<String, FloatArray>()
+    // 18e-opt P1：层/内容元数据缓存（避免每 tick 每层 15+ 次 org.json 查找与字符串拼接）
+    private class LayerMeta(
+        val lt: Int, val label: String, val fl: JSONArray?, val pz: Any?,
+        val inheritMask: Int, val stencilType: Int, val mlist: JSONArray?,
+        val meshSync: Int, val meshTransform: Int, val meshDiv: Int, val meshComb: Int,
+        val children: JSONArray?,
+    ) {
+        val fullCache = HashMap<String, String>()
+        fun full(scope: String): String = fullCache.getOrPut(scope) { scope + "/" + label }
+    }
+    private class ContentMeta(val srcSet: Boolean, val src: String, val icon: String)
+    private class IconMeta(val left: Float, val top: Float, val w: Float, val h: Float, val ox: Float, val oy: Float)
+    private val layerMetaCache = java.util.IdentityHashMap<JSONObject, LayerMeta>()
+    private val contentMetaCache = java.util.IdentityHashMap<JSONObject, ContentMeta>()
+    private val iconMetaCache = HashMap<String, IconMeta>()
+    private val EMPTY_CM = ContentMeta(false, "", "")
+    private fun layerMeta(layer: JSONObject): LayerMeta {
+        layerMetaCache[layer]?.let { return it }
+        val pzRaw = layer.opt("parameterize")
+        val pz = if (pzRaw == null || pzRaw == JSONObject.NULL) null else pzRaw
+        val m = LayerMeta(
+            ii(layer, "type", 0), layer.optString("label", ""), layer.optJSONArray("frameList"), pz,
+            ii(layer, "inheritMask", 0), ii(layer, "stencilType", 0), layer.optJSONArray("stencilCompositeMaskLayerList"),
+            ii(layer, "meshSyncChildMask", 0), ii(layer, "meshTransform", 0), ii(layer, "meshDivision", 0), ii(layer, "meshCombine", 0),
+            layer.optJSONArray("children"))
+        layerMetaCache[layer] = m
+        return m
+    }
+    private fun contentMeta(c: JSONObject): ContentMeta {
+        if (c === EMPTY) return EMPTY_CM
+        contentMetaCache[c]?.let { return it }
+        val raw = c.opt("src")
+        val set = raw != null && raw != JSONObject.NULL
+        val m = ContentMeta(set, if (set) c.optString("src", "") else "", c.optString("icon", ""))
+        contentMetaCache[c] = m
+        return m
+    }
+    private fun iconMeta(slot: String, icon: String): IconMeta? {
+        val k = slot + "|" + icon
+        iconMetaCache[k]?.let { return it }
+        val ic = iconsBySlot[slot]?.optJSONObject(icon) ?: return null
+        val m = IconMeta(ff(ic, "left", 0f), ff(ic, "top", 0f), ff(ic, "width", 0f), ff(ic, "height", 0f), ff(ic, "originX", 0f), ff(ic, "originY", 0f))
+        iconMetaCache[k] = m
+        return m
+    }
+    // 18e-opt P1：live 最终 walk 跳过非 mask 源的 blank 形状（约 600/860 层不建 Sprite）；源集从上一 tick 的 mask 解析缓存，失配自动全量重扫
+    private var liveShapeSkipSet: HashSet<String> = HashSet()
+    private var liveShapeSkipReady = false
+    private var liveShapeSkipOn = false
+    private var liveShapeMiss = false
+
+    /** 18e-opt：blank 形状 icon "w:h:ox:oy" 解析结果缓存（605 形状/帧、icon 字符串重复度高）。 */
     private fun parseBlankIcon(s: String): FloatArray? {
+        blankIconCache[s]?.let { return it }
         val p = s.split(':')
         if (p.size != 4) return null
         val w = p[0].toFloatOrNull() ?: return null
@@ -213,7 +286,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val ox = p[2].toFloatOrNull() ?: return null
         val oy = p[3].toFloatOrNull() ?: return null
         if (w <= 0f || h <= 0f || w.isNaN() || h.isNaN()) return null
-        return floatArrayOf(-ox, -oy, w, h)
+        val a = floatArrayOf(-ox, -oy, w, h)
+        blankIconCache[s] = a
+        return a
     }
 
     private fun matMul(a: FloatArray, b: FloatArray): FloatArray = floatArrayOf(
@@ -717,6 +792,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
 
     /** 推进 1 tick（tickNow++）。 */
     fun stepOne() {
+        val t0 = System.nanoTime()
         val main = mainState
         val diff = diffState
         if (main != null) progressTimeline(main, 1f)
@@ -729,14 +805,20 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         tickNow++
         val cur = tickNow
         val ph = physNow
+        val ta = System.nanoTime()
+        tStepRestMs = (ta - t0) / 1_000_000L
         if (ph != null) {
             // scene#1 锚点：只含 timeline/mesh（不含物理输出）；post-mesh type1 position
             val anchors = computeAnchors()
+            val tb = System.nanoTime()
+            tAnchMs = (tb - ta) / 1_000_000L
             lastPhysAnchors.clear()
             lastPhysAnchors.putAll(anchors)
             lastStepAnchors.clear()
             lastStepAnchors.putAll(anchors)
             val outs = ph.step(cur, anchors, physScaleNow, physCoordXNow, physCoordYNow, 1f)
+            val tc = System.nanoTime()
+            tPhysMs = (tc - tb) / 1_000_000L
             lastStepOuts.clear()
             lastStepOuts.putAll(outs)
             for ((k, v) in outs) physVals[k] = v
@@ -906,16 +988,21 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         layer: JSONObject, part: String, motion: String, params: JSONArray?, mtime: Float, motionRoot: String,
         world: FloatArray, wz: Float, chain: List<Chain>, opacity: Float, maskOwnerIn: String?, scopePrefix: String,
     ) {
-        val lt = ii(layer, "type", 0)
-        val label = layer.optString("label", "")
-        val full = scopePrefix + "/" + label
-        val lkey = part + "|" + motion + "|" + full
-        if (anchorPass && anchorKeysBuilt && !anchorKeys.contains(lkey)) return
-        if (collectKeys) keyStack.add(lkey)
-        val fl = layer.optJSONArray("frameList")
+        val tw0 = System.nanoTime()
+        cntLayers++
+        val lm = layerMeta(layer)
+        val lt = lm.lt
+        val label = lm.label
+        val full = lm.full(scopePrefix)
+        // 18e-opt：lkey 只在锚点剪枝/收集时拼接（最终 walk 不再为 684 层各造 1 个字符串）
+        if (anchorPass && anchorKeysBuilt) {
+            if (!anchorKeys.contains(part + "|" + motion + "|" + full)) return
+        }
+        if (collectKeys) keyStack.add(part + "|" + motion + "|" + full)
+        val fl = lm.fl
         var t = mtime
-        if (layer.has("parameterize") && !layer.isNull("parameterize")) {
-            val pz = layer.opt("parameterize")
+        val pz = lm.pz
+        if (pz != null) {
             val param = when {
                 pz is JSONObject -> pz
                 pz is Number && params != null && pz.toInt() >= 0 && pz.toInt() < params.length() -> params.optJSONObject(pz.toInt())
@@ -925,17 +1012,24 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         val fs = if (fl != null) evalFrames(fl, t) else null
         val c = fs?.content ?: EMPTY
-        val needL = fs != null && (fs.coord != null || fs.angle != null || fs.zx != null || fs.zy != null ||
-            fs.sx != null || fs.sy != null || fs.fx != null || fs.fy != null)
-        val local = if (fs != null && needL) localMat(fs) else IDENTITY
-        val ownWorld = matMul(world, local)
+        val cm = contentMeta(c)
+        // 18e-opt：恒等局部变换快速路径（大多数层 coord=(0,0,0)/angle=0/scale=1/无 shear/flip）：
+        // 跳过 localMat（cos/sin+4 次矩阵乘）与 matMul 分配 → ownWorld 直接复用父 world。
+        val needL = fs != null && (
+            (fs.angle ?: 0f) != 0f || (fs.zx ?: 1f) != 1f || (fs.zy ?: 1f) != 1f ||
+            (fs.sx ?: 0f) != 0f || (fs.sy ?: 0f) != 0f || fs.fx == true || fs.fy == true ||
+            (fs.coord != null && (fs.coord!![0] != 0f || fs.coord!![1] != 0f)))
+        val local = if (needL) localMat(fs) else IDENTITY
+        val ownWorld = if (needL) matMul(world, local) else world
+        val tw1 = System.nanoTime()
+        tFsNs += tw1 - tw0
         val ownZ = wz + (fs?.coord?.get(2) ?: 0f)
         val opaRaw = fs?.opa ?: 255f
-        val inherit = ii(layer, "inheritMask", 0)
+        val inherit = lm.inheritMask
         val baseOp = (if ((inherit and 0x400) != 0) opacity else 1f) * (opaRaw / 255f)
 
-        val st = ii(layer, "stencilType", 0)
-        val mlist = layer.optJSONArray("stencilCompositeMaskLayerList")
+        val st = lm.stencilType
+        val mlist = lm.mlist
         val isOwner = lt == 12 && (st and 4) != 0 && mlist != null && mlist.length() > 0
         var ownerPath = maskOwnerIn
         if (isOwner && !anchorPass) {
@@ -960,20 +1054,20 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val patch0 = fs?.mesh
         var ownMeshSprite = false
         if (patch0 != null) {
-            val sync = ii(layer, "meshSyncChildMask", 0)
-            if ((sync and 8) != 0 && ii(layer, "meshTransform", 0) == 1) {
-                val mdiv = max(1, ii(layer, "meshDivision", 0))
+            val sync = lm.meshSync
+            if ((sync and 8) != 0 && lm.meshTransform == 1) {
+                val mdiv = max(1, lm.meshDiv)
                 var patch: Patch = patch0
                 var fallbackDom = false
                 // S3-1：domain=null 的 meshT=1 可绘制层（mabuta 0046/47/48、眉 0030.. 等）→ 回退 domain = 自身 icon 尺寸 [-iw/2,-ih/2,iw,ih]
                 if (!anchorPass && patch.domain == null) {
-                    val src0 = c.optString("src", "")
-                    val icon0 = c.optString("icon", "")
+                    val src0 = cm.src
+                    val icon0 = cm.icon
                     val slot0 = resolveSlot(src0, part, motion)
-                    val ic0 = if (slot0 != null && icon0.isNotEmpty()) iconsBySlot[slot0]?.optJSONObject(icon0) else null
-                    if (ic0 != null && src0 != "blank") {
-                        val iw0 = ff(ic0, "width", 0f)
-                        val ih0 = ff(ic0, "height", 0f)
+                    val im0 = if (slot0 != null && icon0.isNotEmpty()) iconMeta(slot0, icon0) else null
+                    if (im0 != null && src0 != "blank") {
+                        val iw0 = im0.w
+                        val ih0 = im0.h
                         if (iw0 > 0f && ih0 > 0f) {
                             patch = Patch(patch.cp.copyOf(), floatArrayOf(-iw0 * 0.5f, -ih0 * 0.5f, iw0, ih0))
                             fallbackDom = true
@@ -986,12 +1080,13 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 val skipEyePos = (expFlags and 1) != 0 && label == "eye_pos"
                 if (!skipIdentity && !skipEyePos) {
                     val last = childChain.lastOrNull()
-                    if (ii(layer, "meshCombine", 0) != 0 && last != null &&
+                    if (lm.meshComb != 0 && last != null &&
                         sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld)
                     ) {
-                        val lp = Patch(patch.cp.copyOf(), patch.domain).combinedWith(last.patch)
+                        // combinedWith 自身新建 cp（不修改入参）→ 省掉一次 32 floats 拷贝
+                        val lp = patch.combinedWith(last.patch)
                         childChain = childChain.dropLast(1) + Chain(lp, ownWorld, label, max(mdiv, last.division))
-                        if (!anchorPass) bump("chain_combine")
+                        if (!anchorPass) { cntCombine++; bump("chain_combine") }
                     } else {
                         childChain = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
                         if (!anchorPass) bump("chain_append")
@@ -1008,46 +1103,58 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             }
         }
 
+        val tw2 = System.nanoTime()
+        tMeshNs += tw2 - tw1
         // 可绘制精灵 / blank 形状（遮罩源）
-        if (!anchorPass && lt == 0 && fs != null && c.has("src") && !c.isNull("src")) {
-            val src = c.optString("src", "")
-            val icon = c.optString("icon", "")
+        if (!anchorPass && lt == 0 && fs != null && cm.srcSet) {
+            val src = cm.src
+            val icon = cm.icon
             if (src == "blank") {
-                val dom = parseBlankIcon(icon)
-                if (dom != null) {
-                    all.add(Sprite(1, label, full, part, motion, "", icon, dom[0] + dom[2] * 0.5f, dom[1] + dom[3] * 0.5f,
-                        dom[2], dom[3], ownWorld, ownZ, layerChain, ZERO_UV, baseOp, ONES, ownerPath))
-                    bump("shape")
-                } else bump("skip_blank")
+                // 18e-opt P1：live 下跳过非 mask 源 blank 形状（不画/不参与遮罩；源路径集来自上一 tick）
+                if (!liveShapeSkipOn || liveShapeSkipSet.contains(full)) {
+                    val dom = parseBlankIcon(icon)
+                    if (dom != null) {
+                        all.add(Sprite(1, label, full, part, motion, "", icon, dom[0] + dom[2] * 0.5f, dom[1] + dom[3] * 0.5f,
+                            dom[2], dom[3], ownWorld, ownZ, layerChain, ZERO_UV, baseOp, ONES, ownerPath))
+                        cntShapes++
+                        bump("shape")
+                    } else bump("skip_blank")
+                }
             } else {
                 val slot = resolveSlot(src, part, motion)
-                val ic = if (slot != null && icon.isNotEmpty()) iconsBySlot[slot]?.optJSONObject(icon) else null
-                if (slot != null && ic != null) {
-                    val iw = ff(ic, "width", 0f); val ih = ff(ic, "height", 0f)
-                    val ox = ff(ic, "originX", 0f); val oy = ff(ic, "originY", 0f)
+                val im = if (slot != null && icon.isNotEmpty()) iconMeta(slot, icon) else null
+                if (slot != null && im != null) {
+                    val iw = im.w; val ih = im.h
                     val cx: Float; val cy: Float
-                    if (ii(layer, "meshTransform", 0) == 0) { cx = -ox + iw * 0.5f; cy = -oy + ih * 0.5f } else { cx = 0f; cy = 0f }
+                    if (lm.meshTransform == 0) { cx = -im.ox + iw * 0.5f; cy = -im.oy + ih * 0.5f } else { cx = 0f; cy = 0f }
                     // S3-1：本层自身 mesh（mabuta）→ 自身 sprite 的链 = 含 own 段的 childChain
                     val spriteChain = if (ownMeshSprite) childChain else layerChain
                     all.add(Sprite(0, label, full, part, motion, slot, icon, cx, cy, iw, ih, ownWorld, ownZ, spriteChain,
-                        floatArrayOf(ff(ic, "left", 0f), ff(ic, "top", 0f), iw, ih), baseOp, colorOf(c), ownerPath))
+                        floatArrayOf(im.left, im.top, iw, ih), baseOp, colorOf(c), ownerPath))
+                    cntSprites++
                     bump("sprite")
                 } else bump(if (slot == null) "skip_noslot_" + src else "skip_unresolved")
             }
         }
 
+        val tw3 = System.nanoTime()
+        tSprNs += tw3 - tw2
         // type1 = Shape：post-mesh 坐标重建（eluna emote.rs:5735-5762：xy=raw_xy 经 mesh_chain 逆序 warp；z=raw_z）
+        // 18e-opt：live(lightMode) 下 type1 位置只用于 anchorMismatch 日志（不画/不遮/不参与锚点）→ 跳过 warpChainPoint
         if (lt == 1) {
-            val xy = warpChainPoint(childChain, ownWorld[4], ownWorld[5])
-            val pos = floatArrayOf(xy[0], xy[1], ownZ)
-            if (anchorPass) anchorPos[label] = pos else finalAnchors[label] = pos
-            if (collectKeys) anchorKeys.addAll(keyStack)
+            cntType1++
+            if (!lightMode || anchorPass) {
+                val xy = warpChainPoint(childChain, ownWorld[4], ownWorld[5])
+                val pos = floatArrayOf(xy[0], xy[1], ownZ)
+                if (anchorPass) anchorPos[label] = pos else finalAnchors[label] = pos
+                if (collectKeys) anchorKeys.addAll(keyStack)
+            }
         }
 
         // type 3：嵌套 motion（src=对象名，icon=motion 名）；层自身 children 继续走
         if (lt == 3) {
-            val src = c.optString("src", "")
-            val icon = c.optString("icon", "")
+            val src = cm.src
+            val icon = cm.icon
             val pv = obj.optJSONObject(src)
             val hasMotion = pv != null && pv.optJSONObject("motion")?.optJSONObject(icon) != null
             if (src.isNotEmpty() && icon.isNotEmpty() && hasMotion) {
@@ -1058,7 +1165,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 bump("type3_missing_" + src)
             }
         }
-        val children = layer.optJSONArray("children")
+        val children = lm.children
         if (children != null) for (k in 0 until children.length()) {
             val ch = children.optJSONObject(k) ?: continue
             walkLayer(ch, part, motion, params, mtime, motionRoot, ownWorld, ownZ, childChain, baseOp, ownerPath, full)
@@ -1126,8 +1233,15 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val motion = base?.optString("motion", "タイムライン構造") ?: "タイムライン構造"
         // 最终场景：清空锚点阶段的统计/收集
         all.clear(); owners.clear(); stats.clear(); meshHits.clear(); finalAnchors.clear()
+        tFsNs = 0L; tMeshNs = 0L; tSprNs = 0L; cntLayers = 0; cntShapes = 0; cntSprites = 0; cntType1 = 0; cntCombine = 0
+        // 18e-opt：live 最终 walk 跳过非 mask 源 blank 形状；仅当上帧源集就绪且未失配时启用，失配则本帧全量重扫
+        val shapeSkip = lightMode && liveShapeSkipReady && !liveShapeMiss
+        liveShapeSkipOn = shapeSkip
+        liveShapeMiss = false
         walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f)
         bump("sprites_total")
+        tWalkMs = (System.nanoTime() - t0) / 1_000_000L
+        val tm0 = System.nanoTime()
 
         val texIdx = all.indices.filter { all[it].kind == 0 }
         val draw = texIdx.sortedBy { all[it].z }
@@ -1141,7 +1255,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             val srcs = ArrayList<Int>()
             for ((srcPath, srcType) in o.sources) {
                 if (srcType == 0) {
-                    for (idx in all.indices) if (all[idx].full == srcPath) srcs.add(idx)
+                    var hit = 0
+                    for (idx in all.indices) if (all[idx].full == srcPath) { srcs.add(idx); hit++ }
+                    if (hit == 0) liveShapeMiss = true
                 } else {
                     for (idx in all.indices) {
                         val f = all[idx].full
@@ -1160,6 +1276,13 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             for (idx in masked) all[idx].maskIndex = mi
             bump("mask")
             if (!lightMode) dbg.append("|M:" + o.path.takeLast(14) + ":src=" + srcs.size + ":masked=" + masked.size)
+        }
+        tMaskMs = (System.nanoTime() - tm0) / 1_000_000L
+        if (lightMode) {
+            // 更新 mask 源形状路径集（kind==1 的源）；首帧/失配帧全量重建，正常帧增量并入
+            val used = HashSet<String>()
+            for (m in masks) for (si in m.sources) if (all[si].kind == 1) used.add(all[si].full)
+            if (!shapeSkip) { liveShapeSkipSet = used; liveShapeSkipReady = true } else liveShapeSkipSet.addAll(used)
         }
         val ms = (System.nanoTime() - t0) / 1_000_000.0
         if (lightMode) {
