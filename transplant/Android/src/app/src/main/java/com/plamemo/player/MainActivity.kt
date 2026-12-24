@@ -582,8 +582,11 @@ class MainActivity : AppCompatActivity() {
             val ftick: Int = if (intent?.hasExtra("flattick") == true) (intent?.getIntExtra("flattick", 0) ?: 0)
             else if (intent?.hasExtra("flatmillis") == true) Math.round((intent?.getIntExtra("flatmillis", 0) ?: 0) * 60.0 / 1000.0).toInt()
             else 0
-            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0))
-            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " (solid bg + flat character)")
+            // S2.2：--ei flatphys 0/1（默认 tick>0 开启；0=S2.1 行为用于 A/B）；--ei flatpscale N（物理锚点 scale 覆盖 N/100，0=layout scale）
+            val fphys = if (intent?.hasExtra("flatphys") == true) (intent?.getIntExtra("flatphys", 0) ?: 0) != 0 else ftick > 0
+            val fpscale = intent?.getIntExtra("flatpscale", 0) ?: 0
+            renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale)
+            log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " (solid bg + flat character)")
         }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。
         renderer.setExtraCgDebugScale(((intent?.getIntExtra("cgzoom", 100) ?: 100).coerceIn(10, 500)) / 100f)

@@ -19,10 +19,18 @@ import java.nio.FloatBuffer
  *   screen = canvas/2 + coord + model*scale（y 向下）。
  * 遮罩（ALPHA mask）：每个有效 owner 先把源层画进全屏 FBO 取 alpha 并集；主 pass 再乘到被遮罩精灵上。
  */
-class FlatEmoteRenderer(private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0, tick: Int = 0) {
+class FlatEmoteRenderer(
+    private val ctx: Context, private val code: String, private val pose: Int, bgLevel: Int = 0, tick: Int = 0,
+    private val physOn: Boolean = true, private val physScalePct: Int = 0,
+) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
     private val tick = tick.coerceAtLeast(0)
+    // S2.2：物理（tick>0 且 flatphys!=0 时启用）；flatpscale>0 覆盖物理锚点 player scale 为 N/100（调试；0=用 layout scale）
+    private var phys: FlatPhysics? = null
+    private var physUsed = false
+    private var physScaleUsed = 1f
+    private var coordY = 0f
     // 清屏灰度 0..255（--ei flatbg N；默认 0=纯黑。A/B 用 128 可让纯黑描边可见；mask FBO 仍按 alpha 合成）
     private val bg = bgLevel.coerceIn(0, 255) / 255f
     private var inited = false
@@ -141,7 +149,16 @@ class FlatEmoteRenderer(private val ctx: Context, private val code: String, priv
         try {
             val bundle = FlatBundle.load(ctx, code)
             val t1 = SystemClock.uptimeMillis()
-            val res = FlatEvaluator(bundle).evaluate(pose, tick)
+            // S2.2：物理锚点用**模型单位**（scale=1, coord=0）——reviewer 裁决：官方原生物理吃的是 pre-player-transform 的模型位姿；
+            // eluna 2159-2183 把 player.scale 乘进锚点与官方页实际行为不符（×1.3708 会整体偏大）。
+            // --ei flatpscale N 可覆盖为 N/100（0/缺省=100→模型单位 1.0；1370 可复现 eluna 式 ×1.3708 对照）。
+            val pScale = if (physScalePct > 0) physScalePct / 100f else 1f
+            val usePhys = tick > 0 && physOn
+            val ph = if (usePhys) FlatPhysics(bundle.model) else null
+            phys = ph
+            physUsed = usePhys
+            physScaleUsed = pScale
+            val res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f)
             val t2 = SystemClock.uptimeMillis()
             scene = res
             all = res.all
@@ -171,8 +188,10 @@ class FlatEmoteRenderer(private val ctx: Context, private val code: String, priv
             AppLog.i(tag, "flat: load code=" + code + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
                 "ms texDecodeUpload=" + decMs + "ms glInit=" + (SystemClock.uptimeMillis() - t3) +
                 "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
-                bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() })
+                bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
+                " phys=" + (if (usePhys) "on(anchor=model,scale=" + String.format("%.4f", pScale) + (if (physScalePct > 0) ",flatpscale=" + physScalePct else "") + ")" else "off"))
             AppLog.i(tag, "flat: " + res.log)
+            for (line in res.physLog) AppLog.i(tag, "flat: " + line)
             AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
                 "@t=0 diff=待機ループ02(loop 0..181) tick=" + tick + " (每 tick=1/60s 推进一次；tick=0 同 S1 freeze) pose=" + pose)
             // 绘制顺序（z 升序）：分块打日志，便于与 reviewer 的 expected_ab_pose0_order.txt 对账
@@ -204,7 +223,8 @@ class FlatEmoteRenderer(private val ctx: Context, private val code: String, priv
         val frameY = 205f
         scalePx = baseScale * screenScale * 1f * dpr
         ox = canvasW * 0.5f
-        oy = canvasH * 0.5f + frameY * screenScale * dpr
+        coordY = frameY * screenScale * dpr
+        oy = canvasH * 0.5f + coordY
     }
 
     private fun invMat(a: FloatArray): FloatArray? {
@@ -437,9 +457,13 @@ class FlatEmoteRenderer(private val ctx: Context, private val code: String, priv
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             return
         }
-        if (!inited) init()
-        if (!inited || scene == null) return
         if (w <= 0 || h <= 0) return
+        if (!inited) {
+            // 物理锚点/布局需要 surf 尺寸 → 先算 layout 再 init（init 内用 scalePx/coordY）
+            updateLayout(w, h)
+            init()
+        }
+        if (!inited || scene == null) return
         val t0 = System.nanoTime()
         if (w != surfW || h != surfH || geomKey.isEmpty()) {
             updateLayout(w, h)

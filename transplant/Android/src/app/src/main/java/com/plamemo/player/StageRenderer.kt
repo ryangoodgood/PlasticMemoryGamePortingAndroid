@@ -642,8 +642,8 @@ class StageRenderer(
     // （不做房间背景/UI/WebView），坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze/seek 参考帧对拍。
     // flattick N = 从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；0 = S1 冻结首帧。详见 work/flat_impl/S2_NOTES.md。
     private var flatView: FlatEmoteRenderer? = null
-    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0) {
-        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick)
+    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0, physOn: Boolean = true, physScalePct: Int = 0) {
+        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick, physOn, physScalePct)
     }
     fun flatViewActive(): Boolean = flatView != null
     private var fboId = 0
