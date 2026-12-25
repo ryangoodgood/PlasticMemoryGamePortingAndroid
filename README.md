@@ -5,11 +5,11 @@
 
 ## 当前状态
 
-- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时，S3-2d 半闭/房间合成/15 套静态/18e-opt P1 通过，性能仍待达标，未合并）
+- 应用代码 **EX652**（`main`）+ 工作分支 **`feat/flat-emote-runtime`**（房间扁平 native 运行时 S3-2e..j：18b A/B/C 档控制、18d 触摸/拖拽/相机/星屑/台词/换装 15 套、默认 webdefer/release 默认 flatroom、回退；**EX653 全量 release 包已出**，未发布、未合并 main）
 - EX652 基线包：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
-- 工作分支最新构建：`app-debug.apk`（lite debug，**439,990,972 B**，MD5 `349618F54B24A4658B25CA4AEB8D2D36`；S3-2d 18e-opt P1 用，未发布）
-- 验收：EX652 基线 `accept_skinship` **7/7 PASS**、`verify_title_p1` **10/10 PASS**、crash 空；预加载版 accept 7/7；S3-1 半闭眼 0.30–0.50；S3-2a flatroom ab 0.199、aa 0.767；15 套静态全出图；S3-2d：C00 5/5 逐字节、t117 20E0928E、flatroom 静态（角色内部对旧夜景 0.000，背景昼夜）、fallback；live↔fv 内部 k=13：stop21 0.077/6、stop41 0.077/10、stop117 0.097/16；**SwiftShader ~42ms/帧（~24fps，空闲），60fps 未达标**；分支全量包未重建，未重跑 7/7/10/10
-- 最近完成：房间扁平运行时 **S3-2d**（18e-opt P1：快速路径/缓存/shape Sprite skip/冻结复用/flatclock/回退，208→~42ms/帧空闲，提交 `f69cdc7`）；S3-2c 18e-opt 第一版（`a4b1cce`）；S3-2b 18e 最小增量（`5229f2c`）；S3-1/S3-2a（`1365548`）；S2.3 眨眼/type0（`025d23f`）；S2.2 物理（`3c4cfce`）；S2.1 时间线/差分/mesh（`3af8669`）；S1 首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
+- 分支最新构建（EX653）：**`pm-player-full-EX653.apk`**（全量 release，**1,621,340,414 B**，MD5 `7862924912FDB56BFC2F4E7ED8541A60`；设备 base.apk 一致）；debug lite `app-debug.apk` 440,090,723 B / `4B9C5C81A3672F24F3AD1730DD3B1833`；release lite 437,718,122 B / `61D1D93A21F2D16965D1ECD095BA4190`
+- 验收（EX653 全量 release，平板 2000×1200）：默认（flat+webdefer）`accept_skinship` **7/7 PASS**、`-Suits` **15/15 PASS**；legacy `--ei flatroom 0` **7/7 PASS**；`verify_title_p1` **10/10 PASS**（含包身份）；crash 空。固定 pose 帧率：C00 **59.8–60.0fps** / A01 59.6 / B01 58.6，p95 17–20ms，over32 0–1/256；房间 PSS **224MB**（webdefer 不建 WebView；双轨 570MB+WebView 277MB）；启动 flat ready 1.76–1.87s。18b 图像 A00/B00≤0.52、C01≤0.76、A01 t10 .84/t20 1.70/t32–40 1.47–1.57/t121 .74（t16 3.52 异常与全 tick 慢振荡记录）；C00 final 6 帧 t0 EB7558B78323/t41 9DEACC0DE24A/t117 20E0928ED334/t121 733CBA734376/t121n F0468C013687/t181 38AF8D4BE2D2（t181 max11/>8 3px/>24 0，gate 调 max≤12/>8≤5）；15 套静态/房间全覆盖；官方回退（flatroom 0 / zz / webfail）通过
+- 最近完成：房间扁平运行时 **S3-2j**（Round5：默认 webdefer+release 默认 flatroom+overlay 解耦+fuki offset，提交 `89f831f`）；S3-2i 18d-3（`734dfbe`/`fd9715b`）；S3-2h 18d-2b（`1f04ebb`）；S3-2g 18d-2a（`b13cbc3`）；S3-2f 18d-1（`e8c2e07`）；S3-2e 18b+scale_x（`543a4d3`/`fbbc322`）；S3-2d 18e-opt P1（`f69cdc7`）；S3-2c 18e-opt 第一版（`a4b1cce`）；S3-2b 18e 最小增量（`5229f2c`）；S3-1/S3-2a（`1365548`）；S2.3 眨眼/type0（`025d23f`）；S2.2 物理（`3c4cfce`）；S2.1 时间线/差分/mesh（`3af8669`）；S1 首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
 
 **完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
 
