@@ -1037,6 +1037,27 @@ class MainActivity : AppCompatActivity() {
                             // 免得触点特效/反应让角色看起来"瞬移"
                             if (skinDownOnClose) {
                                 skinTouchZone = null
+                                // Round7（用户反馈：退出失效）：关闭键长按原先只在 WebView 监听器里启动；
+                                // webdefer（无 WebView）/隐藏 WebView 时由 GL 监听器启动同一套（WebView 可见时仍由 WebView 处理，避免双触发）
+                                if (skinWeb == null || skinWeb?.visibility != android.view.View.VISIBLE) {
+                                    closeHolding = true
+                                    renderer.startSkinshipClose()
+                                    log("skinship: close hold start (GL; web=" + (if (skinWeb == null) "none" else "hidden") + "; holdMs=" + closeHoldMs + ")")
+                                    val r = Runnable {
+                                        if (closeHolding && inSkinship && !skinClosing) {
+                                            closeHolding = false
+                                            skinClosing = true
+                                            extraSe("cancel", "skinship close hold complete")
+                                            // 环走满 → 按钮闪一下（close_button/decide，13 帧 ≈ 217ms）
+                                            renderer.startSkinshipCloseDecide()
+                                            view.requestRender()
+                                            if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
+                                            log("skinship: close hold complete (GL)" + (if (closeDecideDbg) " [decidedbg：停在 decide]" else ""))
+                                        }
+                                    }
+                                    closeHoldRunnable = r
+                                    ui.postDelayed(r, closeHoldMs)
+                                }
                             } else if (z != null) {
                                 // EX224：点击特效只由 WebView 层那一条入口播（`startSkinshipTouchFx`），
                                 // 这里不再重复触发 —— 以前角色/背景各一条分支，点角色会播两套。
@@ -1336,6 +1357,14 @@ class MainActivity : AppCompatActivity() {
                         // Round6：webdefer 下 onScaleBegin 会把 pinchLatch 置 true；GL 层也要在 UP/CANCEL 复位（原先只有 WebView 监听器复位 → 拖拽被永久锁）
                         pinchLatch = false
                         pinchLatchLogged = false
+                        // Round7：GL 层长按退出被取消 → 取消计时 + 复位环
+                        if (closeHolding) {
+                            closeHolding = false
+                            closeHoldRunnable?.let { ui.removeCallbacks(it) }
+                            closeHoldRunnable = null
+                            renderer.cancelSkinshipClose()
+                            log("skinship: close hold cancel (GL; cancel)")
+                        }
                         skinDragging = false
                         skinPetting = false
                         skinOnChar = false
@@ -1415,6 +1444,14 @@ class MainActivity : AppCompatActivity() {
                         // ① アイラの部屋：PC checkInputTouch 的松手分支（override.nut:11256-11286）
                         //    同区松手 → 位移 > 5px×zoom 判 swipe(act=1)，否则 tap(act=0)；不同区/已取消 → 什么都不做。
                         if (renderer.skinshipOpen()) {
+                            // Round7：GL 层长按退出（webdefer/隐藏 WebView）——松手早于 closeHoldMs 则取消计时 + 复位环
+                            if (closeHolding) {
+                                closeHolding = false
+                                closeHoldRunnable?.let { ui.removeCallbacks(it) }
+                                closeHoldRunnable = null
+                                renderer.cancelSkinshipClose()
+                                log("skinship: close hold cancel (GL; released before " + closeHoldMs + "ms)")
+                            }
                             if (skinDownOnClose) { skinDownOnClose = false; skinTouchZone = null; return@setOnTouchListener true }
                             // 2026-11-09（交叉检查 N-2）：多指期间换过手 ⇒ 这次触摸作废。
                             // 以前松手时用“第一根手指的按下点”算位移，撤掉 A 后剩下的 B 离它很远，
@@ -8718,6 +8755,10 @@ class MainActivity : AppCompatActivity() {
      * 失败（新套加载失败且旧套恢复失败 → flatRoomFailed）→ checkFlatRoomFallback 回退 WebView。
      */
     private fun watchFlatSuitSwitch(code: String) {
+        // Round7（用户反馈：换装帘太短）：PC curtain show 0.33s / hide 0.35s；flat 换套 ~0.18–0.24s 就完成，
+        // 原先立刻 setSkinshipChanging(false) → 帘子在 ~73% 就被收起。现在：帘子先落满 330ms + 保持 180ms 再 hide（350ms），
+        // suit switch done 日志仍即时（accept 脚本等它）。
+        val t0 = SystemClock.uptimeMillis()
         renderer.setSkinshipChanging(true)
         var tries = 0
         val run = object : Runnable {
@@ -8732,10 +8773,12 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed(this, 60)
                     return
                 }
-                renderer.setSkinshipChanging(false)
-                view.requestRender()
                 if (failed) {
+                    // 回退路径：帘子立即复位（fallback 后 WebView 接管），不做 hold
+                    renderer.setSkinshipChanging(false)
+                    view.requestRender()
                     log("flatroom: suit switch FAIL code=" + code + " after " + tries + " polls: " + renderer.flatRoomFailReason())
+                    log("flatroom: curtain reset (fallback; elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms)")
                     checkFlatRoomFallback(0)
                 } else {
                     val note = switchFailNote(code)
@@ -8745,8 +8788,18 @@ class MainActivity : AppCompatActivity() {
                         try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + curCode + "')", null) } catch (t: Throwable) {}
                         log("flatroom: suit FAIL restored code=" + curCode + " → hidden WebView changeSuit(" + curCode + ") 重发")
                     }
+                    // 即时日志（accept 脚本等它；此时帘子仍在落下/保持中）
                     log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 60) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
+                    val elapsed = SystemClock.uptimeMillis() - t0
+                    val wait = kotlin.math.max(0L, 330L - elapsed) + 180L
+                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; show 330 + hold 180 → hide at " + (elapsed + wait) + "ms; hide 350ms)")
+                    ui.postDelayed({
+                        if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
+                        renderer.setSkinshipChanging(false)
+                        view.requestRender()
+                        log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
+                    }, wait)
                 }
             }
         }
