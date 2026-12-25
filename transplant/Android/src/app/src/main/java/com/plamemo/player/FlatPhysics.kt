@@ -170,7 +170,9 @@ class FlatPhysics(model: JSONObject) {
             fieldF(d, "gravity", 0f), fieldF(d, "friction_x", 0f), fieldF(d, "friction_y", 0f),
             fieldF(d, "b_rate", 0f), fieldF(d, "v_bound", 0f),
             fieldF(d, "bend_spd", 0f), fieldF(d, "bend_vol", 0f),
-            len[0], len[1], sx[0], sx[1], sy[0], sy[1], fieldI(d, "ud_eft", 0).coerceIn(0, 1),
+            // 18b（Lead 假设，p0_extra 实测 spare 比值恒 2.98≈0.75/0.25）：hair/parts 的 scale_x 列表顺序对调
+            // （var_lr 用 sx[1]=0.25、var_lrm 用 sx[0]=0.75）；scale_y 不动；bust 单值不走这里。
+            len[0], len[1], sx[1], sx[0], sy[0], sy[1], fieldI(d, "ud_eft", 0).coerceIn(0, 1),
             fieldF(d, "ofs", 0f), op, p, pv,
             if (par != null) ff(par, "bendR", 0f) else 0f,
             if (par != null) ff(par, "bendS", 0f) else 0f))
