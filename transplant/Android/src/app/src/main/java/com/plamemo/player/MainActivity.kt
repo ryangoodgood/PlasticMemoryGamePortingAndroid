@@ -788,6 +788,15 @@ class MainActivity : AppCompatActivity() {
             })
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
+                // Round6（用户反馈回归）：webdefer（skinWeb==null）或隐藏 WebView 时，由 GL 触摸层喂共享 ScaleGestureDetector
+                // （原先 detector 只在建 WebView 的分支创建并挂在 WebView 上 → 默认 webdefer 双指缩放失效）；
+                // WebView 可见（legacy/回退）时仍由 WebView 监听器喂，避免双喂。
+                run {
+                    val wv = skinWeb
+                    if (inSkinship && renderer.skinshipOpen() && (wv == null || wv.visibility != android.view.View.VISIBLE)) {
+                        ensureScaleDetector().onTouchEvent(e)
+                    }
+                }
                 // EX605：日程地图——拖动=平移相机，点按=选中/二次决定
                 // A3：确认框开着时不进日程手势，让点击落到下面的 dialogOpen() 分支
                 if (scheduleFallbackScene != null && !renderer.dialogOpen()) {
@@ -1324,6 +1333,9 @@ class MainActivity : AppCompatActivity() {
                         if (skipHeld) { skipHeld = false; skipMode = false }
                         // 手势被系统取消：清状态、停发射，不抽台词/不播反应
                         cgPinchSpan = 0f; cgPanned = false
+                        // Round6：webdefer 下 onScaleBegin 会把 pinchLatch 置 true；GL 层也要在 UP/CANCEL 复位（原先只有 WebView 监听器复位 → 拖拽被永久锁）
+                        pinchLatch = false
+                        pinchLatchLogged = false
                         skinDragging = false
                         skinPetting = false
                         skinOnChar = false
@@ -1332,6 +1344,9 @@ class MainActivity : AppCompatActivity() {
                         renderer.stopSkinshipDragFx()
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        // Round6：GL 层 UP 也复位捏合闩（webdefer 下无 WebView 监听器；否则 pinchLatch 永真 → 拖拽被锁）
+                        pinchLatch = false
+                        pinchLatchLogged = false
                         // EX336：长按引导条 —— 松手时如果已经触发过，就吃掉这次点击
                         cfgHold?.let { ui.removeCallbacks(it); cfgHold = null }
                         if (cfgHoldFired) { cfgHoldFired = false; return@setOnTouchListener true }
@@ -3705,16 +3720,17 @@ class MainActivity : AppCompatActivity() {
                     //   页面 = setFrame(...,zTo=1)（角色，缩放+位置一起走）
                     //   native = startSkinCamEase(650)（GL 背景轨，每帧推 skinCamScale）
                     ui.postDelayed({
-                        if (inSkinship && webOpen != null) {
+                        // Round6（用户反馈回归）：不依赖 WebView！webdefer 下 skinWeb=null 也要走 650ms 缓动（原先 webOpen!=null 把整段跳过 → 人物瞬移/不缩放）
+                        if (inSkinship) {
                             startSkinCamEase(650)
                             if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
                                 // 18d-2b：flat 角色同一 650ms easeOutSin 左移（frameX=-130 舞台单位→CSS px；drag 偏移清零）
                                 renderer.setFlatFrameEase(skinFrameS, dx, skinFrameDy.toFloat(), 650)
-                            } else webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
+                            } else webOpen?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
-                    if (webOpen != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(webOpen, 0) }, 1200)
+                    webOpen?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 1200) }
                     view.requestRender()
                 }
                 hit == "skinship" -> {
@@ -3724,15 +3740,16 @@ class MainActivity : AppCompatActivity() {
                     val webClose = skinWeb
                     // 回房间同理：PC 的 kickEmtMove(-1) 也是 x→0 且 zoom→ZoomDef，同一条 650ms 曲线
                     ui.postDelayed({
-                        if (inSkinship && webClose != null) {
+                        // Round6：同样不依赖 WebView（webdefer 下也要 650ms 回中 + zoom→1）
+                        if (inSkinship) {
                             startSkinCamEase(650)
                             if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
                                 renderer.setFlatFrameEase(skinFrameS, 0f, skinFrameDy.toFloat(), 650)
-                            } else webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
+                            } else webClose?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
-                    if (webClose != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(webClose, 0) }, 1200)
+                    webClose?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 1200) }
                     view.requestRender()
                 }
                 hit != null && hit.startsWith("uniform:") -> {
@@ -7199,6 +7216,53 @@ class MainActivity : AppCompatActivity() {
     private var webDefer = false
     private fun webDeferActive(): Boolean =
         webDefer && flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()
+    /** Round6：共享双指缩放 detector（webdefer 时 GL 层喂、WebView 可见时 WebView 层喂；尺寸取当前可见宿主）。 */
+    private var sharedScaleDetector: android.view.ScaleGestureDetector? = null
+    private var pinchScaleLogN = 0
+    private fun ensureScaleDetector(): android.view.ScaleGestureDetector {
+        sharedScaleDetector?.let { return it }
+        val d = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
+                skinCamLastFocusY = detector.focusY
+                // 用户一上手就接管：作废"换装开合的缩放复位"那一轮帧回调（否则两处一起改 skinCamScale）
+                skinCamEaseGen++
+                // 2026-11-09：一旦进入捏合就闩住拖动，直到所有手指离开（用户要求）
+                pinchLatch = true
+                pinchScaleLogN = 0
+                log("pinch start focusY=" + "%.0f".format(detector.focusY) + " zoom=" + "%.3f".format(skinCamScale) + " (web=" + (if (skinWeb == null) "none" else if (skinWeb?.visibility == android.view.View.VISIBLE) "visible" else "hidden") + ")")
+                return true
+            }
+            override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                // B：相机缩放 + 纵向平移；角色/背景共用。
+                skinCamScale = (skinCamScale * detector.scaleFactor).coerceIn(0.72f, 1.43f)
+                // Round6：尺寸取当前可见宿主（webdefer 下 skinWeb==null → 用 GL view；不能引用旧 WebView 闭包）
+                val host: android.view.View = skinWeb ?: view
+                if (skinCamLastFocusY >= 0f) {
+                    // 2026-11-09（交叉检查 N-6）：舞台高是 544*s（s=min(w/960,h/544)），不是 h。
+                    val s = minOf(host.width / 960f, host.height / 544f).coerceAtLeast(0.0001f)
+                    val dyStage = (detector.focusY - skinCamLastFocusY) / s
+                    skinCamDyModel = (skinCamDyModel + dyStage / modelToStage()).coerceIn(-392f, 336f)
+                }
+                skinCamLastFocusY = detector.focusY
+                applySkinCamera()
+                pinchScaleLogN++
+                if (pinchScaleLogN <= 3 || pinchScaleLogN % 4 == 0) {
+                    log("pinch scale f=" + "%.4f".format(detector.scaleFactor) + " zoom=" + "%.3f".format(skinCamScale) + " dyModel=" + "%.1f".format(skinCamDyModel) + " (#" + pinchScaleLogN + ")")
+                }
+                return true
+            }
+            override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
+                skinCamLastFocusY = -1f
+                // 2026-11-09：捏合结束这一刻，抬起一根手指后剩下的那根如果继续动，会被当成“单指拖动”把人物挪走；250ms 内不进入拖动
+                pinchEndedAt = SystemClock.uptimeMillis()
+                log("pinch end zoom=" + "%.3f".format(skinCamScale) + " dyModel=" + "%.1f".format(skinCamDyModel) + " (scaleEvents=" + pinchScaleLogN + "; flatroom camera follows via applySkinCamera)")
+                // 缩放后角色包围盒变了，重扫一次给命中用（仅 WebView 存在时）
+                skinWeb?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 350) }
+            }
+        })
+        sharedScaleDetector = d
+        return d
+    }
     /** A7：本次进房是否来自 ADV 剧本（fromAdv=true 时退出回日程，而非回标题）。 */
     @Volatile private var inSkinshipFromAdv = false
     /** EX254：拖动拖尾用独立 Surface（setZOrderOnTop，透明） */
@@ -7826,6 +7890,54 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Round6：--ei pinchtest 1——真实双指 MotionEvent 序列 dispatch 到 GL view（走 GL 监听器→共享 ScaleGestureDetector→applySkinCamera），
+     * 验证 webdefer 下真实捏合链路（camstress 只直改 applySkinCamera，抓不到 detector 没被喂的回归）。
+     */
+    private fun runPinchTest() {
+        if (!inSkinship) { log("pinchtest: 不在房间，跳过"); return }
+        val v = view
+        val w = v.width.coerceAtLeast(1).toFloat()
+        val h = v.height.coerceAtLeast(1).toFloat()
+        val cy = h * 0.55f
+        val x0 = w * 0.12f
+        val x1 = w * 0.88f
+        val down = SystemClock.uptimeMillis()
+        val p1 = Array(1) { android.view.MotionEvent.PointerProperties() }
+        p1[0].id = 0; p1[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+        val c1 = Array(1) { android.view.MotionEvent.PointerCoords() }
+        val p2 = Array(2) { android.view.MotionEvent.PointerProperties() }
+        p2[0].id = 0; p2[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+        p2[1].id = 1; p2[1].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+        val c2 = Array(2) { android.view.MotionEvent.PointerCoords() }
+        fun mk(ptr: Int, action: Int, a: Float, b: Float, t: Long): android.view.MotionEvent {
+            if (ptr == 1) {
+                c1[0].x = a; c1[0].y = cy; c1[0].pressure = 1f; c1[0].size = 1f
+                return android.view.MotionEvent.obtain(down, t, action, 1, p1, c1, 0, 0, 1f, 1f, 0, 0, 0, 0)
+            }
+            c2[0].x = a; c2[0].y = cy; c2[0].pressure = 1f; c2[0].size = 1f
+            c2[1].x = b; c2[1].y = cy; c2[1].pressure = 1f; c2[1].size = 1f
+            return android.view.MotionEvent.obtain(down, t, action, 2, p2, c2, 0, 0, 1f, 1f, 0, 0, 0, 0)
+        }
+        fun send(ev: android.view.MotionEvent) { try { v.dispatchTouchEvent(ev) } finally { ev.recycle() } }
+        val glFeed = skinWeb == null || skinWeb?.visibility != android.view.View.VISIBLE
+        log("pinchtest: start (feed=" + (if (glFeed) "GL" else "WebView") + "; web=" + (if (skinWeb == null) "none" else "present") + "; zoomBefore=" + "%.3f".format(skinCamScale) + "; spread " + x0.toInt() + ".." + x1.toInt() + ")")
+        send(mk(1, android.view.MotionEvent.ACTION_DOWN, x0, x0, down))
+        ui.postDelayed({ send(mk(2, android.view.MotionEvent.ACTION_POINTER_DOWN or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), x0, x1, SystemClock.uptimeMillis())) }, 40)
+        for (i in 1..16) {
+            ui.postDelayed({
+                val k = w * 0.012f * i
+                send(mk(2, android.view.MotionEvent.ACTION_MOVE, (x0 - k).coerceAtLeast(0f), (x1 + k).coerceAtMost(w), SystemClock.uptimeMillis()))
+            }, 40 + i * 16L)
+        }
+        val kEnd = w * 0.012f * 16f
+        ui.postDelayed({ send(mk(2, android.view.MotionEvent.ACTION_POINTER_UP or (1 shl android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT), x0 - kEnd, x1 + kEnd, SystemClock.uptimeMillis())) }, 40 + 17 * 16L)
+        ui.postDelayed({
+            send(mk(2, android.view.MotionEvent.ACTION_UP, x0 - kEnd, x1 + kEnd, SystemClock.uptimeMillis()))
+            log("pinchtest: end zoomAfter=" + "%.3f".format(skinCamScale) + " camDyModel=" + "%.1f".format(skinCamDyModel))
+        }, 40 + 18 * 16L)
+    }
+
+    /**
      * --ei camstress 1：进房后自动跑 4s 的 60Hz 合成捏合，走**真实链路**（直接改 skinCamScale
      * 再调 applySkinCamera()，与 ScaleGestureDetector.onScale 完全同一条路），不依赖手指。
      * zoom 在 0.72..1.43 之间往返（2s 一个来回，4s 两个来回）。
@@ -8157,6 +8269,8 @@ class MainActivity : AppCompatActivity() {
             // 18d-1b：隐藏 WebView 页内档位同步 flatroom 当前档（fallback 时 WebView 显示正确 C/B/A 待機ポーズ）；仅 flatroom
             if (flatRoomOn && renderer.flatRoomSet()) try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
             if (flatRoomOn) ui.postDelayed({ checkFlatRoomFallback(0) }, 450)
+            // Round6：--ei pinchtest 1——用真实双指 MotionEvent 序列 dispatch 到 GL view（GL 监听→共享 ScaleGestureDetector→applySkinCamera）
+            if (intent?.getIntExtra("pinchtest", 0) == 1) ui.postDelayed({ runPinchTest() }, 3000)
             // Round5：skinTick 必须在 poll 之前起（webdefer 下 skinWeb==null；原先 ?: return@postDelayed 会跳过 skinTick → 气泡偏移 poll/重绘节拍不跑）
             ui.removeCallbacks(skinTick)
             ui.postDelayed(skinTick, 90)
@@ -8380,40 +8494,8 @@ class MainActivity : AppCompatActivity() {
             // 角色区不在这里拦：交给 tapAt 判（tapAt 里再按包围盒转回页面，见 skinshipCharacterZone）。
             // 双指缩放：PC 的 ZoomDef 0.70 / ZoomMin 0.505 / ZoomMax 1.07（比例 0.72..1.53）。
             // 页面 __dyn.zoom 负责 clamp；这里只把 scaleFactor 递过去。
-            val scaleDetector = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
-                    skinCamLastFocusY = detector.focusY
-                    // 用户一上手就接管：作废"换装开合的缩放复位"那一轮帧回调（否则两处一起改 skinCamScale）
-                    skinCamEaseGen++
-                    // 2026-11-09：一旦进入捏合就闩住拖动，直到所有手指离开（用户要求）
-                    pinchLatch = true
-                    return true
-                }
-                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
-                    // B：相机缩放 + 纵向平移；角色/背景共用。
-                    skinCamScale = (skinCamScale * detector.scaleFactor).coerceIn(0.72f, 1.43f)
-                    val h = w.height.coerceAtLeast(1)
-                    if (skinCamLastFocusY >= 0f) {
-                        // 2026-11-09（交叉检查 N-6）：舞台高是 544*s（s=min(w/960,h/544)），不是 h。
-                        // 2000×1200 时 s=2.083 ⇒ 舞台高 1133 而非 1200，原来少算 5.6%，捏合时手指下的点不守恒。
-                        val s = minOf(w.width / 960f, w.height / 544f).coerceAtLeast(0.0001f)
-                        val dyStage = (detector.focusY - skinCamLastFocusY) / s
-                        skinCamDyModel = (skinCamDyModel + dyStage / modelToStage()).coerceIn(-392f, 336f)
-                    }
-                    skinCamLastFocusY = detector.focusY
-                    applySkinCamera()
-                    return true
-                }
-                override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
-                    skinCamLastFocusY = -1f
-                    // 2026-11-09：捏合结束这一刻，抬起一根手指后剩下的那根如果继续动，
-                    // 会被当成“单指拖动”把人物挪走（用户报的“缩放完成一瞬间人物位置会变”）。
-                    // 记一个时间戳，250ms 内不进入拖动。
-                    pinchEndedAt = SystemClock.uptimeMillis()
-                    // 缩放后角色包围盒变了，重扫一次给命中用。
-                    ui.postDelayed({ if (inSkinship) pollSkinWebBounds(w, 0) }, 350)
-                }
-            })
+            // Round6：共享 ScaleGestureDetector（ensureScaleDetector）——WebView 可见时由这里喂；webdefer 时由 GL 触摸层喂
+            val scaleDetector = ensureScaleDetector()
             w.setOnTouchListener { _, e ->
                 // 2026-11-12（EX247，用户要求）：**说话期间禁止移动** —— 顶部 WebView 渲染层在
                 // "人物被拖动 + 文字逐字刷新"同时进行时很容易崩（整层白/黑）。MOVE 与多指事件在这里吃掉，

@@ -203,6 +203,7 @@ class FlatEmoteRenderer(
     private var easeToY = 0f
     private var easeFromBase = 0f
     private var easeToBase = 0f
+    private var easeLogStage = 0
     private var camLogAt = 0L
     private var lastCamZ = 1f
     private var lastCamTx = 0f
@@ -507,6 +508,7 @@ class FlatEmoteRenderer(
         easeFromX = frameX; easeFromY = frameY; easeFromBase = frameBaseScale
         easeToX = dx; easeToY = dy; easeToBase = scale
         easeT0 = SystemClock.uptimeMillis(); easeMs = ms.coerceAtLeast(1L); easeActive = true
+        easeLogStage = 0
         if (room) AppLog.i(tag, "flatroom: frame ease start -> x=" + String.format(java.util.Locale.US, "%.1f", dx) + " y=" + dy + " s=" + scale + " / " + ms + "ms (easeOutSin; drag off cleared)")
     }
     private fun updateFrameEase() {
@@ -517,6 +519,16 @@ class FlatEmoteRenderer(
         frameY = easeFromY + (easeToY - easeFromY) * e
         val bs = easeFromBase + (easeToBase - easeFromBase) * e
         if (Math.abs(bs - frameBaseScale) > 1e-4f) { frameBaseScale = bs; baseDirty = true }
+        // Round6：缓动中间点日志（0.25/0.5/0.75）——screencap 有延迟抓不到中间帧时用数值证明是缓动不是瞬移
+        if (room && easeLogStage < 3) {
+            val th = 0.25f + 0.25f * easeLogStage
+            if (k >= th) {
+                easeLogStage++
+                AppLog.i(tag, "flatroom: frame ease mid k=" + String.format(java.util.Locale.US, "%.2f", k) + " e=" + String.format(java.util.Locale.US, "%.2f", e) +
+                    " x=" + String.format(java.util.Locale.US, "%.1f", frameX) + " (dev " + String.format(java.util.Locale.US, "%.0f", frameX * dpr) + ") y=" + String.format(java.util.Locale.US, "%.1f", frameY) +
+                    " s=" + String.format(java.util.Locale.US, "%.3f", bs))
+            }
+        }
         if (k >= 1f) {
             easeActive = false
             frameX = easeToX; frameY = easeToY; frameBaseScale = easeToBase; baseDirty = true
