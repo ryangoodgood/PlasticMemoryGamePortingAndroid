@@ -6984,8 +6984,8 @@ class MainActivity : AppCompatActivity() {
                 log("flatroom: enter sync code=aa tier=" + tier + (if (intent?.hasExtra("flattier") == true) " (flattier override)" else " (follow affection)"))
             }
         }
-        // 18d-1b：隐藏 WebView 页内档位同步（进房即 flat 档；页面就绪后 pollSkinWebBounds 会再同步一次）
-        try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
+        // 18d-1b：隐藏 WebView 页内档位同步（进房即 flat 档；页面就绪后 pollSkinWebBounds 会再同步一次）；仅 flatroom（legacy web 保持官方页内初始 poseTier=0 行为）
+        if (flatRoomOn && renderer.flatRoomSet()) try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
         pacerKick()
         view.requestRender()
@@ -8138,8 +8138,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setScreenParam(0)
             view.requestRender()
             showSkinWeb(true)
-            // 18d-1b：隐藏 WebView 页内档位同步 flatroom 当前档（fallback 时 WebView 显示正确 C/B/A 待機ポーズ）
-            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
+            // 18d-1b：隐藏 WebView 页内档位同步 flatroom 当前档（fallback 时 WebView 显示正确 C/B/A 待機ポーズ）；仅 flatroom
+            if (flatRoomOn && renderer.flatRoomSet()) try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
             if (flatRoomOn) ui.postDelayed({ checkFlatRoomFallback(0) }, 450)
             pollSkinWebBounds(skinWeb ?: return@postDelayed, 0)
             ui.removeCallbacks(skinTick)
@@ -8721,8 +8721,8 @@ class MainActivity : AppCompatActivity() {
                 val a = renderer.screenToStage(l, t)
                 val c = renderer.screenToStage(r, b)
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
-                // 18d-1b：页面就绪后把 flatroom 当前档同步到页内（fallback 时 WebView 档位正确；flatroom 正常路径无副作用）
-                try { w.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
+                // 18d-1b：页面就绪后把 flatroom 当前档同步到页内（fallback 时 WebView 档位正确；flatroom 正常路径无副作用）；legacy web（flatroom 0）不同步，保持页内初始 poseTier=0
+                if (flatRoomOn && renderer.flatRoomSet()) try { w.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
                 // 18d-3：回退 WebView 时同步房间当前套（flat 失败/超时回退后 WebView 显示正确套件）
                 if (flatRoomFallback) {
                     try { w.evaluateJavascript("window.__dyn && __dyn.changeSuit && __dyn.changeSuit('" + skinSuit + "')", null) } catch (t: Throwable) {}
