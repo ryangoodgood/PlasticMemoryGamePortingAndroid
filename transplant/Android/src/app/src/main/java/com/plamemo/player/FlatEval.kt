@@ -697,8 +697,18 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 ev["hair_UD"] = (ev["hair_UD"] ?: 0f) - 5f * rk
             }
         }
+        // EX655：口型注入（applyControls 每 tick 把 talk 变量清 0；这里用 fuki 口型值覆盖）
+        // 覆盖 ctrlMouths 的 talkLabel（官方数据 = face_talk）；未声明 mouthControl 时退回 face_talk。
+        val tv = talkVal
+        if (ctrlMouths.isEmpty()) ev["face_talk"] = tv
+        else for ((_, t) in ctrlMouths) ev[t] = tv
     }
 
+    // EX655：口型 face_talk（webdefer 下无 WebView，由 flat 自己注入；emitFukiTalk → FlatEmoteRenderer.setTalk → 这里）
+    // @Volatile 值 + refreshEv 末尾注入：emitFukiTalk 可能在 overlay(UI) 线程或 GL 线程调用，避免跨线程改 HashMap；下一 tick（≤1 帧）生效且不丢。
+    @Volatile private var talkVal: Float = 0f
+    fun setTalk(v: Float) { talkVal = v }
+    fun currentTalk(): Float = talkVal
     /** 18d：flatroom 反应微动（Zone: "head"/"body"；k: 1..0）。立即重算 ev 使当帧可见（GL 线程调用）。 */
     @Volatile private var reactZone: String = ""
     @Volatile private var reactK: Float = 0f

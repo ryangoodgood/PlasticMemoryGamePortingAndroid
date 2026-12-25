@@ -676,6 +676,8 @@ class StageRenderer(
     fun flatDragBy(dx: Float, dy: Float): FloatArray = flatRoom?.dragBy(dx, dy) ?: floatArrayOf(0f, 0f)
     fun flatDragPos(): FloatArray = flatRoom?.dragPos() ?: floatArrayOf(0f, 0f)
     fun flatFukiOffsetStage(): FloatArray? = flatRoom?.fukiOffsetStage()
+    /** EX655：口型 face_talk → flat（webdefer 无 WebView 时由 flat 自己注入；legacy/回退仍走页面 setVar） */
+    fun setFlatTalk(v: Float) { flatRoom?.setTalk(v) }
     fun skinUiOverlayEnabled(): Boolean = skinUiOverlayOn
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {
@@ -13448,7 +13450,7 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = ((now - fukiHideT0) / 16.7f)
-            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; onFukiTalk?.invoke(0f); fukiMouthLast = -1; return }
             st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f
@@ -13534,7 +13536,7 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = (now - fukiHideT0) / 16.7f
-            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; return }
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; onFukiTalk?.invoke(0f); fukiMouthLast = -1; return }
             st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f

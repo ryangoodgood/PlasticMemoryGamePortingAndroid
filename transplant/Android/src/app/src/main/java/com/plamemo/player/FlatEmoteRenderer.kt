@@ -562,6 +562,36 @@ class FlatEmoteRenderer(
         return floatArrayOf(charDxCss - x0, charDyCss - y0)
     }
     fun dragPos(): FloatArray = floatArrayOf(charDxCss, charDyCss)
+    // EX655：口型 face_talk（StageRenderer.emitFukiTalk → onFukiTalk → 这里 → FlatEval.setTalk；下一 tick 生效不丢）
+    private var talkLogN = 0
+    private var talkLogLast = -1f
+    private var talkLogAt = 0L
+    fun setTalk(v: Float) {
+        val ev = eval
+        if (ev == null) {
+            if (room && talkLogN == 0) { talkLogN = 1; AppLog.i(tag, "flatroom: talk ignored (static live=0) v=" + String.format(java.util.Locale.US, "%.2f", v)) }
+            return
+        }
+        ev.setTalk(v)
+        if (!room) return
+        if (v == 0f) {
+            if (talkLogLast != 0f) AppLog.i(tag, "flatroom: talk v=0.00 (mouth close)")
+            talkLogLast = 0f
+            talkLogN = 0
+            talkLogAt = SystemClock.uptimeMillis()
+            return
+        }
+        // 限流：每句前 3 次 + 值变化>0.1（且间隔 ≥60ms），别刷屏
+        val now = SystemClock.uptimeMillis()
+        if (talkLogN < 3 || (Math.abs(v - talkLogLast) > 0.1f && now - talkLogAt >= 60L)) {
+            if (talkLogN >= 3 && now - talkLogAt < 60L) return
+            talkLogN++
+            talkLogLast = v
+            talkLogAt = now
+            AppLog.i(tag, "flatroom: talk v=" + String.format(java.util.Locale.US, "%.2f", v) + " (#" + talkLogN + "; face_talk → flat)")
+        }
+    }
+
     /** Round5 M1：气泡偏移（舞台 px）——与官方页面 __native.charOffset 同口径：dy=(CAM_Y+charDy)/k、dx=charDx/k（不含取景基准） */
     fun fukiOffsetStage(): FloatArray? {
         if (surfW <= 0 || surfH <= 0) return null

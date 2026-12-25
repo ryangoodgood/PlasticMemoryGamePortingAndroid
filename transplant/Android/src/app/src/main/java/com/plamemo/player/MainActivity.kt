@@ -6949,6 +6949,7 @@ class MainActivity : AppCompatActivity() {
         // 触发两次 openSkinship：skinSessionGen/skinEnterGen 双递增、两套在途回调互相作废，
         // 之后画面上出现过"UI 缺块"（裁剪窗被算坏）。重复入口直接忽略。
         if (inSkinship) { log("skinship: 已在房间，忽略重复 openSkinship"); return }
+        talkWebLogN = 0
         // 每次进房先尝试官方 WebView；--ei webfallback 1 可强制 native 后备（但 native 素材 eluna/ 当前包内没有时仍走 WebView）
         webRetryDone = false
         USE_WEBGL_CHARACTER = if (intent?.getIntExtra("webfallback", 0) == 1) {
@@ -7251,6 +7252,8 @@ class MainActivity : AppCompatActivity() {
     private var flatCodeExplicit = false
     /** 18d-3：--ei webdefer 1 → flat 生效时不创建/加载隐藏 WebView（fallback 时再按需创建） */
     private var webDefer = false
+    /** EX655：口型 fallback 日志限流（每进程前 3 次） */
+    private var talkWebLogN = 0
     private fun webDeferActive(): Boolean =
         webDefer && flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()
     /** Round6：共享双指缩放 detector（webdefer 时 GL 层喂、WebView 可见时 WebView 层喂；尺寸取当前可见宿主）。 */
@@ -8366,6 +8369,24 @@ class MainActivity : AppCompatActivity() {
      * webdefer 不建 WebView 时也必须调用；幂等（退出再进/回退重建都复用同一对 View）。
      */
     private fun ensureSkinshipOverlayViews() {
+        // EX655：口型 face_talk 的公共 sink（webdefer/dual-track/legacy/fallback 都要有）——
+        // 原先只在建 WebView 的块里赋值 → webdefer 下 onFukiTalk=null → emitFukiTalk 早退 → flat 口型不动。
+        // flatroom 生效 → 直接喂 flat（FlatEval @Volatile + 下一 tick 注入）；否则（legacy / 回退 WebView）发页面 setVar。
+        renderer.onFukiTalk = { v ->
+            if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()) {
+                renderer.setFlatTalk(v)
+            } else {
+                if (talkWebLogN < 3) {
+                    talkWebLogN++
+                    log("skinship: talk → WebView setVar v=" + String.format(java.util.Locale.US, "%.2f", v) + " (#" + talkWebLogN + ")")
+                }
+                ui.post {
+                    try {
+                        skinWeb?.evaluateJavascript("window.__dyn&&__dyn.setVar&&__dyn.setVar('face_talk'," + v + ")", null)
+                    } catch (_: Throwable) { }
+                }
+            }
+        }
         if (!uiOverlayWanted) {
             // --ei uioverlay 0：退回 GL 画 UI（A/B 用；GL 层的 UI 会被角色挡住，属已知限制）
             if (renderer.skinUiOverlayEnabled()) {
@@ -8719,15 +8740,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (t: Throwable) { log("skinship: dragFx js err " + t.message) }
             }
             // EX250：台词内联动作（@mNN/@dNN/@oNN）→ 页面 isla_timeline 的 mien/diff/old
-            // 口型：PC SkinVoice 逐帧 setVariable("face_talk") 的近似（无语音数据）
-            renderer.onFukiTalk = { v ->
-                // drawFukiCanvas 在 GL 线程；evaluateJavascript 必须回 UI 线程
-                ui.post {
-                    try {
-                        w.evaluateJavascript("window.__dyn&&__dyn.setVar&&__dyn.setVar('face_talk'," + v + ")", null)
-                    } catch (_: Throwable) { }
-                }
-            }
+            // EX655：口型 onFukiTalk 已移到公共路径 ensureSkinshipOverlayViews()（webdefer 下没有 WebView 也要能驱动 flat 口型）
             renderer.onSkinshipFukiTag = { type, idx ->
                 try {
                     w.evaluateJavascript("window.__dyn&&__dyn.tag('" + type + "'," + idx + ")", null)
@@ -8799,6 +8812,9 @@ class MainActivity : AppCompatActivity() {
                         renderer.setSkinshipChanging(false)
                         view.requestRender()
                         log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
+                        // EX655 P2-1：帘子收起 SE —— 与 legacy 页面 console curtain:se → extraSe("curtain","page curtain hide") 同一 sound id；
+                        // 只在正常 hide 起点触发（flat 失败/回退不触发，与 legacy 回退行为一致）
+                        extraSe("curtain", "flat curtain hide")
                     }, wait)
                 }
             }
