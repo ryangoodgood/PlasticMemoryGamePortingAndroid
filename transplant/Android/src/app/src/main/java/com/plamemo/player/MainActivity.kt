@@ -576,7 +576,11 @@ class MainActivity : AppCompatActivity() {
         //  - flatroom=1（S3-2 18a）：正常 GL 房间/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层），隐藏 WebView；
         //    flat 缺包/解析/GL 失败 → 自动恢复 WebView 角色并记录日志；flatview 仍优先。
         val fviewReq = debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1
-        val froomReq = debugBuild && (intent?.getIntExtra("flatroom", 0) ?: 0) == 1
+        // 18d-3：debug 包 flatroom 默认 on（--ei flatroom 0 回退 WebView；release 仍默认 WebView）；flatview 调试仍优先
+        val flatroomExplicit = intent?.hasExtra("flatroom") == true
+        val froomReq = debugBuild && !fviewReq && (if (flatroomExplicit) (intent?.getIntExtra("flatroom", 0) ?: 0) == 1 else true)
+        // 18d-3：--ei webdefer 1：flat 生效时不创建/不加载 WebView（fallback 时按需创建加载）；默认仍建隐藏 WebView（双轨/日志）
+        webDefer = debugBuild && (intent?.getIntExtra("webdefer", 0) ?: 0) == 1
         if (fviewReq || froomReq) {
             // 18d：flatroom 进真实房间默认套 = aa（与 skinSuit 默认一致）；flatview 调试默认 ab；--es flatcode 可覆盖（显式传入时进房不再强制同步 aa）
             flatCodeExplicit = intent?.hasExtra("flatcode") == true
@@ -615,7 +619,7 @@ class MainActivity : AppCompatActivity() {
                 renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, initTier, ftierOverride, fposeFixed)
                 // 18d-2a：flatroom 星屑/圈/拖尾走原生 overlay（页面在隐藏 WebView 里，不画页面星屑）
                 renderer.setSkinshipFxInPage(false)
-                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " tier=" + (if (ftierOverride >= 0) "override:" + ftierOverride else if (likeForcedInit in 0..2) "like:" + likeForcedInit else "follow-affection(init0)") + " codeExplicit=" + (if (flatCodeExplicit) 1 else 0) + " poseRotate=" + (if (flive && !fposeFixed) 1 else 0) + " fx=overlay (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
+                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " tier=" + (if (ftierOverride >= 0) "override:" + ftierOverride else if (likeForcedInit in 0..2) "like:" + likeForcedInit else "follow-affection(init0)") + " codeExplicit=" + (if (flatCodeExplicit) 1 else 0) + " poseRotate=" + (if (flive && !fposeFixed) 1 else 0) + " webdefer=" + (if (webDefer) 1 else 0) + " fx=overlay (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
             } else {
                 renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp, ftier)
                 log("flatview: on code=" + fcode + " pose=" + fpose + " flattier=" + ftier + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
@@ -7191,6 +7195,10 @@ class MainActivity : AppCompatActivity() {
     private var flatRoomFallback = false
     /** 18d：--es flatcode 显式传入 → 尊重它（不被进房同步 aa 覆盖；flatroom A/B 用） */
     private var flatCodeExplicit = false
+    /** 18d-3：--ei webdefer 1 → flat 生效时不创建/加载隐藏 WebView（fallback 时再按需创建） */
+    private var webDefer = false
+    private fun webDeferActive(): Boolean =
+        webDefer && flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()
     /** A7：本次进房是否来自 ADV 剧本（fromAdv=true 时退出回日程，而非回标题）。 */
     @Volatile private var inSkinshipFromAdv = false
     /** EX254：拖动拖尾用独立 Surface（setZOrderOnTop，透明） */
@@ -7264,7 +7272,7 @@ class MainActivity : AppCompatActivity() {
     private fun fallbackSkinshipToNative(reason: String) {
         if (!inSkinship) return
         // 18d：flatroom 生效时角色由 GL flat 渲染，WebView 失败不影响房间：只隐藏 WebView 并记日志（不降级 native/不退出）
-        if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+        if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()) {
             AppLog.w("PMEmote", "skinship: WebView failure (" + reason + ") — flatroom active: keep flat character (WebView hidden)")
             try { skinWeb?.visibility = android.view.View.INVISIBLE } catch (t: Throwable) {}
             if (!renderer.skinshipOpen()) enterRoomNow(skinEnterGen)
@@ -8070,7 +8078,22 @@ class MainActivity : AppCompatActivity() {
         if (gen != skinEnterGen || !inSkinship) return
         if (!USE_WEBGL_CHARACTER) { enterRoomNow(gen); return }   // 已决定走 native 后备（--ei webfallback 1 或降级后）
         val w = skinWeb
-        if (w == null) { fallbackSkinshipToNative("webview null"); return }
+        if (w == null) {
+            // 18d-3：webdefer——隐藏 WebView 未创建（flat 原生）；flat 就绪即进房；flat 失败则按需创建 WebView 并加载（回退）
+            if (webDefer && flatRoomOn && !flatRoomFallback) {
+                if (renderer.flatRoomFailed()) {
+                    log("flatroom: webdefer fallback → create WebView on demand (flat failed: " + renderer.flatRoomFailReason() + ")")
+                    showSkinWeb(true, visible = false)
+                    ui.postDelayed({ waitPageReadyThenEnter(gen, tries) }, 120)
+                } else if (renderer.flatRoomLoaded() || tries >= 40) {
+                    enterRoomNow(gen)
+                } else {
+                    ui.postDelayed({ waitPageReadyThenEnter(gen, tries + 1) }, 80)
+                }
+                return
+            }
+            fallbackSkinshipToNative("webview null"); return
+        }
         try {
             w.evaluateJavascript("(window.__native && window.__native.ready && window.__native.ready()) ? 1 : 0") { r ->
                 ui.post {
@@ -8132,6 +8155,8 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             log("flatroom: flat init failed → fallback to WebView (reason=" + renderer.flatRoomFailReason() + ")")
             try {
+                // 18d-3：webdefer 下 WebView 还没建 → 此时按需创建并加载（flatRoomFallback=true → webDeferActive()=false）
+                if (skinWeb == null) showSkinWeb(true)
                 skinWeb?.visibility = android.view.View.VISIBLE
                 skinWeb?.bringToFront()
                 skinOverlay?.bringToFront()
@@ -8153,6 +8178,7 @@ class MainActivity : AppCompatActivity() {
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             log("flatroom: flat not loaded (timeout) → fallback to WebView")
             try {
+                if (skinWeb == null) showSkinWeb(true)
                 skinWeb?.visibility = android.view.View.VISIBLE
                 skinWeb?.bringToFront()
                 skinOverlay?.bringToFront()
@@ -8172,6 +8198,11 @@ class MainActivity : AppCompatActivity() {
         if (!USE_WEBGL_CHARACTER) { web?.visibility = android.view.View.GONE; return }
         if (!show) {
             web?.visibility = android.view.View.GONE
+            return
+        }
+        // 18d-3：webdefer——flat 生效且尚未失败时不创建/不加载 WebView（fallback 时 flatRoomFallback/flatRoomFailed 变化后再进来创建）
+        if (web == null && webDeferActive()) {
+            log("flatroom: webdefer → WebView 不创建/不加载（flat 原生；fallback 时按需创建加载）")
             return
         }
         // 首次触摸可能发生在 poll 之前；先按设备 density 置一个正确值（页面 bounds 是 CSS px）。
@@ -8692,6 +8723,10 @@ class MainActivity : AppCompatActivity() {
                 renderer.setSkinshipWebCharRect(a[0], a[1], c[0], c[1])
                 // 18d-1b：页面就绪后把 flatroom 当前档同步到页内（fallback 时 WebView 档位正确；flatroom 正常路径无副作用）
                 try { w.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
+                // 18d-3：回退 WebView 时同步房间当前套（flat 失败/超时回退后 WebView 显示正确套件）
+                if (flatRoomFallback) {
+                    try { w.evaluateJavascript("window.__dyn && __dyn.changeSuit && __dyn.changeSuit('" + skinSuit + "')", null) } catch (t: Throwable) {}
+                }
                 // 位移限制模式随进房/重进而定（页面重新加载会复位）
                 if (dragLimitMode != 0) {
                     w.evaluateJavascript("window.__dyn && __dyn.setDragLimit && __dyn.setDragLimit(" + dragLimitMode + ")", null)
