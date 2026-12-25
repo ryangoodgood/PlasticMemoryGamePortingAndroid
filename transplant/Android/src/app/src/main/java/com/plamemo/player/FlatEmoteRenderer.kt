@@ -550,6 +550,13 @@ class FlatEmoteRenderer(
         return floatArrayOf(charDxCss - x0, charDyCss - y0)
     }
     fun dragPos(): FloatArray = floatArrayOf(charDxCss, charDyCss)
+    /** Round5 M1：气泡偏移（舞台 px）——与官方页面 __native.charOffset 同口径：dy=(CAM_Y+charDy)/k、dx=charDx/k（不含取景基准） */
+    fun fukiOffsetStage(): FloatArray? {
+        if (surfW <= 0 || surfH <= 0) return null
+        val k = Math.min(surfW / 960f, surfH / 544f)
+        if (k <= 0f) return null
+        return floatArrayOf(charDxCss / k, (camDyCss + charDyCss) / k)
+    }
 
     private fun invMat(a: FloatArray): FloatArray? {
         val det = a[0] * a[3] - a[1] * a[2]

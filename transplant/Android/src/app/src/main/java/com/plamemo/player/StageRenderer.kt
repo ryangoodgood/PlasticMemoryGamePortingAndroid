@@ -675,6 +675,8 @@ class StageRenderer(
     fun flatDragBegin() { flatRoom?.dragBegin() }
     fun flatDragBy(dx: Float, dy: Float): FloatArray = flatRoom?.dragBy(dx, dy) ?: floatArrayOf(0f, 0f)
     fun flatDragPos(): FloatArray = flatRoom?.dragPos() ?: floatArrayOf(0f, 0f)
+    fun flatFukiOffsetStage(): FloatArray? = flatRoom?.fukiOffsetStage()
+    fun skinUiOverlayEnabled(): Boolean = skinUiOverlayOn
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {
         flatTierOverride = tierOverride

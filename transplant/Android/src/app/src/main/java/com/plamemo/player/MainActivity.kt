@@ -576,11 +576,11 @@ class MainActivity : AppCompatActivity() {
         //  - flatroom=1（S3-2 18a）：正常 GL 房间/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层），隐藏 WebView；
         //    flat 缺包/解析/GL 失败 → 自动恢复 WebView 角色并记录日志；flatview 仍优先。
         val fviewReq = debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1
-        // 18d-3：debug 包 flatroom 默认 on（--ei flatroom 0 回退 WebView；release 仍默认 WebView）；flatview 调试仍优先
+        // 18d-3 / Round5：flatroom 默认 on（debug 与 release 均默认；--ei flatroom 0 回退 WebView；flatview 调试仍优先）
         val flatroomExplicit = intent?.hasExtra("flatroom") == true
-        val froomReq = debugBuild && !fviewReq && (if (flatroomExplicit) (intent?.getIntExtra("flatroom", 0) ?: 0) == 1 else true)
-        // 18d-3：--ei webdefer 1：flat 生效时不创建/不加载 WebView（fallback 时按需创建加载）；默认仍建隐藏 WebView（双轨/日志）
-        webDefer = debugBuild && (intent?.getIntExtra("webdefer", 0) ?: 0) == 1
+        val froomReq = !fviewReq && (if (flatroomExplicit) (intent?.getIntExtra("flatroom", 0) ?: 0) == 1 else true)
+        // Round5：webdefer 默认 on（flatroom 生效时不再创建/加载 WebView；--ei webdefer 0 保留旧双轨隐藏 WebView；fallback 时按需建；legacy flatroom 0 不受影响）
+        webDefer = if (intent?.hasExtra("webdefer") == true) (intent?.getIntExtra("webdefer", 0) ?: 0) != 0 else true
         if (fviewReq || froomReq) {
             // 18d：flatroom 进真实房间默认套 = aa（与 skinSuit 默认一致）；flatview 调试默认 ab；--es flatcode 可覆盖（显式传入时进房不再强制同步 aa）
             flatCodeExplicit = intent?.hasExtra("flatcode") == true
@@ -7219,8 +7219,24 @@ class MainActivity : AppCompatActivity() {
      * 页面里角色的纵向偏移 = `CAM_Y + charDy`（CSS px，含缩放带来的相机平移和拖动）；
      * 换成舞台 px 要除以"舞台→CSS"的系数 k = min(cssW/960, cssH/544)。
      */
+    private var fukiOffLogAt = 0L
     private fun pollFukiOffset() {
         if (!USE_WEBGL_CHARACTER) return
+        // Round5 M1：flatroom 生效时由 flat 相机+拖拽位移给气泡偏移（webdefer 无 WebView；dual-track 隐藏 WebView 也收不到 flat 拖拽/相机）
+        // 位移口径与页面 __native.charOffset 一致：dy=(camDyCss+charDyCss)/k、dx=charDxCss/k（不含 FRAME_X/FRAME_Y 基础位，基准 0 = 与 legacy 同位置）
+        if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+            val off = renderer.flatFukiOffsetStage()
+            if (off != null) {
+                renderer.setSkinshipFukiOffsetStage(off[1])
+                renderer.setSkinshipFukiOffsetXStage(off[0])
+                val now = SystemClock.uptimeMillis()
+                if (now - fukiOffLogAt >= 200L) {
+                    fukiOffLogAt = now
+                    log("flatroom: fuki offset dx=" + "%.1f".format(off[0]) + " dy=" + "%.1f".format(off[1]) + " (stage; flat camDy+charDx/Dy; WebView=" + (if (skinWeb != null) 1 else 0) + ")")
+                }
+                return
+            }
+        }
         val w = skinWeb ?: return
         try {
             w.evaluateJavascript("(function(){ if(!window.__native||!__native.charOffset) return ''; " +
@@ -8141,9 +8157,10 @@ class MainActivity : AppCompatActivity() {
             // 18d-1b：隐藏 WebView 页内档位同步 flatroom 当前档（fallback 时 WebView 显示正确 C/B/A 待機ポーズ）；仅 flatroom
             if (flatRoomOn && renderer.flatRoomSet()) try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + renderer.flatRoomTierWanted() + ")", null) } catch (t: Throwable) {}
             if (flatRoomOn) ui.postDelayed({ checkFlatRoomFallback(0) }, 450)
-            pollSkinWebBounds(skinWeb ?: return@postDelayed, 0)
+            // Round5：skinTick 必须在 poll 之前起（webdefer 下 skinWeb==null；原先 ?: return@postDelayed 会跳过 skinTick → 气泡偏移 poll/重绘节拍不跑）
             ui.removeCallbacks(skinTick)
             ui.postDelayed(skinTick, 90)
+            skinWeb?.let { w -> pollSkinWebBounds(w, 0) }
         }, 34)
     }
 
@@ -8193,6 +8210,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Round5：overlay（面板/气泡/星屑/圈/帘子）+ 拖尾 Surface 的创建与前台化，与 WebView 创建解耦——
+     * webdefer 不建 WebView 时也必须调用；幂等（退出再进/回退重建都复用同一对 View）。
+     */
+    private fun ensureSkinshipOverlayViews() {
+        if (!uiOverlayWanted) {
+            // --ei uioverlay 0：退回 GL 画 UI（A/B 用；GL 层的 UI 会被角色挡住，属已知限制）
+            if (renderer.skinUiOverlayEnabled()) {
+                renderer.setSkinUiOverlay(false)
+                log("skinship: overlay OFF（A/B 模式，UI 退回 GL）")
+            }
+            return
+        }
+        if (skinOverlay == null) {
+            skinOverlay = SkinshipUiOverlay(this, renderer).also { it.barMask = barMaskWanted }
+            renderer.setSkinUiOverlay(true)
+            // 重绘由渲染器按"内容是否变化"驱动，不再每帧无条件 invalidate
+            val ov0 = skinOverlay!!
+            // EX252：overlay 改用 postInvalidate()（手势期间 animation frame 会被 Chrome 暂停 → 拖尾不重绘）
+            renderer.setSkinUiInvalidator { ov0.postInvalidate() }
+        }
+        val ov = skinOverlay!!
+        if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
+        ov.bringToFront()
+        // EX254：拖尾独立 Surface（透明、不消费触摸），压在角色层之上
+        if (skinDragFxView == null) {
+            skinDragFxView = SkinshipDragFxView(this, renderer).also {
+                rootView.addView(it, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
+        skinDragFxView?.visibility = android.view.View.VISIBLE
+        skinDragFxView?.bringToFront()
+        renderer.preloadDragFxBitmaps()
+    }
+
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {
         val web = skinWeb
         if (!USE_WEBGL_CHARACTER) { web?.visibility = android.view.View.GONE; return }
@@ -8200,6 +8252,9 @@ class MainActivity : AppCompatActivity() {
             web?.visibility = android.view.View.GONE
             return
         }
+        // Round5：overlay/拖尾视图与 WebView 解耦——webdefer（flat 原生、不建 WebView）也要创建
+        // （气泡/星屑/圈/换装面板/帘子/名字气泡都画在 SkinshipUiOverlay 上；原先只在建 WebView 的分支里创建 → webdefer 下全丢）
+        ensureSkinshipOverlayViews()
         // 18d-3：webdefer——flat 生效且尚未失败时不创建/不加载 WebView（fallback 时 flatRoomFallback/flatRoomFailed 变化后再进来创建）
         if (web == null && webDeferActive()) {
             log("flatroom: webdefer → WebView 不创建/不加载（flat 原生；fallback 时按需创建加载）")
@@ -8529,34 +8584,7 @@ class MainActivity : AppCompatActivity() {
             }
             rootView.addView(w, FrameLayout.LayoutParams(-1, -1))
             // EX149：面板类 UI 交给叠在 WebView 之上的 Canvas 层（GL 在 SurfaceView 里，永远在窗口之下）
-            if (!uiOverlayWanted) {
-                // --ei uioverlay 0：退回 GL 画 UI（A/B 用；GL 层的 UI 会被角色挡住，属已知限制）
-                renderer.setSkinUiOverlay(false)
-                log("skinship: overlay OFF（A/B 模式，UI 退回 GL）")
-            } else run {
-                if (skinOverlay == null) {
-                    skinOverlay = SkinshipUiOverlay(this, renderer).also { it.barMask = barMaskWanted }
-                    renderer.setSkinUiOverlay(true)
-                    // ① ①②：重绘由渲染器按"内容是否变化"驱动，不再每帧无条件 invalidate
-                    val ov0 = skinOverlay!!
-                    // EX252：overlay 原来用 postInvalidateOnAnimation（等下一帧），但 **触摸手势期间
-                    // Chrome/View 的 animation frame 会被暂停** ⇒ 拖动中 overlay 一帧都不重绘（拖尾看不见）。
-                    // 改成 postInvalidate()：仍是变化驱动，只是不等 animation frame。
-                    renderer.setSkinUiInvalidator { ov0.postInvalidate() }
-                }
-                val ov = skinOverlay!!
-                if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
-                ov.bringToFront()
-                // EX254：拖尾独立 Surface（透明、不消费触摸），压在 WebView 之上
-                if (skinDragFxView == null) {
-                    skinDragFxView = SkinshipDragFxView(this, renderer).also {
-                        rootView.addView(it, FrameLayout.LayoutParams(-1, -1))
-                    }
-                }
-                skinDragFxView?.visibility = android.view.View.VISIBLE
-                skinDragFxView?.bringToFront()
-                renderer.preloadDragFxBitmaps()
-            }
+            ensureSkinshipOverlayViews()
             skinWeb = w
             // EX227：星屑由页面画（角色同一层才能加法）。参数直接用数据的 prt，页面按 21 帧时间轴跑。
             renderer.onSkinshipStarFx = { sx, sy, n, vmin, zmin, zmax, life, opa, zoomVel, spread ->
