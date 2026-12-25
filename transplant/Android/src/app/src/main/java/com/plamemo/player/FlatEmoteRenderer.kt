@@ -26,6 +26,7 @@ class FlatEmoteRenderer(
     private val room: Boolean = false, private val live: Boolean = false,
     private val liveStop: Int = 0, private val clockOn: Boolean = false,
     private val tier: Int = 0,
+    private val poseFixed: Boolean = false,
 ) {
     private val tag = "PMEmote"
     // 18d：运行时切换（UI 线程 request* → GL 线程 applySwitch 重建 evaluator/scene；换 code 时释放旧 bundle 与贴图）
@@ -44,6 +45,63 @@ class FlatEmoteRenderer(
     fun currentTier(): Int = curTier
     fun pendingSwitch(): Boolean = wantCode != null || wantTier >= 0 || wantPose >= 0
     fun lastSwitchFail(): String = switchFail ?: ""
+    // 18d-2a：布局导出（StageRenderer 用它算 8 区命中模型变换）：[scalePx, ox, oy, surfW, surfH]；未布局 → null
+    fun layoutInfo(): FloatArray? =
+        if (surfW > 0 && surfH > 0 && scalePx > 0f) floatArrayOf(scalePx, ox, oy, surfW.toFloat(), surfH.toFloat()) else null
+    // 18d-2a：flat 反应微动（"head"→react_head / 其他→react；6 帧×100ms，k=1-gi/5，结束回 idle）
+    @Volatile private var reactZone: String = ""
+    private var reactStartMs = 0L
+    fun playReaction(zone: String) {
+        if (!live) { AppLog.i(tag, "flat: react ignored (static live=0) zone=" + zone); return }
+        reactZone = if (zone == "head") "head" else "body"
+        reactStartMs = SystemClock.uptimeMillis()
+        AppLog.i(tag, "flat: react start zone=" + reactZone + " (6 phases x100ms k=1-gi/5; " +
+            (if (reactZone == "head") "head_UD+6k head_LR-7k hair_LR-6k face_cheek=1" else "head_UD-13k head_LR+2k hair_LR+9k hair_UD-5k") + ")")
+    }
+    // 18d-1c：live 房间待机姿势轮换（官方 index.html 907-945：bag[0..4] 洗牌、随机 wait [5000,7000,9000]ms、
+    // 避开上一 pose、tier 切换重置随机 wait、反应期间不轮换、换姿势 loop 重置；--ei flatpose 固定/--ei flatlivestop 时关闭）
+    private val poseRotate = room && live && !poseFixed && liveStop <= 0
+    private val poseBag = ArrayList<Int>()
+    private var poseWaitNextMs = 0L
+    private var poseScheduled = false
+    private var posePostponedLogged = false
+    private val poseRnd = java.util.Random()
+    private fun poseWaitMs(): Long = when (poseRnd.nextInt(3)) { 0 -> 5000L; 1 -> 7000L; else -> 9000L }
+    private fun refillPoseBag() { poseBag.clear(); for (i in 0..4) poseBag.add(i); poseBag.shuffle(poseRnd) }
+    private fun resetPoseRotation(why: String) {
+        if (!poseRotate) return
+        refillPoseBag()
+        val w = poseWaitMs()
+        poseWaitNextMs = SystemClock.uptimeMillis() + w
+        poseScheduled = true
+        posePostponedLogged = false
+        AppLog.i(tag, "flatroom: standby wait " + w + "ms (" + why + "; bag=" + poseBag + "; rotate=" + (if (poseFixed) 0 else 1) + ")")
+    }
+    private fun maybeRotatePose() {
+        if (!poseRotate || !inited) return
+        val now = SystemClock.uptimeMillis()
+        if (!poseScheduled) { resetPoseRotation("init"); return }
+        if (now < poseWaitNextMs) return
+        if (reactStartMs > 0L) {
+            if (!posePostponedLogged) { posePostponedLogged = true; AppLog.i(tag, "flatroom: standby rotate postponed (reacting)") }
+            poseWaitNextMs = now + 600L
+            return
+        }
+        var n = -1
+        var guard = 0
+        while (guard++ < 10) {
+            if (poseBag.isEmpty()) refillPoseBag()
+            val c = poseBag.removeAt(0)
+            if (c != curPose) { n = c; break }
+        }
+        if (n < 0) { resetPoseRotation("bag-empty"); return }
+        val w = poseWaitMs()
+        poseWaitNextMs = now + w
+        posePostponedLogged = false
+        val label = "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (n < 10) "0" + n else "" + n)
+        AppLog.i(tag, "flatroom: pose -> " + n + " (" + label + "; standby rotate; next wait=" + w + "ms; bag=" + poseBag + ")")
+        wantPose = n
+    }
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
     private val tick = tick.coerceAtLeast(0)
     // S2.2：物理（tick>0 且 flatphys!=0 时启用）；flatpscale>0 覆盖物理锚点 player scale 为 N/100（调试；0=用 layout scale）
@@ -260,8 +318,15 @@ class FlatEmoteRenderer(
                 " exp=" + exp + (if (live) " live=1" else ""))
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
-            AppLog.i(tag, "flat: timeline main=好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" + curPose else "" + curPose) +
+            val poseLabel = "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" + curPose else "" + curPose)
+            AppLog.i(tag, "flat: timeline main=" + poseLabel +
                 "@t=0 diff=待機ループ02(loop 0..181) tick=" + tick + " (每 tick=1/60s 推进一次；tick=0 同 S1 freeze) pose=" + curPose + " tier=" + curTier)
+            if (room) {
+                AppLog.i(tag, "flatroom: loaded code=" + curCode + " slots=" + texId.keys + " icons=" + bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
+                    " tier=" + curTier + " pose=" + curPose + " live=" + (if (live) 1 else 0) + " reuseBundle=" + (if (reuse) 1 else 0) + " total=" + (SystemClock.uptimeMillis() - t0) + "ms")
+                AppLog.i(tag, "flatroom: timelines main=" + poseLabel + " loop=待機ループ02")
+                AppLog.i(tag, "flatroom: tier -> " + curTier + " pose -> " + poseLabel)
+            }
             // 绘制顺序（z 升序）：分块打日志，便于与 reviewer 的 expected_ab_pose0_order.txt 对账
             val ol = res.orderLog
             var oi = 0
@@ -321,6 +386,12 @@ class FlatEmoteRenderer(
             switchFail = null
             AppLog.i(tag, "flat: switch ok code=" + oldCode + "->" + curCode + " tier=" + oldTier + "->" + curTier + " pose=" + oldPose + "->" + curPose +
                 " total=" + (SystemClock.uptimeMillis() - t0) + "ms live=" + (if (live) 1 else 0))
+            if (room) {
+                if (curTier != oldTier) AppLog.i(tag, "flatroom: tier -> " + curTier + " (from " + oldTier + ")")
+                if (curPose != oldPose || curCode != oldCode) AppLog.i(tag, "flatroom: pose -> " + "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" else "") + curPose)
+                // 18d-1c：官方口径 setTier 重置随机 wait；换套也重置（新套随机 bag）
+                if (curTier != oldTier || curCode != oldCode) resetPoseRotation(if (curTier != oldTier) "tier " + oldTier + "->" + curTier else "code " + oldCode + "->" + curCode)
+            }
             return
         }
         // 失败：记录原因；尝试恢复旧套（保持旧套显示）
@@ -698,6 +769,11 @@ class FlatEmoteRenderer(
                 " geom=" + geom.size + " build=" + buildMs + "ms masks=" + masks.size + " maskReady=" + maskReady +
                 " bg=" + Math.round(bg * 255f) + (if (room) " room=1(noClear)" else ""))
         }
+        // 18d-1c：待机姿势轮换（live 房间；反应期间顺延；--ei flatpose 固定/--ei flatlivestop 关闭）
+        if (poseRotate) {
+            maybeRotatePose()
+            if (wantPose >= 0) applySwitch()
+        }
         // 18e roomLive：每帧推进 1 tick（stepOne）→ 重求场景 → 重建几何（tick 变）→ mask 每 tick 重画（FBO 复用）
         var liveEvalMs = 0L
         var liveGeomMs = 0L
@@ -720,6 +796,18 @@ class FlatEmoteRenderer(
                             var steps = 1
                             if (liveStop > 0) steps = minOf(steps, liveStop - evTick)
                             while (steps-- > 0) { ev.stepOne(); evTick++; liveSteps++ }
+                        }
+                    }
+                    // 18d-2a：反应微动（6 帧×100ms；k=1-gi/5；结束回 idle）——每帧注入 evaluator ev（GL 线程）
+                    if (reactStartMs > 0L) {
+                        val el = (SystemClock.uptimeMillis() - reactStartMs).toFloat()
+                        val gi = (el / 100f).toInt()
+                        if (gi >= 6) {
+                            ev.setReaction("", 0f)
+                            reactZone = ""; reactStartMs = 0L
+                            AppLog.i(tag, "flat: react end (idle)")
+                        } else {
+                            ev.setReaction(reactZone, 1f - gi / 5f)
                         }
                     }
                     val te1 = System.nanoTime()

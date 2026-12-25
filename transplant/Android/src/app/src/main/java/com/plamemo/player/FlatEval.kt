@@ -682,6 +682,30 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             }
         }
         for ((k, v) in physVals) ev[k] = v
+        // 18d：flatroom 反应微动（body=react / head=react_head；参数同 exportGeoSet：k=1-gi/5 六帧衰减）
+        val rk = reactK
+        if (rk > 0f) {
+            if (reactZone == "head") {
+                ev["head_UD"] = (ev["head_UD"] ?: 0f) + 6f * rk
+                ev["head_LR"] = (ev["head_LR"] ?: 0f) - 7f * rk
+                ev["hair_LR"] = (ev["hair_LR"] ?: 0f) - 6f * rk
+                ev["face_cheek"] = 1f
+            } else {
+                ev["head_UD"] = (ev["head_UD"] ?: 0f) - 13f * rk
+                ev["head_LR"] = (ev["head_LR"] ?: 0f) + 2f * rk
+                ev["hair_LR"] = (ev["hair_LR"] ?: 0f) + 9f * rk
+                ev["hair_UD"] = (ev["hair_UD"] ?: 0f) - 5f * rk
+            }
+        }
+    }
+
+    /** 18d：flatroom 反应微动（Zone: "head"/"body"；k: 1..0）。立即重算 ev 使当帧可见（GL 线程调用）。 */
+    @Volatile private var reactZone: String = ""
+    @Volatile private var reactK: Float = 0f
+    fun setReaction(zone: String, k: Float) {
+        reactZone = zone
+        reactK = k
+        refreshEv()
     }
 
     /** 18b：selector 输出由 applySelectorTarget + advanceGraph 维护（fade_* 过渡）；此处保持调用点（ev 已含 vars）。 */

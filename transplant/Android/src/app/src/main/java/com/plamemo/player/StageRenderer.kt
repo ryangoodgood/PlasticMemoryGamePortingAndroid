@@ -653,11 +653,17 @@ class StageRenderer(
     /** 18d：>=0 = --ei flattier 调试覆盖（不跟随好感度）；-1 = 跟随好感度（setSkinshipAffection 上限 / 点脸当前档） */
     private var flatTierOverride = -1
     private var flatRoomReadyLogged = false
-    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1) {
+    /** 18d-1b：flatroom 当前生效档（setSkinshipAffection=上限 / 点脸=当前档；供隐藏 WebView __dyn.setTier 同步与日志） */
+    @Volatile private var flatTierCur = 0
+    private var flatCanvasLogged = false
+    fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
+    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {
         flatTierOverride = tierOverride
-        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn, tier = if (tierOverride >= 0) tierOverride else tier)
+        flatTierCur = if (tierOverride >= 0) tierOverride else tier.coerceIn(0, 2)
+        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn, tier = flatTierCur, poseFixed = poseFixed)
         flatRoomPrepared = false
         flatRoomReadyLogged = false
+        flatCanvasLogged = false
     }
     fun flatRoomSet(): Boolean = flatRoom != null
     fun flatRoomLoaded(): Boolean = flatRoom?.loaded() ?: false
@@ -1109,6 +1115,27 @@ class StageRenderer(
             // 黑罩（drawFadeOverlay）仍盖在最上；overlay Canvas/SkinshipDragFxView 是更上层的 View，自然在角色之上。
             if (flatRoom != null && skinshipOpen() && !flatRoomFailed()) {
                 try { flatRoom?.draw(surfW, surfH) } catch (t: Throwable) { AppLog.e("PMEmote", "flatroom: draw err " + t.message, t) }
+                // 18d-2a：把 flat 布局投影导给 8 区命中（stageToModel）：flat 投影 screen = canvas/2 + coord + model*scale（coord=(ox-W/2,oy-H/2)）
+                // stageToModel: px=x*MW/960, py=y*MH/544；取 MW/MH=960k/544k、cx=ox-offX-MW/2、cy=oy-offY-MH/2（k/off=舞台→屏 letterbox）
+                // ⇒ model=((stage*k+off)-ox)/scale ⇒ 与 flat 屏幕投影一致（任意 letterbox 宽高比都成立）
+                try {
+                    val li = flatRoom?.layoutInfo()
+                    if (li != null && !flatCanvasLogged) {
+                        flatCanvasLogged = true
+                        AppLog.i("PMEmote", "flatroom: canvas=" + surfW + "x" + surfH + " layout: scalePx=" + String.format("%.4f", li[0]) +
+                            " ox=" + String.format("%.1f", li[1]) + " oy=" + String.format("%.1f", li[2]) +
+                            " (flat model→dev: dev=(ox+mx*scale,oy+my*scale); 8 区 hit 走 flat 模型变换)")
+                    }
+                    if (li != null) {
+                        val sc = li[0]; val fox = li[1]; val foy = li[2]
+                        val fw = surfW.toFloat(); val fh = surfH.toFloat()
+                        val kk = minOf(fw / 960f, fh / 544f)
+                        val offX = (fw - 960f * kk) / 2f
+                        val offY = (fh - 544f * kk) / 2f
+                        val mw = 960f * kk; val mh = 544f * kk
+                        setSkinshipModelTransform(sc, fox - offX - mw / 2f, foy - offY - mh / 2f, mw, mh, 1f)
+                    }
+                } catch (t: Throwable) { AppLog.e("PMEmote", "flatroom: model transform err " + t.message, t) }
             }
             drawFadeOverlay()                        // EX23：淡出到黑的罩子
             if (lineDbgOn) linePixelProbe()          // EX28-③：本帧画完后沿选中行读一次像素
@@ -11797,6 +11824,7 @@ class StageRenderer(
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
         // 18d：flatroom 角色档位联动（好感度上限 C/B/A）；--ei flattier 调试覆盖时不跟随
+        flatTierCur = tier.coerceIn(0, 2)
         if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(tier.coerceIn(0, 2))
         // 用户 2026-11-12：进小屋时**当前好感度从最低档(0)起步**，左侧刻度也指最低；
         // 解锁上限（能点哪几张脸）仍按存档 tier。PC 的 tempLikability 本等于存档档位，这里按用户要求覆盖。
@@ -11816,6 +11844,7 @@ class StageRenderer(
         skinLikeT0 = android.os.SystemClock.uptimeMillis()
         skinUiT0 = android.os.SystemClock.uptimeMillis()
         // 18d：flatroom 跟随点脸档位（C/B/A 待機ポーズ）
+        flatTierCur = i.coerceIn(0, 2)
         if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(i.coerceIn(0, 2))
         AppLog.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")" + (if (flatRoom != null && flatTierOverride < 0) " (flatroom tier→" + i + ")" else ""))
         return i
@@ -12570,6 +12599,14 @@ class StageRenderer(
         skinReactStartMs = android.os.SystemClock.uptimeMillis()
         skinGeoReactStart = skinReactStartMs
         skinGeoReactName = skinReactActiveName ?: ""
+        // 18d-2a：flatroom 反应微动（head→react_head / body→react；6 帧×100ms k=1-gi/5；head 加 face_cheek）
+        val fr = flatRoom
+        if (fr != null && !flatRoomFailed()) {
+            fr.playReaction(zone)
+            AppLog.i("PMEmote", "skinship: react " + zone + " (flatroom micro-motion: " +
+                (if (zone == "head") "react_head head_UD+6k head_LR-7k hair_LR-6k face_cheek=1" else "react head_UD-13k head_LR+2k hair_LR+9k hair_UD-5k") +
+                "; 6x100ms k=1-gi/5)")
+        }
     }
 
     /** GL 线程：每帧最多上传一张 */
@@ -12745,8 +12782,10 @@ class StageRenderer(
             }
             // EX301：alpha 说"这里有角色像素"、8 个矩形却都没命中（姿势偏离静息姿态）⇒ 取**最近的区**，
             // 比旧行为（交给调用方 `?: "body"` 兜底）更接近 PC 的逐帧形状包含测试。
-            if (skinHitAlpha > SKIN_ALPHA_MIN) {
-                val nz = nearestHitZone(m)
+            // 18d-2a：alpha 不可用（-1，flatroom 跳过隐藏 WebView 探针）也走最近区（8 区矩形 + 最近区）；
+            // alpha 未知时收紧到 40 模型 px（≈58 设备px）：只吸附姿势偏移的边缘，背景里点不触发（"点角色外不触发"）
+            if (skinHitAlpha > SKIN_ALPHA_MIN || skinHitAlpha < 0) {
+                val nz = nearestHitZone(m, if (skinHitAlpha < 0) 40f else 150f)
                 if (nz != null) {
                     if (skinZoneDbg++ < 12) AppLog.i("PMEmote",
                         "skinship: zone 最近区 " + nz + " m=" + m[0].toInt() + "," + m[1].toInt())
@@ -12793,8 +12832,8 @@ class StageRenderer(
     /** alpha ≤ 该值视为"空隙"（预乘/抗锯齿把边缘压到个位数） */
     private val SKIN_ALPHA_MIN = 8
 
-    /** 8 个命中矩形里离 (mx,my) 最近的那个；超过 150 模型 px 认为"离人太远"⇒ null */
-    private fun nearestHitZone(m: FloatArray): String? {
+    /** 8 个命中矩形里离 (mx,my) 最近的那个；超过 maxDist 模型 px 认为"离人太远"⇒ null（默认 150） */
+    private fun nearestHitZone(m: FloatArray, maxDist: Float = 150f): String? {
         val zones = loadHitZones() ?: return null
         var best: String? = null
         var bestD = Float.MAX_VALUE
@@ -12806,7 +12845,7 @@ class StageRenderer(
             if (d < bestD) { bestD = d; best = name }
         }
         val b = best ?: return null
-        if (bestD > 150f * 150f) return null
+        if (bestD > maxDist * maxDist) return null
         return when (b) {
             "arm_la", "arm_lb" -> "arm_l"
             "arm_ra", "arm_rb" -> "arm_r"
