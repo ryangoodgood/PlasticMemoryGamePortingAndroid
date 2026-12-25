@@ -244,6 +244,10 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private val tagMains = ArrayList<Timeline>()
     private val tagDiffs = ArrayList<Timeline>()
     private var tagsApplied = false
+    /** EX658：软复位临时 main（RESET_LABEL = motion_表情_頭部_身体初期化；t0=0,t12 hold ⇒ 11 tick 回 0）；播完/下次复位清掉 */
+    private var resetTl: Timeline? = null
+    /** EX658：RESET_LABEL（官方 endReact 的 RESET_LABEL；data 实测存在） */
+    private val RESET_LABEL = "motion_表情_頭部_身体初期化"
 
     private fun bump(k: String) { if (lightMode) return; stats[k] = (stats[k] ?: 0) + 1 }
 
@@ -493,6 +497,23 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (am != null && bm != null) {
             st.mesh = am.interpolated(bm, tt)
             st.meshInterp = true
+        } else if (am != null && bm == null) {
+            // EX658（口型第三档）：type3 → 下一帧无 mesh（口_笑/口_基礎 t36 meshB → t60 同 icon 无 mesh=identity）。
+            // 旧实现 bm==null 直接不插值 ⇒ 36..60 整段停在 meshB（talk≥3 全同形 → 只剩闭/开两档）。
+            // 官方：36..60 从 meshB 渐回**同 icon 的 identity**（零位移 = 控制点回到网格 identityCp()；注意本 Patch.cp 是绝对网格坐标，
+            // deviation()=|cp-grid|，不是 FloatArray 全 0——全 0 会把网格塌到左上角）。icon 不同时保持旧逻辑；tt=1 释放 mesh。
+            val curIcon = st.content?.optString("icon", "") ?: ""
+            val nextIcon = ns.content?.optString("icon", "") ?: ""
+            if (curIcon.isNotEmpty() && curIcon == nextIcon) {
+                if (tt >= 1f - 1e-5f) {
+                    st.mesh = null
+                    st.meshInterp = false
+                } else {
+                    val zeroDisp = Patch(identityCp(), am.domain)
+                    st.mesh = am.interpolated(zeroDisp, tt)
+                    st.meshInterp = true
+                }
+            }
         }
     }
 
@@ -952,7 +973,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // 重置全部运行态（同一 evaluator 可反复 begin）
         vars.clear(); ev.clear(); physVals.clear()
         ordinaryTargets = HashMap()
-        tagMains.clear(); tagDiffs.clear(); tagsApplied = false
+        tagMains.clear(); tagDiffs.clear(); tagsApplied = false; resetTl = null
         physLines = ArrayList()
         lastPhysAnchors.clear(); lastStepAnchors.clear(); lastStepOuts.clear()
         anchorKeysBuilt = false; anchorKeys.clear(); keyStack.clear()
@@ -1006,6 +1027,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // EX656：fuki 标签 main（并行）/ diff（叠加）推进
         if (tagMains.isNotEmpty()) for (i in 0 until tagMains.size) progressTimeline(tagMains[i], 1f)
         if (tagDiffs.isNotEmpty()) for (i in 0 until tagDiffs.size) progressTimeline(tagDiffs[i], 1f)
+        // EX658：软复位 RESET 临时 main 推进（t12 后 finished，其 11t 目标由 progressOrdinaryTargets 继续走完）
+        val rt = resetTl
+        if (rt != null) { progressTimeline(rt, 1f); if (rt.finished) resetTl = null }
         progressOrdinaryTargets(1f)
         advanceGraph(1f)
         applyControls(1f)
@@ -1141,38 +1165,42 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     }
 
     /**
-     * EX656：fuki 结束/取消 —— 清 tag（@m/@d/@o）并把基础态复位到当前档的待机（官方 endReact → stopTagTimelines + RESET_LABEL + loop + playPose）。
-     * 复位口径同 begin() 的运行态重置（vars/ev/controls/selector + main/diff 基础时间线 seek 0），但保留 tickNow/物理/pose/tier/talkVal；
-     * 没播过 tag 时不动基础态（避免无标签台词结束时无谓重启姿态）。
+     * EX656/EX658：fuki 结束/取消 —— 清 tag（@m/@d/@o）并**软复位**回当前档待机（官方 endReact：
+     * stopTagTimelines → RESET_LABEL=motion_表情_頭部_身体初期化（t0=0,t12 hold ⇒ 11 tick≈183ms 从当前值缓回 0）→ playDiff(loop) → playPose（t0..t33 ⇒ 32 tick≈533ms））。
+     * 关键：**不清 vars/ev、不复位 eyeGraph/browGraph/selector**（保留当前值，从当前值缓动回去，不瞬切）；只清 ordinaryTargets 与时间线游标/目标；
+     * RESET 作为临时 main 先下命令（负责 pose 不含的 move_UD/LR、face_eye_hi、face_tears 等 11 tick 回 0），随后 pose main 从 0 重新下命令覆盖共享变量为 32 tick 目标；
+     * loop diff 清 out 后从 0 重新下命令（tag diff 已去掉）。保留 tickNow/物理/pose/tier/talkVal/反应微动；没播过 tag 返回 false 不动。
      * @return 是否真的做了复位
      */
     fun stopTagsReset(): Boolean {
-        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty()
-        tagMains.clear(); tagDiffs.clear(); tagsApplied = false
+        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null
+        tagMains.clear(); tagDiffs.clear(); tagsApplied = false; resetTl = null
         if (!had) return false
-        vars.clear(); ev.clear()
         ordinaryTargets = HashMap()
-        scalarTrans.clear()
-        val vl = meta.optJSONArray("variableList")
-        if (vl != null) for (i in 0 until vl.length()) {
-            val v = vl.optJSONObject(i) ?: continue
-            vars.putIfAbsent(v.optString("label", ""), 0f)
+        val main = mainState
+        if (main != null) {
+            // 只重置游标/目标/时间；⚠️ main.out 就是 vars 的引用（begin 传的 vars），绝不能 clear（会清掉当前值）
+            main.elapsed = 0f; main.finished = false
+            main.cursors.fill(-1); main.targets.fill(null)
         }
-        eyeGraph = 0f; eyeGStart = 0f; eyeGTarget = 0f; eyeGElapsed = 0f; eyeGDur = 0f; eyeGEasing = 0f
-        browGraph = 0f; browGStart = 0f; browGTarget = 0f; browGElapsed = 0f; browGDur = 0f; browGEasing = 0f
-        browRoute = false
-        setupControls()
-        vars[armLabel] = 0f
-        for (j in selOpts.indices) vars[selOpts[j].label] = if (j == 0) selOpts[j].on else selOpts[j].off
-        val main = buildTimeline(mainLabel, false, vars)
-        val diff = buildTimeline(diffLabel, true, HashMap())
-        mainState = main
-        diffState = diff
+        val diff = diffState
+        if (diff != null) {
+            diff.elapsed = 0f; diff.finished = false
+            diff.cursors.fill(-1); diff.targets.fill(null); diff.out.clear()
+        }
+        // 1) RESET 临时 main：t0 帧 value=0 + 下一帧 t12 hold ⇒ issueOrdinary 的 dur = 12-0-1 = 11 tick，从当前值缓回 0
+        val reset = buildTimeline(RESET_LABEL, false, HashMap())
+        if (reset != null) { resetTl = reset; seekOrdinary(reset, 0f) }
+        // 2) pose main 从 0 重新下命令：共享变量后写覆盖为 pose 的 32 tick 目标（从当前值缓动）；RESET 独有的变量保留 11 tick 目标
         if (main != null) seekOrdinary(main, 0f)
+        // 3) loop diff 从 0 重新下命令（out 已清；tag diff 已去掉）
         if (diff != null) seekTimeline(diff, 0f)
         refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
         return true
     }
+    /** 调试采样（软复位平滑回落证据）：当前 ev 里若干变量值 */
+    fun debugVars(vararg names: String): String =
+        names.joinToString(" ") { n -> n + "=" + String.format(java.util.Locale.US, "%.2f", ev[n] ?: 0f) }
     fun isTagActive(): Boolean = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty()
 
     /** 普通时间线的 seek(0)：命令写入共享 vars + ordinaryTargets（每 tick 末尾推进）。 */

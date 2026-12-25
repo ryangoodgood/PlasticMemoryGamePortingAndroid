@@ -92,17 +92,41 @@ class FlatEmoteRenderer(
             }
         }
     }
-    /** fuki 结束/触摸取消：清 tag 并把基础态复位（官方 endReact 的 stopTagTimelines + RESET_LABEL + loop + playPose） */
+    /** fuki 结束/触摸取消：清 tag + 软复位（EX658：官方 endReact 的 stopTagTimelines + RESET_LABEL(11t) + loop + playPose(32t)，从当前值缓动不瞬切） */
     fun endFlatReaction() {
         pendingFlatOps.add {
             fukiReacting = false
             val ev = eval
+            val pre = ev?.debugVars(*RESET_SAMPLE_VARS) ?: ""
             val had = ev?.stopTagsReset() ?: false
-            AppLog.i(tag, "flatroom: tags reset (had=" + (if (had) 1 else 0) + "; reacting=0; base main/diff seek 0; tick=" + (ev?.currentTick() ?: -1) + ")")
+            val now = SystemClock.uptimeMillis()
+            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff seek 0; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
+            if (had) {
+                AppLog.i(tag, "flatroom: reset pre  " + pre)
+                resetSampleAt = now; resetSampleUntil = now + 920L; resetSampleNext = now + 170L; resetSampleN = 0
+            }
             // EX656（R3 parity）：reacting 期间 maybeRotatePose 把下次等待压成 now+600ms；fuki 结束要按页面 endReact 口径重置轮换计时
             // （新随机 wait 5/7/9s + 重洗 bag；只在这里做一次；日志 flatroom: standby wait ... (fuki end)）
             if (room) resetPoseRotation("fuki end")
         }
+    }
+    /** EX658 软复位平滑回落采样：endFlatReaction 后 ~0.9s 内每 ~170ms 打一行（pre → +170..+910ms），证明变量是渐回而非瞬切 */
+    private val RESET_SAMPLE_VARS = arrayOf("face_eye_open", "face_eyebrow", "face_eye_hi", "face_cheek", "face_tears", "face_mouth", "head_UD", "head_slant", "body_UD", "move_UD")
+    private var resetSampleUntil = 0L
+    private var resetSampleNext = 0L
+    private var resetSampleAt = 0L
+    private var resetSampleN = 0
+    private fun sampleResetVars() {
+        val until = resetSampleUntil
+        if (until == 0L) return
+        val now = SystemClock.uptimeMillis()
+        if (now >= until) { resetSampleUntil = 0L; return }
+        if (now < resetSampleNext) return
+        val ev = eval
+        if (ev == null) { resetSampleUntil = 0L; return }
+        resetSampleN++
+        resetSampleNext = now + 170L
+        AppLog.i(tag, "flatroom: reset +" + (now - resetSampleAt) + "ms " + ev.debugVars(*RESET_SAMPLE_VARS))
     }
     fun clearFlatTags(why: String) {
         pendingFlatOps.add {
@@ -1176,6 +1200,7 @@ class FlatEmoteRenderer(
             }
         }
         frames++
+        sampleResetVars()
         val vp = IntArray(4)
         GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
