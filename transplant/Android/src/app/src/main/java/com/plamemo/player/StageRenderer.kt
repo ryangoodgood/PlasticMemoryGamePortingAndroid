@@ -678,6 +678,11 @@ class StageRenderer(
     fun flatFukiOffsetStage(): FloatArray? = flatRoom?.fukiOffsetStage()
     /** EX655：口型 face_talk → flat（webdefer 无 WebView 时由 flat 自己注入；legacy/回退仍走页面 setVar） */
     fun setFlatTalk(v: Float) { flatRoom?.setTalk(v) }
+    /** EX656：fuki 内联标签 @m/@d/@o → flat（main 并行 / diff 叠加；legacy/回退仍走页面 __dyn.tag） */
+    fun playFlatTag(type: String, idx: Int) { flatRoom?.playFlatTag(type, idx) }
+    fun beginFlatFuki() { flatRoom?.beginFlatFuki() }
+    fun endFlatReaction() { flatRoom?.endFlatReaction() }
+    fun clearFlatTags(why: String) { flatRoom?.clearFlatTags(why) }
     fun skinUiOverlayEnabled(): Boolean = skinUiOverlayOn
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {

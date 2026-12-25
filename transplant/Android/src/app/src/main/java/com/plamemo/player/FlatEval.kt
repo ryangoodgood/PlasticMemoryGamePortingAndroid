@@ -240,6 +240,10 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var ordinaryTargets = HashMap<String, Target>()
     private var diffState: Timeline? = null
     private var mainState: Timeline? = null
+    // EX656：fuki 内联标签（@m 表情 / @d 差分 / @o 动作）—— main 标签并行写全局 vars/controls/targets；diff 标签加性叠加（同官方 _tagMains/_tagDiffs）
+    private val tagMains = ArrayList<Timeline>()
+    private val tagDiffs = ArrayList<Timeline>()
+    private var tagsApplied = false
 
     private fun bump(k: String) { if (lightMode) return; stats[k] = (stats[k] ?: 0) + 1 }
 
@@ -537,7 +541,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         val authoredLast = ff(e, "lastTime", -1f)
         val last = if (authoredLast >= 0f) authoredLast else parsedLast
-        return Timeline(label, diff, ff(e, "loopBegin", -1f), ff(e, "loopEnd", -1f), last, varsList, out)
+        // EX656：entry 的 diff 字段决定 Timeline.diff（tag 用 entry 最稳；缺省回退调用方传的 diff）
+        val isDiff = if (e.has("diff") && !e.isNull("diff")) ii(e, "diff", 0) != 0 else diff
+        return Timeline(label, isDiff, ff(e, "loopBegin", -1f), ff(e, "loopEnd", -1f), last, varsList, out)
     }
 
     private fun issue(tl: Timeline, vi: Int, frameIdx: Int, cmdTime: Float) {
@@ -651,6 +657,8 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         for ((k, v) in vars) ev[k] = v
         val d = diffState
         if (d != null) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v
+        // EX656：fuki 内联 diff 标签（@d）叠加在 loop diff 之上、clamp/物理之前（官方 playDiff blend=1）
+        if (tagDiffs.isNotEmpty()) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v
         // 18b：clampControl（在 loop 叠加之后、物理覆盖之前；物理输出之后不再 clamp）
         if (clamps.isNotEmpty()) {
             val halfPi = (Math.PI / 2.0).toFloat()
@@ -944,6 +952,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // 重置全部运行态（同一 evaluator 可反复 begin）
         vars.clear(); ev.clear(); physVals.clear()
         ordinaryTargets = HashMap()
+        tagMains.clear(); tagDiffs.clear(); tagsApplied = false
         physLines = ArrayList()
         lastPhysAnchors.clear(); lastStepAnchors.clear(); lastStepOuts.clear()
         anchorKeysBuilt = false; anchorKeys.clear(); keyStack.clear()
@@ -994,6 +1003,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val diff = diffState
         if (main != null) progressTimeline(main, 1f)
         if (diff != null) progressTimeline(diff, 1f)
+        // EX656：fuki 标签 main（并行）/ diff（叠加）推进
+        if (tagMains.isNotEmpty()) for (i in 0 until tagMains.size) progressTimeline(tagMains[i], 1f)
+        if (tagDiffs.isNotEmpty()) for (i in 0 until tagDiffs.size) progressTimeline(tagDiffs[i], 1f)
         progressOrdinaryTargets(1f)
         advanceGraph(1f)
         applyControls(1f)
@@ -1093,6 +1105,75 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         return floatArrayOf(wx, wy)
     }
+
+    // ---- EX656：fuki 内联标签 @m/@d/@o（官方 index.html playFukiTag / stopTagTimelines）----
+    /**
+     * 播一个 fuki 标签（label 已由调用方按 isla_timeline 映射好）。
+     * entry.diff=0（表情_xx、motion_xx）→ main：与 pose main 并行写共享 vars/controls/targets（同 label 已在播 → 移除旧的重新 seek 0）；
+     * entry.diff=1（待機ループxx、のけぞりRxx 等）→ diff：加性叠加（seek 0，按 authored loop 循环或走到 lastTime）。
+     * 返回 "main"/"diff"；label 不在 timelineControl → null。仅 GL 线程调用。
+     */
+    fun playTag(label: String): String? {
+        val tc = meta.optJSONArray("timelineControl") ?: return null
+        var entDiff = -1
+        for (i in 0 until tc.length()) {
+            val e = tc.optJSONObject(i) ?: continue
+            if (e.optString("label", "") == label) { entDiff = ii(e, "diff", 0); break }
+        }
+        if (entDiff < 0) return null
+        if (entDiff != 0) {
+            val it = tagDiffs.iterator()
+            while (it.hasNext()) { val t = it.next(); if (t.name == label) { it.remove(); break } }
+            val tl = buildTimeline(label, true, HashMap()) ?: return null
+            seekTimeline(tl, 0f)
+            tagDiffs.add(tl)
+            tagsApplied = true
+            return "diff"
+        } else {
+            val it = tagMains.iterator()
+            while (it.hasNext()) { val t = it.next(); if (t.name == label) { it.remove(); break } }
+            val tl = buildTimeline(label, false, HashMap()) ?: return null
+            seekOrdinary(tl, 0f)
+            tagMains.add(tl)
+            tagsApplied = true
+            return "main"
+        }
+    }
+
+    /**
+     * EX656：fuki 结束/取消 —— 清 tag（@m/@d/@o）并把基础态复位到当前档的待机（官方 endReact → stopTagTimelines + RESET_LABEL + loop + playPose）。
+     * 复位口径同 begin() 的运行态重置（vars/ev/controls/selector + main/diff 基础时间线 seek 0），但保留 tickNow/物理/pose/tier/talkVal；
+     * 没播过 tag 时不动基础态（避免无标签台词结束时无谓重启姿态）。
+     * @return 是否真的做了复位
+     */
+    fun stopTagsReset(): Boolean {
+        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty()
+        tagMains.clear(); tagDiffs.clear(); tagsApplied = false
+        if (!had) return false
+        vars.clear(); ev.clear()
+        ordinaryTargets = HashMap()
+        scalarTrans.clear()
+        val vl = meta.optJSONArray("variableList")
+        if (vl != null) for (i in 0 until vl.length()) {
+            val v = vl.optJSONObject(i) ?: continue
+            vars.putIfAbsent(v.optString("label", ""), 0f)
+        }
+        eyeGraph = 0f; eyeGStart = 0f; eyeGTarget = 0f; eyeGElapsed = 0f; eyeGDur = 0f; eyeGEasing = 0f
+        browGraph = 0f; browGStart = 0f; browGTarget = 0f; browGElapsed = 0f; browGDur = 0f; browGEasing = 0f
+        browRoute = false
+        setupControls()
+        vars[armLabel] = 0f
+        for (j in selOpts.indices) vars[selOpts[j].label] = if (j == 0) selOpts[j].on else selOpts[j].off
+        val main = buildTimeline(mainLabel, false, vars)
+        val diff = buildTimeline(diffLabel, true, HashMap())
+        mainState = main
+        diffState = diff
+        if (main != null) seekOrdinary(main, 0f)
+        if (diff != null) seekTimeline(diff, 0f)
+        refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
+        return true
+    }
+    fun isTagActive(): Boolean = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty()
 
     /** 普通时间线的 seek(0)：命令写入共享 vars + ordinaryTargets（每 tick 末尾推进）。 */
     private fun seekOrdinary(tl: Timeline, t: Float) {

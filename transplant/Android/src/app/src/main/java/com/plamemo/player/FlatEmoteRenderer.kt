@@ -59,6 +59,86 @@ class FlatEmoteRenderer(
         AppLog.i(tag, "flat: react start zone=" + reactZone + " (6 phases x100ms k=1-gi/5; " +
             (if (reactZone == "head") "head_UD+6k head_LR-7k hair_LR-6k face_cheek=1" else "head_UD-13k head_LR+2k hair_LR+9k hair_UD-5k") + ")")
     }
+    // ---- EX656：fuki 内联标签 @m/@d/@o（官方 index.html playFukiTag：mien→main 并行、diff→diff 叠加、old→main；结束 stopTagTimelines + 复位）----
+    // onSkinshipFukiTag 回调可能在 overlay(UI) 线程或 GL 线程 → 统一入队，由 GL 线程 drainFlatOps() 执行，不跨线程改 HashMap。
+    private val pendingFlatOps = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
+    @Volatile private var fukiReacting = false
+    private var tagMapMien: Array<String>? = null
+    private var tagMapDiff: Array<String>? = null
+    private var tagMapOld: Array<String>? = null
+    /** 新 fuki 开始：清旧 tag（若还有）+ 标记 reacting（待机姿势轮换顺延到 endFlatReaction） */
+    fun beginFlatFuki() {
+        pendingFlatOps.add {
+            val ev = eval
+            val had = ev?.stopTagsReset() ?: false
+            if (had) AppLog.i(tag, "flatroom: tags reset (new fuki; old tags cleared)")
+            fukiReacting = true
+            AppLog.i(tag, "flatroom: fuki begin (reacting=1; standby rotate postponed until endFlatReaction)")
+        }
+    }
+    fun playFlatTag(type: String, idx: Int) {
+        pendingFlatOps.add {
+            val label = resolveTagLabel(type, idx)
+            if (label.isNullOrEmpty()) {
+                AppLog.i(tag, "flatroom: tag " + type + "=" + idx + " -> missing")
+            } else {
+                val ev = eval
+                if (ev == null) {
+                    AppLog.i(tag, "flatroom: tag " + type + "=" + idx + " -> " + label + " (ignored: no eval)")
+                } else {
+                    val kind = ev.playTag(label)
+                    AppLog.i(tag, "flatroom: tag " + type + "=" + idx + " -> " + label + " (" + (kind ?: "missing in timelineControl") + ")")
+                }
+            }
+        }
+    }
+    /** fuki 结束/触摸取消：清 tag 并把基础态复位（官方 endReact 的 stopTagTimelines + RESET_LABEL + loop + playPose） */
+    fun endFlatReaction() {
+        pendingFlatOps.add {
+            fukiReacting = false
+            val ev = eval
+            val had = ev?.stopTagsReset() ?: false
+            AppLog.i(tag, "flatroom: tags reset (had=" + (if (had) 1 else 0) + "; reacting=0; base main/diff seek 0; tick=" + (ev?.currentTick() ?: -1) + ")")
+            // EX656（R3 parity）：reacting 期间 maybeRotatePose 把下次等待压成 now+600ms；fuki 结束要按页面 endReact 口径重置轮换计时
+            // （新随机 wait 5/7/9s + 重洗 bag；只在这里做一次；日志 flatroom: standby wait ... (fuki end)）
+            if (room) resetPoseRotation("fuki end")
+        }
+    }
+    fun clearFlatTags(why: String) {
+        pendingFlatOps.add {
+            fukiReacting = false
+            val ev = eval
+            val had = ev?.stopTagsReset() ?: false
+            AppLog.i(tag, "flatroom: tags reset (" + why + "; had=" + (if (had) 1 else 0) + "; reacting=0)")
+        }
+    }
+    private fun loadTagMap() {
+        if (tagMapMien != null) return
+        try {
+            val s = ctx.assets.open("webgl/data/isla_timeline.json").bufferedReader().use { it.readText() }
+            val j = org.json.JSONObject(s)
+            fun arr(k: String): Array<String> {
+                val a = j.optJSONArray(k) ?: return emptyArray()
+                return Array(a.length()) { a.optString(it, "") }
+            }
+            tagMapMien = arr("mien"); tagMapDiff = arr("diff"); tagMapOld = arr("old")
+            AppLog.i(tag, "flatroom: tag map loaded mien=" + tagMapMien!!.size + " diff=" + tagMapDiff!!.size + " old=" + tagMapOld!!.size)
+        } catch (t: Throwable) {
+            AppLog.w(tag, "flatroom: tag map load fail " + t.javaClass.simpleName + ": " + t.message)
+            tagMapMien = emptyArray(); tagMapDiff = emptyArray(); tagMapOld = emptyArray()
+        }
+    }
+    private fun resolveTagLabel(type: String, idx: Int): String? {
+        loadTagMap()
+        val a: Array<String>? = when (type) { "mien" -> tagMapMien; "diff" -> tagMapDiff; "old" -> tagMapOld; else -> null }
+        return if (a != null && idx in a.indices) a[idx] else null
+    }
+    private fun drainFlatOps() {
+        while (true) {
+            val op = pendingFlatOps.poll() ?: break
+            try { op() } catch (t: Throwable) { AppLog.w(tag, "flatroom: tag op err " + t.javaClass.simpleName + ": " + t.message) }
+        }
+    }
     // 18d-1c：live 房间待机姿势轮换（官方 index.html 907-945：bag[0..4] 洗牌、随机 wait [5000,7000,9000]ms、
     // 避开上一 pose、tier 切换重置随机 wait、反应期间不轮换、换姿势 loop 重置；--ei flatpose 固定/--ei flatlivestop 时关闭）
     private val poseRotate = room && live && !poseFixed && liveStop <= 0
@@ -83,8 +163,8 @@ class FlatEmoteRenderer(
         val now = SystemClock.uptimeMillis()
         if (!poseScheduled) { resetPoseRotation("init"); return }
         if (now < poseWaitNextMs) return
-        if (reactStartMs > 0L) {
-            if (!posePostponedLogged) { posePostponedLogged = true; AppLog.i(tag, "flatroom: standby rotate postponed (reacting)") }
+        if (reactStartMs > 0L || fukiReacting) {
+            if (!posePostponedLogged) { posePostponedLogged = true; AppLog.i(tag, "flatroom: standby rotate postponed (reacting)" + (if (fukiReacting) " fuki" else "")) }
             poseWaitNextMs = now + 600L
             return
         }
@@ -295,6 +375,7 @@ class FlatEmoteRenderer(
     private fun init() {
         val t0 = SystemClock.uptimeMillis()
         try {
+            fukiReacting = false
             // 18d：仅 tier/pose 变化时复用同一 bundle+贴图（不重读模型/不解码贴图）；code 变化才重新 load
             val reuse = curBundle != null && curBundle!!.code == curCode && texId.isNotEmpty()
             val bundle = if (reuse) curBundle!! else FlatBundle.load(ctx, curCode)
@@ -421,6 +502,8 @@ class FlatEmoteRenderer(
         inited = false; initErr = null; errLogged = false
         curCode = nCode; curTier = nTier; curPose = nPose
         wantCode = null; wantTier = -1; wantPose = -1
+        // EX656：换套/换档/换姿势 → fuki tag/反应态作废（新 evaluator 的 begin 已清空 tag）
+        fukiReacting = false; pendingFlatOps.clear()
         init()
         if (inited) {
             switchFail = null
@@ -985,6 +1068,9 @@ class FlatEmoteRenderer(
             init()
         }
         if (!inited || scene == null) return
+        // EX656（R2）：fuki 标签/反应指令（UI 线程入队）→ GL 线程在此执行（先于 poseRotate/layout/stepOne；
+        // 保证 beginFlatFuki 的 fukiReacting=1 先于本帧轮换判断，且 uioverlay=0 首帧标签先入队也不会被晚到的 reset 清掉）
+        drainFlatOps()
         val t0 = System.nanoTime()
         if (w != surfW || h != surfH || geomKey.isEmpty()) {
             updateLayout(w, h)

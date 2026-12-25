@@ -6950,6 +6950,7 @@ class MainActivity : AppCompatActivity() {
         // 之后画面上出现过"UI 缺块"（裁剪窗被算坏）。重复入口直接忽略。
         if (inSkinship) { log("skinship: 已在房间，忽略重复 openSkinship"); return }
         talkWebLogN = 0
+        tagWebLogN = 0
         // 每次进房先尝试官方 WebView；--ei webfallback 1 可强制 native 后备（但 native 素材 eluna/ 当前包内没有时仍走 WebView）
         webRetryDone = false
         USE_WEBGL_CHARACTER = if (intent?.getIntExtra("webfallback", 0) == 1) {
@@ -7254,6 +7255,10 @@ class MainActivity : AppCompatActivity() {
     private var webDefer = false
     /** EX655：口型 fallback 日志限流（每进程前 3 次） */
     private var talkWebLogN = 0
+    /** EX656：fuki 标签 fallback 日志限流（每进程前 8 次） */
+    private var tagWebLogN = 0
+    /** flatroom 角色是否正在生效（webdefer/双轨/隐藏 WebView；legacy 与回退均 false） */
+    private fun flatRoomActive(): Boolean = flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()
     private fun webDeferActive(): Boolean =
         webDefer && flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()
     /** Round6：共享双指缩放 detector（webdefer 时 GL 层喂、WebView 可见时 WebView 层喂；尺寸取当前可见宿主）。 */
@@ -8192,8 +8197,14 @@ class MainActivity : AppCompatActivity() {
         // 页面那套 CSS 气泡停用（旧版本保存在分支 ui/fuki-css）。仍需要 reactStart 让角色做反应。
         // EX250：标签不再删 —— 交给原生气泡解析 @m/@d/@o（表情/差分/动作）与 @s/@r（打字速度），
         // 逐字显示到标签位置时回调页面 __dyn.tag()，与 PC printText→playTimeline 同口径。
+        // EX656（R2）：beginFlatFuki 必须在 showSkinshipFuki 之前入队（uioverlay=0 时首帧可能先触发 @m7@d13，
+        // 晚入队的 stopTagsReset 会把刚播的 tag 清掉）；顺序 = begin(清旧 tag+reacting=1) → show → 首个 tag
+        if (flatRoomActive()) renderer.beginFlatFuki()
         val text = renderer.showSkinshipFuki(raw, charMs.toLong())
-        if (text.isEmpty()) return
+        if (text.isEmpty()) {
+            if (flatRoomActive()) renderer.endFlatReaction()
+            return
+        }
         renderer.setFukiMouthCsv(mouth)
         skinWeb?.evaluateJavascript(
             "window.__dyn && (__dyn.reactStart(), __dyn.fukiHide && __dyn.fukiHide())", null)
@@ -8205,6 +8216,7 @@ class MainActivity : AppCompatActivity() {
             pool.execute { runCatching { playVoice(voice, null, "", g) } }
         }
         // PC kickFuki：isReaction = true；文字/语音结束后再等 ToStandbyWait(150 帧=2.5s) 才 endReaction。
+        tagWebLogN = 0
         skinReacting = true
         skinReactEnd?.let { ui.removeCallbacks(it) }
         val voiceMs = if (vfrm > 0) vfrm * 16.67 else 3000.0
@@ -8228,6 +8240,8 @@ class MainActivity : AppCompatActivity() {
         runCatching { AudioPlayer.stopVoice() }
         try {
             renderer.hideSkinshipFuki()
+            // EX656：flat 生效 → 清 tag 并把基础态复位（官方 endReact：stopTagTimelines + RESET_LABEL + loop + playPose）；legacy/回退仍发页面 reactEnd
+            if (flatRoomActive()) renderer.endFlatReaction()
             skinWeb?.evaluateJavascript("window.__dyn && (__dyn.fuki(''), __dyn.reactEnd())", null)
         } catch (t: Throwable) { log("skinship: reactEnd js err " + t.message) }
         log("skinship: react end (" + why + ")")
@@ -8325,6 +8339,8 @@ class MainActivity : AppCompatActivity() {
             flatRoomFallback = true
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             log("flatroom: flat init failed → fallback to WebView (reason=" + renderer.flatRoomFailReason() + ")")
+            // EX656：回退 WebView → flat 侧 fuki tag/反应态清掉（后续标签/口型走页面 __dyn.tag/setVar）
+            renderer.clearFlatTags("fallback")
             try {
                 // 18d-3：webdefer 下 WebView 还没建 → 此时按需创建并加载（flatRoomFallback=true → webDeferActive()=false）
                 if (skinWeb == null) showSkinWeb(true)
@@ -8348,6 +8364,7 @@ class MainActivity : AppCompatActivity() {
             flatRoomFallback = true
             renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0)
             log("flatroom: flat not loaded (timeout) → fallback to WebView")
+            renderer.clearFlatTags("fallback")
             try {
                 if (skinWeb == null) showSkinWeb(true)
                 skinWeb?.visibility = android.view.View.VISIBLE
@@ -8383,6 +8400,24 @@ class MainActivity : AppCompatActivity() {
                 ui.post {
                     try {
                         skinWeb?.evaluateJavascript("window.__dyn&&__dyn.setVar&&__dyn.setVar('face_talk'," + v + ")", null)
+                    } catch (_: Throwable) { }
+                }
+            }
+        }
+        // EX656：台词内联动作（@m 表情 / @d 差分 / @o 动作）的公共 sink —— 原先只在建 WebView 的块里赋值 →
+        // webdefer 下 null → 标签只打 "fuki tag ..." 日志不生效。flatroom 生效 → flat 自己播（main 并行 / diff 叠加）；
+        // 否则（legacy / 回退 WebView）发页面 __dyn.tag（与官方 index.html playFukiTag 同口径）。
+        renderer.onSkinshipFukiTag = { type, idx ->
+            if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !renderer.flatRoomFailed()) {
+                renderer.playFlatTag(type, idx)
+            } else {
+                if (tagWebLogN < 8) {
+                    tagWebLogN++
+                    log("skinship: tag → WebView __dyn.tag(" + type + "," + idx + ") (#" + tagWebLogN + ")")
+                }
+                ui.post {
+                    try {
+                        skinWeb?.evaluateJavascript("window.__dyn&&__dyn.tag('" + type + "'," + idx + ")", null)
                     } catch (_: Throwable) { }
                 }
             }
@@ -8739,13 +8774,7 @@ class MainActivity : AppCompatActivity() {
                     w.evaluateJavascript("window.__dyn&&__dyn.dragFx(" + sx + "," + sy + "," + kind + ")", null)
                 } catch (t: Throwable) { log("skinship: dragFx js err " + t.message) }
             }
-            // EX250：台词内联动作（@mNN/@dNN/@oNN）→ 页面 isla_timeline 的 mien/diff/old
-            // EX655：口型 onFukiTalk 已移到公共路径 ensureSkinshipOverlayViews()（webdefer 下没有 WebView 也要能驱动 flat 口型）
-            renderer.onSkinshipFukiTag = { type, idx ->
-                try {
-                    w.evaluateJavascript("window.__dyn&&__dyn.tag('" + type + "'," + idx + ")", null)
-                } catch (t: Throwable) { log("skinship: fuki tag js err " + t.message) }
-            }
+            // EX250/EX656：台词内联动作 onSkinshipFukiTag 已移到公共路径 ensureSkinshipOverlayViews()（flat/legacy 共用）
             log("skinship: webgl 引擎启动（官方 E-mote 3.9）")
         }
         // 复用分支（退出再进）也必须重扫：原来只在创建时 poll 一次，重进/换姿势后命中矩形是旧的。
@@ -8982,6 +9011,9 @@ class MainActivity : AppCompatActivity() {
         skinPetting = false
         skinOnChar = false
         renderer.onFukiTalk = null
+        renderer.onSkinshipFukiTag = null
+        // EX656：离开房间清 fuki tag/反应态
+        renderer.clearFlatTags("exit")
         renderer.resetSkinshipDragFx()
         skinDragFxView?.visibility = android.view.View.GONE
         skinHoldGen++
