@@ -643,15 +643,15 @@ class StageRenderer(
     // （不做房间背景/UI/WebView），坐标与官方 WebView 角色同坐标系（全屏物理像素），用于和官方 freeze/seek 参考帧对拍。
     // flattick N = 从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；0 = S1 冻结首帧。详见 work/flat_impl/S2_NOTES.md。
     private var flatView: FlatEmoteRenderer? = null
-    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0, physOn: Boolean = true, physScalePct: Int = 0, blinkOn: Boolean = true, physLogFull: Boolean = false, exp: Int = 0) {
-        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick, physOn, physScalePct, blinkOn, physLogFull, exp)
+    fun setFlatView(ctx: android.content.Context, code: String, pose: Int, bgGray: Int = 0, tick: Int = 0, physOn: Boolean = true, physScalePct: Int = 0, blinkOn: Boolean = true, physLogFull: Boolean = false, exp: Int = 0, tier: Int = 0) {
+        flatView = FlatEmoteRenderer(ctx.applicationContext, code, pose, bgGray, tick, physOn, physScalePct, blinkOn, physLogFull, exp, tier = tier)
     }
     fun flatViewActive(): Boolean = flatView != null
     // S3-2（18a）：flatroom——在 GL 房间背景/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层）；失败由宿主回退 WebView。
     private var flatRoom: FlatEmoteRenderer? = null
     private var flatRoomPrepared = false
-    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false) {
-        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn)
+    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0) {
+        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn, tier = tier)
         flatRoomPrepared = false
     }
     fun flatRoomSet(): Boolean = flatRoom != null

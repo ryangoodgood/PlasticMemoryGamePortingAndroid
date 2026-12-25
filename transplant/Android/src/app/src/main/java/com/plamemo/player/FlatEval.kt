@@ -203,8 +203,35 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     // 官方固定种子 RNG 的实测眨眼间隔（每次 fresh load 确定；CDP 单次加载 sweep 0..360 两次 fresh load 逐项一致）：
     //   首眨 T1=114（114:1.5625 … 120/121/122=10.0 全闭 … 128:0.625），第二眨 T2=220 → R2∈(91,92] → 取 92.0。
     private var eyeTimers = floatArrayOf(114f, 92f)
+    private var tierNow = 0
+    private var poseNow = 0
     private var ctrlEyebrows: List<String> = emptyList()
     private var ctrlMouths: List<Pair<String, String>> = emptyList()
+    // ---- 18b：A/B 档控制（graph=easing 斜坡；mouth 立即整数；arm_type selector + fade 过渡；transition）----
+    private var browLabel = "face_eyebrow"
+    private var browEnabled = false
+    private var browEdges: List<FloatArray> = emptyList()
+    private var browNodes: List<FloatArray> = emptyList()
+    private var eyeGraph = 0f
+    private var eyeGStart = 0f; private var eyeGTarget = 0f; private var eyeGElapsed = 0f; private var eyeGDur = 0f; private var eyeGEasing = 0f
+    private var browGraph = 0f
+    private var browGStart = 0f; private var browGTarget = 0f; private var browGElapsed = 0f; private var browGDur = 0f; private var browGEasing = 0f
+    // eyebrow EPGraph 跨线路线（eluna build_ep_graph_route）：seg1 start→A（dist D1），零权 cross A↔B，seg2 B→target（dist D2）
+    private var browRoute = false
+    private var browRA = 0f; private var browRB = 0f; private var browRD1 = 0f; private var browRTotal = 0f
+    private var browRS1 = 1f; private var browRS2 = 1f
+    private var armLabel = "arm_type"
+    private class SelOpt(val label: String, val on: Float, val off: Float)
+    private val selOpts = ArrayList<SelOpt>()
+    private class ScalarTr(val start: Float, val target: Float, val dur: Float, val easing: Float) {
+        var elapsed = 0f
+        var current = start
+    }
+    private val scalarTrans = HashMap<String, ScalarTr>()
+    // 18b：clampControl（eluna evaluate_clamp_control）：控制/loop 之后、物理/场景之前对 ev 做 [-1,1]^2 域重映射（type0 方→圆，type1 半径裁剪）
+    private class ClampCtl(val lr: String, val ud: String, val min: Float, val max: Float, val kind: Int)
+    private val clamps = ArrayList<ClampCtl>()
+    private val clampParsed = booleanArrayOf(false)
     // S3-1 实验开关（--ei flatexp N 位掩码）：bit0 eye_pos 不作用于子层(eye_L/hi)；bit1 shirome/add_mask 不随 mabuta；bit2 目影 不随 mabuta
     private var expFlags = 0
     private var mainLabel = ""
@@ -492,7 +519,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             if (fl != null) for (j in 0 until fl.length()) {
                 val fr = fl.optJSONObject(j) ?: continue
                 val tm = ff(fr, "time", 0f)
-                parsedLast = tm
+                // 18b 修复：时间线长度取所有变量帧时间的最大值（原实现被最后一个变量 fade_w 的 t=1 覆盖 → lastTime=1，
+                // 导致 C01/A01 等 pose 的后续命令（t=34/35/48/65）永不发出、main 值卡在第一条命令）
+                if (tm > parsedLast) parsedLast = tm
                 val hold = ii(fr, "type", 0) == 0
                 if (hold) {
                     frames.add(TLFrame(tm, true, 0f, 0f))
@@ -622,22 +651,41 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         for ((k, v) in vars) ev[k] = v
         val d = diffState
         if (d != null) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v
+        // 18b：clampControl（在 loop 叠加之后、物理覆盖之前；物理输出之后不再 clamp）
+        if (clamps.isNotEmpty()) {
+            val halfPi = (Math.PI / 2.0).toFloat()
+            for (c in clamps) {
+                val span = c.max - c.min
+                if (abs(span) <= 1e-6f) continue
+                var x = ((ev[c.lr] ?: 0f) - c.min) / span * 2f - 1f
+                var y = ((ev[c.ud] ?: 0f) - c.min) / span * 2f - 1f
+                if (x != 0f && y != 0f) {
+                    if (c.kind == 1) {
+                        val rad = kotlin.math.sqrt(x * x + y * y)
+                        if (rad > 1f) { x /= rad; y /= rad }
+                    } else if (c.kind == 0) {
+                        var q = abs(x / y)
+                        if (q > 1f) q = 1f / q
+                        val inv = 1f / kotlin.math.sqrt(q * q + 1f)
+                        x *= inv; y *= inv
+                        val radius = kotlin.math.sqrt(x * x + y * y)
+                        if (radius > 1e-7f) {
+                            val radial = kotlin.math.sin(radius * halfPi) / radius
+                            val axisMix = 1f - kotlin.math.cos(q * halfPi)
+                            val scale = (radial - 1f) * axisMix + 1f
+                            x *= scale; y *= scale
+                        }
+                    }
+                }
+                ev[c.lr] = ((x + 1f) * 0.5f) * span + c.min
+                ev[c.ud] = ((y + 1f) * 0.5f) * span + c.min
+            }
+        }
         for ((k, v) in physVals) ev[k] = v
     }
 
-    /** selectorControl（arm_type → fade_a..e；ab 恒 arm_type=0，仍逐 tick 求值以保持控制流顺序）。 */
+    /** 18b：selector 输出由 applySelectorTarget + advanceGraph 维护（fade_* 过渡）；此处保持调用点（ev 已含 vars）。 */
     private fun applySelector() {
-        val sels = meta.optJSONArray("selectorControl") ?: return
-        for (i in 0 until sels.length()) {
-            val sc = sels.optJSONObject(i) ?: continue
-            if (ii(sc, "enabled", 1) == 0) continue
-            val idx = Math.round(ev[sc.optString("label", "")] ?: 0f)
-            val opts = sc.optJSONArray("optionList") ?: continue
-            for (j in 0 until opts.length()) {
-                val o = opts.optJSONObject(j) ?: continue
-                vars[o.optString("label", "")] = if (j == idx) ff(o, "onValue", 0f) else ff(o, "offValue", 1f)
-            }
-        }
     }
 
     // ---- S2.3：控制器（eyeControl 眨眼 / eyebrow / mouth；ab graph 恒 0、无 talk/SetVariable 命令）----
@@ -664,12 +712,36 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             eyeCount = ff(c, "blinkFrameCount", 16f)
         }
         eyeFrame = eyeBegin
+        // 实测（p0_values）：A00/B00 首次眨眼在 tick114 时 blink=3.125（T1=113），C00 在 114 时 1.5625（T1=114）
+        eyeTimers[0] = if (tierNow <= 0) 114f else 113f
         eyeTimer = eyeTimers[0]
         val ebs = ArrayList<String>()
+        browEnabled = false
         val eb = meta.optJSONArray("eyebrowControl")
         if (eb != null) for (i in 0 until eb.length()) {
             val c = eb.optJSONObject(i) ?: continue
-            if (ii(c, "enabled", 1) != 0) ebs.add(c.optString("label", "face_eyebrow"))
+            if (ii(c, "enabled", 1) != 0) {
+                ebs.add(c.optString("label", "face_eyebrow"))
+                if (!browEnabled) {
+                    browLabel = c.optString("label", "face_eyebrow"); browEnabled = true
+                    val es = ArrayList<FloatArray>()
+                    val ea = c.optJSONArray("edge")
+                    if (ea != null) for (q in 0 until ea.length()) {
+                        val p = ea.optJSONArray(q) ?: continue
+                        if (p.length() >= 2) es.add(floatArrayOf(p.getDouble(0).toFloat(), p.getDouble(1).toFloat()))
+                    }
+                    browEdges = es
+                    val ns = ArrayList<FloatArray>()
+                    val na = c.optJSONArray("node")
+                    if (na != null) for (q in 0 until na.length()) {
+                        val p = na.optJSONArray(q) ?: continue
+                        val arr = FloatArray(p.length())
+                        for (z in 0 until p.length()) arr[z] = p.getDouble(z).toFloat()
+                        ns.add(arr)
+                    }
+                    browNodes = ns
+                }
+            }
         }
         ctrlEyebrows = ebs
         val ms = ArrayList<Pair<String, String>>()
@@ -679,9 +751,90 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             if (ii(c, "enabled", 1) != 0) ms.add(c.optString("label", "face_mouth") to c.optString("talkLabel", "face_talk"))
         }
         ctrlMouths = ms
+        if (!clampParsed[0]) {
+            clampParsed[0] = true
+            clamps.clear()
+            val cc = meta.optJSONArray("clampControl")
+            if (cc != null) for (i in 0 until cc.length()) {
+                val c = cc.optJSONObject(i) ?: continue
+                if (ii(c, "enabled", 1) == 0) continue
+                val lr = c.optString("var_lr", ""); val ud = c.optString("var_ud", "")
+                if (lr.isEmpty() || ud.isEmpty()) continue
+                clamps.add(ClampCtl(lr, ud, ff(c, "min", -30f), ff(c, "max", 30f), ii(c, "type", 0)))
+            }
+        }
+        selOpts.clear(); armLabel = "arm_type"
+        val sels = meta.optJSONArray("selectorControl")
+        if (sels != null && sels.length() > 0) {
+            val sc = sels.optJSONObject(0) ?: EMPTY
+            armLabel = sc.optString("label", "arm_type")
+            val opts = sc.optJSONArray("optionList")
+            if (opts != null) for (j in 0 until opts.length()) {
+                val o = opts.optJSONObject(j) ?: continue
+                selOpts.add(SelOpt(o.optString("label", ""), ff(o, "onValue", 0f), ff(o, "offValue", 1f)))
+            }
+        }
     }
 
-    /** eluna evaluate_eye_control（4391-4487）：graph 恒 0（ab 无命令）→ 输出 = begin + (blink_frame-begin)*(end-graph)/(end-begin)。 */
+    /** 18b：eye/brow graph（easing 斜坡）+ selector fade 过渡推进（每 tick 一次；delta=1）。 */
+    private fun advanceGraph(delta: Float) {
+        if (eyeGDur > 0f && eyeGElapsed < eyeGDur) {
+            eyeGElapsed = min(eyeGElapsed + delta, eyeGDur)
+            eyeGraph = eyeGStart + (eyeGTarget - eyeGStart) * ease(eyeGElapsed / eyeGDur, eyeGEasing)
+        } else if (eyeGDur <= 0f) eyeGraph = eyeGTarget
+        if (browGDur > 0f && browGElapsed < browGDur) {
+            browGElapsed = min(browGElapsed + delta, browGDur)
+            val eased = ease(browGElapsed / browGDur, browGEasing)
+            if (!browRoute) {
+                browGraph = browGStart + (browGTarget - browGStart) * eased
+            } else {
+                // eluna advance_graph_control：eased 分数作用在总路程上（含零权 cross）
+                val d = eased * browRTotal
+                browGraph = if (d <= browRD1) browGStart + browRS1 * d else browRB + browRS2 * (d - browRD1)
+            }
+        } else if (browGDur <= 0f) {
+            browGraph = browGTarget
+            browRoute = false
+        }
+        if (scalarTrans.isNotEmpty()) {
+            val it = scalarTrans.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                val tr = e.value
+                if (tr.dur <= 0f) {
+                    vars[e.key] = tr.target
+                    it.remove()
+                } else {
+                    tr.elapsed = min(tr.elapsed + delta, tr.dur)
+                    tr.current = tr.start + (tr.target - tr.start) * ease(tr.elapsed / tr.dur, tr.easing)
+                    vars[e.key] = tr.current
+                    if (tr.elapsed >= tr.dur) it.remove()
+                }
+            }
+        }
+    }
+
+    /** 18b：selector 目标（arm_type）：索引立即切换；fade_* 过渡 dur = time_ticks × normalized_distance。 */
+    private fun applySelectorTarget(value: Float, timeTicks: Float, easing: Float) {
+        val idx = Math.round(value).toInt()
+        vars[armLabel] = idx.toFloat()
+        for (j in selOpts.indices) {
+            val o = selOpts[j]
+            val target = if (j == idx) o.on else o.off
+            val cur = scalarTrans[o.label]?.current ?: (vars[o.label] ?: 0f)
+            val span = o.on - o.off
+            val dist = if (abs(span) <= 1e-7f) 0f else abs((cur - target) / span).coerceIn(0f, 1f)
+            val d = if (timeTicks <= 0f || dist <= 1e-6f) 0f else timeTicks * dist
+            if (d <= 0f) {
+                vars[o.label] = target
+                scalarTrans.remove(o.label)
+            } else {
+                scalarTrans[o.label] = ScalarTr(cur, target, d, easing)
+            }
+        }
+    }
+
+    /** eluna evaluate_eye_control（4391-4487）：graph = eyeGraph（18b：easing 斜坡；C00 恒 0）；输出 = graph + (blink_frame-begin)*(end-graph)/(end-begin)。 */
     private fun eyeStep(delta: Float): Float {
         if (!blinkOn || !eyeEnabled) return ev[eyeLabel] ?: 0f
         if (eyeBlinkEnabled) {
@@ -724,16 +877,17 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 break
             }
         }
-        val graph = 0f // ab：graph.current（无命令）恒 0
+        val graph = eyeGraph
         return if (graph < eyeBegin || eyeEnd < graph || abs(eyeEnd - eyeBegin) <= 1e-7f) graph
         else graph + (eyeFrame - eyeBegin) * (eyeEnd - graph) / (eyeEnd - eyeBegin)
     }
 
     /** 每 tick 控制器输出写入 vars（set_evaluated_variable；eye/eyebrow/mouth 在 timeline 后、physics 前）。 */
     private fun applyControls(delta: Float) {
+        // 18b：eye 输出 = graph+blink 叠加；eyebrow 输出 = graph；mouth = begin_frame 立即整数（命令时已写入 vars），talk 队列=0
         if (blinkOn) vars[eyeLabel] = eyeStep(delta)
-        for (n in ctrlEyebrows) vars[n] = 0f
-        for ((m, t) in ctrlMouths) { vars[m] = 0f; vars[t] = 0f }
+        for (n in ctrlEyebrows) vars[n] = if (n == browLabel) browGraph else (vars[n] ?: 0f)
+        for ((m, t) in ctrlMouths) { vars[t] = 0f }
     }
 
     /**
@@ -743,7 +897,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      */
     fun begin(
         pose: Int, phys: FlatPhysics?, physScale: Float, cx: Float, cy: Float,
-        blink: Boolean, physLogFull: Boolean, exp: Int,
+        blink: Boolean, physLogFull: Boolean, exp: Int, tier: Int = 0,
     ) {
         blinkOn = blink
         this.physLogFull = physLogFull
@@ -766,10 +920,19 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             val v = vl.optJSONObject(i) ?: continue
             vars.putIfAbsent(v.optString("label", ""), 0f)
         }
-        mainLabel = "好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
+        // 18b：tier 0/1/2 → 好感度C/B/A；pi=pose 00..04
+        tierNow = tier
+        poseNow = pose
+        mainLabel = "好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
         diffLabel = "待機ループ02"
         tickNow = 0
+        eyeGraph = 0f; eyeGStart = 0f; eyeGTarget = 0f; eyeGElapsed = 0f; eyeGDur = 0f; eyeGEasing = 0f
+        browGraph = 0f; browGStart = 0f; browGTarget = 0f; browGElapsed = 0f; browGDur = 0f; browGEasing = 0f
+        scalarTrans.clear()
         setupControls()
+        // selector 初始态（arm_type=0 默认）：fade_a=0、fade_b..e=1（C00 与 A00/B00 起点一致）
+        vars[armLabel] = 0f
+        for (j in selOpts.indices) vars[selOpts[j].label] = if (j == 0) selOpts[j].on else selOpts[j].off
         // main 的普通变量写入 vars；diff 写入自己的 diffVals（加性叠加）
         val main = buildTimeline(mainLabel, false, vars)
         val diff = buildTimeline(diffLabel, true, HashMap())
@@ -798,6 +961,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (main != null) progressTimeline(main, 1f)
         if (diff != null) progressTimeline(diff, 1f)
         progressOrdinaryTargets(1f)
+        advanceGraph(1f)
         applyControls(1f)
         refreshEv()
         applySelector()
@@ -844,12 +1008,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         anchorPos.clear()
         anchorPass = true
         if (!anchorKeysBuilt) { collectKeys = true; keyStack.clear() }
-        walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f)
+        walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f, 0)
         if (!anchorKeysBuilt) { anchorKeysBuilt = true; collectKeys = false }
         if (ANCHOR_NAMES.any { !anchorPos.containsKey(it) }) {
             bump("anchor_fallback")
             anchorPos.clear(); keyStack.clear(); collectKeys = true
-            walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f)
+            walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f, 0)
             collectKeys = false
             anchorKeysBuilt = true
         }
@@ -914,18 +1078,79 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
     }
 
+    /**
+     * 18b：main 时间线变量按 eluna set_control_variable 路由：
+     *  mouthLabel → begin_frame 立即整数（忽略 duration）；talkLabel → 普通 timed；
+     *  eyeLabel → graph 目标（easing 斜坡）；browLabel → graph 目标；armLabel → selector（立即 + fade 过渡）；
+     *  其余 → 普通变量 target（transition 项在无中途 retarget 时与 eluna ScalarTransition 等价）。
+     */
     private fun issueOrdinary(tl: Timeline, vi: Int, frameIdx: Int, cmdTime: Float) {
         val v = tl.vars[vi]
         val fr = v.frames[frameIdx]
         if (fr.hold) return
         val nextT = if (frameIdx + 1 < v.frames.size) v.frames[frameIdx + 1].time else cmdTime
         val dur = max(0f, nextT - cmdTime - 1f)
-        val cur = vars[v.name] ?: 0f
+        val name = v.name
+        for ((m, t) in ctrlMouths) {
+            if (name == m) {
+                // face_mouth：立即整数帧（begin_frame = value as i32），忽略 duration
+                vars[name] = Math.floor(fr.value.toDouble()).toFloat()
+                ordinaryTargets.remove(name)
+                return
+            }
+            if (name == t) {
+                val cur = vars[name] ?: 0f
+                if (dur <= 0f) { vars[name] = fr.value; ordinaryTargets.remove(name) }
+                else ordinaryTargets[name] = Target(cur, fr.value, 0f, dur, fr.easing)
+                return
+            }
+        }
+        if (name == eyeLabel && eyeEnabled) {
+            eyeGStart = eyeGraph; eyeGTarget = fr.value; eyeGElapsed = 0f; eyeGDur = dur; eyeGEasing = fr.easing
+            if (dur <= 0f) { eyeGraph = fr.value }
+            return
+        }
+        if (name == browLabel && browEnabled) {
+            // eluna EPGraph route（eyebrow edge/nodes）：同线 → 直接斜坡；跨线 → 经零权 cross 跳到目标线入口值再降到 target
+            val edges = browEdges
+            val startLine = edges.indexOfFirst { it[0] <= browGraph && browGraph <= it[1] }
+            val goalLine = edges.indexOfFirst { it[0] <= fr.value && fr.value <= it[1] }
+            browGStart = browGraph; browGTarget = fr.value; browGElapsed = 0f; browGDur = dur; browGEasing = fr.easing
+            browRoute = false
+            if (startLine >= 0 && goalLine >= 0 && startLine != goalLine) {
+                // 找含两线的 node 行（row[i] = 第 i 条线上的顶点值，如 eyebrow row0=[10,11,21,31]）；路线 start→A、cross A↔B、B→target
+                for (row in browNodes) {
+                    if (row.size <= max(startLine, goalLine)) continue
+                    val a = row[startLine]
+                    val b = row[goalLine]
+                    val d1 = abs(a - browGraph)
+                    val d2 = abs(fr.value - b)
+                    browRoute = true
+                    browRA = a; browRB = b; browRD1 = d1; browRTotal = d1 + d2
+                    browRS1 = if (a >= browGraph) 1f else -1f
+                    browRS2 = if (fr.value >= b) 1f else -1f
+                    break
+                }
+            }
+            if (dur <= 0f) { browGraph = fr.value; browRoute = false }
+            return
+        }
+        if (name == armLabel) {
+            applySelectorTarget(fr.value, dur, fr.easing)
+            return
+        }
+        // 18b（p0_extra 实测）：face_cheek / face_tears 为立即值（A01 t0 cheek=1、C01 t0 cheek=0），不随 duration 斜坡
+        if (name == "face_cheek" || name == "face_tears") {
+            vars[name] = fr.value
+            ordinaryTargets.remove(name)
+            return
+        }
+        val cur = vars[name] ?: 0f
         if (dur <= 0f) {
-            vars[v.name] = fr.value
-            ordinaryTargets.remove(v.name)
+            vars[name] = fr.value
+            ordinaryTargets.remove(name)
         } else {
-            ordinaryTargets[v.name] = Target(cur, fr.value, 0f, dur, fr.easing)
+            ordinaryTargets[name] = Target(cur, fr.value, 0f, dur, fr.easing)
         }
     }
 
@@ -961,7 +1186,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
 
     private fun walkMotion(
         part: String, motion: String, world: FloatArray, wz: Float, chain: List<Chain>, opacity: Float,
-        maskOwner: String?, scopePrefix: String, fallback: Float,
+        maskOwner: String?, scopePrefix: String, fallback: Float, combineStartIn: Int,
     ) {
         val mv = obj.optJSONObject(part)?.optJSONObject("motion")?.optJSONObject(motion)
         if (mv == null) { if (!anchorPass) bump("missing_motion"); return }
@@ -978,7 +1203,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             val motionRoot = scopePrefix
             for (k in 0 until layers.length()) {
                 val l = layers.optJSONObject(k) ?: continue
-                walkLayer(l, part, motion, params, mtime, motionRoot, world, wz, chain, opacity, maskOwner, scopePrefix)
+                walkLayer(l, part, motion, params, mtime, motionRoot, world, wz, chain, opacity, maskOwner, scopePrefix, combineStartIn)
             }
         }
         if (collectKeys) keyStack.removeAt(keyStack.size - 1)
@@ -987,6 +1212,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private fun walkLayer(
         layer: JSONObject, part: String, motion: String, params: JSONArray?, mtime: Float, motionRoot: String,
         world: FloatArray, wz: Float, chain: List<Chain>, opacity: Float, maskOwnerIn: String?, scopePrefix: String,
+        combineStartIn: Int,
     ) {
         val tw0 = System.nanoTime()
         cntLayers++
@@ -1050,7 +1276,10 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val layerChain = if (skipMabuta && chain.any { it.label == "mabuta" }) chain.filter { it.label != "mabuta" } else chain
 
         // 网格链（含插值后的 patch；meshCombine 位移相加）——先算链，本层 sprite 可带自身 mesh（mabuta）
+        // 18b：eluna meshCombine 语义 = "折叠整段 suffix"：combine=1 时把最近 combine=0 祖先(combineStart)..当前 整段折成一条
+        // （cp 逐点 Σ(cp−id)，domain/transform 取该段最外层祖先）；不再用 sameDomain/同 transform gate。
         var childChain = layerChain
+        var childCombineStart = combineStartIn
         val patch0 = fs?.mesh
         var ownMeshSprite = false
         if (patch0 != null) {
@@ -1079,16 +1308,21 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                 val skipIdentity = fallbackDom && dev <= 1e-5f
                 val skipEyePos = (expFlags and 1) != 0 && label == "eye_pos"
                 if (!skipIdentity && !skipEyePos) {
+                    // eluna advance_native_mesh_combine_chain（emote.rs 5655-5720）：只有同 transform 且同 domain 才相加，
+                    // 否则保留为独立映射（"Displacement addition is valid only in the same coordinate frame and domain."）
+                    // → 恢复原 sameDomain+同 transform gate；无条件 fold 会破坏 C00（t41 BFB40E14 vs 官方 6ED7667D）且不改 A01 LR。
                     val last = childChain.lastOrNull()
                     if (lm.meshComb != 0 && last != null &&
-                        sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld)
+                        sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld) &&
+                        combineStartIn <= childChain.size - 1
                     ) {
-                        // combinedWith 自身新建 cp（不修改入参）→ 省掉一次 32 floats 拷贝
                         val lp = patch.combinedWith(last.patch)
                         childChain = childChain.dropLast(1) + Chain(lp, ownWorld, label, max(mdiv, last.division))
+                        childCombineStart = childChain.size - 1
                         if (!anchorPass) { cntCombine++; bump("chain_combine") }
                     } else {
                         childChain = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
+                        childCombineStart = childChain.size - 1
                         if (!anchorPass) bump("chain_append")
                     }
                     if (fallbackDom) ownMeshSprite = true
@@ -1145,6 +1379,36 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             cntType1++
             if (!lightMode || anchorPass) {
                 val xy = warpChainPoint(childChain, ownWorld[4], ownWorld[5])
+                // 调试（--ei flatexp 8）：锚点链逐步 warp 轨迹（定位 LR X 放大）
+                if (anchorPass && (expFlags and 8) != 0 && ANCHOR_NAMES.contains(label)) {
+                    val sb = StringBuilder("anch " + label + " raw=(" + String.format("%.3f", ownWorld[4]) + "," + String.format("%.3f", ownWorld[5]) + ")")
+                    var wx = ownWorld[4]; var wy = ownWorld[5]
+                    for (k in childChain.indices.reversed()) {
+                        val e = childChain[k]
+                        val dom = e.patch.domain ?: continue
+                        val t = e.transform
+                        val det = t[0] * t[3] - t[1] * t[2]
+                        if (abs(det) < 1e-12f) continue
+                        val i0 = t[3] / det; val i1 = -t[1] / det; val i2 = -t[2] / det; val i3 = t[0] / det
+                        val clx = i0 * wx + i1 * wy - (i0 * t[4] + i1 * t[5])
+                        val cly = i2 * wx + i3 * wy - (i2 * t[4] + i3 * t[5])
+                        val su = (clx - dom[0]) / dom[2]; val sv = (cly - dom[1]) / dom[3]
+                        val a = 1f - su; val bu0 = a * a * a; val bu1 = 3f * a * a * su; val bu2 = 3f * a * su * su; val bu3 = su * su * su
+                        val b = 1f - sv; val bv0 = b * b * b; val bv1 = 3f * b * b * sv; val bv2 = 3f * b * sv * sv; val bv3 = sv * sv * sv
+                        val cp = e.patch.cp
+                        var qx = 0f; var qy = 0f
+                        for (row in 0 until 4) for (col in 0 until 4) {
+                            val wgt = (if (row == 0) bv0 else if (row == 1) bv1 else if (row == 2) bv2 else bv3) * (if (col == 0) bu0 else if (col == 1) bu1 else if (col == 2) bu2 else bu3)
+                            val o = (row * 4 + col) * 2
+                            qx += cp[o] * wgt; qy += cp[o + 1] * wgt
+                        }
+                        val l2x = dom[0] + qx * dom[2]; val l2y = dom[1] + qy * dom[3]
+                        wx = t[0] * l2x + t[1] * l2y + t[4]; wy = t[2] * l2x + t[3] * l2y + t[5]
+                        sb.append(" | " + e.label + ":dom=[" + String.format("%.0f", dom[0]) + "," + String.format("%.0f", dom[1]) + "," + String.format("%.0f", dom[2]) + "," + String.format("%.0f", dom[3]) + "] t=(" + String.format("%.0f", t[4]) + "," + String.format("%.0f", t[5]) + ") su=" + String.format("%.2f", su) + " sv=" + String.format("%.2f", sv) + " ->(" + String.format("%.2f", wx) + "," + String.format("%.3f", wy) + ")")
+                    }
+                    sb.append(" => warped=(" + String.format("%.3f", xy[0]) + "," + String.format("%.3f", xy[1]) + ") chainN=" + childChain.size)
+                    AppLog.i("PMEmote", sb.toString())
+                }
                 val pos = floatArrayOf(xy[0], xy[1], ownZ)
                 if (anchorPass) anchorPos[label] = pos else finalAnchors[label] = pos
                 if (collectKeys) anchorKeys.addAll(keyStack)
@@ -1160,7 +1424,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             if (src.isNotEmpty() && icon.isNotEmpty() && hasMotion) {
                 val to = c.optJSONObject("motion")
                 val tof = if (to != null) ff(to, "timeOffset", 0f) else 0f
-                walkMotion(src, icon, ownWorld, ownZ, childChain, baseOp, ownerPath, full, mtime + tof)
+                walkMotion(src, icon, ownWorld, ownZ, childChain, baseOp, ownerPath, full, mtime + tof, childCombineStart)
             } else if (!anchorPass) {
                 bump("type3_missing_" + src)
             }
@@ -1168,7 +1432,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val children = lm.children
         if (children != null) for (k in 0 until children.length()) {
             val ch = children.optJSONObject(k) ?: continue
-            walkLayer(ch, part, motion, params, mtime, motionRoot, ownWorld, ownZ, childChain, baseOp, ownerPath, full)
+            walkLayer(ch, part, motion, params, mtime, motionRoot, ownWorld, ownZ, childChain, baseOp, ownerPath, full, childCombineStart)
         }
         if (collectKeys) keyStack.removeAt(keyStack.size - 1)
     }
@@ -1238,7 +1502,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val shapeSkip = lightMode && liveShapeSkipReady && !liveShapeMiss
         liveShapeSkipOn = shapeSkip
         liveShapeMiss = false
-        walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f)
+        walkMotion(chara, motion, IDENTITY.copyOf(), 0f, emptyList(), 1f, null, "", 0f, 0)
         bump("sprites_total")
         tWalkMs = (System.nanoTime() - t0) / 1_000_000L
         val tm0 = System.nanoTime()
@@ -1325,8 +1589,8 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     }
 
     /** 静态/调试入口（flatview）：begin + stepTo(tick) + evaluateScene；与旧实现逐字节等价。 */
-    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false, exp: Int = 0): Result {
-        begin(pose, phys, physScale, physCoordX, physCoordY, blink, physLogFull, exp)
+    fun evaluate(pose: Int, tick: Int = 0, phys: FlatPhysics? = null, physScale: Float = 1f, physCoordX: Float = 0f, physCoordY: Float = 0f, blink: Boolean = true, physLogFull: Boolean = false, exp: Int = 0, tier: Int = 0): Result {
+        begin(pose, phys, physScale, physCoordX, physCoordY, blink, physLogFull, exp, tier)
         stepTo(tick)
         val ph = physNow
         if (ph != null && !physLogFull && tick > 0 && tick != 1 && tick % 30 != 0) {

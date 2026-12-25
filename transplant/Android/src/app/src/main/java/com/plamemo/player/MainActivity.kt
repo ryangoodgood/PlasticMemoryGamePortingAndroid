@@ -593,6 +593,8 @@ class MainActivity : AppCompatActivity() {
             val flog = (intent?.getIntExtra("flatphyslog", 0) ?: 0) != 0
             // S3-1 实验位：--ei flatexp N（bit0 eye_pos 不作用子层；bit1 shirome/add_mask 不随 mabuta；bit2 目影 不随 mabuta；默认 0 = mabuta own+child）
             val fexp = intent?.getIntExtra("flatexp", 0) ?: 0
+            // 18b：--ei flattier 0/1/2（好感度 C/B/A；默认 0）+ --ei flatpose 00..04；flatview 与 flatroom 共用
+            val ftier = (intent?.getIntExtra("flattier", 0) ?: 0).coerceIn(0, 2)
             if (froomReq && !fviewReq) {
                 flatRoomOn = true
                 flatRoomFallback = false
@@ -601,11 +603,11 @@ class MainActivity : AppCompatActivity() {
                 // 18e-opt：--ei flatlivestop T（live 推进到 tick=T 后冻结，做精确 tick 对拍）；--ei flatclock 1（墙钟 60fps 兜底；默认 tick=frame）
                 val fliveStop = intent?.getIntExtra("flatlivestop", 0) ?: 0
                 val fclock = (intent?.getIntExtra("flatclock", 0) ?: 0) != 0
-                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock)
+                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, ftier)
                 log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
             } else {
-                renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp)
-                log("flatview: on code=" + fcode + " pose=" + fpose + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
+                renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp, ftier)
+                log("flatview: on code=" + fcode + " pose=" + fpose + " flattier=" + ftier + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
             }
         }
         // --ei cgzoom 200：CG 鉴赏打开时的初始缩放（百分比）。捏合没法用 adb 模拟，这个只做截图/回归。

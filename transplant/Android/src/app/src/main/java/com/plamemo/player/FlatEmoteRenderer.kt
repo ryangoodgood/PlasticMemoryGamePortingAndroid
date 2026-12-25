@@ -25,6 +25,7 @@ class FlatEmoteRenderer(
     private val blinkOn: Boolean = true, private val physLogFull: Boolean = false, private val exp: Int = 0,
     private val room: Boolean = false, private val live: Boolean = false,
     private val liveStop: Int = 0, private val clockOn: Boolean = false,
+    private val tier: Int = 0,
 ) {
     private val tag = "PMEmote"
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
@@ -196,12 +197,12 @@ class FlatEmoteRenderer(
             if (live) {
                 // 18e：增量初始化到 tick0（C00 live 从 t0 开始逐帧推进；物理/眨眼开启）
                 val ev0 = FlatEvaluator(bundle)
-                ev0.begin(pose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
+                ev0.begin(pose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, tier)
                 eval = ev0
                 evTick = 0
                 res = ev0.evaluateScene(0, true)
             } else {
-                res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp)
+                res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, tier)
             }
             val t2 = SystemClock.uptimeMillis()
             scene = res
@@ -238,7 +239,7 @@ class FlatEmoteRenderer(
                 " exp=" + exp + (if (live) " live=1" else ""))
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
-            AppLog.i(tag, "flat: timeline main=好感度C待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
+            AppLog.i(tag, "flat: timeline main=好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
                 "@t=0 diff=待機ループ02(loop 0..181) tick=" + tick + " (每 tick=1/60s 推进一次；tick=0 同 S1 freeze) pose=" + pose)
             // 绘制顺序（z 升序）：分块打日志，便于与 reviewer 的 expected_ab_pose0_order.txt 对账
             val ol = res.orderLog
