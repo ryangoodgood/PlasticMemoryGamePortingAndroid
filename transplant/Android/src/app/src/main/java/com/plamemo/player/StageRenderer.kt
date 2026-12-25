@@ -11949,8 +11949,7 @@ class StageRenderer(
         skinSwipeT0 = 0L
         // 收尾体检 D：这三个不清的话，重进房 ≤900ms 会在**旧坐标**补播一次闪光/星屑
         skinFxStart = 0L
-        skinFxBurst = false
-        skStars.clear()
+        synchronized(skinFxLock) { skinFxBurst = false; skStars.clear() }
         skinBtnPressT0 = 0L
         skinBtnPressWhich = 0
         // 2026-11-09（交叉检查·确定 2）：背景轨也要复位 —— addSkinshipPan 会累加 bgOfsY，
@@ -12001,10 +12000,13 @@ class StageRenderer(
      * `--ei uioverlay 0` 时同一份状态退回 GL 画。
      */
     fun startSkinshipTouchFx(x: Float, y: Float) {
-        skinFxX = x; skinFxY = y
-        skinFxStart = android.os.SystemClock.uptimeMillis()
-        skinFxBurst = true
-        skStars.clear()
+        // EX657：UI 线程调用；与 GL 的 stepSkinParticlesOnly/drawSkinshipTouchFx 并发 → 统一在 skinFxLock 内改 skStars/burst 标志
+        synchronized(skinFxLock) {
+            skinFxX = x; skinFxY = y
+            skinFxStart = android.os.SystemClock.uptimeMillis()
+            skinFxBurst = true
+            skStars.clear()
+        }
         if (!skinFxInPage) return      // overlay 兜底路径：由 drawSkinshipTouchFx 生成
         // 页面路径（默认）：把 PC 的 prt 参数原样下发，页面按 21 帧时间轴自己画
         val d = motion("pm_skinship") ?: return
@@ -12027,16 +12029,23 @@ class StageRenderer(
 
     /** overlay 模式：只推进星屑年龄并给 overlay 拍快照（GL 那份不画，避免双层） */
     private fun stepSkinParticlesOnly() {
-        if (skStars.isEmpty()) { skinUiWork.fxStars = emptyList(); return }
-        val snap = ArrayList<FloatArray>(skStars.size)
-        val it = skStars.iterator()
-        val nowMs = android.os.SystemClock.uptimeMillis()
-        while (it.hasNext()) {
-            val st = it.next()
-            val age = st.age(nowMs)
-            // 第 5 位是**基准透明度**（粒子 opa × 发射器 opa）；Canvas 路径以前拿不到它，只能 q.opa*sc
-            snap.add(floatArrayOf(st.x0 + st.vx * age, st.y0 + st.vy * age, age, st.sc, st.a))
-            if (age >= st.life) it.remove()
+        // EX657：与 UI 线程的 clear/spawn 并发 → 整段迭代+remove 在锁内，快照在锁内建好再发布
+        val snap: List<FloatArray> = synchronized(skinFxLock) {
+            if (skStars.isEmpty()) {
+                emptyList()
+            } else {
+                val out = ArrayList<FloatArray>(skStars.size)
+                val it = skStars.iterator()
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                while (it.hasNext()) {
+                    val st = it.next()
+                    val age = st.age(nowMs)
+                    // 第 5 位是**基准透明度**（粒子 opa × 发射器 opa）；Canvas 路径以前拿不到它，只能 q.opa*sc
+                    out.add(floatArrayOf(st.x0 + st.vx * age, st.y0 + st.vy * age, age, st.sc, st.a))
+                    if (age >= st.life) it.remove()
+                }
+                out
+            }
         }
         skinUiWork.fxStars = snap
     }
@@ -12063,6 +12072,8 @@ class StageRenderer(
     /** 通用星屑爆发（EX173）：count 个粒子、固定速率、缩放区间 —— 参数来自数据的 prt */
     private fun spawnStarBurst(x: Float, y: Float, count: Int, speed: Float, scMin: Float, scMax: Float,
                                life: Float, alpha: Float = 1f, area: Float = 0f) {
+        // EX657：调用方可能是 UI 线程（swipe）或 GL 线程（burst）；重入锁（synchronized 可重入）
+        synchronized(skinFxLock) {
         val rnd = java.util.Random()
         repeat(count) {
             val a = rnd.nextFloat() * 6.28318f
@@ -12078,6 +12089,7 @@ class StageRenderer(
                 this.life = life
                 this.a = alpha
             })
+        }
         }
     }
 
@@ -12096,22 +12108,32 @@ class StageRenderer(
         // 页面模式（默认）下触摸星屑在页面加法层、swipe 星屑却在 overlay ⇒ 同一种星两种层级。
         // 现在页面模式统一走 `onSkinshipStarFx`（页面画，和触摸星屑同一层），否则才用 overlay。
         val pageStars = if (skinFxInPage) onSkinshipStarFx else null
+        var starN = 0
         if (pageStars != null) {
+            // 页面回调不在锁内
             pageStars.invoke(x, y, 20, 1.6667f, 1f, 2f, life, 1f, 0, 0f)
             pageStars.invoke(x, y, 20, 3.0f, 0.1f, 0.4f, life, 1f, 0, 0f)
             pageStars.invoke(x, y, 20, 0.75f, 0.2f, 0.6f, life, 1f, 0, 0f)
         } else {
-            spawnStarBurst(x, y, 20, 1.6667f, 1f, 2f, life)
-            spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
-            spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
+            // EX657：UI 线程 swipe → 3×20 粒 add 与 GL 迭代并发 → 锁内改；日志留到锁外
+            synchronized(skinFxLock) {
+                spawnStarBurst(x, y, 20, 1.6667f, 1f, 2f, life)
+                spawnStarBurst(x, y, 20, 3.0f, 0.1f, 0.4f, life)
+                spawnStarBurst(x, y, 20, 0.75f, 0.2f, 0.6f, life)
+                starN = skStars.size
+            }
         }
-        AppLog.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + skStars.size)
+        AppLog.i("PMEmote", "skinship: swipe fx at " + x.toInt() + "," + y.toInt() + " stars=" + starN)
     }
 
     /** 触摸特效：点在角色身上的位置炸一下 */
     @Volatile private var skinFxStart = 0L
-    private var skinFxX = 0f
-    private var skinFxY = 0f
+    // EX657（P0 CME）：skStars 是 UI 线程（startSkinshipTouchFx/startSkinshipSwipeFx → spawnStarBurst/clear）
+    // 与 GL 线程（drawSkinshipTouchFx / stepSkinParticlesOnly 迭代+remove / resetSkinshipTransientState clear）共享的可变表。
+    // 所有 skStars 访问一律 synchronized(skinFxLock)；锁内不做 onSkinshipStarFx 回调/日志（避免长临界区/重入语义混乱）。
+    private val skinFxLock = Any()
+    @Volatile private var skinFxX = 0f
+    @Volatile private var skinFxY = 0f
     private val SKIN_FX_FRAMES = 42f                    // touch_effect/touch_effect lastTime=41
     private val SKIN_FX_MS = SKIN_FX_FRAMES * 16.7f     // ≈700 ms
     /** 星屑透明度覆盖（百分比）；-1 = 用数据（发射器 opa 48/255）。`--ei fxopa 100` 可 A/B */
@@ -12143,7 +12165,7 @@ class StageRenderer(
         fun age(nowMs: Long): Float = ((nowMs - t0).toFloat() / 16.7f).coerceAtLeast(0f)
     }
     private val skStars = ArrayList<SkStar>()
-    private var skinFxBurst = false
+    @Volatile private var skinFxBurst = false
 
     // （EX224：playSkinshipTouchFx 已并入 startSkinshipTouchFx，GL 层不再单独触发）
 
@@ -12428,27 +12450,41 @@ class StageRenderer(
 
         if (skinFxBurst && skinFxInPage) skinFxBurst = false   // 页面画时这个标志只用来清一次
         if (skinFxBurst && !skinFxInPage) {   // EX227：页面在画时 overlay 不重复撒（光环仍走下面）
-            skinFxBurst = false
-            skStars.clear()
-            val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
-            // 寿命 = 星屑子 motion 自己的 lastTime（star = 21 帧）；引擎里没有寿命字段
-            val base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
-            // 透明度乘**发射器那层的 opa**（48/255，particleInheritOpacity=1 时出生拷一次）
-            val emitOpa = skinFxEmitterOpa(d)
-            // 引擎口径（emotedriver_d 反汇编 0x1012e82d / 0x1012e9a5）：
-            //   trigger=1 ⇒ **当帧一次 new 出 N 颗**，N = 随机(fmin..fmax) = 20；
-            //   只有 trigger=0 才是"每 60/f 帧一颗"。particle 字段在这条路径上根本没人读。
-            val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
-            // 出生点 = 发射器世界坐标 + 偏移（本数据偏移=0）⇒ 20 颗**同点出生**，靠 amin..amax 方向散开
-            spawnStarBurst(skinFxX, skinFxY, n, em?.pVmin ?: 1.6667f,
-                em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = fxSpread(em) * 2f)
-            if (skinFxDbg < 8) {
+            // EX657：GL 线程；clear+spawn 与 UI 的 clear/spawn 并发 → 锁内完成；日志/回调留到锁外
+            var didBurst = false
+            var bN = 0; var bX = 0f; var bY = 0f
+            var base = 21f; var emitOpa = 0.188f
+            var eF0 = 0f; var eF1 = 0f; var eV = 0f; var eZ0 = 0f; var eZ1 = 0f
+            synchronized(skinFxLock) {
+                if (skinFxBurst) {
+                    skinFxBurst = false
+                    skStars.clear()
+                    val em = d.parts("touch_effect", "touch_effect", 0f).firstOrNull { it.emitter }
+                    // 寿命 = 星屑子 motion 自己的 lastTime（star = 21 帧）；引擎里没有寿命字段
+                    base = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
+                    // 透明度乘**发射器那层的 opa**（48/255，particleInheritOpacity=1 时出生拷一次）
+                    emitOpa = skinFxEmitterOpa(d)
+                    // 引擎口径（emotedriver_d 反汇编 0x1012e82d / 0x1012e9a5）：
+                    //   trigger=1 ⇒ **当帧一次 new 出 N 颗**，N = 随机(fmin..fmax) = 20；
+                    //   只有 trigger=0 才是"每 60/f 帧一颗"。particle 字段在这条路径上根本没人读。
+                    val n = if (skinFxMaxN > 0) skinFxMaxN else fxBurstCount(em)
+                    // 出生点 = 发射器世界坐标 + 偏移（本数据偏移=0）⇒ 20 颗**同点出生**，靠 amin..amax 方向散开
+                    bX = skinFxX; bY = skinFxY
+                    spawnStarBurst(bX, bY, n, em?.pVmin ?: 1.6667f,
+                        em?.pZmin ?: 2f, em?.pZmax ?: 1f, base, emitOpa, area = fxSpread(em) * 2f)
+                    bN = skStars.size
+                    eF0 = em?.pFmin ?: 0f; eF1 = em?.pFmax ?: 0f; eV = em?.pVmin ?: 0f
+                    eZ0 = em?.pZmin ?: 0f; eZ1 = em?.pZmax ?: 0f
+                    didBurst = true
+                }
+            }
+            if (didBurst && skinFxDbg < 8) {
                 skinFxDbg++
-                AppLog.i("PMEmote", "touch fx: burst n=" + skStars.size +
-                    " at=" + skinFxX.toInt() + "," + skinFxY.toInt() + " life=" + base +
+                AppLog.i("PMEmote", "touch fx: burst n=" + bN +
+                    " at=" + bX.toInt() + "," + bY.toInt() + " life=" + base +
                     " emitOpa=" + String.format(java.util.Locale.US, "%.3f", emitOpa) +
-                    " f=" + (em?.pFmin ?: 0f) + ".." + (em?.pFmax ?: 0f) +
-                    " v=" + (em?.pVmin ?: 0f) + " z=" + (em?.pZmin ?: 0f) + ".." + (em?.pZmax ?: 0f))
+                    " f=" + eF0 + ".." + eF1 +
+                    " v=" + eV + " z=" + eZ0 + ".." + eZ1)
             }
         }
 
@@ -12467,6 +12503,8 @@ class StageRenderer(
         }
 
         // 星屑：每个粒子画 `touch_effect/star` 在该年龄的样子
+        // EX657：整段迭代+remove 在 skinFxLock 内（UI 线程 swipe/burst 会 add/clear）；不回调/不打日志
+        synchronized(skinFxLock) {
         if (skStars.isEmpty()) return
         // EX224：overlay 模式下星屑由 `stepSkinParticlesOnly()` 推进年龄并发布快照，
         // 这里再画一遍就是 GL/overlay 双层（背景处能看到两份影子）。
@@ -12496,6 +12534,7 @@ class StageRenderer(
                 }
             }
             if (age >= st.life) it.remove()
+        }
         }
         setBlend(0)
     }
