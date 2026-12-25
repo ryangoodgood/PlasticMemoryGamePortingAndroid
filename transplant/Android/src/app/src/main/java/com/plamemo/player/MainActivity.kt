@@ -1186,15 +1186,22 @@ class MainActivity : AppCompatActivity() {
                             }
                             if (wantDrag && !pinchLatch && sincePinch > 250L) {
                                 skinDragging = true
-                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
                                 // 进入拖动这一帧就用**当前指针位置**建基准（不再回推到 downX/downY，
                                 // 否则前 8px 阈值之前的位移会一次性补上）
                                 skinDragLastX = e.x
                                 skinDragLastY = e.y
                                 skinDragRebase = false
-                                // 页面侧建立拖动基准（--ei draglimit 2 的包围盒保底要用）
-                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.beginDrag && __dyn.beginDrag()", null) } catch (t4: Throwable) {}
-                                log("skinship: drag start " + dy0.toInt())
+                                // 18d-2b：flatroom 拖拽走 flat 相机（隐藏 WebView 收不到触摸，不转 __dyn.dragChar/beginDrag）
+                                if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+                                    renderer.flatDragBegin()
+                                    flatDragLogN = 0; flatDragTotX = 0f; flatDragTotY = 0f
+                                    log("flatroom: drag start " + dy0.toInt() + " (non-character; flat camera; hidden WebView pointer skipped)")
+                                } else {
+                                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.cancelFlick && __dyn.cancelFlick()", null) } catch (t3: Throwable) {}
+                                    // 页面侧建立拖动基准（--ei draglimit 2 的包围盒保底要用）
+                                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.beginDrag && __dyn.beginDrag()", null) } catch (t4: Throwable) {}
+                                    log("skinship: drag start " + dy0.toInt())
+                                }
                             }
                         }
                         if (renderer.skinshipOpen() && skinDragging) {
@@ -1238,6 +1245,20 @@ class MainActivity : AppCompatActivity() {
                             }
                             // 方案 A：从角色起手的触摸只抚摸、不移动角色（PC 的人物由键盘移动，不跟手）
                             if (skinOnChar) return@setOnTouchListener true
+                            // 18d-2b：flatroom 拖拽 → flat 相机（charDx/charDy CSS px 口径同页面 dragChar：夹取 + 实际生效位移推背景）
+                            if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+                                val off = renderer.flatDragBy(ddx, ddy)
+                                val axF = off[0]; val ayF = off[1]
+                                if (axF != 0f || ayF != 0f) renderer.addSkinshipPan(axF * 0.17f, ayF * 0.16f)
+                                flatDragLogN++; flatDragTotX += ddx; flatDragTotY += ddy
+                                if (flatDragLogN % 8 == 0) {
+                                    val pos = renderer.flatDragPos()
+                                    log("flatroom: drag dx=" + "%.1f".format(ddx) + "," + "%.1f".format(ddy) +
+                                        " act=" + "%.1f".format(axF) + "," + "%.1f".format(ayF) +
+                                        " off=" + "%.1f".format(pos[0]) + "," + "%.1f".format(pos[1]) + " (CSS px, draglimit=" + dragLimitMode + ")")
+                                }
+                                return@setOnTouchListener true
+                            }
                             // EX179：先让页面夹取，再按**实际生效的位移**推背景（角色顶到边界后背景就不再跑）
                             // EX253：--ei dragms N 时把位移攒起来按时间合并下发（给页面留出 style/paint 时间；
                             // 默认 0 = 保持每帧下发）
@@ -1402,9 +1423,16 @@ class MainActivity : AppCompatActivity() {
                                 renderer.stopSkinshipDragFx()
                                 // 2026-11-10（用户）：拖动结束不播任何额外特效（甩动爆炸已取消）。
                                 log("skinship: drag end")
-                                // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
-                                // 否则下一次点按会用拖动前的旧 cx/cy 反解，越拖越点不准。
-                                skinWeb?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 150) }
+                                if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+                                    val pos = renderer.flatDragPos()
+                                    log("flatroom: drag end off=" + "%.1f".format(pos[0]) + "," + "%.1f".format(pos[1]) +
+                                        " (req " + "%.1f".format(flatDragTotX) + "," + "%.1f".format(flatDragTotY) + " css px in " + flatDragLogN +
+                                        " moves; hit transform=flat eff; bgOfsY native pan)")
+                                } else {
+                                    // 2026-11-09：拖完 coord 变了 —— 8 区命中用的模型变换必须重取，
+                                    // 否则下一次点按会用拖动前的旧 cx/cy 反解，越拖越点不准。
+                                    skinWeb?.let { wv -> ui.postDelayed({ if (inSkinship) pollSkinWebBounds(wv, 0) }, 150) }
+                                }
                                 return@setOnTouchListener true
                             }
                             skinHoldGen++
@@ -2444,10 +2472,13 @@ class MainActivity : AppCompatActivity() {
             charClipWanted = (intent?.getIntExtra("charclip", 0) ?: 0) != 0
             // 默认半身像（头顶在屏幕约 28%）；--ei frame 1 = 全身，--ei frame 2 = 旧特写
             applyFramePreset(intent?.getIntExtra("frame", 0) ?: 0)
+            // 18d-2b：flatroom 取景 base 同步（--ei frame 1/2 作用于 flat 角色）；draglimit 同步
+            if (flatRoomOn) renderer.setFlatFrameBase(skinFrameS, 0f, skinFrameDy.toFloat())
             // 信箱黑边盖黑幕（默认开）；--ei barmask 0 可关（A/B）
             barMaskWanted = (intent?.getIntExtra("barmask", 1) ?: 1) != 0
             // --ei draglimit 0/1/2：人物位移限制（0 不限 = 当前行为；1 固定范围；2 包围盒保底）
             dragLimitMode = intent?.getIntExtra("draglimit", 1) ?: 1
+            if (flatRoomOn) renderer.setFlatDragLimit(dragLimitMode)
             // --ei fxopa 100：星屑透明度覆盖（百分比；默认 -1 = 用数据的发射器 opa 48/255）
             // --ei fxadd 0：星屑一律普通 alpha（旧行为）；默认按数据的 bm（前 10 帧加法）
             // --ei fxmax N：星屑同屏上限（0 = 数据的 particleMaxNum 60；20 = 只撒一次）
@@ -3672,7 +3703,10 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed({
                         if (inSkinship && webOpen != null) {
                             startSkinCamEase(650)
-                            webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
+                            if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+                                // 18d-2b：flat 角色同一 650ms easeOutSin 左移（frameX=-130 舞台单位→CSS px；drag 偏移清零）
+                                renderer.setFlatFrameEase(skinFrameS, dx, skinFrameDy.toFloat(), 650)
+                            } else webOpen.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -3688,7 +3722,9 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed({
                         if (inSkinship && webClose != null) {
                             startSkinCamEase(650)
-                            webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
+                            if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+                                renderer.setFlatFrameEase(skinFrameS, 0f, skinFrameDy.toFloat(), 650)
+                            } else webClose.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -7132,6 +7168,10 @@ class MainActivity : AppCompatActivity() {
     private var dragMs = 0
     private var dragPendX = 0f
     private var dragPendY = 0f
+    // 18d-2b：flatroom 拖拽统计（日志用）
+    private var flatDragLogN = 0
+    private var flatDragTotX = 0f
+    private var flatDragTotY = 0f
     private var dragLastJsMs = 0L
     private var skinTouchDownY = 0f
     private var skinTouchDownAt = 0L
@@ -7661,7 +7701,8 @@ class MainActivity : AppCompatActivity() {
         val charStageDy = skinCamDyModel * modelToStage()
         val bgRatio = 0.38f
         val bgStageDy = skinCamDyModel * bgRatio * skinBgScale
-        renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy)
+        // 18d-2b：flat 角色相机与背景同源（charStageDy 走 char 轨；flat 内部按页面 __dyn.camera 口径换算 CSS px）
+        renderer.setSkinshipCamera(skinCamScale, skinBgScale, bgStageDy, charStageDy)
         val web = skinWeb ?: return
         if (!pushWeb) return
         // EX148 实测（camstress 4s @60Hz，BAH3-W59）：evaluateJavascript 主线程开销 avg≈0.14~0.18ms/次，

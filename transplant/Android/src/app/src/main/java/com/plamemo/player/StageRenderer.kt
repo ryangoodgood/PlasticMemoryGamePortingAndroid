@@ -656,6 +656,25 @@ class StageRenderer(
     /** 18d-1b：flatroom 当前生效档（setSkinshipAffection=上限 / 点脸=当前档；供隐藏 WebView __dyn.setTier 同步与日志） */
     @Volatile private var flatTierCur = 0
     private var flatCanvasLogged = false
+    // 18d-2b：flat 相机/取景/拖拽桥接（与官方页面同口径：CSS px 为单位的 charDx/charDy/CAM_Y 与取景 base）
+    private var flatFrameScale = 0.72f
+    private var flatFrameY = 205f
+    private var flatDragLimitMode = 1
+    private var flatDensity = 2f
+    fun setFlatFrameBase(scale: Float, dx: Float, dy: Float) {
+        flatFrameScale = scale; flatFrameY = dy
+        flatRoom?.setFrameBase(scale, dx, dy)
+    }
+    fun setFlatDragLimit(m: Int) {
+        flatDragLimitMode = m.coerceIn(0, 2)
+        flatRoom?.setDragLimit(flatDragLimitMode)
+    }
+    fun setFlatFrameEase(scale: Float, dx: Float, dy: Float, ms: Long) {
+        flatRoom?.setFrameEase(scale, dx, dy, ms)
+    }
+    fun flatDragBegin() { flatRoom?.dragBegin() }
+    fun flatDragBy(dx: Float, dy: Float): FloatArray = flatRoom?.dragBy(dx, dy) ?: floatArrayOf(0f, 0f)
+    fun flatDragPos(): FloatArray = flatRoom?.dragPos() ?: floatArrayOf(0f, 0f)
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {
         flatTierOverride = tierOverride
@@ -664,6 +683,9 @@ class StageRenderer(
         flatRoomPrepared = false
         flatRoomReadyLogged = false
         flatCanvasLogged = false
+        flatDensity = ctx.resources.displayMetrics.density
+        flatRoom?.setDragLimit(flatDragLimitMode)
+        flatRoom?.setFrameBase(flatFrameScale, 0f, flatFrameY)
     }
     fun flatRoomSet(): Boolean = flatRoom != null
     fun flatRoomLoaded(): Boolean = flatRoom?.loaded() ?: false
@@ -11725,10 +11747,16 @@ class StageRenderer(
     @Volatile private var skinBgScale = 1f
     @Volatile private var skinCamDy = 0f
 
-    fun setSkinshipCamera(charScale: Float, bgScale: Float, dy: Float) {
+    fun setSkinshipCamera(charScale: Float, bgScale: Float, dy: Float, charDyStage: Float = dy) {
         // PC 双轨（12466-12520）：人物 zoom、背景 zoom 各自 clamp；背景位置由 bgOfsY*bgZoom 重算。
         skinCamScale = charScale.coerceIn(0.72f, 1.43f)
         bgZoom = bgScale.coerceIn(0.955f, 1.07f)
+        // 18d-2b：flat 角色相机（同页面 __dyn.camera 口径：zoom=skinCamScale、CAM_Y=charStageDy 舞台px→CSS px）
+        val fr = flatRoom
+        if (fr != null) {
+            val kc = minOf((surfW / flatDensity) / 960f, (surfH / flatDensity) / 544f)
+            fr.setCamera(skinCamScale, charDyStage * kc)
+        }
     }
 
     /** 角色缩放比例（页面 __dyn.camera 用；也是触摸 swipe 阈值 5px×zoom 的 zoom） */
@@ -11739,6 +11767,9 @@ class StageRenderer(
         skinBgScale = 1f
         skinCamDy = 0f
         resetSkinshipPan()   // 背景轨（bgOfsY/bgZoom）一并复位，否则重进房构图偏
+        // 18d-2b：flat 相机/拖拽/取景复位（重进房回默认位）
+        flatRoom?.resetCamera()
+        flatRoom?.setFrameBase(flatFrameScale, 0f, flatFrameY)
     }
 
     fun closeSkinship() { clearScreen() }

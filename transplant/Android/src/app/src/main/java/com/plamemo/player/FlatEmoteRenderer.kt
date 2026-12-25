@@ -46,8 +46,9 @@ class FlatEmoteRenderer(
     fun pendingSwitch(): Boolean = wantCode != null || wantTier >= 0 || wantPose >= 0
     fun lastSwitchFail(): String = switchFail ?: ""
     // 18d-2a：布局导出（StageRenderer 用它算 8 区命中模型变换）：[scalePx, ox, oy, surfW, surfH]；未布局 → null
+    // [effScale, effOx, effOy, surfW, surfH]：含相机/拖拽/取景的有效投影（hit 变换每帧按它反解 → 拖动/缩放后命中仍准）
     fun layoutInfo(): FloatArray? =
-        if (surfW > 0 && surfH > 0 && scalePx > 0f) floatArrayOf(scalePx, ox, oy, surfW.toFloat(), surfH.toFloat()) else null
+        if (surfW > 0 && surfH > 0 && scalePx > 0f) floatArrayOf(effScale(), effOx(), effOy(), surfW.toFloat(), surfH.toFloat()) else null
     // 18d-2a：flat 反应微动（"head"→react_head / 其他→react；6 帧×100ms，k=1-gi/5，结束回 idle）
     @Volatile private var reactZone: String = ""
     private var reactStartMs = 0L
@@ -160,6 +161,7 @@ class FlatEmoteRenderer(
     private var uTex = -1
     private var uMask = -1
     private var uSurface = -1
+    private var uCam = -1
     private var uMode = -1
     private var uUseMask = -1
     private var whiteTex = 0
@@ -176,6 +178,41 @@ class FlatEmoteRenderer(
     private var ox = 0f
     private var oy = 0f
     private var dpr = 2f
+    private var screenScale = 1f
+    // 18d-2b：相机/拖拽/取景（同官方页面 index.html 公式：screen = canvas/2 + coord + model*scale；
+    // coord=(FRAME_X+charDx)*dpr, (FRAME_Y*screenScale + CAM_Y + charDy)*dpr；scale=baseScale*screenScale*ZOOM*dpr）
+    @Volatile private var frameBaseScale = 0.72f
+    @Volatile private var frameY = 205f
+    @Volatile private var frameX = 0f
+    @Volatile private var camZoom = 1f
+    @Volatile private var camDyCss = 0f
+    @Volatile private var charDxCss = 0f
+    @Volatile private var charDyCss = 0f
+    @Volatile private var dragMode = 1
+    private var dragBaseX = 0f
+    private var dragBaseY = 0f
+    private var dragBaseCx = 0f
+    private var dragBaseCy = 0f
+    @Volatile private var baseDirty = false
+    private var easeActive = false
+    private var easeT0 = 0L
+    private var easeMs = 1L
+    private var easeFromX = 0f
+    private var easeFromY = 0f
+    private var easeToX = 0f
+    private var easeToY = 0f
+    private var easeFromBase = 0f
+    private var easeToBase = 0f
+    private var camLogAt = 0L
+    private var lastCamZ = 1f
+    private var lastCamTx = 0f
+    private var lastCamTy = 0f
+    private var bboxLogAt = 0L
+    private var bboxLogKey = ""
+    private var mdlMinX = 0f
+    private var mdlMaxX = 0f
+    private var mdlMinY = 0f
+    private var mdlMaxY = 0f
     private var geomKey = ""
     private val geom = HashMap<Int, FloatArray>()
     private val geomN = HashMap<Int, Int>()
@@ -183,11 +220,12 @@ class FlatEmoteRenderer(
     private var frames = 0
     private var buildMs = 0L
 
+    // 18d-2b：uCam=(zoom, tx, ty) —— 相机/拖拽/取景只改顶点 uniform（p = aPos*z + t），不重建几何/不改 FBO 内容
     private val vs = "precision mediump float; attribute vec2 aPos; attribute vec2 aUV; attribute vec4 aColor;" +
-        "varying vec2 vUV; varying vec4 vColor; uniform vec2 uSurface;" +
-        "void main(){ vUV = aUV; vColor = aColor;" +
-        " float x = aPos.x / uSurface.x * 2.0 - 1.0;" +
-        " float y = 1.0 - aPos.y / uSurface.y * 2.0;" +
+        "varying vec2 vUV; varying vec4 vColor; uniform vec2 uSurface; uniform vec3 uCam;" +
+        "void main(){ vUV = aUV; vColor = aColor; vec2 p = aPos * uCam.x + uCam.yz;" +
+        " float x = p.x / uSurface.x * 2.0 - 1.0;" +
+        " float y = 1.0 - p.y / uSurface.y * 2.0;" +
         " gl_Position = vec4(x, y, 0.0, 1.0); }"
 
     private val fs = "precision mediump float;" +
@@ -232,6 +270,7 @@ class FlatEmoteRenderer(
         uTex = GLES20.glGetUniformLocation(p, "uTex")
         uMask = GLES20.glGetUniformLocation(p, "uMask")
         uSurface = GLES20.glGetUniformLocation(p, "uSurface")
+        uCam = GLES20.glGetUniformLocation(p, "uCam")
         uMode = GLES20.glGetUniformLocation(p, "uMode")
         uUseMask = GLES20.glGetUniformLocation(p, "uUseMask")
         if (prog == 0 || aPos < 0 || aUV < 0 || aColor < 0) throw IllegalStateException("program locations bad")
@@ -425,14 +464,92 @@ class FlatEmoteRenderer(
         canvasW = Math.round(cssW * dpr).toFloat()
         canvasH = Math.round(cssH * dpr).toFloat()
         val k = Math.min(cssW / 960f, cssH / 544f)
-        val screenScale = k / (1000f / 960f)
-        val baseScale = 0.72f
-        val frameY = 205f
-        scalePx = baseScale * screenScale * 1f * dpr
+        screenScale = k / (1000f / 960f)
+        // 18d-2b：baseScale / frameY 来自 --ei frame 预设（0.72/205、0.38/-52、0.45/205）；frameX/camZoom/拖拽走 uniform
+        scalePx = frameBaseScale * screenScale * 1f * dpr
         ox = canvasW * 0.5f
         coordY = frameY * screenScale * dpr
         oy = canvasH * 0.5f + coordY
     }
+
+    // 18d-2b：有效投影（相机/拖拽/取景叠在基础布局上；与官方页面同式）
+    private fun effScale(): Float = scalePx * camZoom
+    private fun effOx(): Float = ox + (frameX + charDxCss) * dpr
+    private fun effOy(): Float = oy + (camDyCss + charDyCss) * dpr
+
+    fun setFrameBase(scale: Float, dx: Float, dy: Float) {
+        frameBaseScale = scale; frameX = dx; frameY = dy
+        baseDirty = true
+        charDxCss = 0f; charDyCss = 0f
+        if (room) AppLog.i(tag, "flatroom: frame base -> s=" + scale + " dx=" + dx + " dy=" + dy + " (取景预设/复位)")
+    }
+    fun setDragLimit(m: Int) { dragMode = m.coerceIn(0, 2) }
+    fun setCamera(zoom: Float, dyCss: Float) {
+        val z = zoom.coerceIn(0.72f, 1.43f)
+        if (Math.abs(z - camZoom) < 1e-4f && Math.abs(dyCss - camDyCss) < 0.05f) return
+        camZoom = z; camDyCss = dyCss
+        if (room) {
+            val now = SystemClock.uptimeMillis()
+            if (now - camLogAt >= 150L) {
+                camLogAt = now
+                AppLog.i(tag, "flatroom: camera zoom=" + String.format(java.util.Locale.US, "%.3f", z) + " camDy=" + String.format(java.util.Locale.US, "%.1f", dyCss) + " (CSS px; 背景轨同源)")
+            }
+        }
+    }
+    fun resetCamera() {
+        charDxCss = 0f; charDyCss = 0f; dragBaseX = 0f; dragBaseY = 0f
+        camZoom = 1f; camDyCss = 0f; frameX = 0f; easeActive = false
+        baseDirty = true
+    }
+    /** 换装面板开合：页面 setFrame(scale,dx,dy,ms,zTo) 的 flat 版（frameX/frameY/base 缓动；清拖动偏移；zoom 由宿主 skinCamScale 轨负责） */
+    fun setFrameEase(scale: Float, dx: Float, dy: Float, ms: Long) {
+        charDxCss = 0f; charDyCss = 0f; dragBaseX = 0f; dragBaseY = 0f
+        easeFromX = frameX; easeFromY = frameY; easeFromBase = frameBaseScale
+        easeToX = dx; easeToY = dy; easeToBase = scale
+        easeT0 = SystemClock.uptimeMillis(); easeMs = ms.coerceAtLeast(1L); easeActive = true
+        if (room) AppLog.i(tag, "flatroom: frame ease start -> x=" + String.format(java.util.Locale.US, "%.1f", dx) + " y=" + dy + " s=" + scale + " / " + ms + "ms (easeOutSin; drag off cleared)")
+    }
+    private fun updateFrameEase() {
+        if (!easeActive) return
+        val k = ((SystemClock.uptimeMillis() - easeT0).toFloat() / easeMs.toFloat()).coerceIn(0f, 1f)
+        val e = Math.sin(k * Math.PI / 2.0).toFloat()
+        frameX = easeFromX + (easeToX - easeFromX) * e
+        frameY = easeFromY + (easeToY - easeFromY) * e
+        val bs = easeFromBase + (easeToBase - easeFromBase) * e
+        if (Math.abs(bs - frameBaseScale) > 1e-4f) { frameBaseScale = bs; baseDirty = true }
+        if (k >= 1f) {
+            easeActive = false
+            frameX = easeToX; frameY = easeToY; frameBaseScale = easeToBase; baseDirty = true
+            if (room) AppLog.i(tag, "flatroom: frame ease end x=" + String.format(java.util.Locale.US, "%.1f", frameX) + " y=" + frameY + " s=" + frameBaseScale + " (costume cam ease 完成)")
+        }
+    }
+    fun dragBegin() {
+        dragBaseX = charDxCss; dragBaseY = charDyCss
+        dragBaseCx = canvasW * 0.5f / dpr + frameX + charDxCss
+        dragBaseCy = canvasH * 0.5f / dpr + frameY * screenScale + camDyCss + charDyCss
+    }
+    /** 拖动增量（CSS px）→ 夹取后返回实际生效位移（CSS px），同官方 __dyn.dragChar */
+    @Synchronized fun dragBy(dx: Float, dy: Float): FloatArray {
+        if (easeActive) return floatArrayOf(0f, 0f)
+        val x0 = charDxCss; val y0 = charDyCss
+        charDxCss += dx; charDyCss += dy
+        val wCss = canvasW / dpr; val hCss = canvasH / dpr
+        if (dragMode == 1) {
+            val mx = wCss * 0.40f; val upY = -hCss * 0.80f; val downY = hCss * 0.05f
+            charDxCss = charDxCss.coerceIn(-mx, mx)
+            val lowY = upY - camDyCss; val highY = downY - camDyCss
+            charDyCss = charDyCss.coerceIn(lowY, highY)
+        } else if (dragMode == 2) {
+            val cx = dragBaseCx + (charDxCss - dragBaseX); val cy = dragBaseCy + (charDyCss - dragBaseY)
+            val loX = 0.15f * wCss; val hiX = 0.85f * wCss; val loY = 0.10f * hCss; val hiY = 0.90f * hCss
+            if (cx < loX) charDxCss += loX - cx
+            if (cx > hiX) charDxCss -= cx - hiX
+            if (cy < loY) charDyCss += loY - cy
+            if (cy > hiY) charDyCss -= cy - hiY
+        }
+        return floatArrayOf(charDxCss - x0, charDyCss - y0)
+    }
+    fun dragPos(): FloatArray = floatArrayOf(charDxCss, charDyCss)
 
     private fun invMat(a: FloatArray): FloatArray? {
         val det = a[0] * a[3] - a[1] * a[2]
@@ -528,6 +645,11 @@ class FlatEmoteRenderer(
                     wx = t[0] * l2x + t[1] * l2y + t[4]
                     wy = t[2] * l2x + t[3] * l2y + t[5]
                 }
+                // 18d-2b：记录模型空间内容包围盒（供 flat 角色包围盒日志；不含相机/拖拽，日志时用有效投影换算）
+                if (wx < mdlMinX) mdlMinX = wx
+                if (wx > mdlMaxX) mdlMaxX = wx
+                if (wy < mdlMinY) mdlMinY = wy
+                if (wy > mdlMaxY) mdlMaxY = wy
                 val o = (iy * stride + ix) * 4
                 grid[o] = ox + wx * scalePx
                 grid[o + 1] = oy + wy * scalePx
@@ -584,6 +706,8 @@ class FlatEmoteRenderer(
      */
     private fun rebuildGeometry() {
         val t0 = SystemClock.uptimeMillis()
+        mdlMinX = Float.MAX_VALUE; mdlMaxX = -Float.MAX_VALUE
+        mdlMinY = Float.MAX_VALUE; mdlMaxY = -Float.MAX_VALUE
         val need = BooleanArray(all.size)
         for (i in drawOrder) if (i >= 0 && i < need.size) need[i] = true
         for (m in masks) for (si in m.sources) if (si >= 0 && si < need.size) need[si] = true
@@ -735,6 +859,51 @@ class FlatEmoteRenderer(
     }
 
     /** 在 StageRenderer 的 GL 线程调用；surfW/surfH 为 GLSurfaceView 的物理像素尺寸。 */
+    /** 18d-3：flat 角色包围盒（模型内容 bbox → 有效投影 → 舞台坐标），变化时打日志（供 accept 脚本用） */
+    private fun logFlatBBoxIfNeeded() {
+        if (!room || surfW <= 0 || surfH <= 0 || all.isEmpty()) return
+        val k = Math.min(surfW / 960f, surfH / 544f)
+        if (k <= 0f) return
+        val offX = (surfW - 960f * k) / 2f
+        val offY = (surfH - 544f * k) / 2f
+        // 角色可见内容 bbox：当前绘制 sprites（kind=0 且不透明）的 quad 角点经 world 变换 → 模型坐标（与页面 charaBounds 同口径）
+        var mnx = Float.MAX_VALUE; var mxx = -Float.MAX_VALUE
+        var mny = Float.MAX_VALUE; var mxy = -Float.MAX_VALUE
+        for (idx in drawOrder) {
+            if (idx < 0 || idx >= all.size) continue
+            val sp = all[idx]
+            if (sp.kind != 0 || sp.opacity * sp.color[3] <= 0f) continue
+            val hw = sp.w * 0.5f; val hh = sp.h * 0.5f
+            val lx0 = sp.cx - hw; val lx1 = sp.cx + hw; val ly0 = sp.cy - hh; val ly1 = sp.cy + hh
+            for (cx in 0..1) for (cy in 0..1) {
+                val lx = if (cx == 0) lx0 else lx1
+                val ly = if (cy == 0) ly0 else ly1
+                val px = sp.world[0] * lx + sp.world[1] * ly + sp.world[4]
+                val py = sp.world[2] * lx + sp.world[3] * ly + sp.world[5]
+                if (px < mnx) mnx = px
+                if (px > mxx) mxx = px
+                if (py < mny) mny = py
+                if (py > mxy) mxy = py
+            }
+        }
+        if (mxx <= mnx || mxy <= mny) return
+        val s = effScale(); val ex = effOx(); val ey = effOy()
+        val yMax = (surfH - offY) / k
+        val sx0 = ((ex + mnx * s - offX) / k).coerceIn(0f, 960f)
+        val sx1 = ((ex + mxx * s - offX) / k).coerceIn(0f, 960f)
+        val sy0 = ((ey + mny * s - offY) / k).coerceIn(0f, yMax)
+        val sy1 = ((ey + mxy * s - offY) / k).coerceIn(0f, yMax)
+        if (sx1 <= sx0 || sy1 <= sy0) return
+        val key = curCode + "|" + curTier + "|" + curPose + "|" + Math.round(sx0 / 4f) + "," + Math.round(sy0 / 4f) + "," + Math.round(sx1 / 4f) + "," + Math.round(sy1 / 4f) + "|" + Math.round(camZoom * 50f) + "|" + Math.round((frameX + charDxCss) / 3f) + "|" + Math.round((camDyCss + charDyCss) / 3f)
+        val now = SystemClock.uptimeMillis()
+        if (key != bboxLogKey && now - bboxLogAt >= 250L) {
+            bboxLogKey = key; bboxLogAt = now
+            AppLog.i(tag, "skinship: flat 角色包围盒 stage=" + sx0.toInt() + "," + sy0.toInt() + " - " + sx1.toInt() + "," + sy1.toInt() +
+                " (w=" + (sx1 - sx0).toInt() + " h=" + (sy1 - sy0).toInt() + " density=" + dpr + "; code=" + curCode + " pose=" + curPose +
+                " effScale=" + String.format(java.util.Locale.US, "%.4f", s) + " effOrigin=(" + String.format(java.util.Locale.US, "%.1f", ex) + "," + String.format(java.util.Locale.US, "%.1f", ey) + "))")
+        }
+    }
+
     fun draw(w: Int, h: Int) {
         if (initErr != null) {
             if (!errLogged) { errLogged = true; AppLog.e(tag, "flat: draw skipped initErr=" + initErr) }
@@ -746,6 +915,16 @@ class FlatEmoteRenderer(
             return
         }
         if (w <= 0 || h <= 0) return
+        // 18d-2b：换装面板/相机缓动 + 取景 base 变更（先于切场景/布局；base 变更 → 几何全部重建 + mask 重画）
+        updateFrameEase()
+        if (baseDirty) {
+            updateLayout(w, h)
+            geom.clear(); geomN.clear(); geomSig.clear()
+            geomKey = ""
+            masksDrawn = false
+            maskKeyValid = false
+            baseDirty = false
+        }
         // 18d：运行时切换（换装/档位/姿势）——request* 在 UI 线程置位，GL 线程在此应用
         if (wantCode != null || wantTier >= 0 || wantPose >= 0) {
             updateLayout(w, h)
@@ -768,6 +947,15 @@ class FlatEmoteRenderer(
                 " origin=(" + String.format("%.1f", ox) + "," + String.format("%.1f", oy) + ")" +
                 " geom=" + geom.size + " build=" + buildMs + "ms masks=" + masks.size + " maskReady=" + maskReady +
                 " bg=" + Math.round(bg * 255f) + (if (room) " room=1(noClear)" else ""))
+        }
+        // 18d-2b：有效投影（相机/拖拽/取景）→ uCam；变化则 mask FBO 按新 uCam 重画；并按需打 flat 包围盒日志
+        logFlatBBoxIfNeeded()
+        val camZ = camZoom
+        val camTx = effOx() - camZ * ox
+        val camTy = effOy() - camZ * oy
+        if (Math.abs(camZ - lastCamZ) > 1e-5f || Math.abs(camTx - lastCamTx) > 0.05f || Math.abs(camTy - lastCamTy) > 0.05f) {
+            lastCamZ = camZ; lastCamTx = camTx; lastCamTy = camTy
+            masksDrawn = false
         }
         // 18d-1c：待机姿势轮换（live 房间；反应期间顺延；--ei flatpose 固定/--ei flatlivestop 关闭）
         if (poseRotate) {
@@ -870,6 +1058,7 @@ class FlatEmoteRenderer(
         GLES20.glUniform2f(uSurface, w.toFloat(), h.toFloat())
         GLES20.glUniform1i(uTex, 0)
         GLES20.glUniform1i(uMask, 1)
+        GLES20.glUniform3f(uCam, camZ, camTx, camTy)   // 18d-2b：相机/拖拽/取景（顶点 uniform，mask 与主 pass 同变换）
         var drawCalls = 0
         var verts = 0
         val tm0 = System.nanoTime()
