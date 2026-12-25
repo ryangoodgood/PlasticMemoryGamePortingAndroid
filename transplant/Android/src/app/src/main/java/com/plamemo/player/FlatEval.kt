@@ -246,6 +246,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var tagsApplied = false
     /** EX658：软复位临时 main（RESET_LABEL = motion_表情_頭部_身体初期化；t0=0,t12 hold ⇒ 11 tick 回 0）；播完/下次复位清掉 */
     private var resetTl: Timeline? = null
+    /** EX659：tag diff（のけぞりR00 等）在复位时不再一帧移除 → 冻结在其当前 out，11 tick（≈183ms）线性淡出到 0（head/body 不再瞬跳） */
+    private val fadingDiffs = ArrayList<Timeline>()
+    private var diffFadeT = 0f
     /** EX658：RESET_LABEL（官方 endReact 的 RESET_LABEL；data 实测存在） */
     private val RESET_LABEL = "motion_表情_頭部_身体初期化"
 
@@ -680,6 +683,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (d != null) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v
         // EX656：fuki 内联 diff 标签（@d）叠加在 loop diff 之上、clamp/物理之前（官方 playDiff blend=1）
         if (tagDiffs.isNotEmpty()) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v
+        // EX659：复位时 tag diff 的 11 tick 淡出分量（冻结的 out × (1 - t/11)）
+        if (fadingDiffs.isNotEmpty()) {
+            val ff = (1f - diffFadeT / 11f).coerceIn(0f, 1f)
+            if (ff > 0f) for (tl in fadingDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * ff
+        }
         // 18b：clampControl（在 loop 叠加之后、物理覆盖之前；物理输出之后不再 clamp）
         if (clamps.isNotEmpty()) {
             val halfPi = (Math.PI / 2.0).toFloat()
@@ -974,6 +982,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         vars.clear(); ev.clear(); physVals.clear()
         ordinaryTargets = HashMap()
         tagMains.clear(); tagDiffs.clear(); tagsApplied = false; resetTl = null
+        fadingDiffs.clear(); diffFadeT = 0f
         physLines = ArrayList()
         lastPhysAnchors.clear(); lastStepAnchors.clear(); lastStepOuts.clear()
         anchorKeysBuilt = false; anchorKeys.clear(); keyStack.clear()
@@ -1030,6 +1039,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // EX658：软复位 RESET 临时 main 推进（t12 后 finished，其 11t 目标由 progressOrdinaryTargets 继续走完）
         val rt = resetTl
         if (rt != null) { progressTimeline(rt, 1f); if (rt.finished) resetTl = null }
+        // EX659：tag diff 11 tick 淡出（暂停推进，只让 out 冻结后按 1-t/11 衰减）
+        if (fadingDiffs.isNotEmpty()) {
+            diffFadeT += 1f
+            if (diffFadeT >= 11f) { fadingDiffs.clear(); diffFadeT = 0f }
+        }
         progressOrdinaryTargets(1f)
         advanceGraph(1f)
         applyControls(1f)
@@ -1173,8 +1187,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * @return 是否真的做了复位
      */
     fun stopTagsReset(): Boolean {
-        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null
-        tagMains.clear(); tagDiffs.clear(); tagsApplied = false; resetTl = null
+        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || fadingDiffs.isNotEmpty()
+        tagMains.clear(); tagsApplied = false; resetTl = null
+        // EX659：把在播的 tag diff 转成 11 tick 淡出分量（先冻结其 out；不清 loop diff 之外的东西）
+        fadingDiffs.clear(); diffFadeT = 0f
+        if (tagDiffs.isNotEmpty()) { fadingDiffs.addAll(tagDiffs); tagDiffs.clear() }
         if (!had) return false
         ordinaryTargets = HashMap()
         val main = mainState
@@ -1198,9 +1215,28 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
         return true
     }
-    /** 调试采样（软复位平滑回落证据）：当前 ev 里若干变量值 */
-    fun debugVars(vararg names: String): String =
-        names.joinToString(" ") { n -> n + "=" + String.format(java.util.Locale.US, "%.2f", ev[n] ?: 0f) }
+    /** 调试采样（软复位平滑回落证据）：当前 ev 变量值；g: 前缀读内部图/目标（eye/brow/target/tick） */
+    fun debugVars(vararg names: String): String = names.joinToString(" ") { n ->
+        fun f2(x: Float) = String.format(java.util.Locale.US, "%.2f", x)
+        when {
+            n == "g:eyeGraph" -> "eyeGraph=" + f2(eyeGraph)
+            n == "g:eyeTgt" -> "eyeTgt=" + f2(eyeGTarget)
+            n == "g:eyeEl" -> "eyeEl=" + f2(eyeGElapsed)
+            n == "g:eyeDur" -> "eyeDur=" + f2(eyeGDur)
+            n == "g:browGraph" -> "browGraph=" + f2(browGraph)
+            n == "g:browTgt" -> "browTgt=" + f2(browGTarget)
+            n == "g:browEl" -> "browEl=" + f2(browGElapsed)
+            n == "g:browDur" -> "browDur=" + f2(browGDur)
+            n == "g:browRoute" -> "browRoute=" + (if (browRoute) 1 else 0)
+            n == "g:tick" -> "tick=" + tickNow
+            n.startsWith("g:tgt:") -> {
+                val k = n.removePrefix("g:tgt:")
+                val t = ordinaryTargets[k]
+                "tgt." + k + "=" + (if (t == null) "none" else f2(t.start) + "->" + f2(t.target) + " " + f2(t.elapsed) + "/" + f2(t.dur))
+            }
+            else -> n + "=" + f2(ev[n] ?: 0f)
+        }
+    }
     fun isTagActive(): Boolean = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty()
 
     /** 普通时间线的 seek(0)：命令写入共享 vars + ordinaryTargets（每 tick 末尾推进）。 */
@@ -1425,9 +1461,14 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         var childCombineStart = combineStartIn
         val patch0 = fs?.mesh
         var ownMeshSprite = false
+        // EX659：sync&8=0 但 meshTransform=1 的层（口型 口_笑/口_基礎/口_哀/口_怒/口_特殊1..4 共 8 个：meshSyncChildMask=0）
+        // 旧实现把 mesh 整段忽略 → 嘴只有 2 个 icon 形状（闭/开）没有 mesh 档="两档"根因；
+        // 现在这类层的 mesh 只作用于**自身 sprite**（ownChain，不传给 children）。
+        var ownChain: List<Chain>? = null
         if (patch0 != null) {
             val sync = lm.meshSync
-            if ((sync and 8) != 0 && lm.meshTransform == 1) {
+            val toChildren = (sync and 8) != 0
+            if (lm.meshTransform == 1) {
                 val mdiv = max(1, lm.meshDiv)
                 var patch: Patch = patch0
                 var fallbackDom = false
@@ -1455,7 +1496,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                     // 否则保留为独立映射（"Displacement addition is valid only in the same coordinate frame and domain."）
                     // → 恢复原 sameDomain+同 transform gate；无条件 fold 会破坏 C00（t41 BFB40E14 vs 官方 6ED7667D）且不改 A01 LR。
                     val last = childChain.lastOrNull()
-                    if (lm.meshComb != 0 && last != null &&
+                    if (toChildren && lm.meshComb != 0 && last != null &&
                         sameDomain(last.patch.domain, patch.domain) && last.transform.contentEquals(ownWorld) &&
                         combineStartIn <= childChain.size - 1
                     ) {
@@ -1464,8 +1505,14 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                         childCombineStart = childChain.size - 1
                         if (!anchorPass) { cntCombine++; bump("chain_combine") }
                     } else {
-                        childChain = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
-                        childCombineStart = childChain.size - 1
+                        val nc = childChain + Chain(Patch(patch.cp.copyOf(), patch.domain), ownWorld, label, mdiv)
+                        if (toChildren) {
+                            childChain = nc
+                            childCombineStart = childChain.size - 1
+                        } else {
+                            // sync&8=0：只给自己 sprite（口型等）；children 不变
+                            ownChain = nc
+                        }
                         if (!anchorPass) bump("chain_append")
                     }
                     if (fallbackDom) ownMeshSprite = true
@@ -1504,8 +1551,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
                     val iw = im.w; val ih = im.h
                     val cx: Float; val cy: Float
                     if (lm.meshTransform == 0) { cx = -im.ox + iw * 0.5f; cy = -im.oy + ih * 0.5f } else { cx = 0f; cy = 0f }
-                    // S3-1：本层自身 mesh（mabuta）→ 自身 sprite 的链 = 含 own 段的 childChain
-                    val spriteChain = if (ownMeshSprite) childChain else layerChain
+                    // S3-1：本层自身 mesh（mabuta）→ 自身 sprite 的链 = 含 own 段的 childChain；
+                    // EX659：sync&8=0 的口型层 mesh 走 ownChain（只给自身）
+                    val spriteChain = if (ownMeshSprite) (ownChain ?: childChain) else layerChain
                     all.add(Sprite(0, label, full, part, motion, slot, icon, cx, cy, iw, ih, ownWorld, ownZ, spriteChain,
                         floatArrayOf(im.left, im.top, iw, ih), baseOp, colorOf(c), ownerPath))
                     cntSprites++
