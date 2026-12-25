@@ -28,6 +28,22 @@ class FlatEmoteRenderer(
     private val tier: Int = 0,
 ) {
     private val tag = "PMEmote"
+    // 18d：运行时切换（UI 线程 request* → GL 线程 applySwitch 重建 evaluator/scene；换 code 时释放旧 bundle 与贴图）
+    @Volatile private var curCode: String = code
+    @Volatile private var curPose: Int = pose
+    @Volatile private var curTier: Int = tier
+    @Volatile private var wantCode: String? = null
+    @Volatile private var wantTier: Int = -1
+    @Volatile private var wantPose: Int = -1
+    private var curBundle: FlatBundle? = null
+    private var switchFail: String? = null
+    fun requestTier(t: Int) { if (t != curTier) wantTier = t }
+    fun requestCode(c: String) { if (c != curCode) wantCode = c }
+    fun requestPose(p: Int) { if (p != curPose) wantPose = p }
+    fun currentCode(): String = curCode
+    fun currentTier(): Int = curTier
+    fun pendingSwitch(): Boolean = wantCode != null || wantTier >= 0 || wantPose >= 0
+    fun lastSwitchFail(): String = switchFail ?: ""
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
     private val tick = tick.coerceAtLeast(0)
     // S2.2：物理（tick>0 且 flatphys!=0 时启用）；flatpscale>0 覆盖物理锚点 player scale 为 N/100（调试；0=用 layout scale）
@@ -181,7 +197,10 @@ class FlatEmoteRenderer(
     private fun init() {
         val t0 = SystemClock.uptimeMillis()
         try {
-            val bundle = FlatBundle.load(ctx, code)
+            // 18d：仅 tier/pose 变化时复用同一 bundle+贴图（不重读模型/不解码贴图）；code 变化才重新 load
+            val reuse = curBundle != null && curBundle!!.code == curCode && texId.isNotEmpty()
+            val bundle = if (reuse) curBundle!! else FlatBundle.load(ctx, curCode)
+            curBundle = bundle
             val t1 = SystemClock.uptimeMillis()
             // S2.2：物理锚点用**模型单位**（scale=1, coord=0）——reviewer 裁决：官方原生物理吃的是 pre-player-transform 的模型位姿；
             // eluna 2159-2183 把 player.scale 乘进锚点与官方页实际行为不符（×1.3708 会整体偏大）。
@@ -197,12 +216,12 @@ class FlatEmoteRenderer(
             if (live) {
                 // 18e：增量初始化到 tick0（C00 live 从 t0 开始逐帧推进；物理/眨眼开启）
                 val ev0 = FlatEvaluator(bundle)
-                ev0.begin(pose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, tier)
+                ev0.begin(curPose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, curTier)
                 eval = ev0
                 evTick = 0
                 res = ev0.evaluateScene(0, true)
             } else {
-                res = FlatEvaluator(bundle).evaluate(pose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, tier)
+                res = FlatEvaluator(bundle).evaluate(curPose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, curTier)
             }
             val t2 = SystemClock.uptimeMillis()
             scene = res
@@ -210,27 +229,29 @@ class FlatEmoteRenderer(
             drawOrder = res.draw
             masks = res.masks
             var decMs = 0L
-            for ((slot, info) in bundle.textures) {
-                val d0 = SystemClock.uptimeMillis()
-                val bmp = bundle.decodeTexture(ctx, slot) ?: throw IllegalStateException("decode fail " + slot)
-                val id = IntArray(1)
-                GLES20.glGenTextures(1, id, 0)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-                bmp.recycle()
-                texId[slot] = id[0]
-                texW[slot] = info.width
-                texH[slot] = info.height
-                decMs += SystemClock.uptimeMillis() - d0
+            if (!reuse) {
+                for ((slot, info) in bundle.textures) {
+                    val d0 = SystemClock.uptimeMillis()
+                    val bmp = bundle.decodeTexture(ctx, slot) ?: throw IllegalStateException("decode fail " + slot)
+                    val id = IntArray(1)
+                    GLES20.glGenTextures(1, id, 0)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                    bmp.recycle()
+                    texId[slot] = id[0]
+                    texW[slot] = info.width
+                    texH[slot] = info.height
+                    decMs += SystemClock.uptimeMillis() - d0
+                }
             }
             val t3 = SystemClock.uptimeMillis()
-            buildProgram()
-            whiteTex = makeWhite()
-            AppLog.i(tag, "flat: load code=" + code + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
+            if (prog == 0) buildProgram()
+            if (whiteTex == 0) whiteTex = makeWhite()
+            AppLog.i(tag, "flat: load code=" + curCode + (if (reuse) " reuseBundle=1" else "") + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
                 "ms texDecodeUpload=" + decMs + "ms glInit=" + (SystemClock.uptimeMillis() - t3) +
                 "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
                 bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +
@@ -239,8 +260,8 @@ class FlatEmoteRenderer(
                 " exp=" + exp + (if (live) " live=1" else ""))
             AppLog.i(tag, "flat: " + res.log)
             for (line in res.physLog) AppLog.i(tag, "flat: " + line)
-            AppLog.i(tag, "flat: timeline main=好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose) +
-                "@t=0 diff=待機ループ02(loop 0..181) tick=" + tick + " (每 tick=1/60s 推进一次；tick=0 同 S1 freeze) pose=" + pose)
+            AppLog.i(tag, "flat: timeline main=好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" + curPose else "" + curPose) +
+                "@t=0 diff=待機ループ02(loop 0..181) tick=" + tick + " (每 tick=1/60s 推进一次；tick=0 同 S1 freeze) pose=" + curPose + " tier=" + curTier)
             // 绘制顺序（z 升序）：分块打日志，便于与 reviewer 的 expected_ab_pose0_order.txt 对账
             val ol = res.orderLog
             var oi = 0
@@ -253,6 +274,74 @@ class FlatEmoteRenderer(
         } catch (t: Throwable) {
             initErr = t.javaClass.simpleName + ": " + t.message
             AppLog.e(tag, "flat: init fail " + initErr, t)
+        }
+    }
+
+    /** 18d：释放当前场景的 GL 资源（贴图 + mask FBO）；program/whiteTex 跨套复用。 */
+    private fun releaseSceneGl() {
+        try { releaseMasks() } catch (t: Throwable) { AppLog.e(tag, "flat: release masks err " + t.message, t) }
+        if (texId.isNotEmpty()) {
+            val a = IntArray(texId.size)
+            var i = 0
+            for (v in texId.values) a[i++] = v
+            try { GLES20.glDeleteTextures(a.size, a, 0) } catch (t: Throwable) { AppLog.e(tag, "flat: delete tex err " + t.message, t) }
+        }
+        texId.clear(); texW.clear(); texH.clear()
+    }
+
+    /**
+     * 18d：应用运行时切换（换装/档位/姿势）。GL 线程调用。
+     *  - 换 code：释放旧贴图/mask → 重新 load bundle（旧 bundle 引用置空后由 GC 释放）→ init()；失败则尝试恢复旧套（保持旧套显示并记日志），恢复也失败才置 initErr 交宿主回退 WebView。
+     *  - 仅 tier/pose：复用 bundle+贴图，只重建 evaluator/scene/几何。
+     */
+    private fun applySwitch() {
+        val nCode = wantCode ?: curCode
+        val nTier = if (wantTier >= 0) wantTier else curTier
+        val nPose = if (wantPose >= 0) wantPose else curPose
+        val oldCode = curCode; val oldTier = curTier; val oldPose = curPose
+        val t0 = SystemClock.uptimeMillis()
+        val hadGl = inited
+        val codeChanged = nCode != oldCode
+        // 清理旧场景状态
+        if (codeChanged) {
+            releaseSceneGl()
+            curBundle = null
+            curTier = oldTier
+            // 先切回旧 code 记录，便于失败恢复
+        }
+        eval = null; scene = null; all = emptyList(); drawOrder = IntArray(0); masks = emptyList()
+        geomKey = ""; geomSig.clear(); geom.clear(); geomN.clear(); vbuf = null
+        liveMaskPathKey = ""; lastMaskKey = 0; maskKeyValid = false; masksDrawn = false
+        liveSteps = 0; evTick = 0; liveStartMs = 0; liveFails = 0; liveRebuilt = 0; liveMaskRedraw = 0
+        inited = false; initErr = null; errLogged = false
+        curCode = nCode; curTier = nTier; curPose = nPose
+        wantCode = null; wantTier = -1; wantPose = -1
+        init()
+        if (inited) {
+            switchFail = null
+            AppLog.i(tag, "flat: switch ok code=" + oldCode + "->" + curCode + " tier=" + oldTier + "->" + curTier + " pose=" + oldPose + "->" + curPose +
+                " total=" + (SystemClock.uptimeMillis() - t0) + "ms live=" + (if (live) 1 else 0))
+            return
+        }
+        // 失败：记录原因；尝试恢复旧套（保持旧套显示）
+        val reason = initErr ?: "fail"
+        val why = if (hadGl) "restore old " + oldCode else "no old to restore"
+        switchFail = nCode + ": " + reason
+        AppLog.e(tag, "flat: switch FAIL code=" + nCode + " tier=" + nTier + " pose=" + nPose + " reason=" + reason + " -> " + why)
+        if (hadGl) {
+            // 清掉失败残留（可能已创建部分贴图/mask）
+            try { releaseSceneGl() } catch (t: Throwable) {}
+            curBundle = null
+            curCode = oldCode; curTier = oldTier; curPose = oldPose
+            inited = false; initErr = null; errLogged = false
+            init()
+            if (inited) {
+                AppLog.i(tag, "flat: switch restore ok code=" + curCode + " tier=" + curTier + " total=" + (SystemClock.uptimeMillis() - t0) + "ms (新套 " + nCode + " 加载失败，保持旧套)")
+                return
+            }
+            // 恢复也失败 → 交宿主回退 WebView
+            initErr = "switch(" + nCode + "): " + reason + " | restore(" + oldCode + "): " + (initErr ?: "fail")
+            AppLog.e(tag, "flat: switch restore FAIL code=" + oldCode + " initErr=" + initErr)
         }
     }
 
@@ -586,6 +675,11 @@ class FlatEmoteRenderer(
             return
         }
         if (w <= 0 || h <= 0) return
+        // 18d：运行时切换（换装/档位/姿势）——request* 在 UI 线程置位，GL 线程在此应用
+        if (wantCode != null || wantTier >= 0 || wantPose >= 0) {
+            updateLayout(w, h)
+            applySwitch()
+        }
         if (!inited) {
             // 物理锚点/布局需要 surf 尺寸 → 先算 layout 再 init（init 内用 scalePx/coordY）
             updateLayout(w, h)

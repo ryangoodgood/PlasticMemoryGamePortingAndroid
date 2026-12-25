@@ -650,14 +650,28 @@ class StageRenderer(
     // S3-2（18a）：flatroom——在 GL 房间背景/UI 之后、overlay 之前画 flat 角色（替代 WebView 角色层）；失败由宿主回退 WebView。
     private var flatRoom: FlatEmoteRenderer? = null
     private var flatRoomPrepared = false
-    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0) {
-        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn, tier = tier)
+    /** 18d：>=0 = --ei flattier 调试覆盖（不跟随好感度）；-1 = 跟随好感度（setSkinshipAffection 上限 / 点脸当前档） */
+    private var flatTierOverride = -1
+    private var flatRoomReadyLogged = false
+    fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1) {
+        flatTierOverride = tierOverride
+        flatRoom = FlatEmoteRenderer(ctx.applicationContext, code, pose, 0, 0, physOn, 0, blinkOn, false, exp, room = true, live = live, liveStop = liveStop, clockOn = clockOn, tier = if (tierOverride >= 0) tierOverride else tier)
         flatRoomPrepared = false
+        flatRoomReadyLogged = false
     }
     fun flatRoomSet(): Boolean = flatRoom != null
     fun flatRoomLoaded(): Boolean = flatRoom?.loaded() ?: false
     fun flatRoomFailed(): Boolean = flatRoom?.failed() ?: false
     fun flatRoomFailReason(): String = flatRoom?.failReason() ?: ""
+    /** 18d：换装——请求 flatroom 切到新套（GL 线程下一帧应用；保留 tier/pose/live）；无 flatroom 时返回 false。 */
+    fun setFlatRoomCode(code: String): Boolean {
+        val fr = flatRoom ?: return false
+        fr.requestCode(code)
+        return true
+    }
+    fun flatRoomCode(): String = flatRoom?.currentCode() ?: ""
+    fun flatRoomSwitching(): Boolean = flatRoom?.pendingSwitch() ?: false
+    fun flatRoomSwitchFail(): String = flatRoom?.lastSwitchFail() ?: ""
     private var fboId = 0
     private var fboTex = 0
     private val fboW = 960
@@ -11782,6 +11796,8 @@ class StageRenderer(
     fun setSkinshipAffection(tier: Int) {
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
+        // 18d：flatroom 角色档位联动（好感度上限 C/B/A）；--ei flattier 调试覆盖时不跟随
+        if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(tier.coerceIn(0, 2))
         // 用户 2026-11-12：进小屋时**当前好感度从最低档(0)起步**，左侧刻度也指最低；
         // 解锁上限（能点哪几张脸）仍按存档 tier。PC 的 tempLikability 本等于存档档位，这里按用户要求覆盖。
         skinLikeCur = 0
@@ -11799,7 +11815,9 @@ class StageRenderer(
         skinLikeCur = i
         skinLikeT0 = android.os.SystemClock.uptimeMillis()
         skinUiT0 = android.os.SystemClock.uptimeMillis()
-        AppLog.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")")
+        // 18d：flatroom 跟随点脸档位（C/B/A 待機ポーズ）
+        if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(i.coerceIn(0, 2))
+        AppLog.i("PMEmote", "affection face -> " + i + " (limit=" + skinLikeLimit + ")" + (if (flatRoom != null && flatTierOverride < 0) " (flatroom tier→" + i + ")" else ""))
         return i
     }
 

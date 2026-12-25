@@ -578,7 +578,8 @@ class MainActivity : AppCompatActivity() {
         val fviewReq = debugBuild && (intent?.getIntExtra("flatview", 0) ?: 0) == 1
         val froomReq = debugBuild && (intent?.getIntExtra("flatroom", 0) ?: 0) == 1
         if (fviewReq || froomReq) {
-            val fcode = intent?.getStringExtra("flatcode") ?: "ab"
+            // 18d：flatroom 进真实房间默认套 = aa（与 skinSuit 默认一致）；flatview 调试默认 ab；--es flatcode 可覆盖
+            val fcode = intent?.getStringExtra("flatcode") ?: if (froomReq && !fviewReq) "aa" else "ab"
             val fpose = intent?.getIntExtra("flatpose", 0) ?: 0
             val fbg = (intent?.getIntExtra("flatbg", 0) ?: 0).coerceIn(0, 255)
             // --ei flattick N：从 load 起按 60fps 单 tick 推进 N 次（同官方页 seek 钩子）；--ei flatmillis M = 毫秒（tick=round(M*60/1000)）
@@ -595,16 +596,18 @@ class MainActivity : AppCompatActivity() {
             val fexp = intent?.getIntExtra("flatexp", 0) ?: 0
             // 18b：--ei flattier 0/1/2（好感度 C/B/A；默认 0）+ --ei flatpose 00..04；flatview 与 flatroom 共用
             val ftier = (intent?.getIntExtra("flattier", 0) ?: 0).coerceIn(0, 2)
+            // 18d：flatroom 的 tier 默认跟随房间好感度（like/点脸）；仅显式传 --ei flattier 时覆盖（flatview 仍用 ftier）
+            val ftierOverride = if (intent?.hasExtra("flattier") == true) ftier else -1
             if (froomReq && !fviewReq) {
                 flatRoomOn = true
                 flatRoomFallback = false
-                // 18e：--ei flatlive 1 → roomLive 增量（每帧 1 tick；先 C00 ab/aa）；0 = 18a 静态 C00 帧
-                val flive = (intent?.getIntExtra("flatlive", 0) ?: 0) != 0
+                // 18d：flatroom 默认 live（blink/phys on）；--ei flatlive 0 保留静态调试帧
+                val flive = if (intent?.hasExtra("flatlive") == true) (intent?.getIntExtra("flatlive", 0) ?: 0) != 0 else true
                 // 18e-opt：--ei flatlivestop T（live 推进到 tick=T 后冻结，做精确 tick 对拍）；--ei flatclock 1（墙钟 60fps 兜底；默认 tick=frame）
                 val fliveStop = intent?.getIntExtra("flatlivestop", 0) ?: 0
                 val fclock = (intent?.getIntExtra("flatclock", 0) ?: 0) != 0
-                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, ftier)
-                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
+                renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, if (ftierOverride >= 0) ftierOverride else 0, ftierOverride)
+                log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " tier=" + (if (ftierOverride >= 0) "override:" + ftierOverride else "follow-affection") + " (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
             } else {
                 renderer.setFlatView(applicationContext, fcode, fpose, fbg, ftick.coerceAtLeast(0), fphys, fpscale, fblink, flog, fexp, ftier)
                 log("flatview: on code=" + fcode + " pose=" + fpose + " flattier=" + ftier + " flatbg=" + fbg + " flattick=" + ftick + " flatphys=" + (if (fphys) 1 else 0) + " flatpscale=" + fpscale + " flatblink=" + (if (fblink) 1 else 0) + " flatphyslog=" + (if (flog) 1 else 0) + " flatexp=" + fexp + " (solid bg + flat character)")
@@ -3686,12 +3689,24 @@ class MainActivity : AppCompatActivity() {
                         if (same) {
                             log("skinship: suit " + code + " 已是当前套，跳过")
                         } else if (code in PACKAGED_SUITS) {
-                            skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null)
-                            watchSuitBusy()
                             skinSuit = code
-                            log("skinship: suit → " + code)
-                            val web = skinWeb
-                            if (web != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(web, 0) }, 8000)
+                            // 18d：flatroom 生效时由 flat 原生切套（GL 线程重建场景），隐藏 WebView 仍发 changeSuit 保持状态/日志（双轨，不等 WebView 加载套件）
+                            val flatOn = flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()
+                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
+                            if (flatOn) {
+                                // 调试：--ei flatsuitfail 1 让 flat 请求不存在的新套（"zz"）→ 验「新套加载失败保持旧套」路径（隐藏 WebView 仍收真实 code）
+                                val flatCode = if (intent?.getIntExtra("flatsuitfail", 0) == 1) "zz" else code
+                                renderer.setFlatRoomCode(flatCode)
+                                watchFlatSuitSwitch(code)
+                                log("skinship: suit → " + code + " (flatroom: switch requested; hidden WebView changeSuit sent)")
+                                val web = skinWeb
+                                if (web != null) ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(web, 0) }, 1500)
+                            } else {
+                                watchSuitBusy()
+                                log("skinship: suit → " + code)
+                                val web = skinWeb
+                                if (web != null) ui.postDelayed({ if (inSkinship) pollSkinWebBounds(web, 0) }, 8000)
+                            }
                         } else {
                             log("skinship: suit " + code + " 未打包（当前 " + PACKAGED_SUITS.joinToString("/") + "）")
                         }
@@ -6896,6 +6911,11 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.setSkinshipAffection(tier)
         skinSuit = "aa"
+        // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）
+        if (flatRoomOn && renderer.flatRoomSet()) {
+            renderer.setFlatRoomCode("aa")
+            log("flatroom: enter sync code=aa tier=" + tier + (if (intent?.hasExtra("flattier") == true) " (flattier override)" else " (follow affection)"))
+        }
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
         pacerKick()
         view.requestRender()
@@ -7009,6 +7029,7 @@ class MainActivity : AppCompatActivity() {
     /** 下一帧 MOVE 先重建拖动基准（多指换手 / 刚进入拖动时用），避免用旧基准算位移 */
     @Volatile private var skinDragRebase = true
     private var suitBusyPoll: Runnable? = null
+    private var flatRoomReadyLogged = false
     /** EX179：这次手势的按下点是否落在左下角退出按钮上（是则不许拖动） */
     @Volatile private var skinDownOnClose = false
 
@@ -7170,6 +7191,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun fallbackSkinshipToNative(reason: String) {
         if (!inSkinship) return
+        // 18d：flatroom 生效时角色由 GL flat 渲染，WebView 失败不影响房间：只隐藏 WebView 并记日志（不降级 native/不退出）
+        if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
+            AppLog.w("PMEmote", "skinship: WebView failure (" + reason + ") — flatroom active: keep flat character (WebView hidden)")
+            try { skinWeb?.visibility = android.view.View.INVISIBLE } catch (t: Throwable) {}
+            if (!renderer.skinshipOpen()) enterRoomNow(skinEnterGen)
+            view.requestRender()
+            return
+        }
         if (!hasNativeSkinAssets()) {
             // 当前全量包没有 assets/eluna（native 几何/PNG 后备素材）⇒ 先重建 WebView 重试一次；
             // 再失败就带提示退出房间，不把玩家留在黑房里（审查项 5）。
@@ -7973,8 +8002,15 @@ class MainActivity : AppCompatActivity() {
             w.evaluateJavascript("(window.__native && window.__native.ready && window.__native.ready()) ? 1 : 0") { r ->
                 ui.post {
                     if (gen != skinEnterGen || !inSkinship) return@post
-                    if (r == "1") enterRoomNow(gen)
-                    else if (tries >= 75) fallbackSkinshipToNative("ready timeout")
+                    val flatOk = flatRoomOn && !flatRoomFallback && renderer.flatRoomLoaded()
+                    if (r == "1" || flatOk) enterRoomNow(gen)
+                    else if (tries >= 75) {
+                        // 18d：flatroom 下角色由 flat 渲染，WebView 未 ready 不阻塞进房（也不降级/退出）
+                        if (flatRoomOn && !flatRoomFallback) {
+                            log("skinship: WebView not ready (flatroom → enter room with flat; WebView keeps loading in background)")
+                            enterRoomNow(gen)
+                        } else fallbackSkinshipToNative("ready timeout")
+                    }
                     else ui.postDelayed({ waitPageReadyThenEnter(gen, tries + 1) }, 80)
                 }
             }
@@ -7984,6 +8020,7 @@ class MainActivity : AppCompatActivity() {
     /** 真正的"进房"：关标题 → 画房间 → 显示角色 → 开始跑 UI 快照 */
     private fun enterRoomNow(gen: Int) {
         if (gen != skinEnterGen) return
+        flatRoomReadyLogged = false
         // 淡出还没黑透就先等：否则切房间时黑幕从中间值（比如 0.5）重置成 1，看起来是"突然黑一下"
         if (!renderer.skinVeilOpaque()) { ui.postDelayed({ enterRoomNow(gen) }, 32); return }
         renderer.setTitle(null)
@@ -8022,8 +8059,13 @@ class MainActivity : AppCompatActivity() {
                 skinWeb?.visibility = android.view.View.VISIBLE
                 skinWeb?.bringToFront()
                 skinOverlay?.bringToFront()
+                skinWeb?.let { w -> ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(w, 0) }, 500) }
             } catch (t: Throwable) { log("flatroom: fallback show web err " + t.message) }
             return
+        }
+        if (renderer.flatRoomSwitching()) {
+            // 18d：换装/切档进行中（GL 线程重建场景）
+            if (tries < 80) { ui.postDelayed({ checkFlatRoomFallback(tries + 1) }, 150); return }
         }
         if (!renderer.flatRoomLoaded() && tries < 40) {
             ui.postDelayed({ checkFlatRoomFallback(tries + 1) }, 150)
@@ -8037,10 +8079,14 @@ class MainActivity : AppCompatActivity() {
                 skinWeb?.visibility = android.view.View.VISIBLE
                 skinWeb?.bringToFront()
                 skinOverlay?.bringToFront()
+                skinWeb?.let { w -> ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(w, 0) }, 500) }
             } catch (t: Throwable) { log("flatroom: fallback show web err " + t.message) }
             return
         }
-        log("flatroom: flat ready → WebView hidden; GL room + flat character")
+        if (!flatRoomReadyLogged) {
+            flatRoomReadyLogged = true
+            log("flatroom: flat ready → WebView hidden; GL room + flat character (code=" + renderer.flatRoomCode() + ")")
+        }
     }
 
     private fun showSkinWeb(show: Boolean, visible: Boolean = true) {
@@ -8448,6 +8494,44 @@ class MainActivity : AppCompatActivity() {
      * 页面就绪后取一次角色包围盒（CSS px），换成舞台坐标交给渲染器 ——
      * web 模式下 `skinshipCharRect()` 没有 PNG 也没有几何帧，只能靠它做命中。
      */
+    /**
+     * 18d：flatroom 换装帘——按 flat 自身切换完成判定（GL 线程重建 bundle/场景），不等隐藏 WebView 的套件加载（15 套会太慢）；
+     * 失败（新套加载失败且旧套恢复失败 → flatRoomFailed）→ checkFlatRoomFallback 回退 WebView。
+     */
+    private fun watchFlatSuitSwitch(code: String) {
+        renderer.setSkinshipChanging(true)
+        var tries = 0
+        val run = object : Runnable {
+            override fun run() {
+                if (!inSkinship) { renderer.setSkinshipChanging(false); return }
+                if (flatRoomFallback || !renderer.flatRoomSet()) { renderer.setSkinshipChanging(false); return }
+                val switching = renderer.flatRoomSwitching()
+                val loaded = renderer.flatRoomLoaded()
+                val failed = renderer.flatRoomFailed()
+                tries++
+                if (switching || (!loaded && !failed && tries < 120)) {
+                    ui.postDelayed(this, 60)
+                    return
+                }
+                renderer.setSkinshipChanging(false)
+                view.requestRender()
+                if (failed) {
+                    log("flatroom: suit switch FAIL code=" + code + " after " + tries + " polls: " + renderer.flatRoomFailReason())
+                    checkFlatRoomFallback(0)
+                } else {
+                    val note = switchFailNote(code)
+                    log("flatroom: suit switch done code=" + code + " current=" + renderer.flatRoomCode() + " after " + tries + " polls (" + (tries * 60) + "ms)" +
+                        (if (note.isNotEmpty()) " note=" + note else ""))
+                }
+            }
+        }
+        ui.postDelayed(run, 60)
+    }
+    private fun switchFailNote(code: String): String {
+        val s = renderer.flatRoomSwitchFail()
+        return if (s.isNotEmpty()) s else ""
+    }
+
     /** 换装帘期间：轮询页面的 suitBusy，结束才恢复面板 */
     private fun watchSuitBusy() {
         val w = skinWeb ?: return
