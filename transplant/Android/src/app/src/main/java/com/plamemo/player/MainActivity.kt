@@ -617,6 +617,8 @@ class MainActivity : AppCompatActivity() {
                 // 18d-1c：--ei flatpose 显式传入 → 固定姿势（禁 live 轮换）；否则 live 房间按官方 bag 随机 5/7/9s 轮换
                 val fposeFixed = intent?.hasExtra("flatpose") == true
                 renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, initTier, ftierOverride, fposeFixed)
+        // EX660：--ei armtrace 1 → flat 动作逐 tick 手臂采样（arm_type/fade_*/ARM_R/L + 1 tick 跳变检测；诊断用）
+        renderer.setFlatArmTrace((intent?.getIntExtra("armtrace", 0) ?: 0) == 1)
                 // 18d-2a：flatroom 星屑/圈/拖尾走原生 overlay（页面在隐藏 WebView 里，不画页面星屑）
                 renderer.setSkinshipFxInPage(false)
                 log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " tier=" + (if (ftierOverride >= 0) "override:" + ftierOverride else if (likeForcedInit in 0..2) "like:" + likeForcedInit else "follow-affection(init0)") + " codeExplicit=" + (if (flatCodeExplicit) 1 else 0) + " poseRotate=" + (if (flive && !fposeFixed) 1 else 0) + " webdefer=" + (if (webDefer) 1 else 0) + " fx=overlay (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
@@ -7029,7 +7031,9 @@ class MainActivity : AppCompatActivity() {
             like >= 8 -> 1
             else -> 0
         }
-        renderer.setSkinshipAffection(tier)
+        // EX660（用户反馈：默认进房应是最低档 C）：解锁上限 tier 只决定能点哪几张脸；flat 姿态档跟 koukando（进房 0）；
+        // --ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先
+        renderer.setSkinshipAffection(tier, if (forced in 0..2) forced else 0)
         skinSuit = "aa"
         // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）；显式 --es flatcode 时尊重它（flatroom+ab 做 18b A/B）
         if (flatRoomOn && renderer.flatRoomSet()) {
@@ -8440,6 +8444,8 @@ class MainActivity : AppCompatActivity() {
         }
         val ov = skinOverlay!!
         if (ov.parent == null) rootView.addView(ov, FrameLayout.LayoutParams(-1, -1))
+        // EX660：退出房间时 GONE；重进/首次创建时恢复 VISIBLE（否则重进后脸/R/面板/fuki 全看不见）
+        ov.visibility = android.view.View.VISIBLE
         ov.bringToFront()
         // EX254：拖尾独立 Surface（透明、不消费触摸），压在角色层之上
         if (skinDragFxView == null) {
@@ -9016,6 +9022,9 @@ class MainActivity : AppCompatActivity() {
         renderer.clearFlatTags("exit")
         renderer.resetSkinshipDragFx()
         skinDragFxView?.visibility = android.view.View.GONE
+        // EX660：退出房间必须隐藏 overlay 并清快照——否则标题画面上残留左上脸图标/右侧 R/面板（快照 parts/over 还在且 overlay 仍 VISIBLE）
+        skinOverlay?.visibility = android.view.View.GONE
+        renderer.clearSkinshipUiSnapshot()
         skinHoldGen++
         // 2026-11-09（用户反馈“退出时人物/画面位移”）：**先销毁 WebView 再复位相机**。
         // 原来先 `skinCamScale=1 / resetSkinshipCamera()` 再 destroy —— 那几帧里 GL 背景已经跳回

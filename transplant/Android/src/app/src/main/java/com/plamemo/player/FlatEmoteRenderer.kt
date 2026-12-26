@@ -101,7 +101,7 @@ class FlatEmoteRenderer(
             val preB = ev?.debugVars(*RESET_VARS_B) ?: ""
             val had = ev?.stopTagsReset() ?: false
             val now = SystemClock.uptimeMillis()
-            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff seek 0 + tagDiff 11t fade; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
+            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff keep + tagDiff 11t fade(keep on re-reset); kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
             if (had) {
                 // EX659：采样改**按 tick**（emulator 低帧率时 wall 时间不可比；tick 是 60fps 逻辑帧）；分 A/B 两行避免截断
                 AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)
@@ -116,7 +116,7 @@ class FlatEmoteRenderer(
      * EX658/EX659 软复位平滑回落采样：按逻辑 tick 采样（t+1/4/8/14/20/26/32/40/50/64），不受 emulator 低帧率影响；
      * 分两行（A=角色变量，B=eye/brow 图与目标/臂 select），head_slant/body_UD 等都在 A 行。
      */
-    private val RESET_VARS_A = arrayOf("face_eye_open", "face_eyebrow", "face_mouth", "face_cheek", "face_tears", "face_eye_hi", "head_UD", "head_LR", "head_slant", "body_UD", "body_LR", "move_UD", "move_LR", "arm_type")
+    private val RESET_VARS_A = arrayOf("face_eye_open", "face_eyebrow", "face_mouth", "face_cheek", "face_tears", "face_eye_hi", "head_UD", "head_LR", "head_slant", "body_UD", "body_LR", "move_UD", "move_LR", "arm_type", "fade_a", "fade_b", "fade_c", "ARM_R", "ARM_L")
     private val RESET_VARS_B = arrayOf("g:eyeGraph", "g:eyeTgt", "g:eyeEl", "g:eyeDur", "g:browGraph", "g:browTgt", "g:browEl", "g:browDur", "g:browRoute", "g:tgt:head_UD", "g:tgt:head_slant", "g:tgt:body_UD", "g:tick")
     private val RESET_SAMPLE_TICKS = intArrayOf(1, 4, 8, 14, 20, 26, 32, 40, 50, 64)
     private var resetSampleTick0 = -1
@@ -619,19 +619,34 @@ class FlatEmoteRenderer(
     }
     /** 换装面板开合：页面 setFrame(scale,dx,dy,ms,zTo) 的 flat 版（frameX/frameY/base 缓动；清拖动偏移；zoom 由宿主 skinCamScale 轨负责） */
     fun setFrameEase(scale: Float, dx: Float, dy: Float, ms: Long) {
+        // EX660（用户反馈：进换装界面人物先跳一下再移动）：从**当前视觉位置**（帧位 + 拖拽位移）连续起步。
+        // 旧实现先 charDx/Dy=0 再从 frameX/frameY 起步 → 拖过角色后开/关面板首帧把拖拽偏移吃掉（跳回）再缓动。
+        // 有效投影：effOx = ox + (frameX+charDx)*dpr；effOy = oy(frameY) + (camDy+charDy)*dpr
+        //   ⇒ 起始 frameX' = frameX + charDx；frameY' = frameY + charDy/screenScale（frameY 单位 = CSS/screenScale）
+        val fromX = frameX + charDxCss
+        val fromY = frameY + charDyCss / screenScale.coerceAtLeast(0.0001f)
+        val dragX0 = charDxCss; val dragY0 = charDyCss
         charDxCss = 0f; charDyCss = 0f; dragBaseX = 0f; dragBaseY = 0f
-        easeFromX = frameX; easeFromY = frameY; easeFromBase = frameBaseScale
+        easeFromX = fromX; easeFromY = fromY; easeFromBase = frameBaseScale
         easeToX = dx; easeToY = dy; easeToBase = scale
         easeT0 = SystemClock.uptimeMillis(); easeMs = ms.coerceAtLeast(1L); easeActive = true
         easeLogStage = 0
-        if (room) AppLog.i(tag, "flatroom: frame ease start -> x=" + String.format(java.util.Locale.US, "%.1f", dx) + " y=" + dy + " s=" + scale + " / " + ms + "ms (easeOutSin; drag off cleared)")
+        baseDirty = true   // oy = canvasH/2 + frameY*screenScale*dpr 由 updateLayout 重算 → 起始帧即含折算后的 fromY
+        if (room) AppLog.i(tag, "flatroom: frame ease start -> x=" + String.format(java.util.Locale.US, "%.1f", dx) + " y=" + dy + " s=" + scale + " / " + ms + "ms (easeOutSin; from x=" +
+            String.format(java.util.Locale.US, "%.1f", fromX) + " y=" + String.format(java.util.Locale.US, "%.1f", fromY) +
+            " [frameX=" + String.format(java.util.Locale.US, "%.1f", frameX) + "+dragX=" + String.format(java.util.Locale.US, "%.1f", dragX0) +
+            ", frameY=" + String.format(java.util.Locale.US, "%.1f", frameY) + "+dragY/s=" + String.format(java.util.Locale.US, "%.1f", dragY0 / screenScale.coerceAtLeast(0.0001f)) +
+            "]; drag cleared)")
     }
     private fun updateFrameEase() {
         if (!easeActive) return
         val k = ((SystemClock.uptimeMillis() - easeT0).toFloat() / easeMs.toFloat()).coerceIn(0f, 1f)
         val e = Math.sin(k * Math.PI / 2.0).toFloat()
-        frameX = easeFromX + (easeToX - easeFromX) * e
-        frameY = easeFromY + (easeToY - easeFromY) * e
+        val fx = easeFromX + (easeToX - easeFromX) * e
+        val fy = easeFromY + (easeToY - easeFromY) * e
+        frameX = fx
+        // frameY 进 oy（updateLayout）；变化时必须标 baseDirty，否则拖拽折算来的起始 y 要到 baseScale 变化那一帧才生效（首帧跳）
+        if (Math.abs(fy - frameY) > 1e-4f) { frameY = fy; baseDirty = true }
         val bs = easeFromBase + (easeToBase - easeFromBase) * e
         if (Math.abs(bs - frameBaseScale) > 1e-4f) { frameBaseScale = bs; baseDirty = true }
         // Round6：缓动中间点日志（0.25/0.5/0.75）——screencap 有延迟抓不到中间帧时用数值证明是缓动不是瞬移
@@ -677,6 +692,36 @@ class FlatEmoteRenderer(
         return floatArrayOf(charDxCss - x0, charDyCss - y0)
     }
     fun dragPos(): FloatArray = floatArrayOf(charDxCss, charDyCss)
+    // ---- EX660：--ei armtrace 1 手臂/selector 逐 tick 采样 + 1 tick 跳变检测（诊断“动作有时跳变/手臂放下过程”）----
+    @Volatile var armTraceOn: Boolean = false
+    private var armTraceTick = -1
+    private var armTraceLast: FloatArray? = null
+    private var armTraceN = 0
+    private fun traceArm() {
+        val ev = eval ?: return
+        val t = ev.currentTick()
+        if (t == armTraceTick) return
+        armTraceTick = t
+        val at = ev.debugVar("arm_type"); val fa = ev.debugVar("fade_a"); val fb = ev.debugVar("fade_b")
+        val fc = ev.debugVar("fade_c"); val fd = ev.debugVar("fade_d"); val fe = ev.debugVar("fade_e")
+        val ar = ev.debugVar("ARM_R"); val al = ev.debugVar("ARM_L"); val act = ev.debugVar("act_sp")
+        var jump = ""
+        val last = armTraceLast
+        if (last != null) {
+            val dar = ar - last[3]; val dal = al - last[4]; val dfa = fa - last[1]; val dfb = fb - last[2]; val dat = at - last[0]
+            if (Math.abs(dar) > 6f || Math.abs(dal) > 6f || Math.abs(dfa) > 0.55f || Math.abs(dfb) > 0.55f || Math.abs(dat) > 0.5f) {
+                jump = " JUMP? dARM_R=" + f2(dar) + " dARM_L=" + f2(dal) + " dfade_a=" + f2(dfa) + " dfade_b=" + f2(dfb) + " darm_type=" + f2(dat)
+            }
+        }
+        armTraceLast = floatArrayOf(at, fa, fb, ar, al)
+        if (jump.isNotEmpty() || (t % 2) == 0) {
+            armTraceN++
+            AppLog.i(tag, "flatroom: arm t=" + t + " arm_type=" + f2(at) + " fade_a=" + f2(fa) + " fade_b=" + f2(fb) + " fade_c=" + f2(fc) + " fade_d=" + f2(fd) + " fade_e=" + f2(fe) +
+                " ARM_R=" + f2(ar) + " ARM_L=" + f2(al) + " act_sp=" + f2(act) + jump)
+        }
+    }
+    private fun f2(x: Float) = String.format(java.util.Locale.US, "%.2f", x)
+
     // EX655：口型 face_talk（StageRenderer.emitFukiTalk → onFukiTalk → 这里 → FlatEval.setTalk；下一 tick 生效不丢）
     private var talkLogN = 0
     private var talkLogLast = -1f
@@ -1208,6 +1253,7 @@ class FlatEmoteRenderer(
             }
         }
         frames++
+        if (armTraceOn) traceArm()
         sampleResetVars()
         val vp = IntArray(4)
         GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, vp, 0)

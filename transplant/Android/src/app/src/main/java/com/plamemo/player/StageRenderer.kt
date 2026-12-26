@@ -11860,12 +11860,15 @@ class StageRenderer(
     private val SKIN_GAUGE_X = 88f
     private val SKIN_GAUGE_Y = 68f
 
-    fun setSkinshipAffection(tier: Int) {
+    fun setSkinshipAffection(tier: Int, flatPoseTier: Int = 0) {
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
-        // 18d：flatroom 角色档位联动（好感度上限 C/B/A）；--ei flattier 调试覆盖时不跟随
-        flatTierCur = tier.coerceIn(0, 2)
-        if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(tier.coerceIn(0, 2))
+        // EX660（用户反馈：默认进房应是最低档）：解锁上限 tier 只决定能点哪几张脸；flat 姿态档跟**当前好感度 koukando**
+        // （skinLikeCur 进房从 0 起步；与 legacy 页 poseTier=0 一致），不能把上限当姿态档（无存档/全解锁 tier=2 时会先 C 再切 A）。
+        // --ei like 0..2 强制初档（flatPoseTier 由 MainActivity 传 forced，测试 A/B 用）；--ei flattier 覆盖仍优先（flatRoomTierWanted）。
+        val pt = flatPoseTier.coerceIn(0, 2)
+        flatTierCur = pt
+        if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(pt)
         // 用户 2026-11-12：进小屋时**当前好感度从最低档(0)起步**，左侧刻度也指最低；
         // 解锁上限（能点哪几张脸）仍按存档 tier。PC 的 tempLikability 本等于存档档位，这里按用户要求覆盖。
         skinLikeCur = 0
@@ -12065,7 +12068,11 @@ class StageRenderer(
     fun bumpSkinshipAffection(): Boolean {
         if (skinLikeCur >= skinLikeLimit) return false
         skinLikeCur += 1
-        AppLog.i("PMEmote", "koukando " + (skinLikeCur - 1) + " → " + skinLikeCur + " (limit=" + skinLikeLimit + ")")
+        // EX660：加好感时同步 flat 姿态档（koukando → C/B/A 待機ポーズ；--ei flattier 覆盖时不跟随）
+        val pt = skinLikeCur.coerceIn(0, 2)
+        flatTierCur = pt
+        if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(pt)
+        AppLog.i("PMEmote", "koukando " + (skinLikeCur - 1) + " → " + skinLikeCur + " (limit=" + skinLikeLimit + ")" + (if (flatRoom != null && flatTierOverride < 0) " (flatroom tier→" + pt + ")" else ""))
         return true
     }
 
@@ -13675,6 +13682,16 @@ class StageRenderer(
     private var skinUiWork = SkinUiFrame()
     @Volatile private var uiPaintFrames = 0
     @Volatile private var uiEmptyFrames = 0
+    /** EX660：退出房间清 overlay 快照（标题页不残留；配合 SkinshipUiOverlay GONE；重进后首帧由 uiDrawnOnce=false 重建） */
+    fun clearSkinshipUiSnapshot() {
+        skinUi = SkinUiFrame()
+        skinUiWork = SkinUiFrame()
+        uiDrawnOnce = false
+        uiLastPubSig = 0
+        uiLastDyn = false
+        uiLastVeil = false
+    }
+    fun setFlatArmTrace(on: Boolean) { flatRoom?.armTraceOn = on }
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
         if (!on) { skinUi = SkinUiFrame(); skinUiWork = SkinUiFrame() }
@@ -13928,6 +13945,8 @@ class StageRenderer(
      */
     fun paintSkinshipPanel(c: Canvas) {
         if (!skinUiOverlayOn) return
+        // EX660：非房间（退出后标题/日程/ADV 等）绝不画快照——防退出后标题上残留脸/R/面板（双保险：close 里也 GONE+清快照）
+        if (!skinshipOpen()) return
         // EX252：拖动拖尾画在**最前面**（早于任何可能设置裁剪/图层的绘制）
         if (dragFxList.isNotEmpty()) drawDragFxCanvas(c)
         // EX177 闪烁自检：统计 overlay 帧里"没东西可画"的比例（正常应≈0）

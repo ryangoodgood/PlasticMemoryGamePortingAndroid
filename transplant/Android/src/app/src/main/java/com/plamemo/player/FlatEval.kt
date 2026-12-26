@@ -1189,9 +1189,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     fun stopTagsReset(): Boolean {
         val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || fadingDiffs.isNotEmpty()
         tagMains.clear(); tagsApplied = false; resetTl = null
-        // EX659：把在播的 tag diff 转成 11 tick 淡出分量（先冻结其 out；不清 loop diff 之外的东西）
-        fadingDiffs.clear(); diffFadeT = 0f
-        if (tagDiffs.isNotEmpty()) { fadingDiffs.addAll(tagDiffs); tagDiffs.clear() }
+        // EX659/EX660：在播 tag diff → 冻结 out 转 11 tick 淡出；若**当前没有新 tag diff**（淡出中途又触发复位/新句 begin），
+        // 保留原淡出进度，不再一帧清掉（否则 のけぞりR00 的 ARM_R/L、act_sp 等 diff 分量瞬没 → 手臂/身体跳变 "有时候"）。
+        if (tagDiffs.isNotEmpty()) {
+            fadingDiffs.clear(); diffFadeT = 0f
+            fadingDiffs.addAll(tagDiffs); tagDiffs.clear()
+        }
         if (!had) return false
         ordinaryTargets = HashMap()
         val main = mainState
@@ -1200,21 +1203,19 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             main.elapsed = 0f; main.finished = false
             main.cursors.fill(-1); main.targets.fill(null)
         }
-        val diff = diffState
-        if (diff != null) {
-            diff.elapsed = 0f; diff.finished = false
-            diff.cursors.fill(-1); diff.targets.fill(null); diff.out.clear()
-        }
+        // EX660：loop diff（待機ループ02）**不重置**——官方 endReact 的 playDiff(LOOP) 对正在播的 loop 只是 blend=1，不重启；
+        // 旧实现 diff.out.clear()+seek(loop,0) 会把 body_UD 等 loop 分量瞬间拉回 0 再爬（动作/手臂回落的"有时候"跳变之一）。
+        // tag diff 已由 fadingDiffs 11t 淡出负责去掉；loop 保持连续推进（diffState 原对象/游标不动）。
         // 1) RESET 临时 main：t0 帧 value=0 + 下一帧 t12 hold ⇒ issueOrdinary 的 dur = 12-0-1 = 11 tick，从当前值缓回 0
         val reset = buildTimeline(RESET_LABEL, false, HashMap())
         if (reset != null) { resetTl = reset; seekOrdinary(reset, 0f) }
         // 2) pose main 从 0 重新下命令：共享变量后写覆盖为 pose 的 32 tick 目标（从当前值缓动）；RESET 独有的变量保留 11 tick 目标
         if (main != null) seekOrdinary(main, 0f)
-        // 3) loop diff 从 0 重新下命令（out 已清；tag diff 已去掉）
-        if (diff != null) seekTimeline(diff, 0f)
         refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
         return true
     }
+    /** EX660：单变量读取（armtrace 用） */
+    fun debugVar(name: String): Float = ev[name] ?: 0f
     /** 调试采样（软复位平滑回落证据）：当前 ev 变量值；g: 前缀读内部图/目标（eye/brow/target/tick） */
     fun debugVars(vararg names: String): String = names.joinToString(" ") { n ->
         fun f2(x: Float) = String.format(java.util.Locale.US, "%.2f", x)
