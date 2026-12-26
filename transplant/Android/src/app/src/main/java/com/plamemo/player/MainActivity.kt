@@ -184,6 +184,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var skipBtn: Button
     /** 收到「离开子层」那一下按下时置位：抬起不再派发点击 */
     private var swallowUp = false
+    /** EX661：本次手势是否在房间里按下（长按退出时 closeSkinship 置 swallowUp，保证这次手势的 UP 被吞——否则松手落到标题左下 ISLA 徽章会又进房） */
+    private var roomTouchActive = false
     /** EX310：CONFIG 滑条拖动中（按下落在滑条框内 → 抬起前都归滑条，不再派发点击） */
     private var cfgDrag = false
     /** EX278：CG 鉴赏的捏合/拖动状态（双指起始间距、上一次单指位置、本次是否拖动过） */
@@ -790,6 +792,8 @@ class MainActivity : AppCompatActivity() {
             })
             // 需要坐标（标题页的按钮是图集部件，要按位置命中）
             setOnTouchListener { _, e ->
+                // EX661：新 DOWN 清 stale swallowUp（上次 CANCEL 未消费）；UP/CANCEL 清 roomTouchActive（下方各分支）
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) swallowUp = false
                 // Round6（用户反馈回归）：webdefer（skinWeb==null）或隐藏 WebView 时，由 GL 触摸层喂共享 ScaleGestureDetector
                 // （原先 detector 只在建 WebView 的分支创建并挂在 WebView 上 → 默认 webdefer 双指缩放失效）；
                 // WebView 可见（legacy/回退）时仍由 WebView 监听器喂，避免双喂。
@@ -1000,6 +1004,8 @@ class MainActivity : AppCompatActivity() {
                         cgPanX = e.x; cgPanY = e.y
                         // アイラの部屋：PC checkInputTouch 的按下分支（override.nut:11288-11324）
                         if (renderer.skinshipOpen()) {
+                            // EX661：记录"本次手势在房间按下"——长按退出时 closeSkinship 会置 swallowUp，把这次手势的 UP 吞掉
+                            roomTouchActive = true
                             val pd = renderer.screenToStage(e.x, e.y)
                             // EX301（A6-A）：按下时向页面要一张**粗 alpha 掩膜**（120×72，约 11 KB base64）。
                             // 单点实时查是异步的、实测赶不上松手，所以改成"按下推全图、松手同步查"。
@@ -1354,6 +1360,8 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_CANCEL -> {
                         ui.removeCallbacks(longPressSkip)
                         if (skipHeld) { skipHeld = false; skipMode = false }
+                        // EX661：手势取消 → 本次房间手势结束（swallowUp 留给下次 DOWN 清）
+                        roomTouchActive = false
                         // 手势被系统取消：清状态、停发射，不抽台词/不播反应
                         cgPinchSpan = 0f; cgPanned = false
                         // Round6：webdefer 下 onScaleBegin 会把 pinchLatch 置 true；GL 层也要在 UP/CANCEL 复位（原先只有 WebView 监听器复位 → 拖拽被永久锁）
@@ -1375,6 +1383,8 @@ class MainActivity : AppCompatActivity() {
                         renderer.stopSkinshipDragFx()
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        // EX661：本次手势结束（若刚才 closeSkinship 触发了长按退出，下面 swallowUp 会先吃掉这次 UP，不会落到标题 tapAt）
+                        roomTouchActive = false
                         // Round6：GL 层 UP 也复位捏合闩（webdefer 下无 WebView 监听器；否则 pinchLatch 永真 → 拖拽被锁）
                         pinchLatch = false
                         pinchLatchLogged = false
@@ -8614,6 +8624,17 @@ class MainActivity : AppCompatActivity() {
                 when (e.actionMasked) {
                     android.view.MotionEvent.ACTION_UP,
                     android.view.MotionEvent.ACTION_CANCEL -> {
+                        // EX661：长按退出已触发（closeSkinship 置 swallowUp）→ 吃掉这次 UP：不转 GL/页面，避免松手在标题落到 ISLA 徽章又进房
+                        if (swallowUp) {
+                            swallowUp = false
+                            roomTouchActive = false
+                            skinDownOnUi = false
+                            pinchLatch = false
+                            pinchLatchLogged = false
+                            skinDragRebase = true
+                            return@setOnTouchListener true
+                        }
+                        roomTouchActive = false
                         skinDownOnUi = false
                         pinchLatch = false
                         pinchLatchLogged = false
@@ -8624,6 +8645,9 @@ class MainActivity : AppCompatActivity() {
                         // 清空统一挪到 dispatch 之后。
                     }
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        // EX661：新 DOWN 清 stale swallowUp；房间手势开始（WebView 可见=legacy/回退）
+                        swallowUp = false
+                        if (inSkinship && renderer.skinshipOpen()) roomTouchActive = true
                         skinDragging = false
                         skinDragRebase = true
                     }
@@ -8998,6 +9022,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSkinship() {
+        // EX661（P0 用户"退出依旧有残留"）：长按退出的 UP 在 closeSkinship 之后才到；此时 renderer.skinshipOpen()==false，
+        // GL UP 会跳过房间逻辑落到 tapAt → 标题左下 ISLA 房间徽章（和 close 同在左下）→ 25f 后 openSkinship → 又进房！
+        // 本次手势在房间里按下的 → 置 swallowUp，让 UP 在 GL/WebView 监听器最前被吞掉（back 键退出没有手势，不受影响）。
+        if (roomTouchActive) swallowUp = true
         skinEnterGen++   // 作废"等 ready 再进房"的在途轮询
         inSkinship = false
         skinClosing = false
