@@ -13718,7 +13718,8 @@ class StageRenderer(
     private val canvasTextPaint = Paint().apply { isFilterBitmap = true }
     private val xferAdd = PorterDuffXfermode(PorterDuff.Mode.ADD)
     private val xferMul = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-    private val pageBmpCache = HashMap<String, Bitmap?>()
+    // R16：overlay（UI 线程）与 GL 线程都可能取页位图（curtain warm/draw）→ 并发安全
+    private val pageBmpCache = java.util.concurrent.ConcurrentHashMap<String, Bitmap?>()
     /** attr=2（无 alpha）贴图的亮度→alpha 版本，按 tex/icon 缓存 */
     private val lumaBmpCache = HashMap<String, Bitmap?>()
 
@@ -14224,13 +14225,14 @@ class StageRenderer(
     //  · normal：0059 full（show 结束 t=20 → h=544 无碎片带 → 整张 0059，即原 normal）。
     // Canvas overlay（默认）用预计算 20 张 960×55 碎片带位图（0059 对应屏幕行 RGB × 0064 alpha）；GL 兜底（--ei uioverlay 0）同逻辑（0059 裁剪 + 带纹理）。
     private val CURTAIN_BAND_Y = intArrayOf(-254, -222, -198, -166, -134, -108, -78, -54, -22, 10, 34, 57, 82, 116, 146, 178, 202, 228, 258, 290)
-    private var curtainBandsCache: Array<Bitmap?>? = null
+    @Volatile private var curtainBandsCache: Array<Bitmap?>? = null
     private val curtainBandTex = arrayOfNulls<Int>(20)
     private var curtainLogKey = ""
     @Volatile private var curtainSlow = false
     fun setCurtainSlow(on: Boolean) { curtainSlow = on }
     fun curtainSlowOn(): Boolean = curtainSlow
     /** 预计算 20 张碎片带：960×55，RGB=0059 对应屏幕行（y=240+y_i+r），alpha=0064（奇数带水平翻转=fx:1） */
+    @Synchronized
     private fun curtainBands(): Array<Bitmap?> {
         curtainBandsCache?.let { return it }
         val arr = arrayOfNulls<Bitmap>(20)
@@ -14290,6 +14292,8 @@ class StageRenderer(
     }
     /** overlay 版 PC 窗帘：顶部矩形 [0,h] 的 0059 + 前沿碎片带 */
     private fun drawCurtainOverlay(c: Canvas, prog: Float, hideMode: Boolean) {
+        // R16：首 show 不应在 draw 里构建（应已 warm）；未 warm 打 warn（构建耗时会算进该帧）
+        if (curtainBandsCache == null) AppLog.w("PMEmote", "curtain bands NOT warmed before draw → late build in show/hide frame!")
         val doc = motion("pm_skinship") ?: return
         val ic = doc.icon("tex#001", "0059") ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
@@ -14368,8 +14372,12 @@ class StageRenderer(
         if (curtainWarmReq) {
             curtainWarmReq = false
             val wt0 = android.os.SystemClock.uptimeMillis()
+            val hadBands = curtainBandsCache != null
             val wb = curtainBands()
-            AppLog.i("PMEmote", "curtain bands warm " + (android.os.SystemClock.uptimeMillis() - wt0) + "ms (" + wb.count { it != null } + "/20)")
+            val cnt = wb.count { it != null }
+            // R16：首 warm 必须真建（builtNow=1，20/20）；后 warm（已缓存）builtNow=0 近似 0ms 正常
+            AppLog.i("PMEmote", "curtain bands warm " + (android.os.SystemClock.uptimeMillis() - wt0) + "ms (" + cnt + "/20; builtNow=" + (if (hadBands) 0 else 1) + ")")
+            if (cnt < 20) AppLog.w("PMEmote", "curtain bands warm INCOMPLETE " + cnt + "/20")
             if (!skinUiOverlayOn) for (i in 0..19) curtainBandTexture(i)
         }
         // EX477（用户："小屋打开和关闭的平移感觉一卡一卡的"）：

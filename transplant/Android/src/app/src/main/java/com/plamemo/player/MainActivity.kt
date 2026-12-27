@@ -3823,18 +3823,20 @@ class MainActivity : AppCompatActivity() {
                             log("skinship: suit " + code + " 已是当前套，跳过")
                         } else if (code in PACKAGED_SUITS) {
                             skinSuit = code
-                            // 18d：flatroom 生效时由 flat 原生切套（GL 线程重建场景），隐藏 WebView 仍发 changeSuit 保持状态/日志（双轨，不等 WebView 加载套件）
+                            // 18d：flatroom 生效时由 flat 原生切套（GL 线程重建场景）；隐藏 WebView changeSuit 保持双轨
                             val flatOn = flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()
-                            try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
                             if (flatOn) {
                                 // 调试：--ei flatsuitfail 1 让 flat 请求不存在的新套（"zz"）→ 验「新套加载失败保持旧套」路径（隐藏 WebView 仍收真实 code）
                                 val flatCode = if (intent?.getIntExtra("flatsuitfail", 0) == 1) "zz" else code
-                                // task-43：先播帘子 show，show 播满（全屏盖住）后 watchFlatSuitSwitch 再 setFlatRoomCode 发起 switch（PC show→create→hide）
+                                // task-43/R16：先只播帘子 show；show 播满（全屏盖住）后 watchFlatSuitSwitch 同拍发 setFlatRoomCode + hidden WebView changeSuit
+                                // （隐藏页若存在，show 期间不再后台加载新套抢 CPU/IO；fallback 时在 switch 起点/中止分支补发，仍能收到）
                                 watchFlatSuitSwitch(code, flatCode)
-                                log("skinship: suit → " + code + " (flatroom: curtain show first; switch after show full; hidden WebView changeSuit sent)")
+                                log("skinship: suit → " + code + " (flatroom: curtain show first; switch + hidden WebView changeSuit after show full)")
                                 val web = skinWeb
                                 if (web != null) ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(web, 0) }, 1500)
                             } else {
+                                // legacy：WebView 可见 → changeSuit 立即发（同旧）
+                                try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
                                 watchSuitBusy()
                                 log("skinship: suit → " + code)
                                 val web = skinWeb
@@ -8862,7 +8864,11 @@ class MainActivity : AppCompatActivity() {
         val run = object : Runnable {
             override fun run() {
                 if (!inSkinship) { renderer.setSkinshipChanging(false); return }
-                if (flatRoomFallback || !renderer.flatRoomSet()) { renderer.setSkinshipChanging(false); return }
+                if (flatRoomFallback || !renderer.flatRoomSet()) {
+                    // R16：show 期间 flat 失效/回退 → 隐藏 WebView 还没收到 changeSuit → 补发（fallback 仍能收到新套）
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
+                    renderer.setSkinshipChanging(false); return
+                }
                 if (!switchRequested) {
                     // 阶段 0：只播 show（不切模型，GL 空闲 → show 帧平滑）；等帘子播满（curtainProg=1，全屏盖住）再发起 switch
                     val full = renderer.skinshipCurtainFull()
@@ -8872,6 +8878,8 @@ class MainActivity : AppCompatActivity() {
                     switchRequested = true
                     tries = 0
                     log("flatroom: curtain show done (elapsed=" + elapsed + "ms; full=" + (if (full) 1 else 0) + ") → request switch code=" + requestedCode)
+                    // R16：隐藏 WebView changeSuit 延后到 show 播满/switch 同拍（show 期间不后台加载新套抢 CPU/IO）；skinWeb==null 无副作用
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null); log("flatroom: hidden WebView changeSuit(" + code + ") sent at switch start") } catch (t: Throwable) { log("flatroom: hidden WebView changeSuit err " + t.message) }
                     renderer.setFlatRoomCode(requestedCode)
                     ui.postDelayed(this, 30)
                     return
@@ -8900,7 +8908,7 @@ class MainActivity : AppCompatActivity() {
                         log("flatroom: suit FAIL restored code=" + curCode + " → hidden WebView changeSuit(" + curCode + ") 重发")
                     }
                     // 即时日志（accept 脚本等它；此时帘子仍在落下/保持中）
-                    log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 60) + "ms)" +
+                    log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 30) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
                     // task-43：switch 已在 show 播满后完成（帘子保持全屏=PC create）→ hold 33ms（PC create+1f 2f）→ hide 350 + SE + 500 淡入 + 圆圈消失
                     log("flatroom: curtain hold 33ms (PC create+1f; full until hide; switch done at " + (SystemClock.uptimeMillis() - t0) + "ms)")
@@ -8908,7 +8916,8 @@ class MainActivity : AppCompatActivity() {
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
                         renderer.setSkinshipChanging(false)
                         // task-42：换套完成（帘子收起）→ 选中==当前套 → 确认圆圈消失（PC updateCurMot param=0；气泡继续留到 2.6s）
-                        renderer.setSkinshipUniformSameSuit()
+                        // R16：失败回滚（note 非空：新套失败已回滚旧套）不置 same → 保持圆圈（若已有）
+                        if (note.isEmpty()) renderer.setSkinshipUniformSameSuit() else log("flatroom: suit rollback note=" + note + " → 不置 same（圆圈保留）")
                         view.requestRender()
                         log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
                         // EX-PC-align（R13）：新 loop 的 500ms 淡入起点放在 hide 起点（PC 是 updateCurMot 在换套时 blend 500；flat applySwitch 偏早 → 移到 hide/cut）
