@@ -251,6 +251,41 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private var diffFadeT = 0f
     /** EX658：RESET_LABEL（官方 endReact 的 RESET_LABEL；data 实测存在） */
     private val RESET_LABEL = "motion_表情_頭部_身体初期化"
+    // ---- EX-PC-align（temp/pc-align）：PC endReaction（override 12063-12091）/ changeCostume（11586-11645）语义 ----
+    /** PC lastDiff：默认 loop（null）；playTag diff 时 = 该 tag timeline（PC playTimeline diff 只记最新 diffVal 12144-12152） */
+    private var lastTagDiff: Timeline? = null
+    /** 上一次 endReaction 是否走 loop 重启（本句无 @d） */
+    private var lastEndLoopRestart = false
+    /** EX-PC-align（R13 审计）：复位后旧 tagMains 视为 stale：对 RESET/pose 接管的共享变量**不再 issue 新命令**（PC：RESET/pose 接管后旧 main 对共享变量的后续命令不生效），
+     *  非共享变量（不在 resetOwnedVars 里的）旧残留照常继续；新句新 tag 不在 stale 集合 → 正常生效。 */
+    private val staleTagMains = HashSet<Timeline>()
+    private val resetOwnedVars = HashSet<String>()
+    /** 换装 diff/loop 权重（PC case0 对 diffVal fadeOut 334ms / updateCurMot 500ms blend-in）；1=正常 */
+    @Volatile private var diffWNow = 1f
+    @Volatile private var diffWFrom = 1f
+    @Volatile private var diffWTo = 1f
+    @Volatile private var diffWT0 = 0L
+    @Volatile private var diffWMs = 0L
+    private fun currentDiffW(): Float {
+        val ms = diffWMs
+        if (ms <= 0L) { diffWNow = diffWTo; return diffWTo }
+        val k = ((android.os.SystemClock.uptimeMillis() - diffWT0).toFloat() / ms.toFloat()).coerceIn(0f, 1f)
+        val w = diffWFrom + (diffWTo - diffWFrom) * k
+        diffWNow = w
+        if (k >= 1f) { diffWFrom = diffWTo; diffWMs = 0L; diffWNow = diffWTo }
+        return w
+    }
+    /** 换装：diff（loop+tag diff）权重淡出/淡入（PC 334ms / 500ms）；UI 线程调用，@Volatile 字段，GL 在 refreshEv 里算实际权重 */
+    fun setDiffWeight(target: Float, ms: Long) {
+        diffWFrom = diffWNow; diffWTo = target
+        diffWT0 = android.os.SystemClock.uptimeMillis(); diffWMs = if (ms <= 0L) 0L else ms
+        if (ms <= 0L) diffWNow = target
+    }
+    fun snapDiffWeight(v: Float) { diffWNow = v; diffWFrom = v; diffWTo = v; diffWMs = 0L }
+    fun diffWeightNow(): Float = diffWNow
+    fun lastEndWasLoopRestart(): Boolean = lastEndLoopRestart
+    /** PC-align 调试：tag 现状（endReact 后看残留 main/diff） */
+    fun tagDebug(): String = "mains=" + tagMains.size + "(" + tagMains.joinToString(",") { it.name + (if (it in staleTagMains) ":stale" else "") } + ") diffs=" + tagDiffs.size + "(" + tagDiffs.joinToString(",") { it.name } + ") lastDiff=" + (lastTagDiff?.name ?: "loop") + " owned=" + resetOwnedVars.size + " resetTl=" + (if (resetTl != null) 1 else 0)
 
     private fun bump(k: String) { if (lightMode) return; stats[k] = (stats[k] ?: 0) + 1 }
 
@@ -679,14 +714,16 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private fun refreshEv() {
         ev.clear()
         for ((k, v) in vars) ev[k] = v
+        // EX-PC-align：换装时 loop+tag diff 整体按权重淡出(334ms)/淡入(500ms)（PC case0 fadeOutTimeline / updateCurMot blend 500）
+        val w = currentDiffW()
         val d = diffState
-        if (d != null) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v
+        if (d != null && w > 0f) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v * w
         // EX656：fuki 内联 diff 标签（@d）叠加在 loop diff 之上、clamp/物理之前（官方 playDiff blend=1）
-        if (tagDiffs.isNotEmpty()) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v
-        // EX659：复位时 tag diff 的 11 tick 淡出分量（冻结的 out × (1 - t/11)）
-        if (fadingDiffs.isNotEmpty()) {
+        if (tagDiffs.isNotEmpty() && w > 0f) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * w
+        // EX659 淡出分量（EX662 起默认不用；保留机制）
+        if (fadingDiffs.isNotEmpty() && w > 0f) {
             val ff = (1f - diffFadeT / 11f).coerceIn(0f, 1f)
-            if (ff > 0f) for (tl in fadingDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * ff
+            if (ff > 0f) for (tl in fadingDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * ff * w
         }
         // 18b：clampControl（在 loop 叠加之后、物理覆盖之前；物理输出之后不再 clamp）
         if (clamps.isNotEmpty()) {
@@ -983,6 +1020,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         ordinaryTargets = HashMap()
         tagMains.clear(); tagDiffs.clear(); tagsApplied = false; resetTl = null
         fadingDiffs.clear(); diffFadeT = 0f
+        lastTagDiff = null; lastEndLoopRestart = false
+        staleTagMains.clear(); resetOwnedVars.clear()
+        diffWNow = 1f; diffWFrom = 1f; diffWTo = 1f; diffWMs = 0L
         physLines = ArrayList()
         lastPhysAnchors.clear(); lastStepAnchors.clear(); lastStepOuts.clear()
         anchorKeysBuilt = false; anchorKeys.clear(); keyStack.clear()
@@ -1039,11 +1079,6 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // EX658：软复位 RESET 临时 main 推进（t12 后 finished，其 11t 目标由 progressOrdinaryTargets 继续走完）
         val rt = resetTl
         if (rt != null) { progressTimeline(rt, 1f); if (rt.finished) resetTl = null }
-        // EX659：tag diff 11 tick 淡出（暂停推进，只让 out 冻结后按 1-t/11 衰减）
-        if (fadingDiffs.isNotEmpty()) {
-            diffFadeT += 1f
-            if (diffFadeT >= 11f) { fadingDiffs.clear(); diffFadeT = 0f }
-        }
         progressOrdinaryTargets(1f)
         advanceGraph(1f)
         applyControls(1f)
@@ -1166,11 +1201,13 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             seekTimeline(tl, 0f)
             tagDiffs.add(tl)
             tagsApplied = true
+            lastTagDiff = tl   // PC diffVal = 最新 diff 标签
             return "diff"
         } else {
             val it = tagMains.iterator()
             while (it.hasNext()) { val t = it.next(); if (t.name == label) { it.remove(); break } }
             val tl = buildTimeline(label, false, HashMap()) ?: return null
+            staleTagMains.remove(tl)   // 新 tag 不是 stale → 正常生效（旧同名已从 tagMains 移除）
             seekOrdinary(tl, 0f)
             tagMains.add(tl)
             tagsApplied = true
@@ -1187,17 +1224,30 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * @return 是否真的做了复位
      */
     fun stopTagsReset(): Boolean {
-        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || fadingDiffs.isNotEmpty()
-        tagMains.clear(); tagsApplied = false; resetTl = null
-        // EX662（向 PC/WebGL 对齐）：endReact 时 tag diff 一律**立即停**（不再 11 tick 淡出）：
-        //   · WebGL endReact → stopTagTimelines()：停**全部** tagMains/tagDiffs（立即）；
-        //   · PC endReaction 12063-12091：只 _stopTimeline(最后 diffVal)（无 time → 立即）——只停最新一个 diff；
-        //   · flat 采用 WebGL 口径（停全部=tagDiffs.clear()）；PC "只停最新 diff" 的差异只记录在 PC_WEBGL_FLAT_ALIGN.md，不改。
-        //   · fadingDiffs 机制保留但默认不启用（若将来要淡出，把 tagDiffs 转入 fadingDiffs 即可）；loop diff 仍保持连续（不重置，EX660）。
-        //   · 注意：diff 立即停会让 のけぞりR00 的 ARM_R/L/act_sp/head/body diff 分量当帧归 0（与 WebGL 同样可能出现回落跳变；如实记录，不掩盖）。
+        // EX-PC-align（temp/pc-align；PC override endReaction 12063-12091 + playTimeline 12144-12152）：
+        //  · diff：PC 只 _stopTimeline(diffVal)（time 缺省=立即）；diffVal = 最新 diff 标签（playTag diff 时记 lastTagDiff；否则 loop）。
+        //    - lastDiff 是 tag diff → **只移除该一个 tag diff**（更早 tagDiffs 继续跑）；loop 连续不重置。
+        //    - lastDiff 是 loop（本句无 @d）→ 停 loop 并从 0 重启（diffState 清 out+seek 0；PC 停 diffVal=loop 后 playStandbyTimeline 重播 loop）。
+        //  · tag main：PC endReaction **不 stop main tags**（RESET/pose 覆盖共享变量；残留帧继续播）→ tagMains 不清；exit/fallback 才 clearAllTags()。
+        //  · RESET 11t + pose 32t 软复位保留；无 11t fade；end 后 lastDiff=loop。
+        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || lastTagDiff != null
         fadingDiffs.clear(); diffFadeT = 0f
-        tagDiffs.clear()
-        if (!had) return false
+        val ld = lastTagDiff
+        if (ld != null) {
+            tagDiffs.removeAll { it === ld }
+            lastEndLoopRestart = false
+        } else {
+            val diff = diffState
+            if (diff != null) {
+                diff.elapsed = 0f; diff.finished = false
+                diff.cursors.fill(-1); diff.targets.fill(null); diff.out.clear()
+                seekTimeline(diff, 0f)
+            }
+            lastEndLoopRestart = true
+        }
+        lastTagDiff = null   // end 后 lastDiff=loop
+        tagsApplied = false
+        resetTl = null
         ordinaryTargets = HashMap()
         val main = mainState
         if (main != null) {
@@ -1205,16 +1255,31 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             main.elapsed = 0f; main.finished = false
             main.cursors.fill(-1); main.targets.fill(null)
         }
-        // EX660：loop diff（待機ループ02）**不重置**——官方 endReact 的 playDiff(LOOP) 对正在播的 loop 只是 blend=1，不重启；
-        // 旧实现 diff.out.clear()+seek(loop,0) 会把 body_UD 等 loop 分量瞬间拉回 0 再爬（动作/手臂回落的"有时候"跳变之一）。
-        // tag diff 已在上面立即清掉；loop 保持连续推进（diffState 原对象/游标不动）。
+        // EX-PC-align（R13 审计修复）：复位前把现有 tagMains 标 stale（旧 main 残留：非共享变量继续，共享变量不再 issue 新命令）；
+        // 记录 RESET+pose 接管的变量集（resetOwnedVars）。
+        staleTagMains.retainAll(tagMains.toSet())
+        staleTagMains.addAll(tagMains)
+        resetOwnedVars.clear()
         // 1) RESET 临时 main：t0 帧 value=0 + 下一帧 t12 hold ⇒ issueOrdinary 的 dur = 12-0-1 = 11 tick，从当前值缓回 0
         val reset = buildTimeline(RESET_LABEL, false, HashMap())
-        if (reset != null) { resetTl = reset; seekOrdinary(reset, 0f) }
+        if (reset != null) {
+            for (v in reset.vars) if (v.frames.isNotEmpty()) resetOwnedVars.add(v.name)
+            resetTl = reset; seekOrdinary(reset, 0f)
+        }
         // 2) pose main 从 0 重新下命令：共享变量后写覆盖为 pose 的 32 tick 目标（从当前值缓动）；RESET 独有的变量保留 11 tick 目标
-        if (main != null) seekOrdinary(main, 0f)
+        if (main != null) {
+            for (v in main.vars) if (v.frames.isNotEmpty()) resetOwnedVars.add(v.name)
+            seekOrdinary(main, 0f)
+        }
         refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
-        return true
+        return had
+    }
+    /** exit / fallback：全清所有 tag（PC 退出房间/回退时页面销毁→全清；flat 对齐） */
+    fun clearAllTags(): Boolean {
+        val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || lastTagDiff != null
+        tagMains.clear(); tagDiffs.clear(); fadingDiffs.clear(); diffFadeT = 0f; resetTl = null; lastTagDiff = null; tagsApplied = false
+        staleTagMains.clear(); resetOwnedVars.clear()
+        return had
     }
     /** EX660：单变量读取（armtrace 用） */
     fun debugVar(name: String): Float = ev[name] ?: 0f
@@ -1232,6 +1297,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             n == "g:browDur" -> "browDur=" + f2(browGDur)
             n == "g:browRoute" -> "browRoute=" + (if (browRoute) 1 else 0)
             n == "g:tick" -> "tick=" + tickNow
+            n == "g:diffW" -> "diffW=" + f2(diffWNow)
             n.startsWith("g:tgt:") -> {
                 val k = n.removePrefix("g:tgt:")
                 val t = ordinaryTargets[k]
@@ -1270,6 +1336,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val v = tl.vars[vi]
         val fr = v.frames[frameIdx]
         if (fr.hold) return
+        // EX-PC-align（R13 审计修复）：复位后旧 tagMains（stale）对 RESET/pose 接管的共享变量不再 issue 新命令（否则 last-issue-wins 把 RESET/pose 目标拉回 → 回弹 0.2–0.9s）；
+        // 非共享变量不在 resetOwnedVars → 旧残留照常；新句新 tag 不在 staleTagMains → 正常生效。
+        if (tl in staleTagMains && v.name in resetOwnedVars) return
         val nextT = if (frameIdx + 1 < v.frames.size) v.frames[frameIdx + 1].time else cmdTime
         val dur = max(0f, nextT - cmdTime - 1f)
         val name = v.name

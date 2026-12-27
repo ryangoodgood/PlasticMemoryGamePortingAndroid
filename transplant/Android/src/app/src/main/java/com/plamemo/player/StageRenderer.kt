@@ -11860,7 +11860,7 @@ class StageRenderer(
     private val SKIN_GAUGE_X = 88f
     private val SKIN_GAUGE_Y = 68f
 
-    fun setSkinshipAffection(tier: Int, flatPoseTier: Int = 0) {
+    fun setSkinshipAffection(tier: Int, flatPoseTier: Int = 0, startKoukando: Int = 0) {
         skinLikeLimit = tier.coerceIn(0, 2)
         skinAffectionUnlocked = tier.coerceIn(0, 2)
         // EX660（用户反馈：默认进房应是最低档）：解锁上限 tier 只决定能点哪几张脸；flat 姿态档跟**当前好感度 koukando**
@@ -11869,9 +11869,9 @@ class StageRenderer(
         val pt = flatPoseTier.coerceIn(0, 2)
         flatTierCur = pt
         if (flatRoom != null && flatTierOverride < 0) flatRoom?.requestTier(pt)
-        // 用户 2026-11-12：进小屋时**当前好感度从最低档(0)起步**，左侧刻度也指最低；
-        // 解锁上限（能点哪几张脸）仍按存档 tier。PC 的 tempLikability 本等于存档档位，这里按用户要求覆盖。
-        skinLikeCur = 0
+        // EX-PC-align（temp/pc-align；PC override 11515-11532）：fromAdv 进房 → koukando(skinLikeCur)=存档档位 tier（startKoukando）；
+        // !fromAdv（标题进）→ 0。解锁上限（能点哪几张脸）仍按存档 tier。WebGL/main 口径（标题进=0）不变。
+        skinLikeCur = startKoukando.coerceIn(0, 2)
         skinUiT0 = android.os.SystemClock.uptimeMillis()
     }
 
@@ -13692,6 +13692,8 @@ class StageRenderer(
         uiLastVeil = false
     }
     fun setFlatArmTrace(on: Boolean) { flatRoom?.armTraceOn = on }
+    /** EX-PC-align：换装 diff/loop 权重淡出(334ms)/淡入(500ms) */
+    fun setFlatDiffWeight(target: Float, ms: Long) { flatRoom?.setDiffWeight(target, ms) }
     fun setSkinUiOverlay(on: Boolean) {
         skinUiOverlayOn = on
         if (!on) { skinUi = SkinUiFrame(); skinUiWork = SkinUiFrame() }
@@ -14306,7 +14308,8 @@ class StageRenderer(
         curtainT0 = cnow
         if (curtainProg != curtainTarget) {
             // PC override.nut:11590-11643：curtain.show 20 帧 (0.33s)、hide 21 帧 (0.35s)
-            val speed = if (curtainTarget > curtainProg) 1f / 0.33f else 1f / 0.35f
+            // EX-PC-align（PC changeCostume：show 20f=333.3ms / hide 21f=350ms）
+            val speed = if (curtainTarget > curtainProg) 1f / (20f / 60f) else 1f / (21f / 60f)
             val step = speed * cdt
             curtainProg = if (curtainTarget > curtainProg)
                 (curtainProg + step).coerceAtMost(curtainTarget)

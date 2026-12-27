@@ -1059,7 +1059,8 @@ class MainActivity : AppCompatActivity() {
                                             // 环走满 → 按钮闪一下（close_button/decide，13 帧 ≈ 217ms）
                                             renderer.startSkinshipCloseDecide()
                                             view.requestRender()
-                                            if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
+                                            // PC decide 13f ≈ 217ms（EX-PC-align：260→217）
+                                            if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 217)
                                             log("skinship: close hold complete (GL)" + (if (closeDecideDbg) " [decidedbg：停在 decide]" else ""))
                                         }
                                     }
@@ -3760,7 +3761,7 @@ class MainActivity : AppCompatActivity() {
                     // PC kickEmtMove(-1) 的目标是 listOfsBase[0].x = StartOffsetX[0] = -130（舞台单位）
                     val dx = -130f * stageScale / resources.displayMetrics.density
                     // PC 的时序：按 R → 面板 show（26 帧）→ 等 16 帧 → kickEmtMove（40 帧 easeOutSin）。
-                    // 这里 267ms 后开始 650ms 缓动，和 StageRenderer 的 skinPanP 同步；不再瞬移。
+                    // 这里 267ms 后开始缓动（PC kickEmtMove 40f≈667ms；EX-PC-align 650→667），和 StageRenderer 的 skinPanP 同步；不再瞬移。
                     val webOpen = skinWeb
                     // 2026-11-10（EX223）：PC 的 kickEmtMove 是**位置和 zoom 同一条缓动**回来的
                     // （override.nut:12340-12381 把 listOfs[0] 的 x/y/zoom 一起推向 listOfsBase）。
@@ -3771,11 +3772,11 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed({
                         // Round6（用户反馈回归）：不依赖 WebView！webdefer 下 skinWeb=null 也要走 650ms 缓动（原先 webOpen!=null 把整段跳过 → 人物瞬移/不缩放）
                         if (inSkinship) {
-                            startSkinCamEase(650)
+                            startSkinCamEase(667)
                             if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
-                                // 18d-2b：flat 角色同一 650ms easeOutSin 左移（frameX=-130 舞台单位→CSS px；drag 偏移清零）
-                                renderer.setFlatFrameEase(skinFrameS, dx, skinFrameDy.toFloat(), 650)
-                            } else webOpen?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",650,1)", null)
+                                // 18d-2b：flat 角色同一 667ms(PC kickEmtMove 40f) easeOutSin 左移（frameX=-130 舞台单位→CSS px；drag 偏移清零）
+                                renderer.setFlatFrameEase(skinFrameS, dx, skinFrameDy.toFloat(), 667)
+                            } else webOpen?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + "," + dx + "," + skinFrameDy + ",667,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship costume")
@@ -3791,10 +3792,10 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed({
                         // Round6：同样不依赖 WebView（webdefer 下也要 650ms 回中 + zoom→1）
                         if (inSkinship) {
-                            startSkinCamEase(650)
+                            startSkinCamEase(667)
                             if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()) {
-                                renderer.setFlatFrameEase(skinFrameS, 0f, skinFrameDy.toFloat(), 650)
-                            } else webClose?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",650,1)", null)
+                                renderer.setFlatFrameEase(skinFrameS, 0f, skinFrameDy.toFloat(), 667)
+                            } else webClose?.evaluateJavascript("window.__native && __native.setFrame(" + skinFrameS + ",0," + skinFrameDy + ",667,1)", null)
                         }
                     }, 267)
                     extraSe("ok", "skinship mode")
@@ -7041,9 +7042,20 @@ class MainActivity : AppCompatActivity() {
             like >= 8 -> 1
             else -> 0
         }
-        // EX660（用户反馈：默认进房应是最低档 C）：解锁上限 tier 只决定能点哪几张脸；flat 姿态档跟 koukando（进房 0）；
-        // --ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先
-        renderer.setSkinshipAffection(tier, if (forced in 0..2) forced else 0)
+        // EX-PC-align（temp/pc-align；PC override 11515-11532）：fromAdv 进房时 tempLikability=存档档位（koukando=上限 tier，姿态档=tier）；
+        // !fromAdv（标题进）→ 0（flat 原本已 0）。--ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先。
+        val flatPoseTier = when {
+            forced in 0..2 -> forced
+            fromAdv -> tier
+            else -> 0
+        }
+        val startKoukando = when {
+            fromAdv && forced in 0..2 -> forced
+            fromAdv -> tier
+            else -> 0
+        }
+        renderer.setSkinshipAffection(tier, flatPoseTier, startKoukando)
+        log("flatroom: enter tier pc-align fromAdv=" + fromAdv + " saveTier=" + tier + " → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else ""))
         skinSuit = "aa"
         // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）；显式 --es flatcode 时尊重它（flatroom+ab 做 18b A/B）
         if (flatRoomOn && renderer.flatRoomSet()) {
@@ -7176,7 +7188,8 @@ class MainActivity : AppCompatActivity() {
     private var closeHoldRunnable: Runnable? = null
     private var closeHolding = false
     /** 长按退出的总时长（ms）。默认 1800 = PC on 103 帧 + 一拍；验收时可用 --ei closeholdms 拉长。 */
-    private var closeHoldMs = 1800L
+    // EX-PC-align（PC pollingExitButton 10880-10917：on 103f≈1717ms + decide 13f≈217ms = 1934ms；--ei closeholdms 覆盖保留）
+    private var closeHoldMs = 1717L
     // ===== 触摸状态机（PC override.nut:11155-11348）=====
     /** 按下时命中的部位（"head"/"arm_l"/…），null = 这一下不在角色身上 */
     private var skinTouchZone: String? = null
@@ -8717,7 +8730,8 @@ class MainActivity : AppCompatActivity() {
                                 renderer.startSkinshipCloseDecide()
                                 view.requestRender()
                                 // --ei decidedbg 1：停在闪光帧（不退出），供截图排查"方框"
-                                if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 260)
+                                // PC decide 13f ≈ 217ms（EX-PC-align：260→217）
+                                if (!closeDecideDbg) ui.postDelayed({ if (inSkinship) closeSkinship() }, 217)
                                 log("skinship: close hold complete" + (if (closeDecideDbg) " [decidedbg：停在 decide]" else ""))
                             }
                         }
@@ -8827,6 +8841,9 @@ class MainActivity : AppCompatActivity() {
      * 失败（新套加载失败且旧套恢复失败 → flatRoomFailed）→ checkFlatRoomFallback 回退 WebView。
      */
     private fun watchFlatSuitSwitch(code: String) {
+        // EX-PC-align（PC changeCostume case0 11590-11593）：换装开始对当前 diffVal（loop + 最新 tag diff）334ms fadeOut；
+        // 换套后新 eval 从 0 开始 + 500ms 淡入（PC updateCurMot _playTimeline(diffVal,1,500)；在 FlatEmoteRenderer.applySwitch 里做）。
+        renderer.setFlatDiffWeight(0f, 334L)
         // Round7（用户反馈：换装帘太短）：PC curtain show 0.33s / hide 0.35s；flat 换套 ~0.18–0.24s 就完成，
         // 原先立刻 setSkinshipChanging(false) → 帘子在 ~73% 就被收起。现在：帘子先落满 330ms + 保持 180ms 再 hide（350ms），
         // suit switch done 日志仍即时（accept 脚本等它）。
@@ -8864,16 +8881,17 @@ class MainActivity : AppCompatActivity() {
                     log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 60) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
                     val elapsed = SystemClock.uptimeMillis() - t0
-                    // EX662（对齐 WebGL/PC 三方核对）：WebGL changeSuitInner 是 show 330 → 等 load/swap → sleep 100 → hide 350；
-                    // PC 是 show 20f(≈333) 完 → destruct/createEmtObj → 下一帧 play hide(21f≈350)（create+1f，无显式 hold）。
-                    // flat 统一成 WebGL 口径：hide start = max(330, elapsed) + 100（hold 100；总 ~780ms）。PC 的 create+1f 差异只记录在 PC_WEBGL_FLAT_ALIGN.md。
-                    val wait = kotlin.math.max(0L, 330L - elapsed) + 100L
-                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; show 330 + hold 100 [WebGL sleep100] → hide at " + (elapsed + wait) + "ms; hide 350ms)")
+                    // EX-PC-align（temp/pc-align；PC changeCostume 11586-11645）：show 20f=333ms → case1 destructor → case2 create（下一帧）→ case3 hide 21f=350ms；
+                    // 无显式 hold：flat 用 show 333.3ms + hold 33ms(2f≈PC create 2 帧) → hide start = max(333, elapsed)+33；hide 350ms(21f)。
+                    val wait = kotlin.math.max(0L, 333L - elapsed) + 33L
+                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; PC-align show 333(20f) + hold 33(2f≈create) → hide at " + (elapsed + wait) + "ms; hide 350(21f))")
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
                         renderer.setSkinshipChanging(false)
                         view.requestRender()
                         log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
+                        // EX-PC-align（R13）：新 loop 的 500ms 淡入起点放在 hide 起点（PC 是 updateCurMot 在换套时 blend 500；flat applySwitch 偏早 → 移到 hide/cut）
+                        renderer.setFlatDiffWeight(1f, 500L)
                         // EX655 P2-1：帘子收起 SE —— 与 legacy 页面 console curtain:se → extraSe("curtain","page curtain hide") 同一 sound id；
                         // 只在正常 hide 起点触发（flat 失败/回退不触发，与 legacy 回退行为一致）
                         extraSe("curtain", "flat curtain hide")

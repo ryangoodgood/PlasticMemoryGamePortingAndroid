@@ -66,14 +66,11 @@ class FlatEmoteRenderer(
     private var tagMapMien: Array<String>? = null
     private var tagMapDiff: Array<String>? = null
     private var tagMapOld: Array<String>? = null
-    /** 新 fuki 开始：清旧 tag（若还有）+ 标记 reacting（待机姿势轮换顺延到 endFlatReaction） */
+    /** 新 fuki 开始：只标记 reacting（PC-align：PC 新台词 playTimeline 不清旧 tag；旧 main 残留到最后/新 tag 覆盖；endReaction 才处理 diff/RESET） */
     fun beginFlatFuki() {
         pendingFlatOps.add {
-            val ev = eval
-            val had = ev?.stopTagsReset() ?: false
-            if (had) AppLog.i(tag, "flatroom: tags reset (new fuki; old tags cleared)")
             fukiReacting = true
-            AppLog.i(tag, "flatroom: fuki begin (reacting=1; standby rotate postponed until endFlatReaction)")
+            AppLog.i(tag, "flatroom: fuki begin (reacting=1; PC-align: no tag reset at new fuki; standby rotate postponed until endReaction)")
         }
     }
     fun playFlatTag(type: String, idx: Int) {
@@ -100,13 +97,16 @@ class FlatEmoteRenderer(
             val preA = ev?.debugVars(*RESET_VARS_A) ?: ""
             val preB = ev?.debugVars(*RESET_VARS_B) ?: ""
             val had = ev?.stopTagsReset() ?: false
+            val loopRestart = ev?.lastEndWasLoopRestart() ?: false
             val now = SystemClock.uptimeMillis()
-            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff keep + tagDiff stop IMMEDIATE [WebGL endReact parity]; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
-            if (had) {
-                // EX659：采样改**按 tick**（emulator 低帧率时 wall 时间不可比；tick 是 60fps 逻辑帧）；分 A/B 两行避免截断
-                AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)
-                resetSampleAt = now; resetSampleTick0 = ev?.currentTick() ?: -1; resetSampleIdx = 0
-            }
+            // EX-PC-align（PC endReaction 12063-12091）：lastDiff=tag→只移除该一个 tag diff（更早 tagDiffs 继续；loop 连续）；
+            // lastDiff=loop（本句无 @d）→ 停 loop 并 seek 0 重启；tag main 不清（PC 不 stop main tags）；RESET 11t + pose 32t；无 fade；end 后 lastDiff=loop
+            AppLog.i(tag, "flatroom: tags reset (PC endReact; had=" + (if (had) 1 else 0) + "; reacting=0; mode=" +
+                (if (loopRestart) "lastDiff=loop → remove none + loop restart0 (playStandbyTimeline)" else "lastDiff=tag → remove ONLY latest tag diff; older tagDiffs keep; loop keep") +
+                "; tagMains keep; RESET 11t→0 + pose main 32t; no fade; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + "; after: " + (ev?.tagDebug() ?: ""))
+            // EX-PC-align：endReaction 每次都会 RESET+pose（PC 无"无 tag 不动"特例）→ 总是采样
+            AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)
+            resetSampleAt = now; resetSampleTick0 = ev?.currentTick() ?: -1; resetSampleIdx = 0
             // EX656（R3 parity）：reacting 期间 maybeRotatePose 把下次等待压成 now+600ms；fuki 结束要按页面 endReact 口径重置轮换计时
             // （新随机 wait 5/7/9s + 重洗 bag；只在这里做一次；日志 flatroom: standby wait ... (fuki end)）
             if (room) resetPoseRotation("fuki end")
@@ -117,7 +117,7 @@ class FlatEmoteRenderer(
      * 分两行（A=角色变量，B=eye/brow 图与目标/臂 select），head_slant/body_UD 等都在 A 行。
      */
     private val RESET_VARS_A = arrayOf("face_eye_open", "face_eyebrow", "face_mouth", "face_cheek", "face_tears", "face_eye_hi", "head_UD", "head_LR", "head_slant", "body_UD", "body_LR", "move_UD", "move_LR", "arm_type", "fade_a", "fade_b", "fade_c", "ARM_R", "ARM_L")
-    private val RESET_VARS_B = arrayOf("g:eyeGraph", "g:eyeTgt", "g:eyeEl", "g:eyeDur", "g:browGraph", "g:browTgt", "g:browEl", "g:browDur", "g:browRoute", "g:tgt:head_UD", "g:tgt:head_slant", "g:tgt:body_UD", "g:tick")
+    private val RESET_VARS_B = arrayOf("g:eyeGraph", "g:eyeTgt", "g:eyeEl", "g:eyeDur", "g:browGraph", "g:browTgt", "g:browEl", "g:browDur", "g:browRoute", "g:tgt:head_UD", "g:tgt:head_slant", "g:tgt:body_UD", "g:tick", "g:diffW")
     private val RESET_SAMPLE_TICKS = intArrayOf(1, 4, 8, 14, 20, 26, 32, 40, 50, 64)
     private var resetSampleTick0 = -1
     private var resetSampleIdx = 0
@@ -136,12 +136,23 @@ class FlatEmoteRenderer(
         resetSampleIdx++
         if (resetSampleIdx >= RESET_SAMPLE_TICKS.size) resetSampleTick0 = -1
     }
+    /** exit / fallback：全清所有 tag（PC-align：只有退出/回退才全清；endReaction 只按 lastDiff 处理） */
     fun clearFlatTags(why: String) {
         pendingFlatOps.add {
             fukiReacting = false
             val ev = eval
-            val had = ev?.stopTagsReset() ?: false
-            AppLog.i(tag, "flatroom: tags reset (" + why + "; had=" + (if (had) 1 else 0) + "; reacting=0)")
+            val had = ev?.clearAllTags() ?: false
+            AppLog.i(tag, "flatroom: tags cleared ALL (" + why + "; had=" + (if (had) 1 else 0) + "; reacting=0)")
+        }
+    }
+    /** EX-PC-align：换装 diff/loop 权重淡出(334ms，PC case0)/淡入(500ms，PC updateCurMot) */
+    fun setDiffWeight(target: Float, ms: Long) {
+        pendingFlatOps.add {
+            val ev = eval
+            if (ev != null) {
+                ev.setDiffWeight(target, ms)
+                AppLog.i(tag, "flatroom: diff weight -> " + f2(target) + " / " + ms + "ms (PC " + (if (target == 0f) "changeCostume case0 fadeOut 334" else "updateCurMot blend-in 500") + ")")
+            }
         }
     }
     private fun loadTagMap() {
@@ -541,6 +552,14 @@ class FlatEmoteRenderer(
             switchFail = null
             AppLog.i(tag, "flat: switch ok code=" + oldCode + "->" + curCode + " tier=" + oldTier + "->" + curTier + " pose=" + oldPose + "->" + curPose +
                 " total=" + (SystemClock.uptimeMillis() - t0) + "ms live=" + (if (live) 1 else 0))
+            // EX-PC-align（PC updateCurMot 11713/11732 _playTimeline(diffVal,1.0,500.0)）：换套后新 eval 的 loop 从 0 起；
+            // R13 审计：500ms 淡入起点移到 **hide 起点**（watchFlatSuitSwitch hide 分支调 setFlatDiffWeight(1,500)）；
+            // 这里只把新 eval 权重压到 0 保持到 hide（否则 applySwitch 在 elapsed 180–300ms 就淡入 → 起点偏早）。
+            // tier/pose 切换不淡入（权重=1）。换装开始时的 334ms 淡出由 watchFlatSuitSwitch 调 setFlatDiffWeight(0,334)。
+            if (codeChanged) {
+                eval?.snapDiffWeight(0f)
+                AppLog.i(tag, "flatroom: diff weight hold 0.00 until hide (PC: new loop starts 0; 500ms blend-in at hide start)")
+            } else eval?.snapDiffWeight(1f)
             if (room) {
                 if (curTier != oldTier) AppLog.i(tag, "flatroom: tier -> " + curTier + " (from " + oldTier + ")")
                 if (curPose != oldPose || curCode != oldCode) AppLog.i(tag, "flatroom: pose -> " + "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" else "") + curPose)
