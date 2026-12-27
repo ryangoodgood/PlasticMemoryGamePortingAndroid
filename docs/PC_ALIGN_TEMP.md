@@ -52,3 +52,33 @@
 - 平板未连接/未碰；全部 emulator-5554 验证（2400×1080，flatclock=1 → 4 tick/帧；armtrace 样本 dt=4 tick，per-tick 判读）。
 - 临时分支 commit 仅在 `temp/pc-align`（main 不动）；`work/` 被 .gitignore 忽略，本文件与日志未入库（需要可 `git add -f`）。
 - 验证脚本：`work/flat_impl/r27b_pc.ps1`、`r28_r13.ps1`；日志 `log_r27_*.txt`、`log_r28_*.txt`；build `build.log`。
+
+---
+
+## 五、追加 task-40：换装帘 PC 效果（mask/碎片，不是整张滑动）——已实现 + 实测
+
+### 数据（pm_skinship.json object.curtain.motion，已核）
+- **normal**：0059 full（整张帘子图 960×544：蓝渐变 + 角色剪影 + 方块纹）。
+- **show(20f)**：mask（stencilType 5）+ 0059：
+  - maskメイン：0065(16×16, origin(8,0), coord(0,-288), zx 60, zy 1→35) → 顶部矩形：可见高 **h = 544·t/19**（t=0→0, t=19→544；16·zy−16 同一线性），x 0..960；
+  - 20×icon1 0064(960×55, origin(480,32), y=[-254,-222,-198,-166,-134,-108,-78,-54,-22,10,34,57,82,116,146,178,202,228,258,290] → 屏幕 top=**240+y_i**)：**累积**可见（render 帧 t 时 rows 0..floor(t)；每片在 t∈[i,i+1) 首现后并入并集；t=20 无碎片=矩形已满）；奇数带 fx=1（水平翻转，只翻 0064）。
+- **hide(21f)**：mask_hide：0065 zy 35→1 → **h = 544·(1−min(t,19)/19)**（t=0 满 544 → t=19 0）；20×0064 **累积** rows **k..19**（k=19−floor(t)，底→顶；t=10：h≈258 上方满帘 + 258..544 碎片 rows 9..19；t=19：h=0 + rows 0..19=整屏碎片；t≥20 不画=结束）。
+- 视觉：show = 顶部矩形 0059 向下铺开 + 前沿碎片带（0064 alpha 露出对应 0059 像素）；hide = 顶部矩形由满收小 + 碎片带底→顶累积扫过（整屏碎片→消失）；不是滑动。
+
+### 实现（StageRenderer.kt，Canvas overlay 默认 + GL 兜底同逻辑；**flat 与 legacy 共用同一 overlay → 同时改 legacy/WebGL 页面侧**）
+- 预计算 20 张 960×55 碎片带位图（RGB=0059 对应屏幕行，alpha=0064；奇数带水平翻转 0064；y<0 或 ≥544 行跳过）；curtainBands() 懒构建一次（日志 curtain bands built: 20 x 960x55）。
+- drawCurtainOverlay(c, prog, hideMode)：
+  - show：t=prog·20；h=544·min(t,19)/19；画 0059 顶部矩形 [0,h]（源裁剪 0059 对应行）；画 bands **0..floor(t)**（t<20）；t≥20 → h=544 无 band = 0059 full（=normal）。
+  - hide：t=(1−prog)·20；h=544·(1−min(t,19)/19)；画 0059 顶部矩形 [0,h]；画 bands **k..19**（k=19−floor(t)，t<20）；t≥20 不画。
+  - 日志 curtain overlay show/hide prog=.. t=.. h=.. bands=a..b（变化或 slow 时打）。
+- SkinUiFrame.curtainHide：GL 在 curtain 块设 curtainHide = curtainTarget<=0.5；overlay 按它选 show/hide。层序不变：帘子在面板之下、角色之上（overlay 里先画 curtain，再静态层/面板）。
+- GL 兜底（--ei uioverlay 0）：同逻辑——0059 顶部矩形用 drawQuad 源裁剪；碎片带位图懒上传纹理逐行画（20×960×55）。
+- 调试：--ei slowcurtain 1 → curtainProg 速度 ×0.25，且 hide 延到 show 完（slow 模式 showMs=3000ms；默认 333/33 不变）→ 便于截帧/录屏。
+- 时长：show 20f=333.3ms、hide 21f=350ms 保持（R14：数据 hide lastTime=20 → 名义 ≈333ms，我们仍按 350ms/21f；**记录**）。
+- **R14 修复**：hide/show 改为**累积并集**（show rows 0..floor(t)；hide rows k..19）——修正之前"只画最新一行"的偏差（旧：hide t=10 只有 1 行碎片约 5% → 上方空；现：rows 9..19 约 57% 碎片 + h≈258 上方满帘）。
+
+### 实测（emulator-5554，--ei slowcurtain 1 --ei like 2 --ei flatpose 0 --ei flatclock 1；R→选衣→再点触发换装）
+- 日志（log_r31_curtain.txt）：show t=1.50 h=42.9 bands=0..1 → t=3.00 h=85.9 0..3 → t=6.00 h=171.8 0..6 → t=9.00 h=257.7 0..9 → t=12.00 h=343.6 0..11 → t=15.00 h=429.5 0..14 → t=18.00 h=515.4 0..17 → t=19.50 h=544.0 0..19 → t=20.00 h=544.0 bands=none（0059 full）。
+  hide（hide start 3034ms + se: curtain）：t=1.43 h=503.1 bands=18..19 → t=4.29 h=421.3 15..19 → t=8.57 h=298.6 11..19 → **t=10.00 h=257.7 bands=9..19**（≈258 上方满帘 + 下方 ~57% 碎片）→ t=14.29 h=135.0 5..19 → t=18.57 h=12.3 1..19 → t≥20 不画（结束）。
+- 截图（r31_s0..s13.png、r31_montage.png、r31_zoom.png）：s1/s2 = 顶部 0059 + 前沿方块碎片（角色头/胸被帘覆盖、下缘碎片带）；s3-s5 = 完整 0059（剪影+方块纹，非滑动）；s6 = hide 末段**整屏碎片**（t≈19）；s7/s8 = 消失后干净房间 + 新套（ab 白裙）；r31_after = 正常。无 crash（log_r31_crash 0 字节）。
+- 未做/记录：未 screenrecord 视频（用逐步截图+逐帧日志替代；emulator 低帧率 cdt clamp 0.1s → slow 模式名义×4 实际约×8）；--ei uioverlay 0 GL 兜底未在 emulator 单独截图（逻辑同 overlay；代码路径已改）；accept flat 7/7 未在本轮 emulator 重启后重跑（r29 被中断；待 Lead 全量验证）；平板未动。
