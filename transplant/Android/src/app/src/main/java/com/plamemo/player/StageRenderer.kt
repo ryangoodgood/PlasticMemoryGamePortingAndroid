@@ -11846,7 +11846,12 @@ class StageRenderer(
     fun setAffMoveDbg(b: Boolean) { affMoveDbg = b }
 
     /** 换装帘在 GL 里的下沿进度 0..1（1=完全盖住）。GL 画在**面板下面**，所以帘子不会挡 UI */
-    private var curtainProg = 0f
+    @Volatile private var curtainProg = 0f
+    /** task-43：预热换装帘碎片带（20 张 960×55 位图；避免 show 首帧才构建造成卡顿） */
+    @Volatile private var curtainWarmReq = false
+    fun warmCurtainBands() { curtainWarmReq = true }
+    /** task-43：show 是否已播满（curtainProg=1，帘子全屏盖住）——延后 switch 的判据 */
+    fun skinshipCurtainFull(): Boolean = curtainProg >= 0.999f
     private var curtainT0 = 0L
 
     fun setSkinshipChanging(b: Boolean) { skinChanging = b }
@@ -14359,6 +14364,14 @@ class StageRenderer(
     }
 
     private fun drawSkinship() {
+        // task-43：预热碎片带（进房/开面板时触发；GL 线程构建一次并缓存；日志 curtain bands warm Xms）
+        if (curtainWarmReq) {
+            curtainWarmReq = false
+            val wt0 = android.os.SystemClock.uptimeMillis()
+            val wb = curtainBands()
+            AppLog.i("PMEmote", "curtain bands warm " + (android.os.SystemClock.uptimeMillis() - wt0) + "ms (" + wb.count { it != null } + "/20)")
+            if (!skinUiOverlayOn) for (i in 0..19) curtainBandTexture(i)
+        }
         // EX477（用户："小屋打开和关闭的平移感觉一卡一卡的"）：
         // 以前 updateSkinPan() 在**画完背景和角色之后**才算（在 drawSkinship 末尾），
         // 于是同一帧里背景用的是"上一帧的平移量"、角色用的是"这一帧的" ⇒ 两层差一帧，

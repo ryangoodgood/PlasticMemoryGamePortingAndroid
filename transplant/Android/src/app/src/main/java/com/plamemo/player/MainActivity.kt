@@ -3829,9 +3829,9 @@ class MainActivity : AppCompatActivity() {
                             if (flatOn) {
                                 // 调试：--ei flatsuitfail 1 让 flat 请求不存在的新套（"zz"）→ 验「新套加载失败保持旧套」路径（隐藏 WebView 仍收真实 code）
                                 val flatCode = if (intent?.getIntExtra("flatsuitfail", 0) == 1) "zz" else code
-                                renderer.setFlatRoomCode(flatCode)
-                                watchFlatSuitSwitch(code)
-                                log("skinship: suit → " + code + " (flatroom: switch requested; hidden WebView changeSuit sent)")
+                                // task-43：先播帘子 show，show 播满（全屏盖住）后 watchFlatSuitSwitch 再 setFlatRoomCode 发起 switch（PC show→create→hide）
+                                watchFlatSuitSwitch(code, flatCode)
+                                log("skinship: suit → " + code + " (flatroom: curtain show first; switch after show full; hidden WebView changeSuit sent)")
                                 val web = skinWeb
                                 if (web != null) ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(web, 0) }, 1500)
                             } else {
@@ -7073,6 +7073,8 @@ class MainActivity : AppCompatActivity() {
         log("skinship: isla=" + like + " → 好感度上限 " + tier + (if (forced in 0..2) "（--ei like 强制）" else ""))
         pacerKick()
         view.requestRender()
+        // task-43：进房即预热换装帘碎片带（GL 线程构建，避免 show 首帧卡顿）
+        renderer.warmCurtainBands()
         inSkinship = true
         // WebView 先建好、开始加载，但保持不可见；房间/UI 快照都等页面 ready 再上
         showSkinWeb(true, visible = false)
@@ -7109,6 +7111,7 @@ class MainActivity : AppCompatActivity() {
      */
     @Volatile private var pendingCostume: Boolean? = null
     private fun requestCostumeMode(on: Boolean, delayMs: Long) {
+        if (on) renderer.warmCurtainBands()   // task-43：开面板再预热一次（兜底；已缓存则近似 0ms）
         pendingCostume = on
         view.postDelayed({
             if (!inSkinship) return@postDelayed
@@ -8842,26 +8845,43 @@ class MainActivity : AppCompatActivity() {
      * 18d：flatroom 换装帘——按 flat 自身切换完成判定（GL 线程重建 bundle/场景），不等隐藏 WebView 的套件加载（15 套会太慢）；
      * 失败（新套加载失败且旧套恢复失败 → flatRoomFailed）→ checkFlatRoomFallback 回退 WebView。
      */
-    private fun watchFlatSuitSwitch(code: String) {
+    private fun watchFlatSuitSwitch(code: String, requestedCode: String) {
         // EX-PC-align（PC changeCostume case0 11590-11593）：换装开始对当前 diffVal（loop + 最新 tag diff）334ms fadeOut；
         // 换套后新 eval 从 0 开始 + 500ms 淡入（PC updateCurMot _playTimeline(diffVal,1,500)；在 FlatEmoteRenderer.applySwitch 里做）。
         renderer.setFlatDiffWeight(0f, 334L)
-        // Round7（用户反馈：换装帘太短）：PC curtain show 0.33s / hide 0.35s；flat 换套 ~0.18–0.24s 就完成，
-        // 原先立刻 setSkinshipChanging(false) → 帘子在 ~73% 就被收起。现在：帘子先落满 330ms + 保持 180ms 再 hide（350ms），
-        // suit switch done 日志仍即时（accept 脚本等它）。
+        // task-43（用户：帘子出现卡顿、卡完像突变；平板日志实证 show 期间 GL 切套重建 194ms 把 show 帧堵住：t≈1 停 200ms 跳 t≈7）：
+        // PC 是 show 20f 播完（帘子全盖住）→ destructor/create → hide。新流程：
+        //   阶段0 只播 show（不切模型 → GL 空闲，show 帧平滑）；等 curtainProg=1（或超时）→
+        //   阶段1 setFlatRoomCode 发起 switch（帘子保持全屏 = PC create；期间 GL 忙但画面=全屏 0059 静态，无可见卡顿）→
+        //   阶段2 switch 完成 hold 33ms（PC create+1f）→ setSkinshipChanging(false)（hide 350）+ SE + 500 淡入 + 圆圈消失。
         val t0 = SystemClock.uptimeMillis()
         renderer.setSkinshipChanging(true)
+        log("flatroom: curtain show start (switch deferred until show full; PC show→create→hide) code=" + code)
+        var switchRequested = false
         var tries = 0
         val run = object : Runnable {
             override fun run() {
                 if (!inSkinship) { renderer.setSkinshipChanging(false); return }
                 if (flatRoomFallback || !renderer.flatRoomSet()) { renderer.setSkinshipChanging(false); return }
+                if (!switchRequested) {
+                    // 阶段 0：只播 show（不切模型，GL 空闲 → show 帧平滑）；等帘子播满（curtainProg=1，全屏盖住）再发起 switch
+                    val full = renderer.skinshipCurtainFull()
+                    val elapsed = SystemClock.uptimeMillis() - t0
+                    val maxWait = if (renderer.curtainSlowOn()) 6000L else 900L
+                    if (!full && elapsed < maxWait) { ui.postDelayed(this, 20); return }
+                    switchRequested = true
+                    tries = 0
+                    log("flatroom: curtain show done (elapsed=" + elapsed + "ms; full=" + (if (full) 1 else 0) + ") → request switch code=" + requestedCode)
+                    renderer.setFlatRoomCode(requestedCode)
+                    ui.postDelayed(this, 30)
+                    return
+                }
                 val switching = renderer.flatRoomSwitching()
                 val loaded = renderer.flatRoomLoaded()
                 val failed = renderer.flatRoomFailed()
                 tries++
                 if (switching || (!loaded && !failed && tries < 120)) {
-                    ui.postDelayed(this, 60)
+                    ui.postDelayed(this, 30)
                     return
                 }
                 if (failed) {
@@ -8882,14 +8902,8 @@ class MainActivity : AppCompatActivity() {
                     // 即时日志（accept 脚本等它；此时帘子仍在落下/保持中）
                     log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 60) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
-                    val elapsed = SystemClock.uptimeMillis() - t0
-                    // EX-PC-align（temp/pc-align；PC changeCostume 11586-11645）：show 20f=333ms → case1 destructor → case2 create（下一帧）→ case3 hide 21f=350ms；
-                    // 无显式 hold：flat 用 show 333.3ms + hold 33ms(2f≈PC create 2 帧) → hide start = max(333, elapsed)+33；hide 350ms(21f)。
-                    // slowcurtain（仅取证 --ei slowcurtain 1）：show 20f×4=1.33s，hide 等到 show 完（同样 ×4）；默认不变
-                    // emulator 低帧率下 cdt 被 clamp(0.1s) → 实际 show 比名义慢 ~2×；slow 模式把 hide 延到 3.0s 以便截到 show t≈15/19 与完整 0059
-                    val showMs = if (renderer.curtainSlowOn()) 3000L else 333L
-                    val wait = kotlin.math.max(0L, showMs - elapsed) + 33L
-                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; PC-align show 333(20f) + hold 33(2f≈create) → hide at " + (elapsed + wait) + "ms; hide 350(21f))")
+                    // task-43：switch 已在 show 播满后完成（帘子保持全屏=PC create）→ hold 33ms（PC create+1f 2f）→ hide 350 + SE + 500 淡入 + 圆圈消失
+                    log("flatroom: curtain hold 33ms (PC create+1f; full until hide; switch done at " + (SystemClock.uptimeMillis() - t0) + "ms)")
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
                         renderer.setSkinshipChanging(false)
@@ -8902,11 +8916,11 @@ class MainActivity : AppCompatActivity() {
                         // EX655 P2-1：帘子收起 SE —— 与 legacy 页面 console curtain:se → extraSe("curtain","page curtain hide") 同一 sound id；
                         // 只在正常 hide 起点触发（flat 失败/回退不触发，与 legacy 回退行为一致）
                         extraSe("curtain", "flat curtain hide")
-                    }, wait)
+                    }, 33L)
                 }
             }
         }
-        ui.postDelayed(run, 60)
+        ui.postDelayed(run, 40)
     }
     private fun switchFailNote(code: String): String {
         val s = renderer.flatRoomSwitchFail()
