@@ -12345,6 +12345,11 @@ class StageRenderer(
     private var skinNameX = 480f
     private var skinNameY = 272f
 
+    /** task-42（用户：确认圆圈一直留着）：换套完成/帘子收起后，选中==当前套 → PC updateCurMot param=0（圆圈消失；气泡可留到 2.6s 结束） */
+    fun setSkinshipUniformSameSuit() {
+        skinNameSameSuit = true
+    }
+
     fun showSkinshipUniformName(idx1: Int, x: Float, y: Float, same: Boolean = false) {
         skinNameSameSuit = same
         skinNameIdx = (idx1 - 1).coerceIn(0, 14)
@@ -14208,9 +14213,9 @@ class StageRenderer(
     // ==== task-40（PC 窗帘效果）：不是整张 0059 滑下，而是 0059 整张图按 mask 露出（碎片带 + 顶部矩形）====
     // 数据（pm_skinship.json object.curtain.motion）：
     //  · show(20f)：mask = maskメイン 0065(16x16, origin(8,0), coord(0,-288), zx60, zy 1→35) 顶部矩形（可见高 h=544*t/19, t0=0..t19=544）
-    //                + 20×icon1 0064(960x55, origin(480,32)) 碎片带 alpha；第 i 片只在 t∈[i,i+1) 显示（y=[-254,-222,...,290]）；奇数带 fx=1 水平翻转
-    //                0059 画在 mask 里（按 mask alpha 露出）→ 顶部矩形内整片 + 前沿碎片带内按 0064 alpha 露出对应 0059 像素。
-    //  · hide(21f)：mask_hide = 0065 zy 35→1（h=544*(1−t/19)）+ 0064 反向（底→顶：t∈[0,1) 用 y=290 片 … t∈[19,20) 用 y=-254 片）；t≥20 全无。
+    //                + 20×icon1 0064(960x55, origin(480,32)) 碎片带 alpha；**每片只在 t∈[i,i+1) 显示 1 帧**（y=[-254,-222,...,290]）；奇数带 fx=1 水平翻转
+    //                0059 画在 mask 里（按 mask alpha 露出）→ 顶部矩形内整片 + 前沿**单行**碎片带内按 0064 alpha 露出对应 0059 像素（不是累积！task-42 按 Lead 重查数据改回单行）。
+    //  · hide(21f)：mask_hide = 0065 zy 35→1（h=544*(1−t/19)）+ 0064 反向（底→顶：行 19−i 在 t=i..i+1；每帧单行）；t≥20 全无。
     //  · normal：0059 full（show 结束 t=20 → h=544 无碎片带 → 整张 0059，即原 normal）。
     // Canvas overlay（默认）用预计算 20 张 960×55 碎片带位图（0059 对应屏幕行 RGB × 0064 alpha）；GL 兜底（--ei uioverlay 0）同逻辑（0059 裁剪 + 带纹理）。
     private val CURTAIN_BAND_Y = intArrayOf(-254, -222, -198, -166, -134, -108, -78, -54, -22, 10, 34, 57, 82, 116, 146, 178, 202, 228, 258, 290)
@@ -14285,17 +14290,20 @@ class StageRenderer(
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
         val p = prog.coerceIn(0f, 1f)
         val t: Float; val h: Float
-        var bFrom = -1; var bTo = -1
+        var row = -1
+        // task-42（Lead 重查数据）：mask/mask_hide 的 20 个 icon1 0064 每个**只显示 1 帧**（show: 行 i 在 t=i 出现、t=i+1 消失；hide: 行 19−i 在 t=i..i+1）；
+        // 不是累积！每帧只有**前沿 1 行**：frame=floor(t+0.5)；show: frame∈0..19 → 行=frame；hide: frame∈0..19 → 行=19−frame；frame≥20 不画。
+        // 视觉：show t≥19.5 无 band（full 0059）；hide 首帧 row18 覆盖 edge；hide t≥19.5 无 band（不再整屏碎片/长条）；末尾 row0 仅 t≈19 顶部 ~41px 1 帧（PC 一致）。
         if (!hideMode) {
-            // show：碎片行 **0..floor(t) 累积**（R14：mask 是累积并集；t=20 全无碎片=矩形已满 544）
             t = p * 20f
             h = 544f * (kotlin.math.min(t, 19f) / 19f)
-            if (t < 20f) { bFrom = 0; bTo = kotlin.math.floor(t).toInt().coerceIn(0, 19) }
+            val fr = kotlin.math.floor(t + 0.5f).toInt()
+            if (fr in 0..19) row = fr
         } else {
-            // hide：碎片行 **k..19 累积**（k=19−floor(t)，底→顶；t=19 整屏碎片，t≥20 不画=结束）
             t = (1f - p) * 20f
             h = 544f * (1f - kotlin.math.min(t, 19f) / 19f)
-            if (t < 20f) { bFrom = (19 - kotlin.math.floor(t).toInt()).coerceIn(0, 19); bTo = 19 }
+            val fr = kotlin.math.floor(t + 0.5f).toInt()
+            if (fr in 0..19) row = 19 - fr
         }
         canvasPaint.alpha = 255
         canvasPaint.xfermode = null
@@ -14307,19 +14315,16 @@ class StageRenderer(
             val rows = h.toInt().coerceIn(1, sb - st)
             c.drawBitmap(bmp, Rect(sl, st, sr, st + rows), RectF(0f, 0f, 960f, rows.toFloat()), canvasPaint)
         }
-        if (bFrom >= 0) {
-            val bands = curtainBands()
-            for (bi in bFrom..bTo) {
-                val b = bands.getOrNull(bi) ?: continue
-                c.drawBitmap(b, 0f, (240 + CURTAIN_BAND_Y[bi]).toFloat(), canvasPaint)
-            }
+        if (row >= 0) {
+            val b = curtainBands().getOrNull(row)
+            if (b != null) c.drawBitmap(b, 0f, (240 + CURTAIN_BAND_Y[row]).toFloat(), canvasPaint)
         }
-        val key = (if (hideMode) "h" else "s") + bFrom + "-" + bTo + ":" + (t * 20f).toInt()
+        val key = (if (hideMode) "h" else "s") + row + ":" + (t * 20f).toInt()
         if (key != curtainLogKey || curtainSlow) {
             curtainLogKey = key
             AppLog.i("PMEmote", "curtain overlay " + (if (hideMode) "hide" else "show") + " prog=" +
                 String.format(java.util.Locale.US, "%.2f", p) + " t=" + String.format(java.util.Locale.US, "%.2f", t) +
-                " h=" + String.format(java.util.Locale.US, "%.1f", h) + " bands=" + (if (bFrom < 0) "none" else bFrom.toString() + ".." + bTo) +
+                " h=" + String.format(java.util.Locale.US, "%.1f", h) + " band=" + (if (row < 0) "none" else row.toString()) +
                 " slow=" + (if (curtainSlow) 1 else 0))
         }
     }
@@ -14330,24 +14335,26 @@ class StageRenderer(
         val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
         val p = prog.coerceIn(0f, 1f)
         val t: Float; val h: Float
-        var bFrom = -1; var bTo = -1
+        var row = -1
         if (!hideMode) {
             t = p * 20f
             h = 544f * (kotlin.math.min(t, 19f) / 19f)
-            if (t < 20f) { bFrom = 0; bTo = kotlin.math.floor(t).toInt().coerceIn(0, 19) }
+            val fr = kotlin.math.floor(t + 0.5f).toInt()
+            if (fr in 0..19) row = fr
         } else {
             t = (1f - p) * 20f
             h = 544f * (1f - kotlin.math.min(t, 19f) / 19f)
-            if (t < 20f) { bFrom = (19 - kotlin.math.floor(t).toInt()).coerceIn(0, 19); bTo = 19 }
+            val fr = kotlin.math.floor(t + 0.5f).toInt()
+            if (fr in 0..19) row = 19 - fr
         }
         resetRot()
         if (h > 0.5f) {
             drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h * (h / 544f),
                 0f, 0f, 960f, h, 1f, 1f, 1f, 1f)
         }
-        if (bFrom >= 0) for (bi in bFrom..bTo) {
-            val bt = curtainBandTexture(bi)
-            if (bt != 0) drawQuad(bt, 960f, 55f, 0f, 0f, 960f, 55f, 0f, (240 + CURTAIN_BAND_Y[bi]).toFloat(), 960f, 55f, 1f, 1f, 1f, 1f)
+        if (row >= 0) {
+            val bt = curtainBandTexture(row)
+            if (bt != 0) drawQuad(bt, 960f, 55f, 0f, 0f, 960f, 55f, 0f, (240 + CURTAIN_BAND_Y[row]).toFloat(), 960f, 55f, 1f, 1f, 1f, 1f)
         }
     }
 

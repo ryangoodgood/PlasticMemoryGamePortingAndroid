@@ -8893,6 +8893,8 @@ class MainActivity : AppCompatActivity() {
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
                         renderer.setSkinshipChanging(false)
+                        // task-42：换套完成（帘子收起）→ 选中==当前套 → 确认圆圈消失（PC updateCurMot param=0；气泡继续留到 2.6s）
+                        renderer.setSkinshipUniformSameSuit()
                         view.requestRender()
                         log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
                         // EX-PC-align（R13）：新 loop 的 500ms 淡入起点放在 hide 起点（PC 是 updateCurMot 在换套时 blend 500；flat applySwitch 偏早 → 移到 hide/cut）
@@ -8923,7 +8925,7 @@ class MainActivity : AppCompatActivity() {
                 // 2026-11-09（交叉检查·确定 1）：换装途中长按退出 ⇒ destroySkinWeb 之后这个轮询还会打一次
                 // evaluateJavascript 到已销毁的 WebView（UI 线程、未捕获）⇒ 直接崩；就算不崩，回调不来
                 // 也会让 skinChanging 永远停在 true（重进房后帘子盖满、R/L 变灰）。这里加会话校验 + try。
-                if (!inSkinship || skinWeb !== w) { renderer.setSkinshipChanging(false); suitBusyPoll = null; return }
+                if (!inSkinship || skinWeb !== w) { renderer.setSkinshipChanging(false); renderer.setSkinshipUniformSameSuit(); suitBusyPoll = null; return }
                 try {
                 w.evaluateJavascript(
                     "(window.__native && window.__native.suitBusy) ? window.__native.suitBusy() : false"
@@ -8934,6 +8936,8 @@ class MainActivity : AppCompatActivity() {
                         ui.postDelayed(this, 100)
                     } else {
                         renderer.setSkinshipChanging(false)
+                        // task-42：suitBusy=false（换套完成）→ 选中==当前套 → 确认圆圈消失（PC updateCurMot param=0；气泡可留）
+                        renderer.setSkinshipUniformSameSuit()
                         view.requestRender()
                         log("skinship: curtain " + (if (busy) "timeout" else "done") + " after " + tries + " polls")
                         // 2026-11-09：换模型改了 coord/scale ⇒ 命中的模型变换要重取，否则拖完/换完点不到
