@@ -114,3 +114,41 @@
 ### 备注
 - 平板 PSXBB21904901164 当时连着，**未触碰**（全部 adb 命令均 `-s emulator-5554`）；emulator 自行重启 Medium_Phone_API_37.0 验证。
 - 证据：work/flat_impl/ log_r32_curtain.txt、log_r32_circle.txt、log_r32_crash.txt、log_r33_crash.txt、r32_s0..s12/r32_after.png、r33_b1/b2/b3/c1/c2.png、r33_montage.png；脚本 r32b_task42.ps1、r33_circle.ps1。
+
+---
+
+## 七、task-43：换装帘 show 卡顿/卡完突变——延后 switch 到 show 播满后（PC show→create→hide）+ 预热碎片带
+
+### 根因（平板日志实证）
+- 旧流程在 show 期间就 `setFlatRoomCode` 发起 flat GL 重建（194ms），把 show 帧堵住：show 首帧 t≈1 → 停 ~200ms → 跳 t≈7（观感卡顿+突变）；PC 是 show 20f 播完（帘子全盖住）→ destructor/create → hide。
+
+### 实现（MainActivity.watchFlatSuitSwitch 重写 + StageRenderer 2 个 API）
+- 确认时**不再立即** `setFlatRoomCode`；`watchFlatSuitSwitch(code, requestedCode)`：
+  - **阶段 0（show）**：`setSkinshipChanging(true)` 只播帘子（不切模型 → GL 空闲）；每 20ms 轮询 `skinshipCurtainFull()`（curtainProg≥0.999）/超时（正常 900ms；slowcurtain 6000ms）→ 全屏盖住；
+  - **阶段 1（switch）**：`setFlatRoomCode(requestedCode)` 发起重建（GL 忙但画面=全屏 0059 静态）；每 30ms 轮询 switching/loaded/failed；
+  - **阶段 2（hold→hide）**：switch 完成 → hold 33ms（PC create+1f 2f）→ `setSkinshipChanging(false)`（hide 350）+ `setSkinshipUniformSameSuit()`（圆圈消失）+ `setFlatDiffWeight(1,500)` + `extraSe("curtain","flat curtain hide")` + 日志；
+  - 日志顺序：`curtain show start` → `curtain overlay show ...` → `curtain show done (elapsed=..; full=1) → request switch code=..` → `flat: switch ok` → `suit switch done code=.. current=.. after .. polls` → `curtain hold 33ms (PC create+1f; full until hide; switch done at ..ms)` → `curtain hide start (elapsed=..)` → `se: curtain` → `curtain overlay hide ...`；
+  - 失败路径保留：failed → `suit switch FAIL` + `curtain reset (fallback)` + `checkFlatRoomFallback(0)`，帘子收起/回退 WebView、**不调 setSkinshipUniformSameSuit（圆圈不置位）**；fallback/失败保持旧套逻辑、current 判定、隐藏 WebView changeSuit/日志、EX661、`--ei flatsuitfail` 均保留。
+- **预热**：StageRenderer `warmCurtainBands()`（进房 openSkinship 后 + 开面板 requestCostumeMode(true) 各调一次）→ GL 线程 `curtainBands()` 构建 + 日志 `curtain bands warm Xms (20/20)`；`--ei uioverlay 0` 时顺带预热 GL band 纹理。
+- 总时长结构：show 333 + switch(设备 194) + hold 33 + hide 350 ≈ 910ms（含轮询 20+30ms 量级 → 约 930–960ms；旧 780 把 switch 藏在 show 内导致卡）。
+
+### 实测（emulator-5554，正常速度；log_r34_switch.txt，debug 8A85F980）
+- 预热：进房 `timelines main=..` 后 ~0.3s：`curtain bands built` + **`curtain bands warm 108ms (20/20)`**；开面板再调 `curtain bands warm 0ms (20/20)` → show 首帧不再构建 ✓（另一轮 warm 159ms）。
+- 换装（点 cell2 两次；emulator ~12fps）：
+  - `curtain show start` 17:17:40.305 → overlay show 帧：40.333 t=4.74/h=135.7/band5 → 40.432 t=9.84/h=281.7/band10 → 40.532 t=15.84/h=453.5/band16 → 40.616 t=20.00/h=544/band=none（间隔 84–100ms = emulator 帧率，**无 >200ms 空洞**；t 连续推进，无卡在 t≈1 后跳）→ `curtain show done (elapsed=319ms; full=1)` 40.624。
+  - **switch 发生在 show 结束后**：`flat: switch ok code=aa->ac total=362ms` 41.046（emulator 慢；平板 194ms）→ `suit switch done ... after 14 polls (840ms)` 41.075 → `curtain hold 33ms` 41.076 → `curtain hide start (elapsed=805ms)` 41.110（hold 34ms ✓）→ `se: curtain` 41.128。
+  - hide 帧：41.199 t=5.71/band13 → 41.283 t=10.91/band8 → 41.366 t=15.37/band4（间隔 83–84ms = emulator 帧率，平滑）；结束后新套 ac 正常（r34_after.png）。
+  - crash=0（log_r34_crash 0 字节）。
+- 平板目标：show 20f（16.7ms/帧）→ switch 194ms（全屏静止）→ 33ms → hide 21f（16.7ms/帧）≈ 910–960ms；emulator 因帧率低（~12fps）帧间隔 83–100ms，但**结构/顺序/无阻塞空洞**已验证（switch 不再阻塞 show）。
+- **accept**：`ANDROID_SERIAL=emulator-5554 powershell accept_skinship.ps1 -Adb <adb> -Mode auto` → `RESULT PASS (0 项)`：flat 加载 / 时间线 / 画布 layout / 姿势切换 / 画布 2400x1080 / 无 flat 报错 / pointer 无报错 **7/7 PASS**。
+- 未验证/记录：switch 失败（`--ei flatsuitfail 1`）本轮未单独跑（代码路径同旧：FAIL→hide+fallback，不置圆圈）；slowcurtain 本轮未重抓（阶段 0 按 curtainProg=1/slow 6000ms 等待）；legacy `watchSuitBusy` 未改（legacy 仍是 suitBusy=false 即 hide；PC-align 只要求 flat；legacy 圆圈修复已在 task-42）；emulator 帧率不足以证明 ≤34ms 间隔，需平板日志/录屏复验。
+
+---
+
+## 八、R16 补充（v4 收尾）：hidden WebView changeSuit 延后 + warm 日志/并发安全 + 回滚不置 same
+
+- ① **hidden WebView changeSuit 延后**：tap 确认分支不再发 `__dyn.changeSuit(code)`（flat 路径）；改为 `watchFlatSuitSwitch` 阶段 1（show 播满/`setFlatRoomCode` 同拍）发送，日志 `flatroom: hidden WebView changeSuit(ac) sent at switch start`；legacy（flatOn=false）仍立即发（WebView 可见）。fallback 补发：阶段 0 中止分支（flatRoomFallback/!flatRoomSet）发一次 changeSuit；失败回滚（note 非空）仍重发旧套 curCode；`skinWeb==null` 无副作用（try 包裹）。
+- ② **warm 日志/并发**：`curtain bands warm Xms (20/20; builtNow=1/0)`；首 warm 必须 `built` + `builtNow=1`（实测进房 97ms/20/20；开面板 `0ms; builtNow=0`）；`cnt<20` 打 `warm INCOMPLETE`；`drawCurtainOverlay` 若未 warm 会打 `curtain bands NOT warmed before draw → late build...`（实测 r35 无此 warn）；`pageBmpCache` → `ConcurrentHashMap`，`curtainBandsCache` `@Volatile` + `curtainBands()` `@Synchronized`。
+- ③ **失败回滚不置 same**：hide 起点 `if (note.isEmpty()) renderer.setSkinshipUniformSameSuit() else log("suit rollback note=... → 不置 same（圆圈保留）")`；failed 分支（fallback）本就不置。
+- ④ 实测 r35（emulator-5554，正常速度；log_r35_switch.txt）：进房 `curtain bands built` + `warm 97ms (20/20; builtNow=1)`；换装：`curtain show start` 30.124 → show 帧 30.149 t=4.62/band5 → 30.233 t=9.90/b10 → 30.299 t=14.10/b14 → 30.367 t=18.36/b18 → 30.449 t=20.00/b=none（间隔 66–84ms = emulator ~13fps，连续无空洞）→ `curtain show done (elapsed=326ms; full=1)` + `hidden WebView changeSuit(ac) sent at switch start` 30.450 → `flat: switch ok total=370ms` 30.877 → `suit switch done ... after 14 polls (420ms)` 30.890 → `curtain hold 33ms` 30.890 → `curtain hide start (elapsed=799ms)` 30.923（33ms ✓）→ `se: curtain` 30.935 → hide 帧 31.015 t=5.71/b13 → 31.099 t=10.74/b8 → 31.182 t=15.20/b4（84ms 间隔）→ crash=0。
+- 未验证：`--ei flatsuitfail 1` 回滚/不置圆圈未单独跑（代码路径保留）；emulator 帧率不足证明 ≤34ms（平板复验）。
