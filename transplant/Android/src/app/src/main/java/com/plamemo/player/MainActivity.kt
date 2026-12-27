@@ -8864,8 +8864,11 @@ class MainActivity : AppCompatActivity() {
                     log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 60) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
                     val elapsed = SystemClock.uptimeMillis() - t0
-                    val wait = kotlin.math.max(0L, 330L - elapsed) + 180L
-                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; show 330 + hold 180 → hide at " + (elapsed + wait) + "ms; hide 350ms)")
+                    // EX662（对齐 WebGL/PC 三方核对）：WebGL changeSuitInner 是 show 330 → 等 load/swap → sleep 100 → hide 350；
+                    // PC 是 show 20f(≈333) 完 → destruct/createEmtObj → 下一帧 play hide(21f≈350)（create+1f，无显式 hold）。
+                    // flat 统一成 WebGL 口径：hide start = max(330, elapsed) + 100（hold 100；总 ~780ms）。PC 的 create+1f 差异只记录在 PC_WEBGL_FLAT_ALIGN.md。
+                    val wait = kotlin.math.max(0L, 330L - elapsed) + 100L
+                    log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; show 330 + hold 100 [WebGL sleep100] → hide at " + (elapsed + wait) + "ms; hide 350ms)")
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
                         renderer.setSkinshipChanging(false)

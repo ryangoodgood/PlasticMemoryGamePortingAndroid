@@ -101,7 +101,7 @@ class FlatEmoteRenderer(
             val preB = ev?.debugVars(*RESET_VARS_B) ?: ""
             val had = ev?.stopTagsReset() ?: false
             val now = SystemClock.uptimeMillis()
-            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff keep + tagDiff 11t fade(keep on re-reset); kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
+            AppLog.i(tag, "flatroom: tags reset (soft; had=" + (if (had) 1 else 0) + "; reacting=0; RESET 11t→0 + pose main 32t + loop diff keep + tagDiff stop IMMEDIATE [WebGL endReact parity]; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + ")")
             if (had) {
                 // EX659：采样改**按 tick**（emulator 低帧率时 wall 时间不可比；tick 是 60fps 逻辑帧）；分 A/B 两行避免截断
                 AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)

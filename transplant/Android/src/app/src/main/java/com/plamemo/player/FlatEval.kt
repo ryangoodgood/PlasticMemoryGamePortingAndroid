@@ -1189,12 +1189,14 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     fun stopTagsReset(): Boolean {
         val had = tagsApplied || tagMains.isNotEmpty() || tagDiffs.isNotEmpty() || resetTl != null || fadingDiffs.isNotEmpty()
         tagMains.clear(); tagsApplied = false; resetTl = null
-        // EX659/EX660：在播 tag diff → 冻结 out 转 11 tick 淡出；若**当前没有新 tag diff**（淡出中途又触发复位/新句 begin），
-        // 保留原淡出进度，不再一帧清掉（否则 のけぞりR00 的 ARM_R/L、act_sp 等 diff 分量瞬没 → 手臂/身体跳变 "有时候"）。
-        if (tagDiffs.isNotEmpty()) {
-            fadingDiffs.clear(); diffFadeT = 0f
-            fadingDiffs.addAll(tagDiffs); tagDiffs.clear()
-        }
+        // EX662（向 PC/WebGL 对齐）：endReact 时 tag diff 一律**立即停**（不再 11 tick 淡出）：
+        //   · WebGL endReact → stopTagTimelines()：停**全部** tagMains/tagDiffs（立即）；
+        //   · PC endReaction 12063-12091：只 _stopTimeline(最后 diffVal)（无 time → 立即）——只停最新一个 diff；
+        //   · flat 采用 WebGL 口径（停全部=tagDiffs.clear()）；PC "只停最新 diff" 的差异只记录在 PC_WEBGL_FLAT_ALIGN.md，不改。
+        //   · fadingDiffs 机制保留但默认不启用（若将来要淡出，把 tagDiffs 转入 fadingDiffs 即可）；loop diff 仍保持连续（不重置，EX660）。
+        //   · 注意：diff 立即停会让 のけぞりR00 的 ARM_R/L/act_sp/head/body diff 分量当帧归 0（与 WebGL 同样可能出现回落跳变；如实记录，不掩盖）。
+        fadingDiffs.clear(); diffFadeT = 0f
+        tagDiffs.clear()
         if (!had) return false
         ordinaryTargets = HashMap()
         val main = mainState
@@ -1205,7 +1207,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         // EX660：loop diff（待機ループ02）**不重置**——官方 endReact 的 playDiff(LOOP) 对正在播的 loop 只是 blend=1，不重启；
         // 旧实现 diff.out.clear()+seek(loop,0) 会把 body_UD 等 loop 分量瞬间拉回 0 再爬（动作/手臂回落的"有时候"跳变之一）。
-        // tag diff 已由 fadingDiffs 11t 淡出负责去掉；loop 保持连续推进（diffState 原对象/游标不动）。
+        // tag diff 已在上面立即清掉；loop 保持连续推进（diffState 原对象/游标不动）。
         // 1) RESET 临时 main：t0 帧 value=0 + 下一帧 t12 hold ⇒ issueOrdinary 的 dur = 12-0-1 = 11 tick，从当前值缓回 0
         val reset = buildTimeline(RESET_LABEL, false, HashMap())
         if (reset != null) { resetTl = reset; seekOrdinary(reset, 0f) }
