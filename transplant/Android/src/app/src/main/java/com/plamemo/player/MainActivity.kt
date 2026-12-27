@@ -621,6 +621,8 @@ class MainActivity : AppCompatActivity() {
                 renderer.setFlatRoom(applicationContext, fcode, fpose, fblink || flive, fphys || flive, fexp, flive, fliveStop, fclock, initTier, ftierOverride, fposeFixed)
         // EX660：--ei armtrace 1 → flat 动作逐 tick 手臂采样（arm_type/fade_*/ARM_R/L + 1 tick 跳变检测；诊断用）
         renderer.setFlatArmTrace((intent?.getIntExtra("armtrace", 0) ?: 0) == 1)
+        // task-40 调试：--ei slowcurtain 1 → 帘子动画 0.25×（仅取证/录屏；默认不变）
+        renderer.setCurtainSlow((intent?.getIntExtra("slowcurtain", 0) ?: 0) == 1)
                 // 18d-2a：flatroom 星屑/圈/拖尾走原生 overlay（页面在隐藏 WebView 里，不画页面星屑）
                 renderer.setSkinshipFxInPage(false)
                 log("flatroom: on code=" + fcode + " pose=" + fpose + " flatblink=" + (if (fblink || flive) 1 else 0) + " flatphys=" + (if (fphys || flive) 1 else 0) + " flatexp=" + fexp + " flatlive=" + (if (flive) 1 else 0) + " flatlivestop=" + fliveStop + " flatclock=" + (if (fclock) 1 else 0) + " tier=" + (if (ftierOverride >= 0) "override:" + ftierOverride else if (likeForcedInit in 0..2) "like:" + likeForcedInit else "follow-affection(init0)") + " codeExplicit=" + (if (flatCodeExplicit) 1 else 0) + " poseRotate=" + (if (flive && !fposeFixed) 1 else 0) + " webdefer=" + (if (webDefer) 1 else 0) + " fx=overlay (GL room + flat character; WebView hidden; auto fallback to WebView on failure)")
@@ -8883,7 +8885,10 @@ class MainActivity : AppCompatActivity() {
                     val elapsed = SystemClock.uptimeMillis() - t0
                     // EX-PC-align（temp/pc-align；PC changeCostume 11586-11645）：show 20f=333ms → case1 destructor → case2 create（下一帧）→ case3 hide 21f=350ms；
                     // 无显式 hold：flat 用 show 333.3ms + hold 33ms(2f≈PC create 2 帧) → hide start = max(333, elapsed)+33；hide 350ms(21f)。
-                    val wait = kotlin.math.max(0L, 333L - elapsed) + 33L
+                    // slowcurtain（仅取证 --ei slowcurtain 1）：show 20f×4=1.33s，hide 等到 show 完（同样 ×4）；默认不变
+                    // emulator 低帧率下 cdt 被 clamp(0.1s) → 实际 show 比名义慢 ~2×；slow 模式把 hide 延到 3.0s 以便截到 show t≈15/19 与完整 0059
+                    val showMs = if (renderer.curtainSlowOn()) 3000L else 333L
+                    val wait = kotlin.math.max(0L, showMs - elapsed) + 33L
                     log("flatroom: curtain hold " + wait + "ms (elapsed=" + elapsed + "ms; PC-align show 333(20f) + hold 33(2f≈create) → hide at " + (elapsed + wait) + "ms; hide 350(21f))")
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }

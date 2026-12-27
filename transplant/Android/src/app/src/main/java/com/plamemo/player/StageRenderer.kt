@@ -13669,6 +13669,7 @@ class StageRenderer(
         var name: List<MotionDoc.Part> = emptyList()
         var nameA = 0f
         var curtain = 0f
+        var curtainHide = false
         var ring = 0f
         var closeBtn: List<MotionDoc.Part> = emptyList()
         var closeText: List<MotionDoc.Part> = emptyList()
@@ -13978,21 +13979,8 @@ class StageRenderer(
         }
         if (uiPaintFrames % 120 == 0) AppLog.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
         // PC 层序：帘子在面板之下、角色之上 ⇒ overlay 里先画帘子
-        if (curtain > 0.002f) {
-            val doc = motion("pm_skinship")
-            val ic = doc?.icon("tex#001", "0059")
-            val bmp = motionPageBitmap("pm_skinship", "tex#001")
-            if (ic != null && bmp != null) {
-                val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
-                val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
-                val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
-                val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
-                val y = -(1f - curtain) * 544f
-                canvasPaint.alpha = 255
-                canvasPaint.xfermode = null
-                c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(0f, y, 960f, y + 544f), canvasPaint)
-            }
-        }
+        // task-40（PC 窗帘）：不是滑下，而是 0059 按 mask 露出（顶部矩形 + 前沿碎片带）；hide 反向（碎片带底→顶 + 顶部矩形收）
+        if (curtain > 0.002f) drawCurtainOverlay(c, curtain, f0.curtainHide)
         // 2026-11-09（①②）：静态层（房间 UI / 面板 / 衣装计数）走**离屏缓存**，
         // 只在部件表变化时重建一次；稳态每帧只贴一张 Bitmap，不再逐部件重画。
         paintSkinUiStatic(c, parts, countRect)
@@ -14217,15 +14205,150 @@ class StageRenderer(
         }
     }
 
-    /** 换装帘：直接用数据素材 tex#001/0059（960×544 整屏），从上方拉下 */
-    private fun drawSkinshipCurtain(d: MotionDoc, prog: Float) {
+    // ==== task-40（PC 窗帘效果）：不是整张 0059 滑下，而是 0059 整张图按 mask 露出（碎片带 + 顶部矩形）====
+    // 数据（pm_skinship.json object.curtain.motion）：
+    //  · show(20f)：mask = maskメイン 0065(16x16, origin(8,0), coord(0,-288), zx60, zy 1→35) 顶部矩形（可见高 h=544*t/19, t0=0..t19=544）
+    //                + 20×icon1 0064(960x55, origin(480,32)) 碎片带 alpha；第 i 片只在 t∈[i,i+1) 显示（y=[-254,-222,...,290]）；奇数带 fx=1 水平翻转
+    //                0059 画在 mask 里（按 mask alpha 露出）→ 顶部矩形内整片 + 前沿碎片带内按 0064 alpha 露出对应 0059 像素。
+    //  · hide(21f)：mask_hide = 0065 zy 35→1（h=544*(1−t/19)）+ 0064 反向（底→顶：t∈[0,1) 用 y=290 片 … t∈[19,20) 用 y=-254 片）；t≥20 全无。
+    //  · normal：0059 full（show 结束 t=20 → h=544 无碎片带 → 整张 0059，即原 normal）。
+    // Canvas overlay（默认）用预计算 20 张 960×55 碎片带位图（0059 对应屏幕行 RGB × 0064 alpha）；GL 兜底（--ei uioverlay 0）同逻辑（0059 裁剪 + 带纹理）。
+    private val CURTAIN_BAND_Y = intArrayOf(-254, -222, -198, -166, -134, -108, -78, -54, -22, 10, 34, 57, 82, 116, 146, 178, 202, 228, 258, 290)
+    private var curtainBandsCache: Array<Bitmap?>? = null
+    private val curtainBandTex = arrayOfNulls<Int>(20)
+    private var curtainLogKey = ""
+    @Volatile private var curtainSlow = false
+    fun setCurtainSlow(on: Boolean) { curtainSlow = on }
+    fun curtainSlowOn(): Boolean = curtainSlow
+    /** 预计算 20 张碎片带：960×55，RGB=0059 对应屏幕行（y=240+y_i+r），alpha=0064（奇数带水平翻转=fx:1） */
+    private fun curtainBands(): Array<Bitmap?> {
+        curtainBandsCache?.let { return it }
+        val arr = arrayOfNulls<Bitmap>(20)
+        try {
+            val doc = motion("pm_skinship") ?: return arr
+            val i59 = doc.icon("tex#001", "0059") ?: return arr
+            val i64 = doc.icon("tex#001", "0064") ?: return arr
+            val page = motionPageBitmap("pm_skinship", "tex#001") ?: return arr
+            val pw = page.width; val ph = page.height
+            val pg = IntArray(pw * ph)
+            page.getPixels(pg, 0, pw, 0, 0, pw, ph)
+            val l59 = i59.left.toInt(); val t59 = i59.top.toInt()
+            val l64 = i64.left.toInt(); val t64 = i64.top.toInt()
+            for (i in 0 until 20) {
+                val top = 240 + CURTAIN_BAND_Y[i]
+                val flip = (i % 2 == 1)
+                val px = IntArray(960 * 55)
+                for (r in 0 until 55) {
+                    val sy = top + r
+                    if (sy < 0 || sy >= 544) continue
+                    val y64 = t64 + r
+                    if (y64 < 0 || y64 >= ph) continue
+                    val row59 = (t59 + sy) * pw
+                    val row64 = y64 * pw
+                    for (x in 0 until 960) {
+                        val sx = if (flip) 959 - x else x
+                        val xx64 = l64 + sx; val xx59 = l59 + x
+                        if (xx64 < 0 || xx64 >= pw || xx59 < 0 || xx59 >= pw) continue
+                        val a = (pg[row64 + xx64] ushr 24) and 0xFF
+                        if (a > 0) px[r * 960 + x] = (a shl 24) or (pg[row59 + xx59] and 0x00FFFFFF)
+                    }
+                }
+                val bmp = Bitmap.createBitmap(960, 55, Bitmap.Config.ARGB_8888)
+                bmp.setPixels(px, 0, 960, 0, 0, 960, 55)
+                arr[i] = bmp
+            }
+            curtainBandsCache = arr
+            AppLog.i("PMEmote", "curtain bands built: 20 x 960x55 (0059 rows x 0064 alpha; odd=fx flip)")
+        } catch (t: Throwable) { AppLog.w("PMEmote", "curtain bands build fail: " + t) }
+        return arr
+    }
+    private fun curtainBandTexture(i: Int): Int {
+        curtainBandTex[i]?.let { return it }
+        val b = curtainBands().getOrNull(i) ?: return 0
+        return try {
+            val id = IntArray(1)
+            GLES20.glGenTextures(1, id, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, b, 0)
+            curtainBandTex[i] = id[0]
+            id[0]
+        } catch (t: Throwable) { AppLog.w("PMEmote", "curtain band tex fail: " + t); 0 }
+    }
+    /** overlay 版 PC 窗帘：顶部矩形 [0,h] 的 0059 + 前沿碎片带 */
+    private fun drawCurtainOverlay(c: Canvas, prog: Float, hideMode: Boolean) {
+        val doc = motion("pm_skinship") ?: return
+        val ic = doc.icon("tex#001", "0059") ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+        val p = prog.coerceIn(0f, 1f)
+        val t: Float; val h: Float
+        var bFrom = -1; var bTo = -1
+        if (!hideMode) {
+            // show：碎片行 **0..floor(t) 累积**（R14：mask 是累积并集；t=20 全无碎片=矩形已满 544）
+            t = p * 20f
+            h = 544f * (kotlin.math.min(t, 19f) / 19f)
+            if (t < 20f) { bFrom = 0; bTo = kotlin.math.floor(t).toInt().coerceIn(0, 19) }
+        } else {
+            // hide：碎片行 **k..19 累积**（k=19−floor(t)，底→顶；t=19 整屏碎片，t≥20 不画=结束）
+            t = (1f - p) * 20f
+            h = 544f * (1f - kotlin.math.min(t, 19f) / 19f)
+            if (t < 20f) { bFrom = (19 - kotlin.math.floor(t).toInt()).coerceIn(0, 19); bTo = 19 }
+        }
+        canvasPaint.alpha = 255
+        canvasPaint.xfermode = null
+        val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+        val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+        val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+        val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+        if (h > 0.5f) {
+            val rows = h.toInt().coerceIn(1, sb - st)
+            c.drawBitmap(bmp, Rect(sl, st, sr, st + rows), RectF(0f, 0f, 960f, rows.toFloat()), canvasPaint)
+        }
+        if (bFrom >= 0) {
+            val bands = curtainBands()
+            for (bi in bFrom..bTo) {
+                val b = bands.getOrNull(bi) ?: continue
+                c.drawBitmap(b, 0f, (240 + CURTAIN_BAND_Y[bi]).toFloat(), canvasPaint)
+            }
+        }
+        val key = (if (hideMode) "h" else "s") + bFrom + "-" + bTo + ":" + (t * 20f).toInt()
+        if (key != curtainLogKey || curtainSlow) {
+            curtainLogKey = key
+            AppLog.i("PMEmote", "curtain overlay " + (if (hideMode) "hide" else "show") + " prog=" +
+                String.format(java.util.Locale.US, "%.2f", p) + " t=" + String.format(java.util.Locale.US, "%.2f", t) +
+                " h=" + String.format(java.util.Locale.US, "%.1f", h) + " bands=" + (if (bFrom < 0) "none" else bFrom.toString() + ".." + bTo) +
+                " slow=" + (if (curtainSlow) 1 else 0))
+        }
+    }
+    /** 换装帘（GL 兜底；overlay 关闭时才走）：同 PC 逻辑——0059 顶部矩形裁剪 + 0064 碎片带纹理 */
+    private fun drawSkinshipCurtain(d: MotionDoc, prog: Float, hideMode: Boolean) {
         val ic = d.icon("tex#001", "0059") ?: return
         val pg = motionPage("pm_skinship", "tex#001"); if (pg == 0) return
         val (pw, ph) = motionPageSize["pm_skinship/tex#001"] ?: (1024 to 1024)
-        val y = -(1f - prog) * 544f
-        resetRot()   // EX417：帘子是全屏平面，不能继承上一笔的旋转
-        drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-            0f, y, 960f, 544f, 1f, 1f, 1f, 1f)
+        val p = prog.coerceIn(0f, 1f)
+        val t: Float; val h: Float
+        var bFrom = -1; var bTo = -1
+        if (!hideMode) {
+            t = p * 20f
+            h = 544f * (kotlin.math.min(t, 19f) / 19f)
+            if (t < 20f) { bFrom = 0; bTo = kotlin.math.floor(t).toInt().coerceIn(0, 19) }
+        } else {
+            t = (1f - p) * 20f
+            h = 544f * (1f - kotlin.math.min(t, 19f) / 19f)
+            if (t < 20f) { bFrom = (19 - kotlin.math.floor(t).toInt()).coerceIn(0, 19); bTo = 19 }
+        }
+        resetRot()
+        if (h > 0.5f) {
+            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h * (h / 544f),
+                0f, 0f, 960f, h, 1f, 1f, 1f, 1f)
+        }
+        if (bFrom >= 0) for (bi in bFrom..bTo) {
+            val bt = curtainBandTexture(bi)
+            if (bt != 0) drawQuad(bt, 960f, 55f, 0f, 0f, 960f, 55f, 0f, (240 + CURTAIN_BAND_Y[bi]).toFloat(), 960f, 55f, 1f, 1f, 1f, 1f)
+        }
     }
 
     private fun drawSkinship() {
@@ -14309,7 +14432,7 @@ class StageRenderer(
         if (curtainProg != curtainTarget) {
             // PC override.nut:11590-11643：curtain.show 20 帧 (0.33s)、hide 21 帧 (0.35s)
             // EX-PC-align（PC changeCostume：show 20f=333.3ms / hide 21f=350ms）
-            val speed = if (curtainTarget > curtainProg) 1f / (20f / 60f) else 1f / (21f / 60f)
+            val speed = (if (curtainTarget > curtainProg) 1f / (20f / 60f) else 1f / (21f / 60f)) * (if (curtainSlow) 0.25f else 1f)
             val step = speed * cdt
             curtainProg = if (curtainTarget > curtainProg)
                 (curtainProg + step).coerceAtMost(curtainTarget)
@@ -14317,8 +14440,9 @@ class StageRenderer(
         }
         // EX165：帘子上 overlay（画在面板之下、角色之上）—— 这样角色不用再靠 setCharHidden 藏起来
         if (curtainProg > 0.002f) {
-            if (skinUiOverlayOn) skinUiWork.curtain = curtainProg
-            else drawSkinshipCurtain(d, curtainProg)
+            val hideMode = curtainTarget <= 0.5f
+            if (skinUiOverlayOn) { skinUiWork.curtain = curtainProg; skinUiWork.curtainHide = hideMode }
+            else drawSkinshipCurtain(d, curtainProg, hideMode)
         }
 
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
