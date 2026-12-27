@@ -82,3 +82,35 @@
   hide（hide start 3034ms + se: curtain）：t=1.43 h=503.1 bands=18..19 → t=4.29 h=421.3 15..19 → t=8.57 h=298.6 11..19 → **t=10.00 h=257.7 bands=9..19**（≈258 上方满帘 + 下方 ~57% 碎片）→ t=14.29 h=135.0 5..19 → t=18.57 h=12.3 1..19 → t≥20 不画（结束）。
 - 截图（r31_s0..s13.png、r31_montage.png、r31_zoom.png）：s1/s2 = 顶部 0059 + 前沿方块碎片（角色头/胸被帘覆盖、下缘碎片带）；s3-s5 = 完整 0059（剪影+方块纹，非滑动）；s6 = hide 末段**整屏碎片**（t≈19）；s7/s8 = 消失后干净房间 + 新套（ab 白裙）；r31_after = 正常。无 crash（log_r31_crash 0 字节）。
 - 未做/记录：未 screenrecord 视频（用逐步截图+逐帧日志替代；emulator 低帧率 cdt clamp 0.1s → slow 模式名义×4 实际约×8）；--ei uioverlay 0 GL 兜底未在 emulator 单独截图（逻辑同 overlay；代码路径已改）；accept flat 7/7 未在本轮 emulator 重启后重跑（r29 被中断；待 Lead 全量验证）；平板未动。
+
+---
+
+## 六、task-42 修正（Lead 重查数据）：帘子碎片带 = 单行前沿（不是累积）+ 换装确认圆圈（同套）消失
+
+### A) 帘子碎片带：改回单行（Canvas+GL 同源；推翻 §五 的 R14 累积实现）
+- **Lead 重查结论**：mask / mask_hide 的 20 个 icon1 0064 **每个只显示 1 帧**（mask 行 i：t=i 出现、t=i+1 消失；mask_hide 行 19−i 在 t=i..i+1）。§五 的 "累积 rows 0..floor(t) / k..19" 是对 stencil/帧语义的误读，已撤销。
+- 现行实现（StageRenderer.drawCurtainOverlay / drawSkinshipCurtain）：
+  - t=prog·20（show）/ (1−prog)·20（hide）；h 公式不变（show h=544·min(t,19)/19；hide h=544·(1−min(t,19)/19)）。
+  - **frame=floor(t+0.5)**；show: frame∈0..19 → 行=frame；hide: frame∈0..19 → 行=19−frame；frame≥20 不画 band。
+  - 每帧只画 **1 行**（无累积循环）：show t≥19.5 无 band（full 0059）；hide 首帧 row18 覆盖 edge（无 13px 空洞/底部条）；hide t≥19.5 无 band（不再整屏碎片/长条）；末尾 row0 在 t≈19 只有顶部 ~41px 1 帧（PC 数据保留）。
+- 实测（emulator-5554，`--ei slowcurtain 1`，log_r32_curtain.txt）：
+  - show：t=1.50 h=42.9 **band=2** → t=3.00 band=3 → t=4.50 band=5 → t=6.00 band=6 → t=7.50 band=8 → t=9.00 band=9 → t=10.50 band=11 → t=12.00 band=12 → t=13.50 band=13 → t=15.00 band=15 → t=16.50 band=16 → t=18.00 band=18 → t=19.50 h=544.0 band=19 → **t=20.00 h=544.0 band=none**（0059 full，之后多帧全无 band）✓
+  - hide（`curtain hide start 3044ms` + `se: curtain`）：**t=1.43 h=503.1 band=18**（首帧 row18 覆盖 edge）→ t=2.86 band=16 → t=4.29 band=15 → t=5.71 band=13 → t=7.14 band=12 → t=8.57 band=10 → **t=10.00 h=257.7 band=9**（只有前沿 1 行；下方 273..544 干净）→ t=11.43 band=8 → t=12.86 band=6 → t=14.29 band=5 → t=15.71 band=3 → t=17.14 band=2 → **t=18.57 h=12.3 band=0**（row0 顶部 0..41 1 帧）→ t≥19.5 不画（结束，无碎片/无长条）✓
+  - 截图 r32_s0..s12.png / r32_after.png：show 顶部矩形+单行前沿碎片；full 0059；hide 只有前沿一行、其余干净；结束=干净新套房间。crash=0。
+- 时长保持 show 20f=333.3ms / hide 21f=350ms（数据 hide lastTime=20≈333 记录）；slowcurtain 仅取证。
+
+### B) 换装确认圆圈（bt_circle）同套后消失
+- 根因：二次点击换装时 `same=(code==skinSuit)` 在 `skinSuit=code` 更新前=false → showSkinshipUniformName(...,false) 让气泡带圆钮；换套完成后 `skinNameSameSuit` 仍是 false → 圆钮留到气泡 2.6s 结束。
+- 修：StageRenderer 新增 `fun setSkinshipUniformSameSuit() { skinNameSameSuit = true }`（等价 PC updateCurMot crntCos 更新后 param=0）；调用点：
+  - flat：`watchFlatSuitSwitch` 的 hide 起点（`renderer.setSkinshipChanging(false)` 之后）；
+  - legacy：`watchSuitBusy` 在 suitBusy=false 分支（setSkinshipChanging(false) 后）+ 会话失效早退分支。
+- 实测（emulator，正常速度无 slowcurtain；r33_*.png / log_r33_circle.txt）：
+  - 点 cell2（不同套 ac）：气泡 "リボンブラウスセット" + **◎ 圆圈**（r33_b1.png）→ 再点 cell2：换套 ac（`curtain hide start elapsed=525ms`）→ 1.35s 后截图 r33_b2.png：气泡仍在、**圆圈消失** ✓；
+  - 换套后再点 cell2（当前套）：气泡无圆圈（r33_b3.png）✓；
+  - 点 cell3（不同套 ad）：气泡 "カーディガンセット" + 圆圈（r33_c1.png）→ 再点：换套 ad（hide start 472ms）→ r33_c2.png：气泡在、圆圈消失 ✓；
+  - crash=0（log_r33_crash 0 字节）。截图裁剪对比 r33_montage.png。
+- 未验证：换装进行中（帘子未收）再点其他格 → 按 same 继续正常（未单独抓图；逻辑同 tap 分支，未改 `same` 计算/`skinSuit` 更新顺序；记录）。
+
+### 备注
+- 平板 PSXBB21904901164 当时连着，**未触碰**（全部 adb 命令均 `-s emulator-5554`）；emulator 自行重启 Medium_Phone_API_37.0 验证。
+- 证据：work/flat_impl/ log_r32_curtain.txt、log_r32_circle.txt、log_r32_crash.txt、log_r33_crash.txt、r32_s0..s12/r32_after.png、r33_b1/b2/b3/c1/c2.png、r33_montage.png；脚本 r32b_task42.ps1、r33_circle.ps1。
