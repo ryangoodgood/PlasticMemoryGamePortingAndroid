@@ -11826,6 +11826,11 @@ class StageRenderer(
     // 上限 limit 仍按 PC 判据来自存档 isla（>=21→2、>=8→1、否则 0）。
     @Volatile private var skinLikeLimit = 0     // = likabilityMax（存档 isla 决定，0..2）
     @Volatile private var skinLikeCur = 0       // = koukando（本次进房间的当前值，0..limit）
+    /** task-46 A2/A3：fromAdv 进房（ADV/日程）→ 禁点脸/摸头改档；PC setCalendarVar 走 calendar_visible/mumber/week（隐藏好感条） */
+    @Volatile private var skinFromAdv = false
+    @Volatile private var skinCalendarDay = 1
+    fun setSkinshipFromAdv(b: Boolean) { skinFromAdv = b }
+    fun setSkinshipCalendarDay(d: Int) { skinCalendarDay = d.coerceIn(1, 30) }
     @Volatile private var skinAffectionUnlocked = 0  // 已解锁的最高档（isla：>=21→2、>=8→1、否则 0）
     private val SKIN_GAUGE_DX = -392f           // skinship_mode/normal 里那条实例层的 coord
     private val SKIN_GAUGE_DY = -204f
@@ -11885,6 +11890,11 @@ class StageRenderer(
 
     /** 选三张脸中的第 i 档；未解锁忽略。 */
     fun selectSkinshipAffection(i: Int): Int {
+        // task-46 A2：fromAdv 禁点脸改档（PC override 11077 仅 !fromAdv 响应 32/16；tempLikability 固定=存档档位）
+        if (skinFromAdv) {
+            AppLog.i("PMEmote", "affection face ignored (fromAdv; PC: 仅 !fromAdv 响应改档)")
+            return skinLikeCur
+        }
         if (i !in 0..skinAffectionUnlocked) {
             AppLog.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
             return skinLikeLimit
@@ -12074,6 +12084,8 @@ class StageRenderer(
 
     /** 摸一下：当前好感度 +1（上限 = limit）。返回是否真的变了。 */
     fun bumpSkinshipAffection(): Boolean {
+        // task-46 A2：fromAdv 禁摸头改档（同 PC：fromAdv 档位固定）
+        if (skinFromAdv) return false
         if (skinLikeCur >= skinLikeLimit) return false
         skinLikeCur += 1
         // EX660：加好感时同步 flat 姿态档（koukando → C/B/A 待機ポーズ；--ei flattier 覆盖时不跟随）
@@ -14478,7 +14490,13 @@ class StageRenderer(
 
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
         // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
-        val gaugeParams = mapOf(
+        // task-46 A3（PC setCalendarVar 11539-11556）：fromAdv → calendar_visible=1 / mumber=tempDay / week=tempDay%7（隐藏好感条）；
+        // !fromAdv → koukando_visible=1 + koukando + koukando_limit。日历部件能否由 skinship_mode normal 的 parts 展开决定（emulator --ei fromadv 1 验证）
+        val gaugeParams = if (skinFromAdv) mapOf(
+            "calendar_visible" to 1f,
+            "mumber" to skinCalendarDay.toFloat(),
+            "week" to (skinCalendarDay % 7).toFloat()
+        ) else mapOf(
             "koukando_visible" to 1f,
             "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
             "koukando_limit" to skinLikeLimit.coerceIn(0, 2).toFloat())
@@ -14591,9 +14609,9 @@ class StageRenderer(
         var closeProg = 0f
         if (skinCloseHold) {
             // on 只有 103 帧：按住超过 1.72s 就停在最后一帧（否则环会突然消失）
-            val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
-            // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）
-            closeProg = (age / 102f).coerceIn(0f, 1f)
+            val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(103.0f)
+            // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）；task-46 C：分母 102→103（PC on 103 帧）
+            closeProg = (age / 103f).coerceIn(0f, 1f)
             // 环走满后 PC 播 close_button/decide（13 帧）：按钮闪一下 + 高亮放大淡出
             var decAge = if (skinCloseDecideT0 > 0L)
                 ((android.os.SystemClock.uptimeMillis() - skinCloseDecideT0) / 16.7f) else -1f
