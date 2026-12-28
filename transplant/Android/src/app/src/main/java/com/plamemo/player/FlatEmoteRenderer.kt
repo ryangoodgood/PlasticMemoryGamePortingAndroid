@@ -107,9 +107,19 @@ class FlatEmoteRenderer(
             // EX-PC-align：endReaction 每次都会 RESET+pose（PC 无"无 tag 不动"特例）→ 总是采样
             AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)
             resetSampleAt = now; resetSampleTick0 = ev?.currentTick() ?: -1; resetSampleIdx = 0
-            // EX656（R3 parity）：reacting 期间 maybeRotatePose 把下次等待压成 now+600ms；fuki 结束要按页面 endReact 口径重置轮换计时
-            // （新随机 wait 5/7/9s + 重洗 bag；只在这里做一次；日志 flatroom: standby wait ... (fuki end)）
-            if (room) resetPoseRotation("fuki end")
+            // EX-task44（PC endReaction 12063-12091）：getStandbyTimeline(init) → 新随机 pose（prev=-1 可=上一姿势）+ 新 wait；
+            // 同一 evaluator 平滑接管（RESET 11t/loop/tag 残留连续，不瞬切/跳）；--ei flatpose 固定时保持 pose 只记 wait
+            if (room) {
+                if (poseRotate && !poseFixed) {
+                    val np = getStandbyTimeline(true)
+                    if (!applyStandbyPose(np, "endReaction random (PC init: prev=-1; 可重复)", true, "endReaction")) {
+                        poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
+                        logStandbyWait("endReaction(fallback wait only)")
+                    }
+                } else {
+                    poseScheduled = true
+                }
+            }
         }
     }
     /**
@@ -182,49 +192,103 @@ class FlatEmoteRenderer(
             try { op() } catch (t: Throwable) { AppLog.w(tag, "flatroom: tag op err " + t.javaClass.simpleName + ": " + t.message) }
         }
     }
-    // 18d-1c：live 房间待机姿势轮换（官方 index.html 907-945：bag[0..4] 洗牌、随机 wait [5000,7000,9000]ms、
-    // 避开上一 pose、tier 切换重置随机 wait、反应期间不轮换、换姿势 loop 重置；--ei flatpose 固定/--ei flatlivestop 时关闭）
+    // EX-task44（PC override getStandbyTimeline 11982-12026 / playStandbyTimeline 12028-12044 / pollingStandby 12046-12061 /
+    // endReaction 12063-12091 / createEmtObj 12304-12338 / tier 变化 11077-11109；skinship_param StandbyWait=[300,420,540]f=5/7/9s）：
+    //  · 池 [0..4]；每次抽：wait 随机 5/7/9s（StandbyWait）；从剩余槽位均匀抽 1；**抽满 3 次**（standbyLotCt>=3）下一次抽前 refill；
+    //    refill 时排除 prev 槽位（prevStandbyTL；=pose 号，因池基 [0..4]）；init=true（初始/换装/endReaction/tier 变）→ refill 且**不排除** prev（prev=-1，可连续同姿势）；
+    //  · 初始：createEmtObj getStandbyTimeline(init) → 随机 pose 0..4 + 新 wait（--ei flatpose 显式固定/非 live 保持 pose）；
+    //  · 换装：createEmtObj → 新随机 pose + 新 wait；
+    //  · tier 变：!isReaction → getStandbyTimeline(init) 新随机 pose（同 evaluator 平滑接管）+ 新 wait；isReaction → 只换 tier，pose 留到 endReaction；
+    //  · endReaction：getStandbyTimeline(init) 新随机 pose（可=上一姿势）+ 新 wait；同 evaluator 平滑接管（RESET 11t/loop/tag 残留连续）；
+    //  · 轮换到点：getStandbyTimeline(false) → 同一 evaluator 平滑接管（PC playStandbyTimeline：新 pose main 从当前值；loop 已播=no-op 连续）。
     private val poseRotate = room && live && !poseFixed && liveStop <= 0
-    private val poseBag = ArrayList<Int>()
+    private val stList = IntArray(5) { it }   // standbyTlList（已抽槽位置 -1）
+    private var stBase = 5
+    private var stCt = 0
+    private var stPrev = -1                     // prevStandbyTL（槽位=pose 号）
+    private var stWaitMs = 0L                   // changeWaitCt（毫秒；PC 帧 300/420/540）
     private var poseWaitNextMs = 0L
     private var poseScheduled = false
     private var posePostponedLogged = false
+    private var poseSeeded = false
+    // R17：换装面板打开/换装帘期间冻结轮换（PC pollingStandby 仅 mode 0/2；换装=PC mode 3 不轮换、不扣 wait）；关闭后按剩余 wait 继续（不重置随机 wait）
+    @Volatile private var poseFreeze = false
+    private var poseWasFrozen = false
+    private var poseWaitRemainMs = -1L
+    fun setPoseFreeze(b: Boolean) { poseFreeze = b }
     private val poseRnd = java.util.Random()
-    private fun poseWaitMs(): Long = when (poseRnd.nextInt(3)) { 0 -> 5000L; 1 -> 7000L; else -> 9000L }
-    private fun refillPoseBag() { poseBag.clear(); for (i in 0..4) poseBag.add(i); poseBag.shuffle(poseRnd) }
-    private fun resetPoseRotation(why: String) {
-        if (!poseRotate) return
-        refillPoseBag()
-        val w = poseWaitMs()
-        poseWaitNextMs = SystemClock.uptimeMillis() + w
+    private fun poseLabel(p: Int, t: Int): String = "好感度" + (if (t <= 0) "C" else if (t == 1) "B" else "A") + "待機ポーズ" + (if (p < 10) "0" + p else "" + p)
+    private fun stListStr(): String = stList.joinToString(",")
+    /** PC getStandbyTimeline（11982-12026）：返回 pose 0..4，并更新 stWaitMs / stList / stPrev / stCt（每次调用消耗一次抽取） */
+    private fun getStandbyTimeline(init: Boolean): Int {
+        if (init || stCt >= 3) {
+            for (i in 0..4) stList[i] = i
+            stBase = 5; stCt = 0
+            if (init) stPrev = -1
+            else if (stPrev != -1) { stList[stPrev] = -1; stBase -= 1 }
+        }
+        val wi = poseRnd.nextInt(3000) / 1000
+        stWaitMs = when (wi) { 0 -> 5000L; 1 -> 7000L; else -> 9000L }
+        var ct = poseRnd.nextInt(stBase * 1000) / 1000
+        var slot = -1
+        for (i in 0..4) {
+            if (stList[i] >= 0) ct -= 1
+            if (ct < 0) { slot = i; break }
+        }
+        if (slot < 0) slot = 0
+        val idx = stList[slot]
+        stList[slot] = -1; stBase -= 1; stPrev = slot; stCt += 1
+        return if (idx < 0) 0 else idx
+    }
+    private fun logStandbyWait(reason: String) {
+        AppLog.i(tag, "flatroom: standby wait " + stWaitMs + "ms (" + reason + "; PC StandbyWait 300/420/540f=5/7/9s; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "]; rotate=" + (if (poseFixed) 0 else 1) + ")")
+    }
+    /** PC playStandbyTimeline：同一 evaluator 新 pose 平滑接管 + 新 wait（resets wait） */
+    private fun applyStandbyPose(np: Int, why: String, resetWait: Boolean, waitReason: String): Boolean {
+        val ev = eval ?: return false
+        if (!ev.switchStandbyPose(np, curTier)) { AppLog.w(tag, "flatroom: standby pose switch FAIL " + np + " (" + why + ")"); return false }
+        curPose = np
+        if (resetWait) poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
+        if (poseWasFrozen && resetWait) poseWaitRemainMs = stWaitMs   // 冻结中发生 endReaction/tier 等新 wait → 剩余按新 wait
         poseScheduled = true
         posePostponedLogged = false
-        AppLog.i(tag, "flatroom: standby wait " + w + "ms (" + why + "; bag=" + poseBag + "; rotate=" + (if (poseFixed) 0 else 1) + ")")
+        AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, curTier) + "; " + why + "; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+        if (resetWait) logStandbyWait(waitReason)
+        return true
     }
     private fun maybeRotatePose() {
         if (!poseRotate || !inited) return
         val now = SystemClock.uptimeMillis()
-        if (!poseScheduled) { resetPoseRotation("init"); return }
+        // R17：面板打开/换装期间冻结（不轮换、不扣 wait；保存剩余）→ 关闭后按剩余继续；不重置随机 wait
+        if (poseFreeze) {
+            if (!poseWasFrozen) {
+                poseWasFrozen = true
+                poseWaitRemainMs = if (poseScheduled) kotlin.math.max(0L, poseWaitNextMs - now) else -1L
+                AppLog.i(tag, "flatroom: standby rotate frozen (costume/changing; PC mode 3: no rotate/no wait decrement; remaining=" + poseWaitRemainMs + "ms)")
+            }
+            return
+        }
+        if (poseWasFrozen) {
+            poseWasFrozen = false
+            val rem = if (poseWaitRemainMs >= 0) poseWaitRemainMs else 0L
+            poseWaitNextMs = now + rem
+            poseWaitRemainMs = -1L
+            AppLog.i(tag, "flatroom: standby rotate resumed (costume closed/changing done; remaining wait " + rem + "ms continues; not reset)")
+            if (rem > 0L) return
+        }
+        if (!poseScheduled) { poseScheduled = true; poseWaitNextMs = now + stWaitMs; return }
         if (now < poseWaitNextMs) return
         if (reactStartMs > 0L || fukiReacting) {
             if (!posePostponedLogged) { posePostponedLogged = true; AppLog.i(tag, "flatroom: standby rotate postponed (reacting)" + (if (fukiReacting) " fuki" else "")) }
             poseWaitNextMs = now + 600L
             return
         }
-        var n = -1
-        var guard = 0
-        while (guard++ < 10) {
-            if (poseBag.isEmpty()) refillPoseBag()
-            val c = poseBag.removeAt(0)
-            if (c != curPose) { n = c; break }
-        }
-        if (n < 0) { resetPoseRotation("bag-empty"); return }
-        val w = poseWaitMs()
-        poseWaitNextMs = now + w
+        // PC pollingStandby：wait 到 0 → getStandbyTimeline(false)（抽满 3 次 refill 排除 prev）→ playStandbyTimeline（平滑接管；loop 连续）
+        val n = getStandbyTimeline(false)
         posePostponedLogged = false
-        val label = "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (n < 10) "0" + n else "" + n)
-        AppLog.i(tag, "flatroom: pose -> " + n + " (" + label + "; standby rotate; next wait=" + w + "ms; bag=" + poseBag + ")")
-        wantPose = n
+        if (!applyStandbyPose(n, "standby rotate (PC getStandbyTimeline(false): 3抽/refill 排除 prev)", true, "standby rotate")) {
+            poseWaitNextMs = now + 600L
+        }
     }
     // S2.1：--ei flattick N（默认 0 = S1 冻结首帧）；N = 从 load 起按 60fps 单 tick 推进 N 次（与官方 seek 钩子同口径）
     private val tick = tick.coerceAtLeast(0)
@@ -526,11 +590,37 @@ class FlatEmoteRenderer(
     private fun applySwitch() {
         val nCode = wantCode ?: curCode
         val nTier = if (wantTier >= 0) wantTier else curTier
-        val nPose = if (wantPose >= 0) wantPose else curPose
+        var nPose = if (wantPose >= 0) wantPose else curPose
         val oldCode = curCode; val oldTier = curTier; val oldPose = curPose
         val t0 = SystemClock.uptimeMillis()
         val hadGl = inited
         val codeChanged = nCode != oldCode
+        // EX-task44（PC 11077-11109 tier 变化）：!isReaction → getStandbyTimeline(init) 新随机 pose + playStandbyTimeline（同一 evaluator 平滑接管）；
+        // isReaction → 只换 tier（koukando 已同步），pose 留到 endReaction；——不重建 evaluator/场景（平滑，无瞬切）
+        val wPos = wantPose
+        if (!codeChanged && nTier != oldTier && wPos < 0 && inited && eval != null && room) {
+            val reaction = fukiReacting || reactStartMs > 0L
+            if (reaction) {
+                curTier = nTier; wantTier = -1
+                AppLog.i(tag, "flatroom: tier -> " + nTier + " (reaction; PC: pose switch deferred to endReaction)")
+                return
+            }
+            val np = if (poseRotate && !poseFixed) getStandbyTimeline(true) else nPose
+            val ok = eval?.switchStandbyPose(np, nTier) == true
+            curTier = nTier; curPose = np; wantTier = -1; wantPose = -1; wantCode = null
+            if (ok) {
+                AppLog.i(tag, "flatroom: tier -> " + nTier + " (from " + oldTier + "; PC 11077-11109 getStandbyTimeline(init) in-place switch)")
+                if (np != oldPose) AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, nTier) + "; tier change random (PC init: prev=-1); wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+                if (poseRotate) { poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs; if (poseWasFrozen) poseWaitRemainMs = stWaitMs; poseScheduled = true; logStandbyWait("tier " + oldTier + "->" + nTier) }
+                return
+            }
+            AppLog.w(tag, "flatroom: tier in-place pose switch FAIL → rebuild fallback (tier=" + nTier + " pose=" + np + ")")
+            nPose = np
+        }
+        // EX-task44（PC createEmtObj 12304-12338）：换装 → getStandbyTimeline(init) 新随机 pose + 新 wait（新 evaluator）
+        if (codeChanged && poseRotate && !poseFixed && wPos < 0) {
+            nPose = getStandbyTimeline(true)
+        }
         // 清理旧场景状态
         if (codeChanged) {
             releaseSceneGl()
@@ -563,8 +653,14 @@ class FlatEmoteRenderer(
             if (room) {
                 if (curTier != oldTier) AppLog.i(tag, "flatroom: tier -> " + curTier + " (from " + oldTier + ")")
                 if (curPose != oldPose || curCode != oldCode) AppLog.i(tag, "flatroom: pose -> " + "好感度" + (if (curTier <= 0) "C" else if (curTier == 1) "B" else "A") + "待機ポーズ" + (if (curPose < 10) "0" else "") + curPose)
-                // 18d-1c：官方口径 setTier 重置随机 wait；换套也重置（新套随机 bag）
-                if (curTier != oldTier || curCode != oldCode) resetPoseRotation(if (curTier != oldTier) "tier " + oldTier + "->" + curTier else "code " + oldCode + "->" + curCode)
+                // EX-task44：换装（PC createEmtObj）→ 新 wait（新随机 pose 已选）；tier 变化仅重建回退路径到这里 → 重设 wait
+                if (curCode != oldCode && poseRotate) {
+                    poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs; if (poseWasFrozen) poseWaitRemainMs = stWaitMs; poseScheduled = true
+                    logStandbyWait("code " + oldCode + "->" + curCode + " (PC createEmtObj new pose+wait)")
+                } else if (curTier != oldTier && poseRotate) {
+                    poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs; if (poseWasFrozen) poseWaitRemainMs = stWaitMs; poseScheduled = true
+                    logStandbyWait("tier " + oldTier + "->" + curTier)
+                }
             }
             return
         }
@@ -1143,6 +1239,18 @@ class FlatEmoteRenderer(
             return
         }
         if (w <= 0 || h <= 0) return
+        // EX-task44：初始待机姿势（PC createEmtObj getStandbyTimeline(init)：随机 0..4 + 新 wait；--ei flatpose 显式固定/非 live 保持 pose）
+        if (!poseSeeded) {
+            poseSeeded = true
+            if (poseRotate) {
+                val p0 = getStandbyTimeline(true)
+                curPose = p0
+                poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
+                poseScheduled = true
+                AppLog.i(tag, "flatroom: pose -> " + p0 + " (" + poseLabel(p0, curTier) + "; init random PC createEmtObj getStandbyTimeline; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+                logStandbyWait("init")
+            }
+        }
         // 18d-2b：换装面板/相机缓动 + 取景 base 变更（先于切场景/布局；base 变更 → 几何全部重建 + mask 重画）
         updateFrameEase()
         if (baseDirty) {

@@ -11706,6 +11706,7 @@ class StageRenderer(
         if (b == skinCostume && skinCostumeAnim < 0) return
         if (b == skinCostume) return
         skinCostume = b
+        syncFlatPoseFreeze()
         skinCostumeT0 = android.os.SystemClock.uptimeMillis()
         skinCostumeAnim = if (b) 0 else 1
         skinPanFrom = skinPanP
@@ -11854,7 +11855,9 @@ class StageRenderer(
     fun skinshipCurtainFull(): Boolean = curtainProg >= 0.999f
     private var curtainT0 = 0L
 
-    fun setSkinshipChanging(b: Boolean) { skinChanging = b }
+    fun setSkinshipChanging(b: Boolean) { skinChanging = b; syncFlatPoseFreeze() }
+    /** R17（PC pollingStandby：只在 mode 0/2 扣 wait；换装面板/帘子期间=PC mode 3 不轮换/不扣）→ 冻结 flat 待机轮换 */
+    private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinCostume || skinChanging) }
 
     fun setSkinshipBgNoon(b: Boolean) { skinBgNoon = b }
 

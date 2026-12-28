@@ -1186,6 +1186,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * entry.diff=1（待機ループxx、のけぞりRxx 等）→ diff：加性叠加（seek 0，按 authored loop 循环或走到 lastTime）。
      * 返回 "main"/"diff"；label 不在 timelineControl → null。仅 GL 线程调用。
      */
+    /**
+     * EX-task44（PC basicpicture._playTimeline 1923-1942）：tag 重播语义：
+     *  · 同 label main **正在播**（!finished）→ no-op 不重启（保持进度；PC getTimelinePlaying→main 分支空操作）；
+     *  · 同 label diff **正在播** → 只 setTimelineBlendRatio 不重启（flat 加性模型 blend 恒=1 → 无视觉变化；仍更新 lastTagDiff）；
+     *  · 不在播（无此 label 或已 finished）→ 从 0 开始（移除旧的已结束项再新建 seek0）。
+     */
     fun playTag(label: String): String? {
         val tc = meta.optJSONArray("timelineControl") ?: return null
         var entDiff = -1
@@ -1195,24 +1201,56 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         if (entDiff < 0) return null
         if (entDiff != 0) {
-            val it = tagDiffs.iterator()
-            while (it.hasNext()) { val t = it.next(); if (t.name == label) { it.remove(); break } }
+            val ex = tagDiffs.firstOrNull { it.name == label }
+            if (ex != null && !ex.finished) {
+                // diff 正在播 → 不重启（PC 只 setTimelineBlendRatio；flat 加性 blend=1 不变）；lastDiff 仍更新
+                lastTagDiff = ex
+                tagsApplied = true
+                AppLog.i("PMEmote", "flatroom: playTag diff " + label + " already playing → no-op (blend ratio only; PC _playTimeline)")
+                return "diff"
+            }
+            if (ex != null) tagDiffs.remove(ex)
             val tl = buildTimeline(label, true, HashMap()) ?: return null
             seekTimeline(tl, 0f)
             tagDiffs.add(tl)
             tagsApplied = true
             lastTagDiff = tl   // PC diffVal = 最新 diff 标签
+            AppLog.i("PMEmote", "flatroom: playTag diff " + label + " not playing → start from 0")
             return "diff"
         } else {
-            val it = tagMains.iterator()
-            while (it.hasNext()) { val t = it.next(); if (t.name == label) { it.remove(); break } }
+            val ex = tagMains.firstOrNull { it.name == label }
+            if (ex != null && !ex.finished) {
+                // main 正在播 → no-op 不重启（PC getTimelinePlaying→main 分支空操作；保持进度/不重新 seek0）
+                AppLog.i("PMEmote", "flatroom: playTag main " + label + " already playing → no-op (PC _playTimeline)")
+                return "main"
+            }
+            if (ex != null) { tagMains.remove(ex); staleTagMains.remove(ex) }
             val tl = buildTimeline(label, false, HashMap()) ?: return null
-            staleTagMains.remove(tl)   // 新 tag 不是 stale → 正常生效（旧同名已从 tagMains 移除）
+            staleTagMains.remove(tl)   // 新 tag 不是 stale → 正常生效
             seekOrdinary(tl, 0f)
             tagMains.add(tl)
             tagsApplied = true
+            AppLog.i("PMEmote", "flatroom: playTag main " + label + " not playing → start from 0")
             return "main"
         }
+    }
+    /**
+     * EX-task44（PC playStandbyTimeline 12028-12044 + _playTimeline 1923-1942）：待机姿势切换在**同一 evaluator** 里平滑接管：
+     * 新 pose 作为 main（好感度C/B/A待機ポーズNN）从**当前 vars 值**下达 targets（=PC _playTimeline(新 label)：标量过渡从当前值起，不瞬切）；
+     * RESET 11t（若在软复位中）/ loop diff / tag 残留均保留连续（loop 已播=no-op 连续）；旧 pose 独有变量目标继续走完（不清 ordinaryTargets）。
+     * 仅 GL 线程调用。
+     */
+    fun switchStandbyPose(pose: Int, tier: Int): Boolean {
+        val newLabel = "好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
+        val main = buildTimeline(newLabel, false, vars) ?: return false
+        main.elapsed = 0f; main.finished = false
+        mainState = main
+        mainLabel = newLabel
+        tierNow = tier
+        poseNow = pose
+        seekOrdinary(main, 0f)
+        refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
+        return true
     }
 
     /**
