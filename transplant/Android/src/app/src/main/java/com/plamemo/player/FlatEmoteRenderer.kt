@@ -622,12 +622,17 @@ class FlatEmoteRenderer(
             if (live) {
                 // 18e：增量初始化到 tick0（C00 live 从 t0 开始逐帧推进；物理/眨眼开启）
                 val ev0 = FlatEvaluator(bundle)
+                if (!talkOv.isNaN()) ev0.talkOverride = talkOv
+                ev0.mouthOverride = mouthOv
                 ev0.begin(curPose, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, curTier)
                 eval = ev0
                 evTick = 0
                 res = ev0.evaluateScene(0, true)
             } else {
-                res = FlatEvaluator(bundle).evaluate(curPose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, curTier)
+                val evs = FlatEvaluator(bundle)
+                if (!talkOv.isNaN()) evs.talkOverride = talkOv
+                evs.mouthOverride = mouthOv
+                res = evs.evaluate(curPose, tick, ph, pScale, 0f, 0f, useBlink, physLogFull, exp, curTier)
             }
             val t2 = SystemClock.uptimeMillis()
             scene = res
@@ -957,18 +962,68 @@ class FlatEmoteRenderer(
     }
     private fun f2(x: Float) = String.format(java.util.Locale.US, "%.2f", x)
 
-    // EX655：口型 face_talk（StageRenderer.emitFukiTalk → onFukiTalk → 这里 → FlatEval.setTalk；下一 tick 生效不丢）
+    // EX655/EX665：口型 face_talk（StageRenderer.emitFukiTalk → onFukiTalk → 这里 → FlatEval.setTalk；下一 tick 生效不丢）
+    // ① ev==null（loading 期 / eval 尚未建）不再丢弃：写入 pendingTalk，live 首 tick flushPendingTalk 应用。
+    // flatlive=0 静态调试：eval 在非 live 路径不保留（evaluate 一次性），setTalk 只写 talkVal 不重算场景 → 口型仅 live（文档记）。
     private var talkLogN = 0
     private var talkLogLast = -1f
     private var talkLogAt = 0L
+    @Volatile private var pendingTalk = Float.NaN
+    private var pendingTalkLogN = 0
+    private var staticTalkLogN = 0
+    /** EX665 调试：--ei flattalk X（X/100 → face_talk 覆盖；NaN=不用）、--ei flatmouth N（face_mouth 覆盖；-1=不用） */
+    @Volatile private var talkOv = Float.NaN
+    @Volatile private var mouthOv = -1
+    fun setTalkOverride(talk: Float, mouth: Int) {
+        talkOv = talk; mouthOv = mouth
+        val ev = eval
+        if (ev != null) { if (!talk.isNaN()) ev.talkOverride = talk; ev.mouthOverride = mouth }
+        if (room) AppLog.i(tag, "flatroom: talk override talk=" + (if (talk.isNaN()) "off" else String.format(java.util.Locale.US, "%.2f", talk)) +
+            " mouth=" + (if (mouth < 0) "off" else mouth.toString()) + " (调试覆盖；口型 ④ mesh 逐帧用)")
+    }
     fun setTalk(v: Float) {
         val ev = eval
         if (ev == null) {
-            if (room && talkLogN == 0) { talkLogN = 1; AppLog.i(tag, "flatroom: talk ignored (static live=0) v=" + String.format(java.util.Locale.US, "%.2f", v)) }
+            if (!live) {
+                // 静态调试（--ei flatlive 0）：非 live 路径 eval 不保留（evaluate 一次性）、也不逐帧重算 →
+                // 口型仅 live（默认）；这里只记一行以防误判"丢 talk"。
+                if (room && staticTalkLogN < 4) {
+                    staticTalkLogN++
+                    AppLog.i(tag, "flatroom: talk stored v=" + String.format(java.util.Locale.US, "%.2f", v) +
+                        " (flatlive=0 静态：不重算场景 → 口型仅 live；文档已记)")
+                }
+                return
+            }
+            pendingTalk = v
+            if (room && pendingTalkLogN < 4) {
+                pendingTalkLogN++
+                AppLog.i(tag, "flatroom: talk pending (eval not ready → queued for first live tick) v=" +
+                    String.format(java.util.Locale.US, "%.2f", v))
+            }
             return
         }
+        applyTalk(ev, v)
+    }
+    /** live 首 tick（eval 就绪后）把排队的第一句口型值应用掉，不丢首句。 */
+    private fun flushPendingTalk() {
+        val ev = eval ?: return
+        val p = pendingTalk
+        if (p.isNaN()) return
+        pendingTalk = Float.NaN
+        if (room) AppLog.i(tag, "flatroom: talk pending applied on first tick v=" + String.format(java.util.Locale.US, "%.2f", p))
+        applyTalk(ev, p)
+    }
+    private fun applyTalk(ev: FlatEvaluator, v: Float) {
         ev.setTalk(v)
         if (!room) return
+        if (!live) {
+            if (staticTalkLogN < 3) {
+                staticTalkLogN++
+                AppLog.i(tag, "flatroom: talk stored v=" + String.format(java.util.Locale.US, "%.2f", v) +
+                    " (flatlive=0 静态调试不重算场景 → 口型仅 live；文档已记)")
+            }
+            return
+        }
         if (v == 0f) {
             if (talkLogLast != 0f) AppLog.i(tag, "flatroom: talk v=0.00 (mouth close)")
             talkLogLast = 0f
@@ -1385,6 +1440,8 @@ class FlatEmoteRenderer(
         // EX656（R2）：fuki 标签/反应指令（UI 线程入队）→ GL 线程在此执行（先于 poseRotate/layout/stepOne；
         // 保证 beginFlatFuki 的 fukiReacting=1 先于本帧轮换判断，且 uioverlay=0 首帧标签先入队也不会被晚到的 reset 清掉）
         drainFlatOps()
+        // EX665：eval 就绪后把 loading 期排队的口型值应用掉（live 首 tick；不丢首句）
+        flushPendingTalk()
         val t0 = System.nanoTime()
         if (w != surfW || h != surfH || geomKey.isEmpty()) {
             updateLayout(w, h)

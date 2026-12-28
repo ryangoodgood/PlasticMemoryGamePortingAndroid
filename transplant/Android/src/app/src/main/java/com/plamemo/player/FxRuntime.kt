@@ -106,6 +106,8 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
 
     fun startRelease(x: Float, y: Float) {
         synchronized(lock) {
+            // R25 P2①：PC motSwEff 切到 swipe_release_effect → 原 swipe_effect 的拖尾 emitter content 失效 → 旧拖尾立即不画
+            drag = null
             release = OneShot("release", "swipe_effect", "swipe_release_effect", 1.4f, x, y, SystemClock.uptimeMillis())
             release?.endT = 31f
             log.line("fxreport release start at " + x.toInt() + "," + y.toInt() +

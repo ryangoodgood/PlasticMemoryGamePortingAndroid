@@ -802,9 +802,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         }
         // EX655：口型注入（applyControls 每 tick 把 talk 变量清 0；这里用 fuki 口型值覆盖）
         // 覆盖 ctrlMouths 的 talkLabel（官方数据 = face_talk）；未声明 mouthControl 时退回 face_talk。
-        val tv = talkVal
+        val tv = if (!talkOverride.isNaN()) talkOverride else talkVal
         if (ctrlMouths.isEmpty()) ev["face_talk"] = tv
         else for ((_, t) in ctrlMouths) ev[t] = tv
+        // EX665 调试：--ei flatmouth N 强制 face_mouth（验证 口パク/口_種類 变量绑定与 8 口型层；不传 = -1 不覆盖）
+        val mo = mouthOverride
+        if (mo >= 0) ev["face_mouth"] = mo.toFloat()
     }
 
     // EX655：口型 face_talk（webdefer 下无 WebView，由 flat 自己注入；emitFukiTalk → FlatEmoteRenderer.setTalk → 这里）
@@ -812,6 +815,15 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     @Volatile private var talkVal: Float = 0f
     fun setTalk(v: Float) { talkVal = v }
     fun currentTalk(): Float = talkVal
+    /** EX665 调试覆盖：face_talk（--ei flattalk = 值×100；NaN = 不用）；face_mouth（--ei flatmouth N；-1 = 不用） */
+    @Volatile var talkOverride: Float = Float.NaN
+    @Volatile var mouthOverride: Int = -1
+    // 口型诊断日志节流（③ face_mouth→口_* 状态选择；④ mesh 逐帧）
+    private var mouthDbgKey = ""
+    private var mouthDbgTick = -1
+    private var mouthMeshDbgKey = ""
+    private var mouthMeshDbgTick = -1
+    private fun f2s(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
     /** 18d：flatroom 反应微动（Zone: "head"/"body"；k: 1..0）。立即重算 ev 使当帧可见（GL 线程调用）。 */
     @Volatile private var reactZone: String = ""
     @Volatile private var reactK: Float = 0f
@@ -1775,6 +1787,33 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             }
         }
 
+        // EX665 ③：口パク 的口_種類（type3）按变量 face_mouth 选 8 口型 state（parameterize=1 → params[1]=face_mouth）。
+        // 日志：state 切换时打一行（+ 每 120 tick 心跳）；验收 笑顔→口_笑(30)/真剣→口_怒(10)/悲しみ→口_基礎(0)/上目不安→口_哀(20)。
+        if (lt == 3 && !anchorPass && cm.src == "face_parts" && cm.icon.startsWith("口_")) {
+            val fm = ev["face_mouth"] ?: 0f
+            val ft = ev["face_talk"] ?: 0f
+            val key = cm.icon + "@" + fm.toInt()
+            if (key != mouthDbgKey || (tickNow / 120) != mouthDbgTick) {
+                mouthDbgKey = key; mouthDbgTick = tickNow / 120
+                AppLog.i("PMEmote", "flatroom: mouth layer state=" + cm.icon + " face_mouth=" + f2s(fm) +
+                    " face_talk=" + f2s(ft) + " layerT=" + f2s(t) + " tick=" + tickNow +
+                    " (口パク: [1(param0=face_talk), face_mouth(param1), 口_種類(type3,param1)]; 0=口_基礎 10=口_怒 20=口_哀 30=口_笑 40..=特殊)")
+            }
+        }
+        // EX665 ④：口型 state 的 mesh 逐帧（口_笑/口_基礎… 的 layer 笑/基礎 自身 meshTransform=1 + sync=0 ownChain；t=face_talk*12：0..60）
+        if (!anchorPass && part == "face_parts" && motion.startsWith("口_") && fs != null) {
+            val p0 = fs.mesh
+            val dev = p0?.deviation() ?: -1f
+            val key = motion + "|" + fs.curIdx + "|" + fs.nextIdx + "|" + cm.icon + "|" + (if (p0 == null) "nom" else String.format(java.util.Locale.US, "%.3f", dev))
+            if (key != mouthMeshDbgKey || (tickNow / 60) != mouthMeshDbgTick) {
+                mouthMeshDbgKey = key; mouthMeshDbgTick = tickNow / 60
+                AppLog.i("PMEmote", "flatroom: mouth mesh state=" + motion + " layer=" + label + " t=" + f2s(t) +
+                    " frame=" + fs.curIdx + (if (fs.nextIdx >= 0) "->" + fs.nextIdx + "@mt=" + f2s(fs.meshTt) else "") +
+                    " icon=" + cm.icon + " meshT=" + lm.meshTransform + " sync=" + lm.meshSync +
+                    " mesh=" + (if (p0 == null) "null(identity)" else "dev=" + f2s(dev)) +
+                    " face_talk=" + f2s(ev["face_talk"] ?: 0f) + " face_mouth=" + f2s(ev["face_mouth"] ?: 0f) + " tick=" + tickNow)
+            }
+        }
         // type 3：嵌套 motion（src=对象名，icon=motion 名）；层自身 children 继续走
         if (lt == 3) {
             val src = cm.src

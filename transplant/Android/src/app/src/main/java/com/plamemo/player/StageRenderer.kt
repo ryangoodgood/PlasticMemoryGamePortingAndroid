@@ -678,6 +678,8 @@ class StageRenderer(
     fun flatFukiOffsetStage(): FloatArray? = flatRoom?.fukiOffsetStage()
     /** EX655：口型 face_talk → flat（webdefer 无 WebView 时由 flat 自己注入；legacy/回退仍走页面 setVar） */
     fun setFlatTalk(v: Float) { flatRoom?.setTalk(v) }
+    /** EX665 口型调试覆盖：flattalk（X/100）/ flatmouth（0..60）；-1/NaN = 不覆盖 */
+    fun setFlatTalkOverride(talk: Float, mouth: Int) { flatRoom?.setTalkOverride(talk, mouth) }
     /** EX656：fuki 内联标签 @m/@d/@o → flat（main 并行 / diff 叠加；legacy/回退仍走页面 __dyn.tag） */
     fun playFlatTag(type: String, idx: Int) { flatRoom?.playFlatTag(type, idx) }
     fun beginFlatFuki() { flatRoom?.beginFlatFuki() }
@@ -9734,7 +9736,10 @@ class StageRenderer(
 
     /** 只停发射，**不清已出生粒子**（PC：粒子按自己 23/26 帧放完） */
     fun stopSkinshipDragFx() {
+        // EX665（R25 P2①）：PC motSwEff 切 release / visible=false 后旧 emitter content 失效 → 旧拖尾立即不画；
+        // 官方路 stop 时清拖尾粒子（旧近似 fx2=0 仍只停发射、按寿命跑完）。A/B 由 --ei fx2 0 提供。
         fxRt.dragStop()
+        fxRt.resetDrag()
         dragFxEmit = false
         dragFxAcc = 0f
         dragFxLastTick = 0L
@@ -11998,6 +12003,7 @@ class StageRenderer(
         fukiText = ""
         fukiT0 = 0L
         fukiHideT0 = 0L
+        stopFukiTalk("room reset/enter")   // EX665：退出/重进 → face_talk=0 必发 + 清 mlist
         resetSkinshipDragFx()
         fxRt.resetAll()
         // 命中 / overlay 快照
@@ -12286,26 +12292,80 @@ class StageRenderer(
     /** 台词口型：PC SkinVoice —— 用 skinship_mouth[voice] 的逐帧 mlist 驱动 face_talk */
     @Volatile var onFukiTalk: ((Float) -> Unit)? = null
     private var fukiMouthVals: FloatArray? = null
-    private var fukiMouthLast = -1
+    // EX665 口型 ②（PC SkinVoice 14065-14103；R21 §4.1/§9.5）：按帧计数推进。
+    // 首帧立即 mlist[0]；此后每帧 _itvl++ / _idx++；_idx≥max-1 → end；条件 end || _itvl>5 || |val-_prev|>1.0 才下发
+    // （end 下发 0；_prev 只在下发时更新；_itvl 只在下发时清零）。
+    private var fukiMouthLast = -1       // 已处理到的帧（-1 = 未开始）
+    private var fukiMouthItvl = 0        // _itvl：距上次下发的帧数
+    private var fukiMouthPrev = 0f       // _prev：上次下发的值
+    private var fukiMouthEnded = false
+    private var fukiMouthStarted = false
+    private var fukiMouthDbgN = 0
     fun setFukiMouthCsv(csv: String) {
         fukiMouthVals = runCatching {
             val t = csv.trim().removePrefix("[").removeSuffix("]")
             if (t.isEmpty()) FloatArray(0) else t.split(',').map { it.trim().toFloat() }.toFloatArray()
         }.getOrDefault(FloatArray(0))
-        fukiMouthLast = -1
+        resetFukiTalkState()
+    }
+    private fun resetFukiTalkState() {
+        fukiMouthLast = -1; fukiMouthItvl = 0; fukiMouthPrev = 0f
+        fukiMouthEnded = false; fukiMouthStarted = false
+    }
+    /**
+     * PC：语音停/句尾/切句/退出/换装/取消 → face_talk=0 **必发**（R21 §4.3 ②）。
+     * 同时清掉 mlist（否则 hide 的 13 帧里 emitFukiTalk 会把同一句重新从 idx0 播起来）。
+     */
+    fun stopFukiTalk(why: String) {
+        val sink = onFukiTalk
+        val wasActive = fukiMouthStarted && !fukiMouthEnded
+        if (sink != null) sink(0f)
+        if (wasActive) AppLog.i("PMEmote", "talk zero (" + why + "; idx=" + fukiMouthLast +
+            "; PC end/voice-stop → face_talk=0)")
+        resetFukiTalkState()
+        fukiMouthVals = null
     }
     private fun emitFukiTalk(ageMs: Long) {
         val sink = onFukiTalk ?: return
         val arr = fukiMouthVals
         if (arr == null || arr.isEmpty()) return
-        val idx = (ageMs / 16.7f).toInt().coerceIn(0, arr.size - 1)
-        if (idx == fukiMouthLast) return
-        // PC SkinVoice：每 5 帧、或值差 > 1 才下发
-        if (fukiMouthLast in 0 until idx && idx - fukiMouthLast <= 4 &&
-            kotlin.math.abs(arr[idx] - arr[fukiMouthLast]) <= 1f) return
-        fukiMouthLast = idx
-        sink(arr[idx])
+        // 帧计数：age 毫秒 → 帧（与 fuki 逐字显示同一个 age 基准；live 渲染 60fps 时 = passedFrame）
+        val frameNow = (ageMs / 16.7f).toInt().coerceAtLeast(0)
+        if (!fukiMouthStarted) {
+            fukiMouthStarted = true
+            fukiMouthLast = 0; fukiMouthItvl = 0; fukiMouthEnded = false
+            fukiMouthPrev = arr[0]
+            sink(arr[0])
+            fukiMouthDbgN = 1
+            AppLog.i("PMEmote", "talk first idx=0 v=" + talkF(arr[0]) + " mlist=" + arr.size +
+                " frame=" + frameNow + " (PC SkinVoice immediate)")
+            if (arr.size <= 1) {
+                fukiMouthEnded = true
+                sink(0f)
+                AppLog.i("PMEmote", "talk end idx=0 sent=0.00 (mlist len=1)")
+            }
+        }
+        val maxIdx = arr.size - 1
+        while (!fukiMouthEnded && fukiMouthLast < frameNow) {
+            fukiMouthLast++
+            fukiMouthItvl++
+            val idx = minOf(fukiMouthLast, maxIdx)
+            val v = arr[idx]
+            val end = fukiMouthLast >= maxIdx
+            val d = kotlin.math.abs(v - fukiMouthPrev)
+            if (end || fukiMouthItvl > 5 || d > 1.0f) {
+                val sent = if (end) 0f else v
+                sink(sent)
+                fukiMouthDbgN++
+                if (fukiMouthDbgN <= 60) AppLog.i("PMEmote", "talk " + (if (end) "end" else "send") +
+                    " idx=" + idx + " frame=" + frameNow + " v=" + talkF(v) + " sent=" + talkF(sent) +
+                    " itvl=" + fukiMouthItvl + " d=" + talkF(d) + " (PC: end || itvl>5 || |d|>1.0)")
+                fukiMouthPrev = v; fukiMouthItvl = 0
+                if (end) fukiMouthEnded = true
+            }
+        }
     }
+    private fun talkF(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
 
     /** 显示一句台词；charMs = 每字毫秒（PC 侧是 (tlen+1)*24/vfrm）；返回去掉内联标签后的文本 */
     fun showSkinshipFuki(raw: String, charMs: Long = 60L): String {
@@ -12330,6 +12390,9 @@ class StageRenderer(
         fukiT0 = android.os.SystemClock.uptimeMillis()
         fukiHideT0 = 0L
         fukiHideN = -1
+        // EX665 口型：新台词 → 采样器从 idx0 重新起（首帧立即下发 mlist[0]；CSV 随后 setFukiMouthCsv 设置）
+        resetFukiTalkState()
+        fukiMouthVals = null
         return fukiText
     }
 
@@ -12390,6 +12453,8 @@ class StageRenderer(
 
     fun hideSkinshipFuki() {
         if (fukiHideT0 == 0L) {
+            // EX665：endReaction（语音停/取消/超时/换装/退出）→ 立即 face_talk=0（PC SkinVoice 见 !voice.playing 即 end→0）
+            stopFukiTalk("hide start (voice stop/endReaction)")
             fukiHideT0 = android.os.SystemClock.uptimeMillis()
             // EX251：取消对话后，文字不再继续吐字，后面的 @o/@m 标签也不许再触发
             fukiHideN = fukiRevealCount(fukiHideT0 - fukiT0)
@@ -13574,7 +13639,7 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = ((now - fukiHideT0) / 16.7f)
-            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; onFukiTalk?.invoke(0f); fukiMouthLast = -1; return }
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; stopFukiTalk("fuki hide done"); return }
             st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f
@@ -13660,7 +13725,7 @@ class StageRenderer(
         var t = 0f
         if (fukiHideT0 > 0L) {
             val hAge = (now - fukiHideT0) / 16.7f
-            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; onFukiTalk?.invoke(0f); fukiMouthLast = -1; return }
+            if (fukiFrzFrame < 0 && hAge >= 13f) { fukiText = ""; fukiHideT0 = 0L; stopFukiTalk("fuki hide done"); return }
             st = "hide"; t = if (fukiFrzFrame >= 0) fukiFrzFrame.toFloat() else hAge
         } else if (age < 17 * 16.7f) {
             st = "show"; t = age / 16.7f
@@ -14079,10 +14144,11 @@ class StageRenderer(
         }
         // EX171（A4）：星屑 —— 每个粒子按自己的年龄采样 `touch_effect/star`，居中画在粒子上
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
-        // EX665：官方 FX（touch/release）sprite + 粒子（bm 16/17/19/20；与旧近似二选一）
-        if (fxDraws.isNotEmpty()) drawFxDrawsCanvas(c, fxDraws, 1f, 0f, 0f)
-        // EX186（③）：数据气泡（最上层，Canvas 版）
+        // EX186（③）：数据气泡（Canvas 版）
         drawFukiCanvas(c)
+        // EX665（R25 P2②）：官方 FX（touch/release）sprite + 粒子；PC 优先级 fuki(4) < eff(6) < swEff(8) < close(12)
+        // → FX 画在气泡之后（气泡不再盖特效）；close 仍在 FX 之下（重叠罕见，记录）。
+        if (fxDraws.isNotEmpty()) drawFxDrawsCanvas(c, fxDraws, 1f, 0f, 0f)
         // EX237：进房黑幕（画在**所有东西之上**，所以能盖住 WebView 里的角色）
         val va = skinVeilAlpha()
         if (va > 0.002f) {

@@ -2680,6 +2680,10 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("fxvel", 100) ?: 100,
                 intent?.getIntExtra("fxchild", 100) ?: 100,
                 intent?.getIntExtra("fxdel", 5) ?: 5)
+            // EX665 口型调试：--ei flattalk X（X/100 → face_talk 覆盖 0..5；如 500=5.0 → 口型 mesh t=60）、--ei flatmouth N（face_mouth 覆盖 0..60；-1=不覆盖）
+            renderer.setFlatTalkOverride(
+                intent?.getIntExtra("flattalk", -1)?.let { if (it >= 0) it / 100f else Float.NaN } ?: Float.NaN,
+                intent?.getIntExtra("flatmouth", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
         // --ei dragfx 0：关掉拖动拖尾（默认开）
@@ -3961,6 +3965,7 @@ class MainActivity : AppCompatActivity() {
                                 if (web != null) ui.postDelayed({ if (inSkinship && flatRoomFallback) pollSkinWebBounds(web, 0) }, 1500)
                             } else {
                                 // legacy：WebView 可见 → changeSuit 立即发（同旧）
+                                renderer.stopFukiTalk("costume switch (legacy)")
                                 try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
                                 watchSuitBusy()
                                 log("skinship: suit → " + code)
@@ -9055,6 +9060,8 @@ class MainActivity : AppCompatActivity() {
      * 失败（新套加载失败且旧套恢复失败 → flatRoomFailed）→ checkFlatRoomFallback 回退 WebView。
      */
     private fun watchFlatSuitSwitch(code: String, requestedCode: String) {
+        // EX665 口型：换装 → face_talk=0 必发（PC 换装结束反应/停语音；帘子盖住前先收口型）
+        renderer.stopFukiTalk("costume switch")
         // EX-PC-align（PC changeCostume case0 11590-11593）：换装开始对当前 diffVal（loop + 最新 tag diff）334ms fadeOut；
         // 换套后新 eval 从 0 开始 + 500ms 淡入（PC updateCurMot _playTimeline(diffVal,1,500)；在 FlatEmoteRenderer.applySwitch 里做）。
         renderer.setFlatDiffWeight(0f, 334L)
@@ -9305,6 +9312,8 @@ class MainActivity : AppCompatActivity() {
         suitBusyPoll?.let { ui.removeCallbacks(it) }
         suitBusyPoll = null
         renderer.setSkinshipChanging(false)
+        // EX665 口型：退出房间 → face_talk=0 必发（必须在 onFukiTalk=null 之前）
+        renderer.stopFukiTalk("exit room")
         skinReacting = false
         skinReactEnd?.let { ui.removeCallbacks(it) }
         skinReactEnd = null
