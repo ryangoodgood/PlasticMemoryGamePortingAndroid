@@ -11711,8 +11711,9 @@ class StageRenderer(
         skinCostumeAnim = if (b) 0 else 1
         skinPanFrom = skinPanP
         skinPanTo = if (b) 1f else 0f
-        // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
-        skinPanT0 = skinCostumeT0 + 267L
+        // task-50 ⑤（R18 小残留）：背景/几何 pan 与角色/相机同拍——都从 kick 时刻（=skinCostumeT0，watchdog 267ms 后）起缓动；
+        // 旧实现 skinPanT0=skinCostumeT0+267 → pan 比角色晚 267ms（"背景/几何与角色同拍"修正）。
+        skinPanT0 = skinCostumeT0
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
         skinPanelDx = 0f                  // EX272：换面板时清掉"随面板滑入"的位移
         skinNameAnchored = false
@@ -11826,6 +11827,11 @@ class StageRenderer(
     // 上限 limit 仍按 PC 判据来自存档 isla（>=21→2、>=8→1、否则 0）。
     @Volatile private var skinLikeLimit = 0     // = likabilityMax（存档 isla 决定，0..2）
     @Volatile private var skinLikeCur = 0       // = koukando（本次进房间的当前值，0..limit）
+    /** task-46 A2/A3：fromAdv 进房（ADV/日程）→ 禁点脸/摸头改档；PC setCalendarVar 走 calendar_visible/mumber/week（隐藏好感条） */
+    @Volatile private var skinFromAdv = false
+    @Volatile private var skinCalendarDay = 1
+    fun setSkinshipFromAdv(b: Boolean) { skinFromAdv = b }
+    fun setSkinshipCalendarDay(d: Int) { skinCalendarDay = d.coerceIn(1, 30) }
     @Volatile private var skinAffectionUnlocked = 0  // 已解锁的最高档（isla：>=21→2、>=8→1、否则 0）
     private val SKIN_GAUGE_DX = -392f           // skinship_mode/normal 里那条实例层的 coord
     private val SKIN_GAUGE_DY = -204f
@@ -11856,8 +11862,8 @@ class StageRenderer(
     private var curtainT0 = 0L
 
     fun setSkinshipChanging(b: Boolean) { skinChanging = b; syncFlatPoseFreeze() }
-    /** R17（PC pollingStandby：只在 mode 0/2 扣 wait；换装面板/帘子期间=PC mode 3 不轮换/不扣）→ 冻结 flat 待机轮换 */
-    private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinCostume || skinChanging) }
+    /** task-48 ①（R18 更正）：PC 换装选择面板 = mode 0 → 轮换/计时照常；仅 mode 3（换套帘 show/hold/hide，skinChanging）不轮换不扣 wait → 冻结只看 skinChanging */
+    private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinChanging) }
 
     fun setSkinshipBgNoon(b: Boolean) { skinBgNoon = b }
 
@@ -11885,6 +11891,11 @@ class StageRenderer(
 
     /** 选三张脸中的第 i 档；未解锁忽略。 */
     fun selectSkinshipAffection(i: Int): Int {
+        // task-46 A2：fromAdv 禁点脸改档（PC override 11077 仅 !fromAdv 响应 32/16；tempLikability 固定=存档档位）
+        if (skinFromAdv) {
+            AppLog.i("PMEmote", "affection face ignored (fromAdv; PC: 仅 !fromAdv 响应改档)")
+            return skinLikeCur
+        }
         if (i !in 0..skinAffectionUnlocked) {
             AppLog.i("PMEmote", "affection tier " + i + " locked (unlocked 0.." + skinAffectionUnlocked + ")")
             return skinLikeLimit
@@ -12074,6 +12085,8 @@ class StageRenderer(
 
     /** 摸一下：当前好感度 +1（上限 = limit）。返回是否真的变了。 */
     fun bumpSkinshipAffection(): Boolean {
+        // task-46 A2：fromAdv 禁摸头改档（同 PC：fromAdv 档位固定）
+        if (skinFromAdv) return false
         if (skinLikeCur >= skinLikeLimit) return false
         skinLikeCur += 1
         // EX660：加好感时同步 flat 姿态档（koukando → C/B/A 待機ポーズ；--ei flattier 覆盖时不跟随）
@@ -14478,7 +14491,13 @@ class StageRenderer(
 
         // PC setCalendarVar：koukando_visible=1 + koukando + koukando_limit 三个变量，
         // 面板自己的实例链（skinship_mode/normal → koukando_onoff → normal）就会画出「一张脸 + 刻度点」。
-        val gaugeParams = mapOf(
+        // task-46 A3（PC setCalendarVar 11539-11556）：fromAdv → calendar_visible=1 / mumber=tempDay / week=tempDay%7（隐藏好感条）；
+        // !fromAdv → koukando_visible=1 + koukando + koukando_limit。日历部件能否由 skinship_mode normal 的 parts 展开决定（emulator --ei fromadv 1 验证）
+        val gaugeParams = if (skinFromAdv) mapOf(
+            "calendar_visible" to 1f,
+            "mumber" to skinCalendarDay.toFloat(),
+            "week" to (skinCalendarDay % 7).toFloat()
+        ) else mapOf(
             "koukando_visible" to 1f,
             "koukando" to skinLikeCur.coerceIn(0, 2).toFloat(),
             "koukando_limit" to skinLikeLimit.coerceIn(0, 2).toFloat())
@@ -14528,25 +14547,22 @@ class StageRenderer(
                     else {
                         skinPanelDx = 0f
                         skinCostumeAnim = -1
+                        // task-48 ②：open = wait16(267) + hide 16f + show 26f = 58f≈967ms（从 R 按下一刻起）
+                        AppLog.i("PMEmote", "costume: open anim done (hide 16f + show 26f from costume start; total from press = wait267 + 42f≈700ms = 58f≈967ms)")
                         add("costume_select_mode", "normal", 0f, emptyMap(), btSel)
                     }
                 }
             }
             1 -> {      // 正在收起
-                val before = parts.size
-                if (animT < 21f) { panelFrame = true; add("costume_select_mode", "hide", animT, emptyMap(), btSel) }
-                // EX270：hide 的**内容**比它自己的 lastTime 早结束（实测 ~17 帧后一层都画不出来），
-                // 那几帧就是"面板已经没了、show 还没开始"的空白，也正是一堆"先消失再滑进来"观感的来源。
-                // 一旦这一帧 hide 画不出东西，就立刻接 show 的第 0 帧。
-                if (parts.size == before && animT >= 1f) {
+                // task-48 ②（PC 58f 排程）：wait16(267，watchdog 延迟) → kick(-1) → hide(costume_select_mode 21f) → **hide 完才** show(skinship_mode 21f)。
+                // 旧实现（EX270）见 hide 内容提前空(~17f)就切 show → close 仅 ~46f；现按 PC 等满 21f（hide 末尾几帧空白与 PC 一致）。
+                if (animT < 21f) {
+                    panelFrame = true
+                    add("costume_select_mode", "hide", animT, emptyMap(), btSel)
+                } else {
                     skinCostumeAnim = -1
+                    AppLog.i("PMEmote", "costume: close hide done (animT=" + String.format(java.util.Locale.US, "%.1f", animT) + "f ≈21f) → show skinship_mode start (PC: hide 21f then show 21f)")
                     if (panelEnterOnClose) {
-                        // EX270：PC changeCostumeMode 收起面板后紧接着
-                        // `MotionPanelLayer.show({ chara = "skinship_mode", focus = 0 })`（override.nut:10709）
-                        // ⇒ 好感度槽位 / 日历从 coord -568 滑到 -392（show 共 21 帧），R 在 t=13..18 淡入。
-                        // 与 EX118 的区别：那时用 `now + 400ms` 起播，中间留了 400ms 空档，
-                        // 用户看到的是"先整块消失、再滑进来"（EX182 因此被撤掉）；
-                        // 现在 hide 的最后一帧直接接 show 的第 0 帧，同一帧就有内容，没有空档。
                         skinEnterT0 = android.os.SystemClock.uptimeMillis()
                         addSkinPanelShow(0f)
                     } else {
@@ -14569,6 +14585,8 @@ class StageRenderer(
                 addSkinPanelShow(et)
             } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
                 skinEnterT0 = 0L
+                // task-48 ②：L 排程 = wait16(267) + hide(costume 21f) + show(skinship_mode 21f) = 58f≈967ms
+                AppLog.i("PMEmote", "costume: close show done (skinship_mode show 21f done; total from press = wait267 + hide21f + show21f = 58f≈967ms)")
                 add("skinship_mode", "normal", 0f, gaugeParams, btSel)
             } else if (skinCostume) {
                 panelFrame = true
@@ -14591,9 +14609,9 @@ class StageRenderer(
         var closeProg = 0f
         if (skinCloseHold) {
             // on 只有 103 帧：按住超过 1.72s 就停在最后一帧（否则环会突然消失）
-            val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(102.9f)
-            // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）
-            closeProg = (age / 102f).coerceIn(0f, 1f)
+            val age = ((android.os.SystemClock.uptimeMillis() - skinCloseT0) / 16.7f).coerceAtMost(103.0f)
+            // 用户要求：按下那一刻就从 0° 开始转，一圈走满 103 帧（1.72s）；task-46 C：分母 102→103（PC on 103 帧）
+            closeProg = (age / 103f).coerceIn(0f, 1f)
             // 环走满后 PC 播 close_button/decide（13 帧）：按钮闪一下 + 高亮放大淡出
             var decAge = if (skinCloseDecideT0 > 0L)
                 ((android.os.SystemClock.uptimeMillis() - skinCloseDecideT0) / 16.7f) else -1f

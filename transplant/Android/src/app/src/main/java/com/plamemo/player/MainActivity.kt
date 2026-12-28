@@ -1532,7 +1532,8 @@ class MainActivity : AppCompatActivity() {
                                     val act = if (dx * dx + dy * dy > th * th) 1 else 0
                                     // 换装模式点人物不说话（用户 2026-11-12；PC 换装页本来就没有触摸台词）
                                     if (!renderer.skinshipIsCostume()) {
-                                        showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
+                                        // task-50 ⑥ 调试：--es fukizone arm_l/head/arm_r/... 强制 fuki 区（验 @d40/多 diff 用；默认按命中区）
+                                        showSkinshipFuki(intent?.getStringExtra("fukizone")?.takeIf { it.isNotEmpty() } ?: zDown, skinTouchDownX, skinTouchDownY, act)
                                     }
                                     if (act == 1) {
                                         // PC 松手：swipe_release_effect —— 三张图从中心向四面八方炸开（用户要求复刻）
@@ -3736,17 +3737,22 @@ class MainActivity : AppCompatActivity() {
             when {
                 hit == "close" -> log("skinship close 需要左下角长按 700ms")
                 hit != null && hit.startsWith("tier:") -> {
-                    val t = hit.substringAfter("tier:").toIntOrNull() ?: 0
-                    val now = renderer.selectSkinshipAffection(t)
-                    log("skinship affection face -> " + now)
-                    // 表情与人物状态绑定：脸 → tierName（好感度A/B/C 待機ポーズ）
-                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + now + ")", null) } catch (t2: Throwable) {}
+                    // task-46 A2：fromAdv 禁点脸改档（PC override 11077：仅 !fromAdv 响应 32/16 键；fromAdv 时 tempLikability 固定=存档档位）
+                    if (inSkinshipFromAdv) {
+                        log("skinship affection face ignored (fromAdv; PC: 仅 !fromAdv 才响应改档)")
+                    } else {
+                        val t = hit.substringAfter("tier:").toIntOrNull() ?: 0
+                        val now = renderer.selectSkinshipAffection(t)
+                        log("skinship affection face -> " + now)
+                        // 表情与人物状态绑定：脸 → tierName（好感度A/B/C 待機ポーズ）
+                        try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.setTier && __dyn.setTier(" + now + ")", null) } catch (t2: Throwable) {}
+                    }
                 }
                 hit == "costume" -> {
                     renderer.pressSkinshipButton(1)
-                    // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
-                    // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
-                    requestCostumeMode(true, 280)
+                    // task-48 ②：PC R 排程 wait16(267ms) → kick@267 → hide(skinship_mode 16f) → show(costume_select_mode 26f) = 58f≈967ms；
+                    // flat 原 280ms 才起 hide（=kick+13ms）→ 改 267 与 kick 同拍；hide 16f 完才 show 26f（StageRenderer）
+                    requestCostumeMode(true, 267)
                     // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
@@ -3787,7 +3793,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    requestCostumeMode(false, 280)
+                    // task-48 ②：PC L：wait16(267) → kick(-1) → hide(costume 21f) → show(skinship_mode 21f) = 58f≈967ms
+                    requestCostumeMode(false, 267)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     // 回房间同理：PC 的 kickEmtMove(-1) 也是 x→0 且 zoom→ZoomDef，同一条 650ms 曲线
@@ -5311,7 +5318,8 @@ class MainActivity : AppCompatActivity() {
         }
         // EX541：进新场景记一条 flags 快照（PC addHistory 是每场景一条，上限 historyMax=50）
         if (sceneHist.isEmpty() || sceneHist.last().sceneKey != sceneKey) {
-            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str)))
+            // task-50 B2：带上当时 costume 位快照（PC history.flags.costume_00 = 进入该场景当时；不再取写档时实时 Flow.sys）
+            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str), GameSave.liveCostumeBits()))
             while (sceneHist.size > 50) sceneHist.removeAt(0)
         }
         // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息
@@ -5918,7 +5926,8 @@ class MainActivity : AppCompatActivity() {
     private fun saveCfg(): GameSave.Cfg = GameSave.Cfg(
         setVolBgm.toDouble(), setVolSe.toDouble(), setVolVoice.toDouble(),
         (1f - setMsPerChar / 50f).coerceIn(0f, 1f).toDouble(),
-        (1f - autoWaitMs / 2000f).coerceIn(0f, 1f).toDouble(),
+        // task-46 B1：autoSpeed 用 double 计算（默认 autoWait=1200 → 1.0-0.6=0.4 double → f32 0x3ECCCCCD = PC 0.4f；旧 float 1f-0.6f=0.399999976 差 1ulp）
+        (1.0 - autoWaitMs / 2000.0).coerceIn(0.0, 1.0).toFloat().toDouble(),
         setVolMovie.toDouble(),
         voiceLevels.mapValues { it.value.toDouble() }
     )
@@ -6304,6 +6313,8 @@ class MainActivity : AppCompatActivity() {
         runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
+        // task-51 B5 调试：--ei loadslot N --ei saveafter 1 → 读档 3.2s 后回存同一槽（PC 0001 push→load→save 逐字节用；仅调试）
+        if (dbgInt("saveafter", 0) == 1) ui.postDelayed({ saveSlot(1) }, 3200)
     }
 
     /** pm_saveload 的面板读档：page 0..9 = 手动、10..19 = QUICKLOAD；slot 0..5 */
@@ -6973,7 +6984,8 @@ class MainActivity : AppCompatActivity() {
         USE_WEBGL_CHARACTER = if (intent?.getIntExtra("webfallback", 0) == 1) {
             if (hasNativeSkinAssets()) false else { log("skinship: --ei webfallback 但 assets/eluna 缺失，改用 WebView"); true }
         } else true
-        inSkinshipFromAdv = fromAdv
+        // task-48 ③：--ei fromadv 1 调试时 inSkinshipFromAdv 也要 true（A2 点脸/摸头保护、A5 日志一致）
+        inSkinshipFromAdv = fromAdv || (intent?.getIntExtra("fromadv", 0) == 1)
         // 房间内被挂起/杀进程：SP 里写 sel_skin_XX.ks，冷启动"继续上次"由 loadScene 重进房间
         skinRoomResumeKey = "sel_skin_%02d.ks".format(ScheduleStore.currentDay() - 1)
         AudioPlayer.stopBgm(500)
@@ -7039,27 +7051,33 @@ class MainActivity : AppCompatActivity() {
         val forced = intent?.getIntExtra("like", -1) ?: -1
         // 真的没有任何 isla（既不在 sysflag0 也不在槽位）时按"全解锁"处理 —— 纯移植版没导存档时的兜底。
         val hasSave = hasSkinLikability()
+        // task-46 A4：无存档兜底 saveTier 2→0（PC like=0 → likabilityMax=0；原 2 是纯移植版"全解锁"兜底）
         val tier = when {
             forced in 0..2 -> forced
-            !hasSave -> 2
+            !hasSave -> 0
             like >= 21 -> 2
             like >= 8 -> 1
             else -> 0
         }
+        // task-46 A3/A5 调试：--ei fromadv 1 强制 fromAdv（模拟 ADV/日程进房；无 ADV 流程时用于 emulator 验 fromAdv UI/日志）
+        val advMode = inSkinshipFromAdv
         // EX-PC-align（temp/pc-align；PC override 11515-11532）：fromAdv 进房时 tempLikability=存档档位（koukando=上限 tier，姿态档=tier）；
         // !fromAdv（标题进）→ 0（flat 原本已 0）。--ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先。
         val flatPoseTier = when {
             forced in 0..2 -> forced
-            fromAdv -> tier
+            advMode -> tier
             else -> 0
         }
         val startKoukando = when {
-            fromAdv && forced in 0..2 -> forced
-            fromAdv -> tier
+            advMode && forced in 0..2 -> forced
+            advMode -> tier
             else -> 0
         }
         renderer.setSkinshipAffection(tier, flatPoseTier, startKoukando)
-        log("flatroom: enter tier pc-align fromAdv=" + fromAdv + " saveTier=" + tier + " → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else ""))
+        // task-46 A3：PC setCalendarVar 11539-11556 —— fromAdv → calendar_visible=1/mumber=tempDay/week=tempDay%7（隐藏好感条）；!fromAdv → koukando_visible=1
+        renderer.setSkinshipFromAdv(advMode)
+        renderer.setSkinshipCalendarDay(ScheduleStore.currentDay())
+        log("flatroom: enter tier pc-align fromAdv=" + advMode + " saveTier=" + tier + " → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else "") + (if (advMode) " calendarDay=" + ScheduleStore.currentDay() + " (calendar_visible=1, koukando hidden)" else ""))
         skinSuit = "aa"
         // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）；显式 --es flatcode 时尊重它（flatroom+ab 做 18b A/B）
         if (flatRoomOn && renderer.flatRoomSet()) {
@@ -8602,7 +8620,7 @@ class MainActivity : AppCompatActivity() {
             val hasSave2 = hasSkinLikability()
             val tierNow = when {
                 forcedTier in 0..2 -> forcedTier
-                !hasSave2 -> 2
+                !hasSave2 -> 0
                 likeNow >= 21 -> 2
                 likeNow >= 8 -> 1
                 else -> 0

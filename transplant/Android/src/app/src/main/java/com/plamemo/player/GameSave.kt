@@ -78,7 +78,7 @@ object GameSave {
                 hs.add(linkedMapOf(
                     "scene" to id,
                     "selidx" to e.selIdx,
-                    "flags" to flagsOf(store, e.game, e.str)
+                    "flags" to flagsOf(store, e.game, e.str, e.costumeBits)
                 ))
             }
             gd["historyCount"] = hs.size
@@ -95,7 +95,19 @@ object GameSave {
     /** EX541：一条场景历史 = PC `gamedata0.history[i]`（`history0 = {flags: flags0, scene: i32, selidx: i16}`）
      *  这里存的是**进入该场景那一刻**的 flags 快照（game 的数值 + str 的字符串），不引用活动表。 */
     class HistEntry(val sceneKey: String, var selIdx: Int,
-                    val game: Map<String, Double>, val str: Map<String, String>)
+                    val game: Map<String, Double>, val str: Map<String, String>,
+                    /** task-50 B2：进入该场景那一刻的跨周目 costume 位快照（PC history.flags.costume_00 = 当时值，非写档时实时 sys） */
+                    val costumeBits: Long = 0L)
+
+    /** task-50 B2：当前 Flow.sys 的 costume_* 位图（= PC setArrayFlag("costume", i, 1, 1) 的位）；录制 history 快照用 */
+    fun liveCostumeBits(): Long {
+        var v = 0L
+        for ((k, x) in Flow.sys) if (k.startsWith("costume_") && x != 0.0) {
+            val n = k.removePrefix("costume_").toIntOrNull() ?: continue
+            if (n in 0..31) v = v or (1L shl n)
+        }
+        return v
+    }
 
     /** 最近一次 `apply()` 从存档里读到的场景历史（MainActivity 在 loadScene 里认领） */
     @Volatile var lastHistory: List<HistEntry> = emptyList()
@@ -114,10 +126,11 @@ object GameSave {
      *     我们 Flow 里没有 setArrayFlag，只有 unlockCostume 记的 sys["costume_N"]，这里打包成位图。
      * EX541：[game]/[str] 换成历史快照即可复用（history 每条要带一份进入场景时的 flags）。
      */
-    private fun flagsOf(store: PcSave.Store, game: Map<String, Double>, str: Map<String, String>): LinkedHashMap<String, Any?> {
+    private fun flagsOf(store: PcSave.Store, game: Map<String, Double>, str: Map<String, String>, costumeSnapshot: Long? = null): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
-        var costume = 0L
-        for ((k, v) in Flow.sys) if (k.startsWith("costume_") && v != 0.0) {
+        // task-50 B2：history 用**录制时快照**（costumeSnapshot 非 null）；当前槽位/其它 flags 仍用实时 Flow.sys
+        var costume = costumeSnapshot ?: 0L
+        if (costumeSnapshot == null) for ((k, v) in Flow.sys) if (k.startsWith("costume_") && v != 0.0) {
             val n = k.removePrefix("costume_").toIntOrNull() ?: continue
             if (n in 0..31) costume = costume or (1L shl n)
         }
@@ -194,18 +207,36 @@ object GameSave {
         // 只有快速存档才给 quick；普通手动存档传 null ⇒ 保留旧快照，不覆盖。
         if (quick != null) title0["quickdata"] = quick
 
+        // task-50 B3：rdfile 400 位完整保留 —— 0..rdfileNames(251) 由 Flow.readed 重建；251..399 保留 base 位（PC 导入/未知位不写 0）
+        val oldRf = title0["rdfile"]
+        fun oldBit(i: Int): Boolean = when (oldRf) {
+            is BooleanArray -> oldRf.getOrNull(i) ?: false
+            is List<*> -> (oldRf.getOrNull(i) as? Boolean) ?: (((oldRf.getOrNull(i) as? Number)?.toInt() ?: 0) != 0)
+            is Array<*> -> (oldRf.getOrNull(i) as? Boolean) ?: (((oldRf.getOrNull(i) as? Number)?.toInt() ?: 0) != 0)
+            else -> false
+        }
         val bits = BooleanArray(400)
         for (n in Flow.readed) {
             val i = store.rdfileIndex(n)
             if (i in 0 until 400) bits[i] = true
         }
+        for (i in store.rdfileNames.size until 400) if (oldBit(i)) bits[i] = true
         title0["rdfile"] = bits
 
+        // task-50 B3：rdscene 800 项 —— 0..sceneKeys(716) 按运行时 sceneReaded 重建；716..799 保留 base（越界槽不写 0）
+        val oldRd = title0["rdscene"] as? List<*>
         val rd = ArrayList<Map<String, Any?>>(800)
         for (i in 0 until 800) {
-            val key = store.sceneKeys.getOrNull(i) ?: ""
-            val rec = sceneReaded[key]
-            rd.add(linkedMapOf<String, Any?>("select" to (rec?.getOrNull(0) ?: 0), "text" to (rec?.getOrNull(1) ?: 0)))
+            val key = store.sceneKeys.getOrNull(i)
+            if (key != null) {
+                val rec = sceneReaded[key]
+                rd.add(linkedMapOf<String, Any?>("select" to (rec?.getOrNull(0) ?: 0), "text" to (rec?.getOrNull(1) ?: 0)))
+            } else {
+                val o = oldRd?.getOrNull(i) as? Map<*, *>
+                rd.add(linkedMapOf<String, Any?>(
+                    "select" to ((o?.get("select") as? Number)?.toInt() ?: 0),
+                    "text" to ((o?.get("text") as? Number)?.toInt() ?: 0)))
+            }
         }
         title0["rdscene"] = rd
 
@@ -294,7 +325,9 @@ object GameSave {
                     val name = fk?.toString() ?: return@forEach
                     if (fv is String) str[name] = fv else game[name] = (fv as? Number)?.toDouble() ?: 0.0
                 }
-                out.add(HistEntry(k, (m["selidx"] as? Number)?.toInt() ?: 0, game, str))
+                // task-50 B2：PC 档 history.flags.costume_00 读进 game["costume_00"]；同时作为快照保存（写回原样保留，不再 OR 实时 sys）
+                val cbits = (m["flags"] as? Map<*, *>)?.get("costume_00")?.let { (it as? Number)?.toLong() ?: 0L } ?: 0L
+                out.add(HistEntry(k, (m["selidx"] as? Number)?.toInt() ?: 0, game, str, cbits))
             }
             lastHistory = out
             historyDirty = true
