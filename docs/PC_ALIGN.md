@@ -251,3 +251,23 @@
 - -Suits 15/15：脚本坐标偏移（emulator 2400x1080）FAIL，非代码回退；ad-hoc 真坐标 14 次切换全 PASS；正式 15/15 待平板/修脚本。
 - 未实机：真实 ADV/sel_skin（仅 --ei fromadv 1）；旧 SP voiceVolume 2/3 未迁移；skinPanT0 未量测；平板未装 v6b-v6d。
 - D/E 长期：flick/pointer（~1.5-2 天；PC 无独立 reaction，flat 6x100ms 微动自加待 flick 后移除）；星屑/圈/拖尾官方粒子、口型精化、18b/物理/legs/draglimit。
+
+
+## 十四、EX665（temp/pc-align-3 1–4 批，2026-12-29；已并入 main）
+
+> `e778527`（flick/微动/触摸/帘子）→ `ce89a82`（P1 + 40f/出区/fukivoice/@d40 实证）→ `d869526`（FxRuntime）→ `60233e3`（口型 + R25 P2）；main `60233e3`；full `5F417D2343B663FA2AB5F6A92CB49765` / 1,621,389,569 B；debug `A4BFB4A1DF20D4BFF9C026916E3436FA`；emulator debug accept 7/7（log_r67_accept2）、crash 0；full 安装 emulator MD5 匹配 + 启动正常（r68_full.png）；平板 unauthorized 未装。详见 [EX665_NOTES.md](EX665_NOTES.md)、[R24](R24_eluna_fx_correction.md)、[R25](R25_ex665_fxruntime_review.md)、[R26](R26_ex665_lip_review.md)、R22/R23。
+
+### 已做
+- **flick 绑人物长按/拖**（背景起手仍相机）：7 条 flick diff per-diff 动态权重；PC pollingTracking 全套（base/delay 低通 10/passedFrame、dtl=cos/sin·mag、ofs=head→1 否则 3 + |deg|45..135→+1、tchMulCrnt 5×7、释放 /6）；阈值 `10/5/4/4 × √0.7 = 8.37/4.18/3.35/3.35` 舞台 px（R22 更正 mZoom=0.7）；modeFix 与松手 act 共用；不占 diffVal/lastTagDiff/tagDiffs/endReaction。
+- **微动 6×100ms 默认关**（`--ei reactmicro 1` 才开；18d-2a 自加，PC 无）。
+- **触摸状态机**：hold 300f 必须 modeFix（未 modeFix 挂起，modeFix 后 fire）；出区 30f 清 touchName/isTracking/拖尾；松手 `modeFix && skinReacting` 不重复 fuki/release；**held endReactWait 40f**（>41f≈683ms → endReaction + swipe_effect 跟手、base=当前点、反应中冻 flick）；未按住 150f=2.5s。
+- **FxRuntime 官方粒子**（R24 eluna `emote.rs:6126-6767` 口径）：touch_effect/swipe_effect/swipe_release_effect；sprite=MotionDoc.parts；粒子 trigger1 边沿 N=20 / trigger0 首颗 1.5f；出生 particle=1 圆盘 sqrt(rand)*16×zoom（touch 16 / swipe·release 22.4）、particle=2 ±16；flyDir1 径向/0 发射器角；旋转 rand(amin,amax)；speed raw（`fxvel`）、child×s（`fxchild`）；寿命=child lastTime；inheritOpacity 仅≠0 → star 0.188、L0/L1/L4/L5=1.0；maxNum/出屏 5% 闩锁（`fxdel`）；**content 空 ⇒ 不画不回收**（release L5 t21/L3 t30/L4 t31；`fxlife 1` A/B）；bm 16/17/19(DST_COLOR,ONE_MINUS_SRC_ALPHA)/20；color=-1 当白；层序/创建序；overlay+GL 双路；`--ei fx2 0` 旧近似；release draws 63/103/102/80/20、touch 23/23/23/2/1、drag 六色+flash 1.5f/颗。
+- **口型**：PC SkinVoice 帧计数（首帧 immediate、`end||itvl>5|||Δ|>1.0`、end→0 必发、prev 仅发送更新、itvl 仅发送清零）；hide start/done、reset/enter、退出、换装(flat+legacy) stopFukiTalk 必发 0；ev==null live **单槽 latest pending** + 首 tick 按 frameNow 重放；face_mouth×口パク变量绑定层+type3 已实现（日志核对 @m27→口_怒、@m1/2→口_笑、@m3→口_怒、@m13/9→口_特殊3、@m20→口_哀、@m4/38→口_基礎；**悲しみ=0→口_基礎；口_哀=20@上目不安/@o1 motion_01**）；mesh t=face_talk×12 逐档（0/1/3/4/5→t0/12/36/48/60；icon 0016/0017、frame 插值、mesh null identity）核对；`--ei flatlive 0` 静态口型仅 live（stored）；`--ei flattalk/flatmouth` 调试。
+- **帘子 hide-done resume**（+351ms；remaining 不重置）；**R25 P2**：release/kick/出区/UP 清旧拖尾（fxRt.resetDrag）、overlay 气泡→FX。
+- **真实 ADV 入口**：`--es scene sel_skin_01.ks` → loadScene → openSkinship(fromAdv=true)（ADV 尾 `to_skinship`→sel_skin_XX 同路径）；`fromAdv=true saveTier=2 → koukando=2 poseTier=2 calendarDay=1`；r66_realadv.png=DAY 1/MONDAY+无好感条。整段日程 UI 到日终未走（备注）。
+- **@d40/多 diff 实证**（`--es fukivoice`）：@d40 arm_l pmcl_003 → わくわく loop；取消 `after: diffs=0() lastDiff=loop`（loop keep）；pmch_003 → d45 びっくり(小)/d50 うつむき/d54 ぶりっこ 三 diff 并存；取消 `after: diffs=1(うつむき)`（只移 latest，旧 diff 继续；finished-zero prune）。
+
+### 已知差距 / 未闭合（不得称“官方逐帧一致/口型已对拍”）
+- **FxRuntime 近似**：overlay 的 bm17 加法/bm19 乘算只能叠 overlay 已画或同层（不能点亮角色/场景）；GL 真混合但 FX 在 flat 角色之下（`uioverlay 0` 仅 A/B）；**color 缺省（无 color+bm17）白 vs 0.5 灰待核**（若 0.5 灰则 touch L1/L2、release L0-L2 环偏亮约 2×）；**child/速度是否×1.4 待录屏对拍**（默认按 eluna 不乘，`fxchild/fxvel` 可调）；出屏删点+5% vs eluna 子包围盒 strict；trigger=0 固定 avg、flyDir0=0°（本数据无差）；inheritAngle/tri_volume 未实现（数据全 0）；rapid re-tap 覆盖旧 OneShot；PC 录屏逐帧对拍未做；平板 60fps/GC 性能未测（release 峰 103 draws + 60 parts/帧；emulator 正常）；legacy/fallback 仍旧近似（FxRuntime 仅 flatroom）。
+- **口型**：`flatlive=0` 静态无口型（口型仅 live）；fuki show 17f 不 emit → 首值约滞后 17f（PC 帧 0 起）；mesh 未与官方录屏逐帧对拍；pose 切换基准=仅随 face_talk 时钟（采样器不复位）；“语音停”以 endReaction/hide 近似；close 层仍在 FX 下（PC close 12 最上）；emulator 房间帧 ~10–20fps 导致 emit 调用间隙（真机 60fps 每帧；采样按 frameNow 重放等价）。
+- **验证/环境**：full release 无 canvas 日志 → `accept_skinship.ps1` 需 debug lite（full 仅 MD5/启动/截图验证）；平板 unauthorized/离线未装 EX665、60fps 未验；`-Suits` 正式 15/15 待平板/修脚本；PC 录屏对拍（flick/粒子/口型）未做；`swipeDist/swipeDeg/checkSwipe` 未搬（记录）；legacy 兜底旧阈值/旧近似（`fx2 0`）；save 既有差距（costume 分轨/入史+1/start/playTime/B6 缩略图/纯 Android 0001）未动；旧 SP voiceVolume 未迁移；skinPanT0 未量测；物理/18b/legs/draglimit 入短期。
