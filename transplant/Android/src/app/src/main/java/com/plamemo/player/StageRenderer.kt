@@ -683,6 +683,14 @@ class StageRenderer(
     fun beginFlatFuki() { flatRoom?.beginFlatFuki() }
     fun endFlatReaction() { flatRoom?.endFlatReaction() }
     fun clearFlatTags(why: String) { flatRoom?.clearFlatTags(why) }
+    // EX665：人物起手 flick 拉伸（PC pollingTracking；背景起手仍相机拖动）
+    fun flatFlickDown(zone: String, x: Float, y: Float, moveStage: Float, swStage: Float) {
+        flatRoom?.setFlickThresholds(moveStage, swStage)
+        flatRoom?.flickTouchDown(zone, x, y)
+    }
+    fun flatFlickMove(x: Float, y: Float) { flatRoom?.flickTouchMove(x, y) }
+    fun flatFlickUp() { flatRoom?.flickTouchUp() }
+    fun flatFlickModeFixNow(): Boolean = flatRoom?.flickModeFixNow() ?: false
     fun skinUiOverlayEnabled(): Boolean = skinUiOverlayOn
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {

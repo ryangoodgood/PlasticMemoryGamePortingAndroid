@@ -243,6 +243,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     // EX656：fuki 内联标签（@m 表情 / @d 差分 / @o 动作）—— main 标签并行写全局 vars/controls/targets；diff 标签加性叠加（同官方 _tagMains/_tagDiffs）
     private val tagMains = ArrayList<Timeline>()
     private val tagDiffs = ArrayList<Timeline>()
+    // EX665（PC pollingTracking 11916-11978 / _playTimeline 1923-1942）：7 条 flick diff 的**动态权重**（不占 diffVal/lastTagDiff；直调 _playTimeline(name, ratio)）
+    private val flickLabels = arrayOf("頭部フリック左右", "頭部フリック上下", "頭部フリック傾き", "身体フリック左右", "身体フリック上下", "身体フリック傾き", "フリック特殊変形")
+    private val flickTls = arrayOfNulls<Timeline>(7)
+    private val flickW = FloatArray(7)
+    private var flickStarted = false
     private var tagsApplied = false
     /** EX658：软复位临时 main（RESET_LABEL = motion_表情_頭部_身体初期化；t0=0,t12 hold ⇒ 11 tick 回 0）；播完/下次复位清掉 */
     private var resetTl: Timeline? = null
@@ -283,6 +288,24 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     }
     fun snapDiffWeight(v: Float) { diffWNow = v; diffWFrom = v; diffWTo = v; diffWMs = 0L }
     fun diffWeightNow(): Float = diffWNow
+    /**
+     * EX665：7 条 flick diff（PC pollingTracking 直调 _playTimeline(name, ratio)：diff 已播→setTimelineBlendRatio(ratio)；
+     * 未播→playTimeline(name,3)+blend 0+blendRatio(ratio)；播完下一帧 restart）。幂等；仅 GL 线程调用。
+     */
+    fun beginFlickDiffs() {
+        if (flickStarted) return
+        for (i in 0 until 7) {
+            val tl = buildTimeline(flickLabels[i], true, HashMap()) ?: continue
+            seekTimeline(tl, 0f)
+            flickTls[i] = tl
+            flickW[i] = 0f
+        }
+        flickStarted = true
+        AppLog.i("PMEmote", "flatroom: flick diffs begin (7 条; " + flickLabels.joinToString(",") + "; per-diff dynamic weights)")
+    }
+    /** EX665：每帧由 FlatEmoteRenderer.pollFlick 设置 7 条 flick diff 的权重（PC dtlBrend * tchMulCrnt；可负） */
+    fun setFlickWeights(w: FloatArray) { for (i in 0 until 7) flickW[i] = w[i] }
+    fun flickDebug(): String = "flick=[" + (0 until 7).joinToString(",") { String.format(java.util.Locale.US, "%.3f", flickW[it]) } + "]"
     fun lastEndWasLoopRestart(): Boolean = lastEndLoopRestart
     /** PC-align 调试：tag 现状（endReact 后看残留 main/diff） */
     fun tagDebug(): String = "mains=" + tagMains.size + "(" + tagMains.joinToString(",") { it.name + (if (it in staleTagMains) ":stale" else "") } + ") diffs=" + tagDiffs.size + "(" + tagDiffs.joinToString(",") { it.name } + ") lastDiff=" + (lastTagDiff?.name ?: "loop") + " owned=" + resetOwnedVars.size + " resetTl=" + (if (resetTl != null) 1 else 0)
@@ -720,6 +743,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (d != null && w > 0f) for ((k, v) in d.out) ev[k] = (ev[k] ?: 0f) + v * w
         // EX656：fuki 内联 diff 标签（@d）叠加在 loop diff 之上、clamp/物理之前（官方 playDiff blend=1）
         if (tagDiffs.isNotEmpty() && w > 0f) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * w
+        // EX665：flick diff（7 条）按**每帧动态权重**叠加（PC setTimelineBlendRatio(ratio)；不乘 diffW、不占 tagDiffs/lastTagDiff）
+        if (flickStarted) for (i in 0 until 7) {
+            val ftl = flickTls[i] ?: continue
+            val fw = flickW[i]
+            if (fw != 0f) for ((k, v) in ftl.out) ev[k] = (ev[k] ?: 0f) + v * fw
+        }
         // EX659 淡出分量（EX662 起默认不用；保留机制）
         if (fadingDiffs.isNotEmpty() && w > 0f) {
             val ff = (1f - diffFadeT / 11f).coerceIn(0f, 1f)
@@ -1073,6 +1102,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         val diff = diffState
         if (main != null) progressTimeline(main, 1f)
         if (diff != null) progressTimeline(diff, 1f)
+        // EX665：flick diff 推进（播完 → 从 0 重启，等同 PC 下一帧 _playTimeline 的 playTimeline(name,3)+blend 0→ratio）
+        if (flickStarted) for (i in 0 until 7) {
+            val ftl = flickTls[i] ?: continue
+            progressTimeline(ftl, 1f)
+            if (ftl.finished) seekTimeline(ftl, 0f)
+        }
         // EX656：fuki 标签 main（并行）/ diff（叠加）推进
         if (tagMains.isNotEmpty()) for (i in 0 until tagMains.size) progressTimeline(tagMains[i], 1f)
         if (tagDiffs.isNotEmpty()) for (i in 0 until tagDiffs.size) progressTimeline(tagDiffs[i], 1f)

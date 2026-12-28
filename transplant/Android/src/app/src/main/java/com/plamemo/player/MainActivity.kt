@@ -1031,6 +1031,7 @@ class MainActivity : AppCompatActivity() {
                             // EX253：这次触摸是否"从角色身上开始"（决定拖动拖尾）；离开计时也在这里重置
                             skinPetting = false
                             skinOnChar = false
+                            skinModeFix = false; skinHoldPending = false; skinCharOut = false
                             skinPetOutAt = 0L; skinPetOutMs = 0L
                             dragPendX = 0f; dragPendY = 0f
                             // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
@@ -1077,20 +1078,23 @@ class MainActivity : AppCompatActivity() {
                                     endSkinReaction("touch")
                                     skinTouchZone = null
                                 } else {
-                                    // 从角色身上按下：允许抚摸拖尾（PC touchName != null），且本次触摸不移动角色
+                                    // EX665：从角色身上按下 — 抚摸拖尾 + flick 拉伸（PC touchName != null / baseTouchPos=_pos）；不移动相机
                                     skinPetting = true
                                     skinOnChar = true
+                                    skinModeFix = false; skinHoldPending = false; skinCharOut = false
+                                    val th = flickThresholds()
+                                    renderer.flatFlickDown(z, pd[0], pd[1], th[0], th[1])
                                     val gen = ++skinHoldGen
                                     ui.postDelayed({
                                         if (gen == skinHoldGen && skinTouchZone == z && !skinReacting) {
-                                            skinHoldGen++
-                                            log("skinship: hold 300f → swipe react " + z)
-                                            // EX253：长按转对话 ⇒ 抚摸拖尾让位（PC 的 _kickReaction 同理）
-                                            skinPetting = false
-                                            renderer.stopSkinshipDragFx()
-                                            // PC areaKeepCt≥300：lotReaction(1) + swipe_release_effect
-                                            renderer.startSkinshipSwipeFx(pd[0], pd[1])
-                                            showSkinshipFuki(z, pd[0], pd[1], 1)
+                                            if (skinModeFix) {
+                                                log("skinship: hold 300f → swipe react " + z + " (modeFix)")
+                                                fireSkinHoldKick(z, pd[0], pd[1])
+                                            } else {
+                                                // PC 11189-11250：_kickReaction 在 modeFix 分支才处理 → 未移动先挂起，modeFix 后触发（areaKeepCt≥300 已满）
+                                                skinHoldPending = true
+                                                log("skinship: hold 300f reached but !modeFix → kick pending (PC 11189-11250)")
+                                            }
                                         }
                                     }, 5000)
                                 }
@@ -1215,6 +1219,38 @@ class MainActivity : AppCompatActivity() {
                         // 2026-11-09（交叉检查 N-3/N-4）：`skinDownOnClose` 在 WebView 这条路是死代码（退出键
                         // 在 DOWN 就 return 了，GL 永远收不到），所以按在**任何 UI**上都不许拖：
                         // 退出键 / R / L / 15 格 / 好感度脸 —— 统一用 skinDownOnUi。
+                        // EX665：人物起手（skinOnChar）→ flick 拉伸 + 抚摸拖尾，不移动相机（背景起手仍走下面的相机拖动）
+                        if (renderer.skinshipOpen() && skinOnChar && !skinDownOnClose && !skinDownOnUi && !skinTouchInvalid) {
+                            val pdF = renderer.screenToStage(e.x, e.y)
+                            val nowF = SystemClock.uptimeMillis()
+                            val zNow = renderer.skinshipCharacterZone(pdF[0], pdF[1])
+                            // PC 11173-11187：离开同区累计 30 帧(≈500ms) → touchName=null / isTracking=false（沿用现有 500ms left-zone 保持；出区后本次触摸不再恢复）
+                            if (zNow == null || zNow != skinTouchZone) {
+                                if (skinPetOutAt == 0L) skinPetOutAt = nowF
+                                skinPetOutMs = nowF - skinPetOutAt
+                                if (skinPetOutMs >= 500L && !skinCharOut) {
+                                    skinCharOut = true
+                                    skinPetting = false
+                                    renderer.stopSkinshipDragFx()
+                                    renderer.flatFlickUp()
+                                    skinModeFix = false
+                                    log("skinship: left char 30f → touchName=null; isTracking=0 (+petting off) z=" + (zNow ?: "null"))
+                                }
+                            } else {
+                                skinPetOutAt = 0L; skinPetOutMs = 0L
+                                if (skinPetting && !skinReacting && !skinCharOut) renderer.skinshipDragFx(pdF[0], pdF[1])
+                            }
+                            if (!skinCharOut) {
+                                renderer.flatFlickMove(pdF[0], pdF[1])
+                                if (renderer.flatFlickModeFixNow()) skinModeFix = true
+                                if (skinHoldPending && skinModeFix && !skinReacting && skinTouchZone != null) {
+                                    log("skinship: hold 300f pending → kick at modeFix " + skinTouchZone)
+                                    fireSkinHoldKick(skinTouchZone ?: "", skinTouchDownX, skinTouchDownY)
+                                }
+                            }
+                            if (skinReacting) { skinPetting = false; renderer.stopSkinshipDragFx() }
+                            return@setOnTouchListener true
+                        }
                         if (renderer.skinshipOpen() && !skinDragging && !renderer.skinshipCostumeBusy() &&
                             !skinDownOnClose && !skinDownOnUi) {
                             val dy0 = e.y - downY
@@ -1480,6 +1516,42 @@ class MainActivity : AppCompatActivity() {
                             }
                             val pb = renderer.screenToStage(e.x, e.y)
                             val zDown = skinTouchZone
+                            // EX665：人物起手松手（PC 11256-11286）：同区 → modeFix ? lotReaction(1)+swipe_release_effect : lotReaction(0)；
+                            // 不同区 → 不 fuki、隐藏 effect；清 touchName/isTracking（flick release 后权重衰减到 0）
+                            if (skinOnChar) {
+                                val pb2 = renderer.screenToStage(e.x, e.y)
+                                val zUp2 = if (skinCharOut) null else renderer.skinshipCharacterZone(pb2[0], pb2[1])
+                                val modeFix = skinModeFix
+                                renderer.flatFlickUp()
+                                skinOnChar = false; skinPetting = false; skinModeFix = false; skinHoldPending = false; skinCharOut = false
+                                skinTouchZone = null
+                                skinHoldGen++
+                                skinPetOutAt = 0L; skinPetOutMs = 0L
+                                renderer.stopSkinshipDragFx()
+                                if (zDown != null && zUp2 == zDown) {
+                                    val act = if (modeFix) 1 else 0
+                                    if (!renderer.skinshipIsCostume()) {
+                                        showSkinshipFuki(intent?.getStringExtra("fukizone")?.takeIf { it.isNotEmpty() } ?: zDown, skinTouchDownX, skinTouchDownY, act)
+                                    }
+                                    if (modeFix) {
+                                        // PC：release 同区 && isModeFix && !isReaction → lotReaction(1)+swipe_release_effect
+                                        renderer.startSkinshipSwipeFx(pb2[0], pb2[1])
+                                    }
+                                    if (reactMicroOn) renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
+                                    if (USE_WEBGL_CHARACTER && act == 0) {
+                                        try {
+                                            skinWeb?.evaluateJavascript(
+                                                "window.__native && __native.touch(" + (e.x / skinWebDpr) + "," + (e.y / skinWebDpr) + ")",
+                                                null)
+                                        } catch (t: Throwable) {}
+                                    }
+                                    log("skinship: " + (if (modeFix) "swipe" else "tap") + " " + zDown + " d=" + (pb2[0] - skinTouchDownX).toInt() + "," + (pb2[1] - skinTouchDownY).toInt() + " modeFix=" + (if (modeFix) 1 else 0) + " (PC: release act=isModeFix; flick stretch)")
+                                } else {
+                                    log("skinship: release outside zone (down=" + zDown + " up=" + zUp2 + "; no fuki/effect)")
+                                }
+                                view.requestRender()
+                                return@setOnTouchListener true
+                            }
                             if (skinDragging) {
                                 // PC：抚摸中松手且还在人物上 ⇒ lotReaction(1) + swipe_release_effect
                                 if (skinPetting && renderer.skinshipCharacterZone(pb[0], pb[1]) != null) {
@@ -1538,10 +1610,10 @@ class MainActivity : AppCompatActivity() {
                                     if (act == 1) {
                                         // PC 松手：swipe_release_effect —— 三张图从中心向四面八方炸开（用户要求复刻）
                                         renderer.startSkinshipSwipeFx(skinTouchDownX, skinTouchDownY)
-                                        renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
+                                        if (reactMicroOn) renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
                                         log("skinship: swipe " + zDown + " d=" + dx.toInt() + "," + dy.toInt())
                                     } else {
-                                        renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
+                                        if (reactMicroOn) renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
                                         if (USE_WEBGL_CHARACTER) {
                                             try {
                                                 skinWeb?.evaluateJavascript(
@@ -7274,6 +7346,12 @@ class MainActivity : AppCompatActivity() {
     private var skinPetting = false
     /** EX253：从角色起手的这次触摸**不移动角色**（方案 A：抚摸 vs 背景拖动分开） */
     private var skinOnChar = false
+    // EX665：人物起手 flick 拉伸状态（modeFix=PC isModeFix；holdPending=按住 300f 但未 modeFix → 待 modeFix 触发；charOut=出区 30f 已取消）
+    private var skinModeFix = false
+    private var skinHoldPending = false
+    private var skinCharOut = false
+    /** EX665：--ei reactmicro 1 才开 6×100ms 微动（默认关；PC 无独立 reaction，触摸=fuki+flick 形变） */
+    private val reactMicroOn: Boolean by lazy { intent?.getIntExtra("reactmicro", 0) == 1 }
     private var skinPetOutAt = 0L
     private var skinPetOutMs = 0L
     /** --ei dragms N：把 dragChar 的 JS 下发节流到 N ms（0=不节流），给页面留出 style/paint 时间 */
@@ -8283,6 +8361,31 @@ class MainActivity : AppCompatActivity() {
      * PC endReaction（override.nut:12063-12091）：清文本、停语音、复位表情时间线、回到待机。
      * 触摸事件进来时也会先调它（PC 11300：反应中按下 = 结束反应，不抽新台词）。
      */
+    /**
+     * EX665：人物起手 flick 阈值（PC PosSampler 14143-14184；R21 §5 口径）：
+     * 设备宽度 cm 档 [10,16,20] → move 舞台 px = 10/5/4/4（×mZoom=skinshipCameraScale），swipe 舞台 px = 120/60/48/48。
+     * PC 位置/距离都在舞台坐标（_pos），flat 直接用舞台 px；modeFix 与松手 act 共用同一阈值（PC：release act = isModeFix）。
+     * 例：emulator 2400×1080@~420dpi 宽 ~14.5cm → idx1：move 5 舞台 px（≈10 设备 px）、swipe 60 舞台 px（≈120 设备 px）。
+     */
+    private fun flickThresholds(): FloatArray {
+        val dm = resources.displayMetrics
+        val widthCm = 2.54f * view.width / dm.xdpi.coerceAtLeast(1f)
+        val idx = when { widthCm < 10f -> 0; widthCm < 16f -> 1; widthCm < 20f -> 2; else -> 3 }
+        val moveStage = floatArrayOf(10f, 5f, 4f, 4f)[idx] * renderer.skinshipCameraScale()
+        val swStage = floatArrayOf(120f, 60f, 48f, 48f)[idx]
+        return floatArrayOf(moveStage, swStage)
+    }
+
+    /** EX665：按住 300f（5s）且 modeFix → PC lotReaction(1) + swipe_release_effect + 让位拖尾 */
+    private fun fireSkinHoldKick(zone: String, sx: Float, sy: Float) {
+        skinHoldGen++
+        skinHoldPending = false
+        skinPetting = false
+        renderer.stopSkinshipDragFx()
+        renderer.startSkinshipSwipeFx(sx, sy)
+        showSkinshipFuki(zone, sx, sy, 1)
+    }
+
     private fun endSkinReaction(why: String) {
         if (!skinReacting) return
         skinReacting = false
@@ -8932,7 +9035,14 @@ class MainActivity : AppCompatActivity() {
                     log("flatroom: curtain hold 33ms (PC create+1f; full until hide; switch done at " + (SystemClock.uptimeMillis() - t0) + "ms)")
                     ui.postDelayed({
                         if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
-                        renderer.setSkinshipChanging(false)
+                        // EX665 ⑦（PC mode 3 = show+hold+hide）：hide 期间仍冻结轮换（skinChanging=true），hide done(~350ms) 后才解除+resume；
+                        // 旧：hide start 就 setSkinshipChanging(false) → 比 PC 早 ~350ms resume（r48a: hide start 32.217 → resumed 32.220）
+                        ui.postDelayed({
+                            if (inSkinship) {
+                                renderer.setSkinshipChanging(false)
+                                log("flatroom: curtain hide done (~350ms) → setSkinshipChanging(false) / pose freeze released → standby resume (PC mode 3 ends after hide)")
+                            }
+                        }, 350L)
                         // task-42：换套完成（帘子收起）→ 选中==当前套 → 确认圆圈消失（PC updateCurMot param=0；气泡继续留到 2.6s）
                         // R16：失败回滚（note 非空：新套失败已回滚旧套）不置 same → 保持圆圈（若已有）
                         if (note.isEmpty()) renderer.setSkinshipUniformSameSuit() else log("flatroom: suit rollback note=" + note + " → 不置 same（圆圈保留）")

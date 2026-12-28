@@ -59,6 +59,107 @@ class FlatEmoteRenderer(
         AppLog.i(tag, "flat: react start zone=" + reactZone + " (6 phases x100ms k=1-gi/5; " +
             (if (reactZone == "head") "head_UD+6k head_LR-7k hair_LR-6k face_cheek=1" else "head_UD-13k head_LR+2k hair_LR+9k hair_UD-5k") + ")")
     }
+    // ---- EX665：人物起手 flick 拉伸（PC pollingTracking 11916-11978 + PosSampler 14117-14325 + tchMulList 10325-10370）----
+    // 背景起手仍走相机拖动；只有人物起手（flickOn）才 tracking。释放后 dtlBrend 每帧 -=/6 衰减到 0。
+    @Volatile private var flickOn = false           // touchName != null（人物起手/仍按住）
+    @Volatile private var flickTracking = false     // isTracking（modeFix 后；delayTouchPos 低通 + 权重生效）
+    @Volatile private var flickZone = ""            // touchName 区（head→ofs 1，否则 3）
+    @Volatile private var flickModeFix = false
+    private var flickBaseX = 0f; private var flickBaseY = 0f
+    private var flickDelayX = 0f; private var flickDelayY = 0f
+    private var flickLastX = 0f; private var flickLastY = 0f
+    private var flickDtlX = 0f; private var flickDtlY = 0f
+    private var flickMulOfs = 0
+    private val flickMulCur = FloatArray(7)
+    private var flickLastMs = 0L
+    private var flickMoveTh = 6f      // stage px（modeFix 阈值；PC mSqrMvDist*zoom）
+    private var flickSwDist = 60f     // stage px（PC mSqrSwDist → mag=sqrMag/sw² 满幅）
+    private var flickLogN = 0
+    private val TCH_MUL = arrayOf(
+        floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f),
+        floatArrayOf(0.3f, 0f, 1.0f, -0.2f, 0f, 0f, 0f),
+        floatArrayOf(0f, 1.0f, 0f, 0f, -0.2f, 0f, 0.1f),
+        floatArrayOf(0f, -0.2f, 0f, 1.0f, 0f, 0.3f, 0f),
+        floatArrayOf(0f, -0.2f, 0f, 0f, 1.0f, 0f, 0.1f)
+    )
+    fun setFlickThresholds(moveStage: Float, swStage: Float) {
+        if (moveStage > 0f) flickMoveTh = moveStage
+        if (swStage > 0f) flickSwDist = swStage
+    }
+    /** 人物起手 DOWN（PC 11304-11317）：baseTouchPos=_pos；isTracking=false；delay=base */
+    fun flickTouchDown(zone: String, x: Float, y: Float) {
+        flickOn = true; flickZone = zone; flickTracking = false; flickModeFix = false
+        flickBaseX = x; flickBaseY = y; flickDelayX = x; flickDelayY = y
+        flickLastX = x; flickLastY = y
+        AppLog.i(tag, "flatroom: flick down zone=" + zone + " at " + x.toInt() + "," + y.toInt() +
+            " baseTouchPos=(" + x.toInt() + "," + y.toInt() + ") isTracking=0 (moveTh=" + String.format(java.util.Locale.US, "%.1f", flickMoveTh) + " swDist=" + String.format(java.util.Locale.US, "%.1f", flickSwDist) + " stage)")
+    }
+    /** 人物按住 MOVE（PC 11226-11231）：移动超 mSqrMvDist*zoom → modeFix；首次 modeFix：isTracking=true，delayTouchPos=base */
+    fun flickTouchMove(x: Float, y: Float) {
+        if (!flickOn) return
+        flickLastX = x; flickLastY = y
+        if (!flickModeFix) {
+            val dx = x - flickBaseX; val dy = y - flickBaseY
+            if (dx * dx + dy * dy > flickMoveTh * flickMoveTh) {
+                flickModeFix = true; flickTracking = true
+                flickDelayX = flickBaseX; flickDelayY = flickBaseY
+                AppLog.i(tag, "flatroom: flick modeFix=true → isTracking=1 delayTouchPos=baseTouchPos at " + x.toInt() + "," + y.toInt())
+            }
+        }
+    }
+    /** 释放/出区/取消（PC 11277-11285 / 11179-11182）：touchName=null；isTracking=false；resetMode；dtlBrend 每帧衰减 /6 */
+    fun flickTouchUp() {
+        if (!flickOn && !flickTracking && !flickModeFix) return
+        flickOn = false; flickTracking = false; flickModeFix = false; flickZone = ""
+        AppLog.i(tag, "flatroom: flick release (touchName=null; isTracking=0; dtlBrend -=/6 decay; mulOfs=" + flickMulOfs + ")")
+    }
+    fun flickModeFixNow(): Boolean = flickModeFix
+    fun flickTrackingNow(): Boolean = flickTracking
+    /** 每帧（GL）：PC pollingTracking —— delayTouchPos 低通(delay=10/passedFrame) → dtlBrend=(cos*rad·mag, sin·mag) → tchMulOfs → tchMulCrnt 低通 → 7 权重 */
+    private fun pollFlick(ev: FlatEvaluator) {
+        val now = SystemClock.uptimeMillis()
+        if (flickLastMs == 0L) { flickLastMs = now; return }
+        val passed = ((now - flickLastMs) * 60f / 1000f).coerceIn(1f, 4f)
+        flickLastMs = now
+        val delayRatio = 10f / passed
+        if (flickTracking) {
+            flickDelayX += (flickLastX - flickDelayX) / delayRatio
+            flickDelayY += (flickLastY - flickDelayY) / delayRatio
+            val dx = flickDelayX - flickBaseX; val dy = flickDelayY - flickBaseY
+            val rad = Math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+            val sqr = dx * dx + dy * dy
+            val sw2 = flickSwDist * flickSwDist
+            var mag = 1f
+            if (sw2 > 0f && sqr < sw2) mag = sqr / sw2
+            flickDtlX = Math.cos(rad.toDouble()).toFloat() * mag
+            flickDtlY = Math.sin(rad.toDouble()).toFloat() * mag
+            var ofs = if (flickZone == "head") 1 else 3
+            val deg = Math.abs(rad * 180.0 / Math.PI)
+            if (deg >= 45.0 && deg < 135.0) ofs += 1
+            flickMulOfs = ofs
+        } else {
+            flickDtlX -= flickDtlX / 6f
+            flickDtlY -= flickDtlY / 6f
+        }
+        if (flickMulOfs !in 0..4) flickMulOfs = 0
+        val row = TCH_MUL[flickMulOfs]
+        for (i in 0 until 7) flickMulCur[i] += (row[i] - flickMulCur[i]) / delayRatio
+        val w = FloatArray(7)
+        w[0] = flickDtlX * flickMulCur[0]; w[1] = flickDtlY * flickMulCur[1]; w[2] = flickDtlX * flickMulCur[2]
+        w[3] = flickDtlX * flickMulCur[3]; w[4] = flickDtlY * flickMulCur[4]; w[5] = flickDtlX * flickMulCur[5]
+        w[6] = flickDtlY * flickMulCur[6]
+        ev.setFlickWeights(w)
+        val active = flickTracking || flickDtlX != 0f || flickDtlY != 0f || flickMulCur.any { it != 0f }
+        if (active) {
+            flickLogN++
+            if (flickLogN % 12 == 0) AppLog.i(tag, "flatroom: flick track=" + (if (flickTracking) 1 else 0) + " ofs=" + flickMulOfs +
+                " dtl=(" + String.format(java.util.Locale.US, "%.3f", flickDtlX) + "," + String.format(java.util.Locale.US, "%.3f", flickDtlY) + ")" +
+                " w=" + ev.flickDebug() + " (PC dtlBrend*tchMulCrnt; 7 flick diffs)")
+        } else if (flickLogN > 0) {
+            flickLogN = 0
+            AppLog.i(tag, "flatroom: flick decay done (weights→0; dtlBrend=0)")
+        }
+    }
     // ---- EX656：fuki 内联标签 @m/@d/@o（官方 index.html playFukiTag：mien→main 并行、diff→diff 叠加、old→main；结束 stopTagTimelines + 复位）----
     // onSkinshipFukiTag 回调可能在 overlay(UI) 线程或 GL 线程 → 统一入队，由 GL 线程 drainFlatOps() 执行，不跨线程改 HashMap。
     private val pendingFlatOps = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
@@ -1315,6 +1416,9 @@ class FlatEmoteRenderer(
             val ev = eval
             if (ev != null) {
                 try {
+                    // EX665：flick diff（7 条）幂等开始 + 每帧 pollingTracking（权重先于 stepOne 的 refreshEv 生效）
+                    ev.beginFlickDiffs()
+                    pollFlick(ev)
                     val te0 = System.nanoTime()
                     liveSteps = 0
                     if (liveStop <= 0 || evTick < liveStop) {
