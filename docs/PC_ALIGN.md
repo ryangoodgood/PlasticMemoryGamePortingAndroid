@@ -293,6 +293,8 @@
 - **`-Suits` 15/15 PASS**（平板，正式；`r69_tablet_suits.log`）；**`accept flat` 7/7 PASS**（平板，正式；`r70_tablet_accept_flat.log`）；设备 base.apk MD5=`9411676c…` 与本地一致。
 - 结论：EX666 在平板 60fps 稳定；触摸/拖尾/release 无 jank（over32=0）。
 
+- **R27 复核**：4 项修改正确/低风险/无行为回归（flick 偏差 ≤0.06°/≤0.003°；parts 缓存局部只读；Rect 仅 UI 线程）→ 通过；evidence 补档 `r71_tablet_perf_ex666.txt`（frame/live/fxreport/flick decay）、`r72_tablet_md5.txt`、`r73_tablet_crash.txt`；小疑点 `hidden=2` 计数待 writer 核（不阻塞）。
+
 ### 仍未闭合（承 §十四/R26）
 - 平板逐项复验：面板 16f 排程、门控 12s、fromADV 真实日程、口型逐帧、flick 观感/PC 录屏对拍；平板 perf 仅在 room idle/touch/drag/release 采样（`frame` 256 窗口），未做长时间 GC/热稳定测试；emulator 旧实例慢的原因未定位到具体宿主资源（重启即恢复）。
 - Fx/口型/存档/验证其余差距同 §十四、[短期计划.md](短期计划.md) §G/§I。
