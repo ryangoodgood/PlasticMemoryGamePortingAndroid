@@ -1,6 +1,10 @@
-# PC 口径临时包（temp/pc-align）改动与未对齐项
+# 扁平运行时 PC 对齐记录（EX662→EX663；temp/pc-align 已并入 main）
 
-- 分支：`temp/pc-align`（从 main EX662 `55e614a` 切出；**不改 main**）；日期 2026-12-27/28；debug lite `E6BD1864…`（最终以消息 md5 为准）。
+> 2026-12-28：`temp/pc-align`（含本文件全部 PC 口径：fromAdv/退出/缓动/帘子/圆圈/endReact/动作轮换/tag 重播）已并入 `main` → **EX663**；本文件保留对齐过程、证据与残余差异清单（未对齐项）。存档结论：**兼容（可互读，非逐字节一致）**，见 R17。
+
+## 一、临时包阶段记录（2026-12-27/28）
+
+- 分支：`temp/pc-align`（从 main EX662 `55e614a` 切出；已于 2026-12-28 合并进 main → EX663）；日期 2026-12-27/28。
 - 目的：用户要“临时包，看扁平运行时与 PC 完全对齐的情况，安装到平板”。本分支只把 flat 往 PC 口径改；WebGL 口径差异不再优先。
 - 依据源码：`work/script_src/override.nut`、`basicpicture.nut`（PC）；flat `MainActivity.kt / StageRenderer.kt / FlatEmoteRenderer.kt / FlatEval.kt`。
 

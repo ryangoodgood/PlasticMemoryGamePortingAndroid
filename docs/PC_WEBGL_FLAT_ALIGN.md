@@ -1,4 +1,6 @@
-# PC / WebGL / flat 运行时对齐核对表（EX662）
+# PC / WebGL / flat 运行时对齐核对表（EX662 时点）
+
+> 注：本文是 EX662 时点快照（当时 flat 向 WebGL 对齐）。2026-12-28 起 `main`=EX663 已改为 **PC 口径**（见 [PC_ALIGN.md](PC_ALIGN.md)）；下方“PC vs WebGL 分歧/未改”仍可作参考。
 
 - 日期：2026-12-27（EX662，基于 EX661 commit `161e35f` + 本次改动）
 - 目的：用户“webGL 与 PC 一致，把扁平运行时的数据向 PC/WebGL 对齐，有三者不一样的地方跟我说”。
