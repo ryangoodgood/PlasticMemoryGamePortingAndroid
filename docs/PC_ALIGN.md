@@ -37,16 +37,16 @@
 
 | 项 | PC | flat（temp/pc-align） | 说明 |
 |----|----|----------------------|------|
-| reaction 表现 | 官方 reaction 帧动作+表情 | 6×100ms 微动近似（EX656 起未变） | **未搬**（缺失功能，非 timing） |
+| 触摸反应（更正） | **PC 无独立 reaction 帧资源**；触摸 = fuki 气泡/语音/口型 + fuki 内联 @m/@d/@o（已搬+对齐）+ 按住拖动 flick 形变（pollingTracking 7 条 diff，未搬）+ motSwEff 粒子 | flat 6×100ms 微动=移植自加（PC 无）；flick 未搬；fuki 标签已对齐 | flick 需 per-diff 动态权重+tracking（~1.5–2 天）；粒子长期；微动待 flick 后移除 |
 | flick / pointer 跟手 | override 11916-11978；WebGL __native.pointer/__dyn.flick | 未搬（仅拖拽 charDx/Dy+相机） | **未搬**（缺失功能） |
 | 换装 334ms diff 淡出完整性 | 完整 334ms fadeOut 旧 diffVal（旧模型在 333 销毁） | 淡出作用于旧 eval 到 switch 时刻（elapsed 237–338ms<334 → 通常未走完即被新 eval weight 0 取代；cut 时 w≈0.1–0.3，小台阶） | R13 记录；要严格需延迟 switch 到 ≥333 或旧 eval 保留到 hide（复杂/风险，未做） |
 | 换模型时刻 | show 完 333ms 才 destruct/create | switch 在 elapsed 180–338ms（帘子约 54–100% 时换） | 记录；帘子全落后 hide 仍 366ms 起（max(333,elapsed)+33） |
 | 500ms 淡入起点 | updateCurMot 在换套时（≈333ms）开始 blend 500 | hide 起点（max(333,elapsed)+33，通常 366ms；慢机 531ms） | R13 要求移到 hide/cut；比 PC 晚 ~33ms（设备） |
 | 新句/双复位旧 tag main | PC 旧 main 残留：共享变量命令被 RESET/pose 接管后不生效（等效） | stale 规则：owned 变量 skip；非 owned 残留继续 | ≈PC；非 owned 残留极少数变量 |
 | @d 多 diff | PC 只停最新 diffVal（旧 tag diff 残留继续） | 同 PC：只移除 lastTagDiff；更早 tagDiffs 继续 | 对齐（PC 口径） |
-| fromAdv 点脸改档 | PC 仅 !fromAdv 响应键盘左/右(32/16)；fromAdv 不可改 | flat selectSkinshipAffection 未保护，fromAdv 仍可改/降档 | → [短期计划](短期计划.md) A2 |
-| fromAdv UI | PC fromAdv 显示日历并隐藏好感条（setCalendarVar） | flat 恒显示好感条 | → 短期计划 A3 |
-| fromAdv 无存档兜底 | PC 无存档 like=0 → C 档 | flat 兜底 tier=2 | → 短期计划 A4 |
+| fromAdv 点脸改档 | PC 仅 !fromAdv 响应键盘左/右(32/16)；fromAdv 不可改 | **temp v6b 已做**：双保护（点脸 ignored、摸头不加）；normal 正常 | 待合并 main；平板复核 |
+| fromAdv UI | PC fromAdv 显示日历并隐藏好感条 | **temp v6b 已做**：calendar_visible/mumber/week；DAY/MONDAY 实拍；好感条隐藏 | 待合并 main；平板复核 |
+| fromAdv 无存档兜底 | PC 无存档 like=0 → C 档 | **temp v6b 已做**：!hasSave→0（fresh 实测 C）；lite legacy 迁移例外 | 待合并 main；full 新装复核 |
 | ±1 键 | **不算差异**：PC 无界面 −1/+1 按钮；override 11081/11090 是键盘左/右(32/16)（!dbgTimelineMode && !fromAdv），键盘/调试性质 | flat 无 ±1 按钮；点脸直选为移植交互 | 2026-12-28 用户更正；见短期计划 A |
 | draglimit | PC 夹取 | 默认 1 近似；2 实验近似 | 记录 |
 | 18b 残差 | 官方 | C00 t181 UD max11/>8=3、A01 t16 等；legs zone 默认取景在屏外 | 记录（见 S3_2_NOTES §6-10） |
@@ -203,3 +203,31 @@
   · rand#2 pose 0 (wait 5000) → C00；rand#3 pose 3 (wait 9000; prev=3; list=[0,1,2,-1,4]) → C03；rand#4 pose 1 (wait 9000; list=[0,-1,2,3,4]) → C01；rand#5 pose 0 (wait 5000) → C00；**5 次出现 0/0/3/1/0（非 0 多次）** ✓；
   · 每次均 `flatroom: on ... poseRotate=1` + `flatroom: pose -> N (…; init random PC createEmtObj getStandbyTimeline; wait=…; lotCt=1; base=4; …)` + `standby wait … (init; …)` + `timelines main=好感度C待機ポーズNN` 与随机 pose 一致 ✓；
   · fixed0（`--ei flatpose 0`）：`poseRotate=0`、无 `init random` 日志、`timelines main=好感度C待機ポーズ00` ✓；crash=0。
+
+
+## 十二、R18 / temp/pc-align-2（v6/v6b）更正与新发现（2026-12-28）
+
+> 分支 temp/pc-align-2（从 main c26e8ce 切出）：42635c5（第一批）→ dea34c0（第二批）；full 临时包 A64E727E / 1,621,362,350；emulator accept 7/7、crash 0；**main 未合并**（等平板验证）。
+
+### 1. 口径更正
+- **reaction 真相**：PC **没有独立 reaction 帧动作/表情**资源（isla_timeline 只有 mien/diff/old；react=0）。PC 触摸 = fuki 气泡/文本/语音/口型（文本内联 @m/@d/@o = 官方反应动作/表情，flat 已搬+对齐）+ 按住拖动 **flick 形变**（pollingTracking 11916-11978，7 条 diff：頭部フリック左右/上下/傾き、身体フリック左右/上下/傾き、フリック特殊変形；tchMulList 5×7；hit_head→ofs1 否则 3；|deg|45..135→+1；低通 delay=10/frame；释放 /6；仅 mode 0/2）+ motSwEff 粒子。**flat 6×100ms 微动是移植自加（PC 无）**，待 flick 实现后移除/替换；flick 未搬（~1.5–2 天：FlatEval per-diff 动态权重 + tracking 采样）。
+- **kick 延迟**：PC 42f≈700ms 说法**无依据**；PC changeCostumeMode/changeSkinshipMode = 16×wait（267ms）→ kickEmtMove（40f≈667ms）；flat 267ms 正确，不改。
+- **面板排程（新发现，temp v6b 已修）**：PC R：wait16→kick@16→hide(skinship_mode 16f)→show(costume 26f)=58f≈967ms；L：wait16→kick→hide(costume 21f)→show(skinship_mode 21f)=58f；flat 旧：hide[0,16]→kick→show[16,42]=42f≈700ms（hide 在 wait 内、展开提前 16f）→ v6b：R hide 与 kick 同拍 267、L 等满 hide 21f 再 show；实测 R/L press→done ≈1007–1024ms（含 input 延迟；标称 967）。
+- **轮换门控（更正 R17 §9）**：PC **换装选择面板 = mode 0 → 轮换/计时照常**；仅 **mode 3（换套帘）** 不轮换/不扣 wait。flat v5 的 skinCostume||skinChanging 面板期间也冻结 = 与 PC 不一致；v6b 改为**仅 skinChanging**（面板停留 12s 实测正常 rotate；帘子 frozen remaining→resumed 按新 wait）。
+- ±1 键：不算差异（已更正 c26e8ce）。
+- tag 清理（v6b）：finished main 移除（stale 同步清）；finished 且 out≈0 的 diff 移除（终值非 0 保留）；日志 tag prune finished mains=N。
+
+### 2. temp/pc-align-2 已完成（待验证后合并）
+- A2 fromAdv 禁点脸/摸头（双保护；点脸 ignored、摸头 fuki 正常、normal 正常）；
+- A3 fromAdv 日历+隐藏好感条（DAY 1/MONDAY 实拍 r46_fromadv；好感条隐藏；标题/普通=蓝脸+刻度）；
+- A4 无存档兜底 2→0（--ei fresh 1 / fresh+fromadv 实测 saveTier=0/isla=0/C；lite legacy SP+unlocks 迁移仍 A 档=例外）；
+- A5 --ei fromadv 1 等价验证；真实 ADV/sel_skin→openSkinship(fromAdv=true) 未走；
+- B1 configDefaults 36→51（voiceETC=1 等；autoSaveMode=1/bgmDownLevel=0.5 原有）+ autoSpeed double→0.4f（0x3ECCCCCD）；字节核对 autoSpeed/voiceETC/voiceMainChar=PC；旧 SP voiceVolume 2/3 覆盖 0.6 例外（记录）；
+- ring 102f→103f；面板 16f 排程；轮换门控仅帘子；inSkinshipFromAdv=advMode；tag prune。
+
+### 3. 仍未做（合并前/后续）
+- 真实 ADV 流程实机验收；A4 full 新装/清档复核；
+- B2 history scene 索引/flags 快照；B3 rdscene 越界/rdfile 251；B5 0001 样本/逐字节回写；B6 缩略图真机；
+- @d40/多 diff 设备实测（数据已定位：hit_arm_l[2] @d40 わくわく loop；hit_head[2] @d45/@d50/@d54；r48b 28/30 次未命中坐标）；
+- 旧 SP voiceVolume 2/3→0.6 迁移（或记录）；
+- D flick/pointer（~1.5–2 天）；E 星屑/圈/拖尾官方粒子、口型精化、18b/物理/legs/draglimit（长期）。
