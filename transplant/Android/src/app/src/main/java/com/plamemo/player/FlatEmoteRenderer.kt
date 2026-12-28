@@ -115,6 +115,8 @@ class FlatEmoteRenderer(
     }
     fun flickModeFixNow(): Boolean = flickModeFix
     fun flickTrackingNow(): Boolean = flickTracking
+    /** PC 11217：baseTouchPos = _pos（held 40f 收尾后 flick 从当前位置重新起算；delayTouchPos/isTracking 不动） */
+    fun flickResetBase(x: Float, y: Float) { flickBaseX = x; flickBaseY = y }
     /** 每帧（GL）：PC pollingTracking —— delayTouchPos 低通(delay=10/passedFrame) → dtlBrend=(cos*rad·mag, sin·mag) → tchMulOfs → tchMulCrnt 低通 → 7 权重 */
     private fun pollFlick(ev: FlatEvaluator) {
         val now = SystemClock.uptimeMillis()

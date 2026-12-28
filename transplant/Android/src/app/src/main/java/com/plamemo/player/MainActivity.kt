@@ -1027,6 +1027,7 @@ class MainActivity : AppCompatActivity() {
                             val z = if (costumeUi) null else renderer.skinshipCharacterZone(pd[0], pd[1])
                             skinTouchZone = z
                             skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
+                            skinTouchCurX = pd[0]; skinTouchCurY = pd[1]
                             skinTouchOutMs = 0L; skinTouchOutAt = 0L
                             // EX253：这次触摸是否"从角色身上开始"（决定拖动拖尾）；离开计时也在这里重置
                             skinPetting = false
@@ -1082,6 +1083,7 @@ class MainActivity : AppCompatActivity() {
                                     skinPetting = true
                                     skinOnChar = true
                                     skinModeFix = false; skinHoldPending = false; skinCharOut = false
+                                    skinEndReactAt = 0L; skinHeldTrail = false
                                     val th = flickThresholds()
                                     renderer.flatFlickDown(z, pd[0], pd[1], th[0], th[1])
                                     val gen = ++skinHoldGen
@@ -1089,7 +1091,7 @@ class MainActivity : AppCompatActivity() {
                                         if (gen == skinHoldGen && skinTouchZone == z && !skinReacting) {
                                             if (skinModeFix) {
                                                 log("skinship: hold 300f → swipe react " + z + " (modeFix)")
-                                                fireSkinHoldKick(z, pd[0], pd[1])
+                                                fireSkinHoldKick(z, skinTouchCurX, skinTouchCurY)
                                             } else {
                                                 // PC 11189-11250：_kickReaction 在 modeFix 分支才处理 → 未移动先挂起，modeFix 后触发（areaKeepCt≥300 已满）
                                                 skinHoldPending = true
@@ -1222,6 +1224,7 @@ class MainActivity : AppCompatActivity() {
                         // EX665：人物起手（skinOnChar）→ flick 拉伸 + 抚摸拖尾，不移动相机（背景起手仍走下面的相机拖动）
                         if (renderer.skinshipOpen() && skinOnChar && !skinDownOnClose && !skinDownOnUi && !skinTouchInvalid) {
                             val pdF = renderer.screenToStage(e.x, e.y)
+                            skinTouchCurX = pdF[0]; skinTouchCurY = pdF[1]
                             val nowF = SystemClock.uptimeMillis()
                             val zNow = renderer.skinshipCharacterZone(pdF[0], pdF[1])
                             // PC 11173-11187：离开同区累计 30 帧(≈500ms) → touchName=null / isTracking=false（沿用现有 500ms left-zone 保持；出区后本次触摸不再恢复）
@@ -1241,12 +1244,33 @@ class MainActivity : AppCompatActivity() {
                                 if (skinPetting && !skinReacting && !skinCharOut) renderer.skinshipDragFx(pdF[0], pdF[1])
                             }
                             if (!skinCharOut) {
-                                renderer.flatFlickMove(pdF[0], pdF[1])
+                                // R22：PC 11202-11206：反应中（isReaction）在 posSampler.setSample 之前 return → 不更新追踪位置（flick 冻结，delay 继续收敛到上次采样）
+                                if (!skinReacting) renderer.flatFlickMove(pdF[0], pdF[1])
                                 if (renderer.flatFlickModeFixNow()) skinModeFix = true
                                 if (skinHoldPending && skinModeFix && !skinReacting && skinTouchZone != null) {
                                     log("skinship: hold 300f pending → kick at modeFix " + skinTouchZone)
-                                    fireSkinHoldKick(skinTouchZone ?: "", skinTouchDownX, skinTouchDownY)
+                                    fireSkinHoldKick(skinTouchZone ?: "", skinTouchCurX, skinTouchCurY)
                                 }
+                            }
+                            // EX665 P1（PC 11202-11218）：按住且反应已出；文本/语音结束后 endReactWait 40f(≈667ms) → endReaction + motSwEff.play("swipe_effect") 跟手
+                            if (skinReacting && !skinCharOut && skinFukiDoneAt > 0L && nowF >= skinFukiDoneAt) {
+                                if (skinEndReactAt == 0L) {
+                                    skinEndReactAt = nowF
+                                    log("skinship: held endReactWait 40f start (text/voice done; wait 683ms=41f; PC 11210-11214)")
+                                } else if (nowF - skinEndReactAt >= 683L) {   // PC endReactWaitCt > 40 → 41f≈683ms
+                                    skinEndReactAt = 0L
+                                    endSkinReaction("held40f")
+                                    skinHeldTrail = true
+                                    skinPetting = false
+                                    renderer.flatFlickResetBase(pdF[0], pdF[1])   // PC 11217 baseTouchPos=_pos（flick 从当前位置重新起算）
+                                    log("skinship: held endReactWait 40f expired → endReaction + swipe_effect (motSwEff.play(swipe_effect), baseTouchPos=pos) at " + pdF[0].toInt() + "," + pdF[1].toInt())
+                                }
+                            } else if (!skinReacting && skinEndReactAt != 0L) {
+                                skinEndReactAt = 0L
+                            }
+                            if (skinHeldTrail && !skinReacting && !skinCharOut) {
+                                // PC：endReaction 后 motSwEff.play("swipe_effect") 循环、跟手（拖尾/环 发射器）
+                                renderer.skinshipDragFx(pdF[0], pdF[1])
                             }
                             if (skinReacting) { skinPetting = false; renderer.stopSkinshipDragFx() }
                             return@setOnTouchListener true
@@ -1524,18 +1548,24 @@ class MainActivity : AppCompatActivity() {
                                 val modeFix = skinModeFix
                                 renderer.flatFlickUp()
                                 skinOnChar = false; skinPetting = false; skinModeFix = false; skinHoldPending = false; skinCharOut = false
+                                skinHeldTrail = false; skinEndReactAt = 0L
                                 skinTouchZone = null
                                 skinHoldGen++
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
                                 renderer.stopSkinshipDragFx()
                                 if (zDown != null && zUp2 == zDown) {
                                     val act = if (modeFix) 1 else 0
-                                    if (!renderer.skinshipIsCostume()) {
-                                        showSkinshipFuki(intent?.getStringExtra("fukizone")?.takeIf { it.isNotEmpty() } ?: zDown, skinTouchDownX, skinTouchDownY, act)
-                                    }
-                                    if (modeFix) {
-                                        // PC：release 同区 && isModeFix && !isReaction → lotReaction(1)+swipe_release_effect
-                                        renderer.startSkinshipSwipeFx(pb2[0], pb2[1])
+                                    if (modeFix && skinReacting) {
+                                        // PC 11263-11273：同区松手 && isModeFix && isReaction → 不抽新台词、不播 release（反应保持到它自己收尾）
+                                        log("skinship: release while isReaction && modeFix → no fuki/no release (PC 11263-11273) " + zDown)
+                                    } else {
+                                        if (!renderer.skinshipIsCostume()) {
+                                            showSkinshipFuki(intent?.getStringExtra("fukizone")?.takeIf { it.isNotEmpty() } ?: zDown, skinTouchDownX, skinTouchDownY, act)
+                                        }
+                                        if (modeFix) {
+                                            // PC：release 同区 && isModeFix && !isReaction → lotReaction(1)+swipe_release_effect
+                                            renderer.startSkinshipSwipeFx(pb2[0], pb2[1])
+                                        }
                                     }
                                     if (reactMicroOn) renderer.playSkinshipReaction(if (zDown.startsWith("arm")) "arm" else if (zDown == "legs") "body" else zDown)
                                     if (USE_WEBGL_CHARACTER && act == 0) {
@@ -7350,6 +7380,13 @@ class MainActivity : AppCompatActivity() {
     private var skinModeFix = false
     private var skinHoldPending = false
     private var skinCharOut = false
+    // EX665 P1（PC 11210-11218）：按住且反应已出 → 文本/语音结束后 endReactWait 40f(≈667ms) → endReaction + motSwEff.play("swipe_effect") 跟手
+    private var skinFukiDoneAt = 0L
+    private var skinEndReactAt = 0L
+    private var skinHeldTrail = false
+    /** EX665 P2：当前手指舞台坐标（hold kick / release 用当前点，不是 DOWN 点；PC setCoord 跟手） */
+    private var skinTouchCurX = 0f
+    private var skinTouchCurY = 0f
     /** EX665：--ei reactmicro 1 才开 6×100ms 微动（默认关；PC 无独立 reaction，触摸=fuki+flick 形变） */
     private val reactMicroOn: Boolean by lazy { intent?.getIntExtra("reactmicro", 0) == 1 }
     private var skinPetOutAt = 0L
@@ -8234,6 +8271,22 @@ class MainActivity : AppCompatActivity() {
         skinSuit.getOrNull(1)?.let { (it - 'a').coerceIn(0, 14) } ?: 0
 
     /** PC lotReaction（override.nut:12184-12276）：common / special / normal 三路抽选 + tap/swipe 偏移。 */
+    /** task-65 调试：在 skinship_text JSON 里按 voice 递归查找条目（--es fukivoice 用；绕过 lot 抽签） */
+    private fun findFukiByVoice(j: org.json.JSONObject, voice: String): org.json.JSONObject? {
+        for (k in j.keys()) {
+            val v = j.opt(k)
+            if (v is org.json.JSONArray) {
+                for (i in 0 until v.length()) {
+                    val o = v.optJSONObject(i) ?: continue
+                    if (o.optString("voice", "") == voice) return o
+                }
+            } else if (v is org.json.JSONObject) {
+                findFukiByVoice(v, voice)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun showSkinshipFuki(zone: String, sx: Float, sy: Float, act: Int = 0) {
         val j = loadSkinTextJson() ?: return
         val lot = loadSkinLotJson()
@@ -8250,7 +8303,18 @@ class MainActivity : AppCompatActivity() {
         }
         var e: org.json.JSONObject? = null
         var src = "normal"
-        if (lot != null) {
+        // task-65 调试（Lead）：--es fukivoice pmcl_003 / pmch_003 → 绕过 lot 抽签直接按 voice 选条目（@d40/多 diff 实测；zone/act 仍由 fukizone/触摸决定）
+        val forceVoice = intent?.getStringExtra("fukivoice")?.takeIf { it.isNotEmpty() }
+        if (forceVoice != null) {
+            e = findFukiByVoice(j, forceVoice)
+            if (e != null) {
+                src = "debug-voice"
+                log("skinship: fukivoice=" + forceVoice + " 强制选中（绕过 lot 抽签；text=" + e.optString("text", "").take(24) + "）")
+            } else {
+                log("skinship: fukivoice=" + forceVoice + " 未找到 → 回退正常抽签")
+            }
+        }
+        if (e == null && lot != null) {
             val cmnW = lot.optJSONObject("tbl_cmn")?.optJSONArray(group)
             if (lotExec(cmnW) == 0) {
                 src = "common"
@@ -8350,6 +8414,9 @@ class MainActivity : AppCompatActivity() {
         skinReacting = true
         skinReactEnd?.let { ui.removeCallbacks(it) }
         val voiceMs = if (vfrm > 0) vfrm * 16.67 else 3000.0
+        // EX665 P1：按住 40f 收尾的"文本/语音结束"时点（fukiStat>=3 + 文本空 + 语音停 的近似：取 max(打字全长, 语音长)）
+        skinFukiDoneAt = SystemClock.uptimeMillis() + maxOf(ms.toLong(), voiceMs.toLong())
+        skinEndReactAt = 0L
         val end = Runnable {
             if (skinReacting) endSkinReaction("timeout")
         }
@@ -8363,15 +8430,17 @@ class MainActivity : AppCompatActivity() {
      */
     /**
      * EX665：人物起手 flick 阈值（PC PosSampler 14143-14184；R21 §5 口径）：
-     * 设备宽度 cm 档 [10,16,20] → move 舞台 px = 10/5/4/4（×mZoom=skinshipCameraScale），swipe 舞台 px = 120/60/48/48。
-     * PC 位置/距离都在舞台坐标（_pos），flat 直接用舞台 px；modeFix 与松手 act 共用同一阈值（PC：release act = isModeFix）。
-     * 例：emulator 2400×1080@~420dpi 宽 ~14.5cm → idx1：move 5 舞台 px（≈10 设备 px）、swipe 60 舞台 px（≈120 设备 px）。
+     * 设备宽度 cm 档 [10,16,20] → move 舞台 px = 10/5/4/4，swipe 舞台 px = 120/60/48/48。
+     * R22 更正：PC PosSampler.mZoom = listOfsBase[0].zoom = ZoomDef[0] = **0.7**（10648 setZoom；Room 不是 1.0）；
+     * checkDistance 用 mSqrMvDist*mZoom → 有效 modeFix 阈值 = moveDist×√0.7 = ×0.83666（idx0..3: 8.37/4.18/3.35/3.35 舞台 px）；
+     * swipe(swDist) 不乘 zoom。modeFix 与松手 act 共用同一阈值（PC：release act = isModeFix）。
+     * 例：emulator 2400×1080@~420dpi 宽 ~14.5cm → idx1：move 4.18 舞台 px（≈10.4 设备 px）、swipe 60 舞台 px。
      */
     private fun flickThresholds(): FloatArray {
         val dm = resources.displayMetrics
         val widthCm = 2.54f * view.width / dm.xdpi.coerceAtLeast(1f)
         val idx = when { widthCm < 10f -> 0; widthCm < 16f -> 1; widthCm < 20f -> 2; else -> 3 }
-        val moveStage = floatArrayOf(10f, 5f, 4f, 4f)[idx] * renderer.skinshipCameraScale()
+        val moveStage = floatArrayOf(10f, 5f, 4f, 4f)[idx] * 0.83666f
         val swStage = floatArrayOf(120f, 60f, 48f, 48f)[idx]
         return floatArrayOf(moveStage, swStage)
     }
@@ -8393,6 +8462,7 @@ class MainActivity : AppCompatActivity() {
         skinReactEnd = null
         voiceGen++                       // 掐掉还在播的台词
         runCatching { AudioPlayer.stopVoice() }
+        skinFukiDoneAt = 0L; skinEndReactAt = 0L
         try {
             renderer.hideSkinshipFuki()
             // EX656：flat 生效 → 清 tag 并把基础态复位（官方 endReact：stopTagTimelines + RESET_LABEL + loop + playPose）；legacy/回退仍发页面 reactEnd

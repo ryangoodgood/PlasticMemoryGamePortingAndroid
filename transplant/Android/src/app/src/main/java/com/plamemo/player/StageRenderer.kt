@@ -691,6 +691,7 @@ class StageRenderer(
     fun flatFlickMove(x: Float, y: Float) { flatRoom?.flickTouchMove(x, y) }
     fun flatFlickUp() { flatRoom?.flickTouchUp() }
     fun flatFlickModeFixNow(): Boolean = flatRoom?.flickModeFixNow() ?: false
+    fun flatFlickResetBase(x: Float, y: Float) { flatRoom?.flickResetBase(x, y) }
     fun skinUiOverlayEnabled(): Boolean = skinUiOverlayOn
     fun flatRoomTierWanted(): Int = if (flatTierOverride >= 0) flatTierOverride else flatTierCur
     fun setFlatRoom(ctx: android.content.Context, code: String, pose: Int, blinkOn: Boolean = true, physOn: Boolean = true, exp: Int = 0, live: Boolean = false, liveStop: Int = 0, clockOn: Boolean = false, tier: Int = 0, tierOverride: Int = -1, poseFixed: Boolean = false) {
