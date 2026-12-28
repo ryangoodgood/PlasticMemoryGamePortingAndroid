@@ -1,6 +1,6 @@
 # 扁平运行时 PC 对齐记录（EX662→EX663；temp/pc-align 已并入 main）
 
-> 2026-12-28：`temp/pc-align`（含本文件全部 PC 口径：fromAdv/退出/缓动/帘子/圆圈/endReact/动作轮换/tag 重播）已并入 `main` → **EX663**；本文件保留对齐过程、证据与残余差异清单（未对齐项）。存档结论：**兼容（可互读，非逐字节一致）**，见 R17。
+> 2026-12-28：`temp/pc-align`（含本文件全部 PC 口径：fromAdv/退出/缓动/帘子/圆圈/endReact/动作轮换/tag 重播）已并入 `main` → **EX663**；2026-12-29 `temp/pc-align-2`（v6→v6d）并入 → **EX664**（见 [PC_ALIGN2.md](PC_ALIGN2.md) 与 §十三）；本文件保留对齐过程、证据与残余差异清单（未对齐项）。存档结论：**兼容（可互读，非逐字节一致）**，见 R17。
 
 ## 一、临时包阶段记录（2026-12-27/28）
 
@@ -231,3 +231,23 @@
 - @d40/多 diff 设备实测（数据已定位：hit_arm_l[2] @d40 わくわく loop；hit_head[2] @d45/@d50/@d54；r48b 28/30 次未命中坐标）；
 - 旧 SP voiceVolume 2/3→0.6 迁移（或记录）；
 - D flick/pointer（~1.5–2 天）；E 星屑/圈/拖尾官方粒子、口型精化、18b/物理/legs/draglimit（长期）。
+
+
+## 十三、EX664 已知差距（R19/R20；v6d 已并入 main）
+
+> temp/pc-align-2 = 42635c5 -> dea34c0 -> ad0382d -> b8cae0d；merge e600569（EX664，full 25607BC2 / 1,621,363,505）；emulator accept 7/7（r52）、crash 0；平板离线未装。详细过程 [PC_ALIGN2.md](PC_ALIGN2.md)。
+
+**已做**：A2 fromAdv 禁点脸/摸头；A3 fromAdv 日历/隐藏好感条；A4 无存档 0（fresh 实测 C）；A5 --ei fromadv 1 等价；B1 configDefaults 51+autoSpeed 0.4f；B2 PC 旧 history 读→写保真+快照；B3 rdscene/rdfile 越界保留；B5 PC 0001 读→写 slot1-5 零字节差、history[0..22] 全同、pcsave --check problems=[]；ring 103f；面板 16f 排程；门控仅帘子；skinPanT0；tag prune。
+
+**已知差距（不得称逐字节无损/缩略图已验/纯 Android 存档已验）**：
+- B2 costume 分轨：PC flags0/history.costume_00=game 位、sysflag0=sys 位；Android flagsOf=game|Flow.sys 合并 -> slot0 0x9->0x7fff（slot3 0x660f 未重存保留）；新历史 cbits=live sys；selidx 恒 0（PC -1/0/1）；Flow 分轨未做。
+- B2 A 入史时机：PC 离开场景才入史；Android 进场景即入史 -> 含当前（PC+1）；load->save 可能再追加当前（+1 漂移，未验证/未修 guard）；PC 旧 history 逐条保真。
+- B2 B start：PC=本周目起始场景；Android=storage+target（当前）-> PC 读 Android 档丢本周目起点。
+- B2 C playTime：PC=槽 playTime+本次；Android=0000 sysflag 基准+本次（B5 6637->33864，旧档载入跳变/串档）。
+- B6 缩略图：loadslot+saveafter 路径全 0（无菜单抓帧缓存 -> hideUIForCapture -> capture 2400x1080 -> 900ms 无回调）；PC 旧档重存缩略图变空；正常菜单 SAVE 未验。
+- B3：rdscene/rdfile 越界保留为代码级；未 saveSystem 0000 逐字节。
+- 纯 Android 自造 0001：saveslot 在 fastboot/room sceneKey 空未生成；仅 PC-load->save 路径。
+- @d40/多 diff 设备未抓（数据/逻辑已核：pmcl_003 @d40 loop；pmch_003 @d45/@d50/@d54；tagDiffs additive/作者 loop/endReact 只停 lastTagDiff=PC）；r51d 各 16 次未命中。
+- -Suits 15/15：脚本坐标偏移（emulator 2400x1080）FAIL，非代码回退；ad-hoc 真坐标 14 次切换全 PASS；正式 15/15 待平板/修脚本。
+- 未实机：真实 ADV/sel_skin（仅 --ei fromadv 1）；旧 SP voiceVolume 2/3 未迁移；skinPanT0 未量测；平板未装 v6b-v6d。
+- D/E 长期：flick/pointer（~1.5-2 天；PC 无独立 reaction，flat 6x100ms 微动自加待 flick 后移除）；星屑/圈/拖尾官方粒子、口型精化、18b/物理/legs/draglimit。
