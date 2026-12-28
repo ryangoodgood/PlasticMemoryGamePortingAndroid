@@ -1076,6 +1076,30 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // EX656：fuki 标签 main（并行）/ diff（叠加）推进
         if (tagMains.isNotEmpty()) for (i in 0 until tagMains.size) progressTimeline(tagMains[i], 1f)
         if (tagDiffs.isNotEmpty()) for (i in 0 until tagDiffs.size) progressTimeline(tagDiffs[i], 1f)
+        // task-48 ⑦：清理已结束 tag —— main 播完（finished）→ 移除（同 label 再触发按"不在播"从 0 重启；stale 同步清）；
+        // diff 播完且 out≈0（非 loop）→ 移除（loop diff 不会 finished；终值非 0 的保留残留，避免丢分量）。
+        if (tagMains.isNotEmpty()) {
+            val it = tagMains.iterator()
+            var removed = 0
+            while (it.hasNext()) {
+                val t = it.next()
+                if (t.finished) { it.remove(); staleTagMains.remove(t); removed++ }
+            }
+            if (removed > 0) AppLog.i("PMEmote", "flatroom: tag prune finished mains=" + removed)
+        }
+        if (tagDiffs.isNotEmpty()) {
+            val it = tagDiffs.iterator()
+            var removed = 0
+            while (it.hasNext()) {
+                val t = it.next()
+                if (t.finished) {
+                    var zero = true
+                    for (v in t.out.values) if (kotlin.math.abs(v) > 0.01f) { zero = false; break }
+                    if (zero) { it.remove(); removed++ }
+                }
+            }
+            if (removed > 0) AppLog.i("PMEmote", "flatroom: tag prune finished-zero diffs=" + removed)
+        }
         // EX658：软复位 RESET 临时 main 推进（t12 后 finished，其 11t 目标由 progressOrdinaryTargets 继续走完）
         val rt = resetTl
         if (rt != null) { progressTimeline(rt, 1f); if (rt.finished) resetTl = null }

@@ -3749,9 +3749,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "costume" -> {
                     renderer.pressSkinshipButton(1)
-                    // 先让 R 播 150ms press 再切面板（PC 是 setVariable(state,4) → wait 16 帧）
-                    // 让 R 的按下动画（over 160ms → press 120ms）走完再切面板
-                    requestCostumeMode(true, 280)
+                    // task-48 ②：PC R 排程 wait16(267ms) → kick@267 → hide(skinship_mode 16f) → show(costume_select_mode 26f) = 58f≈967ms；
+                    // flat 原 280ms 才起 hide（=kick+13ms）→ 改 267 与 kick 同拍；hide 16f 完才 show 26f（StageRenderer）
+                    requestCostumeMode(true, 267)
                     // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
@@ -3792,7 +3792,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 hit == "skinship" -> {
                     renderer.pressSkinshipButton(2)
-                    requestCostumeMode(false, 280)
+                    // task-48 ②：PC L：wait16(267) → kick(-1) → hide(costume 21f) → show(skinship_mode 21f) = 58f≈967ms
+                    requestCostumeMode(false, 267)
                     pool.execute { decodeAndPlayBgm("pm_bgm027") { inSkinship } }
                     val webClose = skinWeb
                     // 回房间同理：PC 的 kickEmtMove(-1) 也是 x→0 且 zoom→ZoomDef，同一条 650ms 曲线
@@ -6979,7 +6980,8 @@ class MainActivity : AppCompatActivity() {
         USE_WEBGL_CHARACTER = if (intent?.getIntExtra("webfallback", 0) == 1) {
             if (hasNativeSkinAssets()) false else { log("skinship: --ei webfallback 但 assets/eluna 缺失，改用 WebView"); true }
         } else true
-        inSkinshipFromAdv = fromAdv
+        // task-48 ③：--ei fromadv 1 调试时 inSkinshipFromAdv 也要 true（A2 点脸/摸头保护、A5 日志一致）
+        inSkinshipFromAdv = fromAdv || (intent?.getIntExtra("fromadv", 0) == 1)
         // 房间内被挂起/杀进程：SP 里写 sel_skin_XX.ks，冷启动"继续上次"由 loadScene 重进房间
         skinRoomResumeKey = "sel_skin_%02d.ks".format(ScheduleStore.currentDay() - 1)
         AudioPlayer.stopBgm(500)
@@ -7054,7 +7056,7 @@ class MainActivity : AppCompatActivity() {
             else -> 0
         }
         // task-46 A3/A5 调试：--ei fromadv 1 强制 fromAdv（模拟 ADV/日程进房；无 ADV 流程时用于 emulator 验 fromAdv UI/日志）
-        val advMode = fromAdv || (intent?.getIntExtra("fromadv", 0) == 1)
+        val advMode = inSkinshipFromAdv
         // EX-PC-align（temp/pc-align；PC override 11515-11532）：fromAdv 进房时 tempLikability=存档档位（koukando=上限 tier，姿态档=tier）；
         // !fromAdv（标题进）→ 0（flat 原本已 0）。--ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先。
         val flatPoseTier = when {

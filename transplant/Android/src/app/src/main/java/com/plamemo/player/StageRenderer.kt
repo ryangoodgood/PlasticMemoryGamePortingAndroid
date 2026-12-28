@@ -11861,8 +11861,8 @@ class StageRenderer(
     private var curtainT0 = 0L
 
     fun setSkinshipChanging(b: Boolean) { skinChanging = b; syncFlatPoseFreeze() }
-    /** R17（PC pollingStandby：只在 mode 0/2 扣 wait；换装面板/帘子期间=PC mode 3 不轮换/不扣）→ 冻结 flat 待机轮换 */
-    private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinCostume || skinChanging) }
+    /** task-48 ①（R18 更正）：PC 换装选择面板 = mode 0 → 轮换/计时照常；仅 mode 3（换套帘 show/hold/hide，skinChanging）不轮换不扣 wait → 冻结只看 skinChanging */
+    private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinChanging) }
 
     fun setSkinshipBgNoon(b: Boolean) { skinBgNoon = b }
 
@@ -14546,25 +14546,22 @@ class StageRenderer(
                     else {
                         skinPanelDx = 0f
                         skinCostumeAnim = -1
+                        // task-48 ②：open = wait16(267) + hide 16f + show 26f = 58f≈967ms（从 R 按下一刻起）
+                        AppLog.i("PMEmote", "costume: open anim done (hide 16f + show 26f from costume start; total from press = wait267 + 42f≈700ms = 58f≈967ms)")
                         add("costume_select_mode", "normal", 0f, emptyMap(), btSel)
                     }
                 }
             }
             1 -> {      // 正在收起
-                val before = parts.size
-                if (animT < 21f) { panelFrame = true; add("costume_select_mode", "hide", animT, emptyMap(), btSel) }
-                // EX270：hide 的**内容**比它自己的 lastTime 早结束（实测 ~17 帧后一层都画不出来），
-                // 那几帧就是"面板已经没了、show 还没开始"的空白，也正是一堆"先消失再滑进来"观感的来源。
-                // 一旦这一帧 hide 画不出东西，就立刻接 show 的第 0 帧。
-                if (parts.size == before && animT >= 1f) {
+                // task-48 ②（PC 58f 排程）：wait16(267，watchdog 延迟) → kick(-1) → hide(costume_select_mode 21f) → **hide 完才** show(skinship_mode 21f)。
+                // 旧实现（EX270）见 hide 内容提前空(~17f)就切 show → close 仅 ~46f；现按 PC 等满 21f（hide 末尾几帧空白与 PC 一致）。
+                if (animT < 21f) {
+                    panelFrame = true
+                    add("costume_select_mode", "hide", animT, emptyMap(), btSel)
+                } else {
                     skinCostumeAnim = -1
+                    AppLog.i("PMEmote", "costume: close hide done (animT=" + String.format(java.util.Locale.US, "%.1f", animT) + "f ≈21f) → show skinship_mode start (PC: hide 21f then show 21f)")
                     if (panelEnterOnClose) {
-                        // EX270：PC changeCostumeMode 收起面板后紧接着
-                        // `MotionPanelLayer.show({ chara = "skinship_mode", focus = 0 })`（override.nut:10709）
-                        // ⇒ 好感度槽位 / 日历从 coord -568 滑到 -392（show 共 21 帧），R 在 t=13..18 淡入。
-                        // 与 EX118 的区别：那时用 `now + 400ms` 起播，中间留了 400ms 空档，
-                        // 用户看到的是"先整块消失、再滑进来"（EX182 因此被撤掉）；
-                        // 现在 hide 的最后一帧直接接 show 的第 0 帧，同一帧就有内容，没有空档。
                         skinEnterT0 = android.os.SystemClock.uptimeMillis()
                         addSkinPanelShow(0f)
                     } else {
@@ -14587,6 +14584,8 @@ class StageRenderer(
                 addSkinPanelShow(et)
             } else if (skinEnterT0 > 0L && (android.os.SystemClock.uptimeMillis() - skinEnterT0) > 350L) {
                 skinEnterT0 = 0L
+                // task-48 ②：L 排程 = wait16(267) + hide(costume 21f) + show(skinship_mode 21f) = 58f≈967ms
+                AppLog.i("PMEmote", "costume: close show done (skinship_mode show 21f done; total from press = wait267 + hide21f + show21f = 58f≈967ms)")
                 add("skinship_mode", "normal", 0f, gaugeParams, btSel)
             } else if (skinCostume) {
                 panelFrame = true
