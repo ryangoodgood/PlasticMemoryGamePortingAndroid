@@ -326,9 +326,26 @@ class FlatEmoteRenderer(
     fun failed(): Boolean = initErr != null
     fun loaded(): Boolean = inited
     fun failReason(): String = initErr ?: ""
+    /**
+     * EX-task44/R18（v5 平板 bug）：初始待机姿势（PC createEmtObj getStandbyTimeline(init)：随机 0..4 + 新 wait）。
+     * ⚠️ 必须在 init() 之前执行——prepare() 会直接 init()（v5 只在 draw 里 seed → prepare 先按 pose=0 建好，随机失效）；
+     * 现在 prepare() 开头 + draw 的 !inited 之前都调（poseSeeded 幂等）；--ei flatpose 显式固定/非 live 保持 pose。
+     */
+    private fun seedInitialPose() {
+        if (poseSeeded) return
+        poseSeeded = true
+        if (!poseRotate) return
+        val p0 = getStandbyTimeline(true)
+        curPose = p0
+        poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
+        poseScheduled = true
+        AppLog.i(tag, "flatroom: pose -> " + p0 + " (" + poseLabel(p0, curTier) + "; init random PC createEmtObj getStandbyTimeline; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+        logStandbyWait("init")
+    }
     /** S3-2（18a）：flatroom 预热——进房前在 GL 线程把模型/贴图/几何就绪（不画）。 */
     fun prepare(w: Int, h: Int) {
         if (inited || initErr != null || w <= 0 || h <= 0) return
+        seedInitialPose()
         updateLayout(w, h)
         init()
     }
@@ -1239,18 +1256,8 @@ class FlatEmoteRenderer(
             return
         }
         if (w <= 0 || h <= 0) return
-        // EX-task44：初始待机姿势（PC createEmtObj getStandbyTimeline(init)：随机 0..4 + 新 wait；--ei flatpose 显式固定/非 live 保持 pose）
-        if (!poseSeeded) {
-            poseSeeded = true
-            if (poseRotate) {
-                val p0 = getStandbyTimeline(true)
-                curPose = p0
-                poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
-                poseScheduled = true
-                AppLog.i(tag, "flatroom: pose -> " + p0 + " (" + poseLabel(p0, curTier) + "; init random PC createEmtObj getStandbyTimeline; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
-                logStandbyWait("init")
-            }
-        }
+        // EX-task44/R18：初始待机姿势须在 init 之前（prepare() 也会先调 seedInitialPose；这里兜底非 prepare 路径）
+        seedInitialPose()
         // 18d-2b：换装面板/相机缓动 + 取景 base 变更（先于切场景/布局；base 变更 → 几何全部重建 + mask 重画）
         updateFrameEase()
         if (baseDirty) {
