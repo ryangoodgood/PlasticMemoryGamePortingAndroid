@@ -44,7 +44,7 @@
 
 > 状态口径（2026-12-27 用户确认）：**ADV 主线**、**日程选择** = **有 bug 未修复**；**系统菜单 / CONFIG / HELP** = **未检查**；**skinship** = **正在重构**。
 > 分支：**`main`** = 扁平 native 运行时（原 `feat/flat-emote-runtime`）；**`webgl`** = 官方 WebGL / 双轨旧版（原 `main`，`8d3e023`）。历史进度里出现的 `feat/flat-emote-runtime` 均指现 `main`。
-> PC / WebGL / flat 差异（EX662 时点）见 [docs/PC_WEBGL_FLAT_ALIGN.md](docs/PC_WEBGL_FLAT_ALIGN.md)；EX663 起 `main` 扁平为 PC 口径，PC 对齐记录/残余差异见 [docs/PC_ALIGN.md](docs/PC_ALIGN.md)。
+> PC / WebGL / flat 差异（EX662 时点）见 [docs/PC_WEBGL_FLAT_ALIGN.md](docs/PC_WEBGL_FLAT_ALIGN.md)；EX663 起 `main` 扁平为 PC 口径，PC 对齐记录/残余差异见 [docs/PC_ALIGN.md](docs/PC_ALIGN.md)，待办见 [docs/短期计划.md](docs/短期计划.md)。
 
 ## 目录
 

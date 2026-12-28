@@ -44,8 +44,10 @@
 | 500ms 淡入起点 | updateCurMot 在换套时（≈333ms）开始 blend 500 | hide 起点（max(333,elapsed)+33，通常 366ms；慢机 531ms） | R13 要求移到 hide/cut；比 PC 晚 ~33ms（设备） |
 | 新句/双复位旧 tag main | PC 旧 main 残留：共享变量命令被 RESET/pose 接管后不生效（等效） | stale 规则：owned 变量 skip；非 owned 残留继续 | ≈PC；非 owned 残留极少数变量 |
 | @d 多 diff | PC 只停最新 diffVal（旧 tag diff 残留继续） | 同 PC：只移除 lastTagDiff；更早 tagDiffs 继续 | 对齐（PC 口径） |
-| fromAdv 点脸改档/好感条/日历 | PC tempLikability 与日历/好感-1 联动 | 临时包：point 脸可改 koukando（flatTierCur 同步）；无日历/无 −1 | reviewer B 记录，不阻塞 |
-| fromAdv 无存档兜底 | PC 存档档位（无存档→?） | 无 like/无 fromAdv → 0；fromAdv → tier（tier 计算同 EX660：!hasSave→2） | 记录 |
+| fromAdv 点脸改档 | PC 仅 !fromAdv 响应键盘左/右(32/16)；fromAdv 不可改 | flat selectSkinshipAffection 未保护，fromAdv 仍可改/降档 | → [短期计划](短期计划.md) A2 |
+| fromAdv UI | PC fromAdv 显示日历并隐藏好感条（setCalendarVar） | flat 恒显示好感条 | → 短期计划 A3 |
+| fromAdv 无存档兜底 | PC 无存档 like=0 → C 档 | flat 兜底 tier=2 | → 短期计划 A4 |
+| ±1 键 | **不算差异**：PC 无界面 −1/+1 按钮；override 11081/11090 是键盘左/右(32/16)（!dbgTimelineMode && !fromAdv），键盘/调试性质 | flat 无 ±1 按钮；点脸直选为移植交互 | 2026-12-28 用户更正；见短期计划 A |
 | draglimit | PC 夹取 | 默认 1 近似；2 实验近似 | 记录 |
 | 18b 残差 | 官方 | C00 t181 UD max11/>8=3、A01 t16 等；legs zone 默认取景在屏外 | 记录（见 S3_2_NOTES §6-10） |
 | 口型/标签/静态门禁 | 官方 | EX655/656/659 近似；@m/@d/@o 映射 | 记录 |
