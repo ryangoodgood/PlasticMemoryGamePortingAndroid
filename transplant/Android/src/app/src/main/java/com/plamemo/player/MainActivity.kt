@@ -6313,6 +6313,8 @@ class MainActivity : AppCompatActivity() {
         runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
+        // task-51 B5 调试：--ei loadslot N --ei saveafter 1 → 读档 3.2s 后回存同一槽（PC 0001 push→load→save 逐字节用；仅调试）
+        if (dbgInt("saveafter", 0) == 1) ui.postDelayed({ saveSlot(1) }, 3200)
     }
 
     /** pm_saveload 的面板读档：page 0..9 = 手动、10..19 = QUICKLOAD；slot 0..5 */
