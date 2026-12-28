@@ -152,3 +152,48 @@
 - ③ **失败回滚不置 same**：hide 起点 `if (note.isEmpty()) renderer.setSkinshipUniformSameSuit() else log("suit rollback note=... → 不置 same（圆圈保留）")`；failed 分支（fallback）本就不置。
 - ④ 实测 r35（emulator-5554，正常速度；log_r35_switch.txt）：进房 `curtain bands built` + `warm 97ms (20/20; builtNow=1)`；换装：`curtain show start` 30.124 → show 帧 30.149 t=4.62/band5 → 30.233 t=9.90/b10 → 30.299 t=14.10/b14 → 30.367 t=18.36/b18 → 30.449 t=20.00/b=none（间隔 66–84ms = emulator ~13fps，连续无空洞）→ `curtain show done (elapsed=326ms; full=1)` + `hidden WebView changeSuit(ac) sent at switch start` 30.450 → `flat: switch ok total=370ms` 30.877 → `suit switch done ... after 14 polls (420ms)` 30.890 → `curtain hold 33ms` 30.890 → `curtain hide start (elapsed=799ms)` 30.923（33ms ✓）→ `se: curtain` 30.935 → hide 帧 31.015 t=5.71/b13 → 31.099 t=10.74/b8 → 31.182 t=15.20/b4（84ms 间隔）→ crash=0。
 - 未验证：`--ei flatsuitfail 1` 回滚/不置圆圈未单独跑（代码路径保留）；emulator 帧率不足证明 ≤34ms（平板复验）。
+
+---
+
+## 九、task-44（v5）：待机姿势轮换/bag 按 PC 对齐 + tag 重播语义 + R17 面板门控
+
+### A) 待机姿势轮换 / bag（PC override 11982-12026 getStandbyTimeline / 12028-12044 playStandbyTimeline / 12046-12061 pollingStandby / 12063-12091 endReaction / 12304-12338 createEmtObj / 11077-11109 tier 变化；params StandbyWait=[300,420,540]f=5/7/9s）
+- 池 [0..4]：每次抽 wait 随机 5/7/9s；从剩余槽位均匀抽 1；**抽满 3 次**（stCt>=3）下一次抽前 refill；refill 排除 prev 槽位（=pose 号）；**init=true（初始/换装/endReaction/tier 变）→ refill 且不排除 prev（prev=-1，可连续同姿势）**；prev=槽位。
+- 初始：createEmtObj getStandbyTimeline(init) → 随机 0..4 + 新 wait（`--ei flatpose` 显式固定/非 live 保持 pose）；换装：新随机 pose + 新 wait（新 evaluator）；tier 变：!reaction → 新随机 pose（**同 evaluator 原地平滑接管**）+ 新 wait；reaction → 只换 tier，pose 留到 endReaction；endReaction：getStandbyTimeline(init) 新随机 pose（可=上一姿势）+ 新 wait，同一 evaluator 平滑接管（RESET 11t/loop/tag 残留连续）；轮换到点：getStandbyTimeline(false) → 同一 evaluator 平滑接管（新 pose main 从当前 vars 值下达 targets；loop 已播=no-op 连续）。
+- 实现：FlatEmoteRenderer `getStandbyTimeline/applyStandbyPose/maybeRotatePose`（替换旧 bag 洗牌 5+排除 cur）；FlatEval `switchStandbyPose(pose,tier)`（重建 main=待機ポーズNN，从当前 vars/eye/brow/selector 值 issue；不清 ordinaryTargets/resetTl/loop/tag）。
+- 实测 r37（log_r37.txt）+ r36a（log_r36_endreact.txt）：
+  · 初始随机：`pose -> 2 (好感度A待機ポーズ02; init random … wait=5000ms; lotCt=1; base=4; prev=2; list=[0,1,-1,3,4])` ✓；
+  · 3 抽/refill：init pose2 (ct1,base4) → pose0 (ct2,base3, list=[-1,1,-1,3,4]) → pose3 (ct3,base2, list=[-1,1,-1,-1,4]) → 下一次：**refill 排除 prev=3** → `pose -> 4 (…; wait=5000ms; lotCt=1; base=3; prev=4; list=[0,1,2,-1,-1])`（slot3=prev 排除 + slot4 抽中）✓；
+  · endReaction：`pose -> 3 (…; endReaction random (PC init: prev=-1; 可重复); wait=9000ms; lotCt=1; base=4; prev=3; list=[0,1,2,-1,4])`（init refill 不排除；每次 lotCt=1/base=4）；**重复例**：连续 endReaction 3→3、3→3、0→0、4→4、0→0（r37 共 29 次 endReaction 记录，连续重复 5 组）✓；
+  · tier：!reaction（r36a）`tier -> 0 (from 2; PC 11077-11109 getStandbyTimeline(init) in-place switch)` + `pose -> 4 (好感度C待機ポーズ04; tier change random (PC init: prev=-1); …)` → `tier -> 2` + `pose -> 3`；无 `switch ok`（原地，不重建）✓；reaction 期间（r37 快速点按中）`tier -> 0 (reaction; PC: pose switch deferred to endReaction)`、`tier -> 2 (reaction; …)` ✓；
+  · 换装（r37）：`suit → ac` → switch → `pose -> 好感度A待機ポーズ00` + `standby wait 7000ms (code aa->ac (PC createEmtObj new pose+wait); …; lotCt=1; base=4; prev=0; list=[-1,1,2,…])`（init refill 新随机 pose+wait）✓；
+  · 软复位连续性（armtrace + reset 采样，r36a pmch_001 取消）：reset pre `head_UD=-3.83`（= vars 24.29 + のけぞりR00 diff -28.1；B: `tgt.head_UD=6.46->30.00 25.00/33.00` 旧 pose A00 平滑中）→ `pose -> 2 (… endReaction random …)`（新 pose A02: `tgt.head_UD=24.29->24.20 1.00/34.00`，从当前 vars 24.29 起）→ t+1 22.95 → t+4 23.12 → t+8 23.27 → t+20 23.58 → t+32 23.78；ARM_R -1.54 → t+1 -1.79/-2.19 → t+4 -2.18/-3.18 → …；arm_type 1→0、fade_a 0.90→0.76→…；**新 pose 接管本身不跳**（从当前值缓动；pre→t+1 的大跳 head_UD +26.8 来自 のけぞりR00 diff 当帧移除 = EX662 已知 immediate-stop 现象，非 pose 切换）✓。
+  · `--ei flatpose` 固定/`--ei flattier` 保持（poseRotate 关闭时不动 pose）。
+
+### B) tag 重播（PC basicpicture._playTimeline 1923-1942：main 正在播→no-op；diff 正在播→只 blend ratio 不重启；不在播→从 0）
+- FlatEval.playTag：同 label main 在 tagMains 且 !finished → no-op（保持进度，不 seek0，不更新 stale）；同 label diff 在 tagDiffs 且 !finished → no-op（加性 blend 恒 1；**lastTagDiff 仍更新**为该 timeline）；无/已 finished → 移除旧的再新建 seek0；日志 `playTag main/diff <label> already playing → no-op (PC _playTimeline)` / `not playing → start from 0`。
+- 实测 r37：`playTag main motion_02 already playing → no-op (PC _playTimeline)`（快速点按中旧句残留 main 未结束、新句再点 @o2 → no-op，PC 同：main 不 stop、getTimelinePlaying→no-op）✓；36 次 `not playing → start from 0`（motion 残留已结束或被 endReaction 移除最新 diff 后重播）✓。
+- **diff no-op 未在设备抓到**：数据里没有同句重复 @d（检查 skinship_text 无重复 @d/@o；仅有 @m1 重复）；跨句重复 @d 在快速点按中因 endReaction 移除 latest diff 或已 finished → 都走 `not playing`；代码路径同 main（`tagDiffs.firstOrNull{name==label} && !finished → no-op`），待后续/平板验证。
+
+### C) 存档（GameSave/PcSave/ScheduleStore）
+- 本轮未改存档代码；结论由 Lead 回答（兼容非一致）。
+
+### R17 面板门控（换装面板/帘子期间冻结轮换）
+- PC pollingStandby 仅在 mode 0/2 扣 wait；换装面板/帘子期间 = PC mode 3 不轮换/不扣 wait。flat：StageRenderer `syncFlatPoseFreeze()`（`skinCostume || skinChanging`）→ `flatRoom.setPoseFreeze`；FlatEmoteRenderer.maybeRotatePose 冻结时保存 `remaining=waitNext-now` 并 return（不抽、不扣）；解除后 `poseWaitNextMs = now + remaining`（**不重置随机 wait**），并打 `standby rotate frozen/resumed` 日志；冻结中若发生 endReaction/tier/换装设了新 wait → remaining 同步为新 wait。
+- 实测 r37：面板 R 打开 03:21:57.141 → `standby rotate frozen (… remaining=8724ms)`；停留 13.3s 期间**无任何 pose -> / 无 switch**；L 关闭 03:22:10.486 → `resumed (remaining wait 8724ms continues; not reset)` → 下次轮换 03:22:19.246（= resumed + 8.76s ≈ 8724ms）→ `pose -> 4 (… lotCt=1; base=3; prev=4; list=[0,1,2,-1,-1])` ✓；换装 R 按下时再次 frozen（remaining=577ms），换装完成后 remaining 更新为新 wait 7000（待关面板后按 7000 继续）。
+- accept：`ANDROID_SERIAL=emulator-5554 accept_skinship.ps1 -Mode auto` → **PASS 7/7**（flat 加载/时间线/画布 layout/姿势切换/画布 2400x1080/无 flat 报错/pointer 无报错）；crash=0。
+
+### 未验证/记录
+- diff no-op 设备日志（仅 main no-op 抓到）、`--ei flatpose` 固定下换装/endReaction 不换 pose（逻辑保留）、反应中 tier 改档后 endReaction 用新 tier 新 pose（代码同路径，未单独抓）、emulator 帧率低（旋转时间为 wall 计，与 PC 帧计数等价 5/7/9s）。
+
+---
+
+## 十、R18（v5b）：初始随机 pose 在 prepare()/init 之前生效（v5 平板 bug）
+
+- 根因（v5）：`prepare()` 先 `updateLayout+init()`（用 pose=0 建好 evaluator），初始随机块只在 draw() 里 → prepare 路径下随机失效（`poseRotate=1` 仍 C00、无 `init random` 日志）。
+- 修（FlatEmoteRenderer）：抽出 `seedInitialPose()`（poseSeeded 幂等）：`getStandbyTimeline(true)` → 随机 pose 0..4 + 新 wait + `init random` 日志；**`prepare()` 开头（updateLayout/init 之前）调用** + draw 的 `!inited` 之前调用兜底；init 使用随机后的 `curPose`；`--ei flatpose` 显式（poseRotate=0）/非 live 不随机（保持 pose）；`--ei flattier` 不变。
+- 实测 r38（5 次冷启动 `--ei fastboot 1 --ei skinship 1` 无 flatpose + 1 次 `--ei flatpose 0`）：
+  · rand#1 pose 0 (wait 9000; lotCt=1; base=4; prev=0; list=[-1,1,2,3,4]) → timelines C待機ポーズ00；
+  · rand#2 pose 0 (wait 5000) → C00；rand#3 pose 3 (wait 9000; prev=3; list=[0,1,2,-1,4]) → C03；rand#4 pose 1 (wait 9000; list=[0,-1,2,3,4]) → C01；rand#5 pose 0 (wait 5000) → C00；**5 次出现 0/0/3/1/0（非 0 多次）** ✓；
+  · 每次均 `flatroom: on ... poseRotate=1` + `flatroom: pose -> N (…; init random PC createEmtObj getStandbyTimeline; wait=…; lotCt=1; base=4; …)` + `standby wait … (init; …)` + `timelines main=好感度C待機ポーズNN` 与随机 pose 一致 ✓；
+  · fixed0（`--ei flatpose 0`）：`poseRotate=0`、无 `init random` 日志、`timelines main=好感度C待機ポーズ00` ✓；crash=0。
