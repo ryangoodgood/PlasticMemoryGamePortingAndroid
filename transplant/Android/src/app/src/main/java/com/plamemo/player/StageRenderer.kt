@@ -13849,6 +13849,9 @@ class StageRenderer(
     private val canvasTextPaint = Paint().apply { isFilterBitmap = true }
     private val xferAdd = PorterDuffXfermode(PorterDuff.Mode.ADD)
     private val xferMul = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    // EX665 perf：FX 绘制避免每帧 per-draw 分配 Rect/RectF（release 峰 103 draws）
+    private val fxSrcRect = Rect()
+    private val fxDstRect = RectF()
     // R16：overlay（UI 线程）与 GL 线程都可能取页位图（curtain warm/draw）→ 并发安全
     private val pageBmpCache = java.util.concurrent.ConcurrentHashMap<String, Bitmap?>()
     /** attr=2（无 alpha）贴图的亮度→alpha 版本，按 tex/icon 缓存 */
@@ -17463,7 +17466,9 @@ class StageRenderer(
             }
             val left = cx - ic.ox * d.sx * k
             val top = cy - ic.oy * d.sy * k
-            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(left, top, left + w, top + h), canvasPaint)
+            fxSrcRect.set(sl, st, sr, sb)
+            fxDstRect.set(left, top, left + w, top + h)
+            c.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
             canvasPaint.xfermode = null
             c.restoreToCount(save)
         }

@@ -75,6 +75,7 @@ class FlatEmoteRenderer(
     private var flickMoveTh = 6f      // stage px（modeFix 阈值；PC mSqrMvDist*zoom）
     private var flickSwDist = 60f     // stage px（PC mSqrSwDist → mag=sqrMag/sw² 满幅）
     private var flickLogN = 0
+    private val flickWOut = FloatArray(7)   // EX665 perf：避免每帧 FloatArray(7) 分配
     private val TCH_MUL = arrayOf(
         floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f),
         floatArrayOf(0.3f, 0f, 1.0f, -0.2f, 0f, 0f, 0f),
@@ -142,16 +143,23 @@ class FlatEmoteRenderer(
         } else {
             flickDtlX -= flickDtlX / 6f
             flickDtlY -= flickDtlY / 6f
+            // EX665 perf：浮点 /6 永不归零 → 12 帧一次 flick 日志永远不停 + 7 条 diff 永久评估；<0.002 直接归零
+            if (kotlin.math.abs(flickDtlX) < 0.002f) flickDtlX = 0f
+            if (kotlin.math.abs(flickDtlY) < 0.002f) flickDtlY = 0f
         }
         if (flickMulOfs !in 0..4) flickMulOfs = 0
         val row = TCH_MUL[flickMulOfs]
-        for (i in 0 until 7) flickMulCur[i] += (row[i] - flickMulCur[i]) / delayRatio
-        val w = FloatArray(7)
+        for (i in 0 until 7) {
+            flickMulCur[i] += (row[i] - flickMulCur[i]) / delayRatio
+            if (kotlin.math.abs(flickMulCur[i]) < 0.002f) flickMulCur[i] = 0f
+        }
+        val w = flickWOut
         w[0] = flickDtlX * flickMulCur[0]; w[1] = flickDtlY * flickMulCur[1]; w[2] = flickDtlX * flickMulCur[2]
         w[3] = flickDtlX * flickMulCur[3]; w[4] = flickDtlY * flickMulCur[4]; w[5] = flickDtlX * flickMulCur[5]
         w[6] = flickDtlY * flickMulCur[6]
         ev.setFlickWeights(w)
-        val active = flickTracking || flickDtlX != 0f || flickDtlY != 0f || flickMulCur.any { it != 0f }
+        // EX665 perf：mul 在释放后会继续向 row[ofs] 收敛（非 0），不能作为 active 条件；dtl 归零即 idle
+        val active = flickTracking || flickDtlX != 0f || flickDtlY != 0f
         if (active) {
             flickLogN++
             if (flickLogN % 12 == 0) AppLog.i(tag, "flatroom: flick track=" + (if (flickTracking) 1 else 0) + " ofs=" + flickMulOfs +

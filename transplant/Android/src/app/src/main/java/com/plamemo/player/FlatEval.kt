@@ -248,6 +248,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private val flickTls = arrayOfNulls<Timeline>(7)
     private val flickW = FloatArray(7)
     private var flickStarted = false
+    private var flickOn = false   // EX665 perf：权重全 0 时跳过 7 条 flick diff 推进/评估（dtl 归零后 idle 不再占用）
     private var tagsApplied = false
     /** EX658：软复位临时 main（RESET_LABEL = motion_表情_頭部_身体初期化；t0=0,t12 hold ⇒ 11 tick 回 0）；播完/下次复位清掉 */
     private var resetTl: Timeline? = null
@@ -304,7 +305,11 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         AppLog.i("PMEmote", "flatroom: flick diffs begin (7 条; " + flickLabels.joinToString(",") + "; per-diff dynamic weights)")
     }
     /** EX665：每帧由 FlatEmoteRenderer.pollFlick 设置 7 条 flick diff 的权重（PC dtlBrend * tchMulCrnt；可负） */
-    fun setFlickWeights(w: FloatArray) { for (i in 0 until 7) flickW[i] = w[i] }
+    fun setFlickWeights(w: FloatArray) {
+        var on = false
+        for (i in 0 until 7) { flickW[i] = w[i]; if (kotlin.math.abs(w[i]) > 1e-4f) on = true }
+        flickOn = on
+    }
     fun flickDebug(): String = "flick=[" + (0 until 7).joinToString(",") { String.format(java.util.Locale.US, "%.3f", flickW[it]) } + "]"
     fun lastEndWasLoopRestart(): Boolean = lastEndLoopRestart
     /** PC-align 调试：tag 现状（endReact 后看残留 main/diff） */
@@ -744,7 +749,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         // EX656：fuki 内联 diff 标签（@d）叠加在 loop diff 之上、clamp/物理之前（官方 playDiff blend=1）
         if (tagDiffs.isNotEmpty() && w > 0f) for (tl in tagDiffs) for ((k, v) in tl.out) ev[k] = (ev[k] ?: 0f) + v * w
         // EX665：flick diff（7 条）按**每帧动态权重**叠加（PC setTimelineBlendRatio(ratio)；不乘 diffW、不占 tagDiffs/lastTagDiff）
-        if (flickStarted) for (i in 0 until 7) {
+        if (flickStarted && flickOn) for (i in 0 until 7) {
             val ftl = flickTls[i] ?: continue
             val fw = flickW[i]
             if (fw != 0f) for ((k, v) in ftl.out) ev[k] = (ev[k] ?: 0f) + v * fw
@@ -1115,7 +1120,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         if (main != null) progressTimeline(main, 1f)
         if (diff != null) progressTimeline(diff, 1f)
         // EX665：flick diff 推进（播完 → 从 0 重启，等同 PC 下一帧 _playTimeline 的 playTimeline(name,3)+blend 0→ratio）
-        if (flickStarted) for (i in 0 until 7) {
+        if (flickStarted && flickOn) for (i in 0 until 7) {
             val ftl = flickTls[i] ?: continue
             progressTimeline(ftl, 1f)
             if (ftl.finished) seekTimeline(ftl, 0f)

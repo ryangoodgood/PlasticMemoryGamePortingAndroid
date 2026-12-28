@@ -271,3 +271,28 @@
 - **FxRuntime 近似**：overlay 的 bm17 加法/bm19 乘算只能叠 overlay 已画或同层（不能点亮角色/场景）；GL 真混合但 FX 在 flat 角色之下（`uioverlay 0` 仅 A/B）；**color 缺省（无 color+bm17）白 vs 0.5 灰待核**（若 0.5 灰则 touch L1/L2、release L0-L2 环偏亮约 2×）；**child/速度是否×1.4 待录屏对拍**（默认按 eluna 不乘，`fxchild/fxvel` 可调）；出屏删点+5% vs eluna 子包围盒 strict；trigger=0 固定 avg、flyDir0=0°（本数据无差）；inheritAngle/tri_volume 未实现（数据全 0）；rapid re-tap 覆盖旧 OneShot；PC 录屏逐帧对拍未做；平板 60fps/GC 性能未测（release 峰 103 draws + 60 parts/帧；emulator 正常）；legacy/fallback 仍旧近似（FxRuntime 仅 flatroom）。
 - **口型**：`flatlive=0` 静态无口型（口型仅 live）；fuki show 17f 不 emit → 首值约滞后 17f（PC 帧 0 起）；mesh 未与官方录屏逐帧对拍；pose 切换基准=仅随 face_talk 时钟（采样器不复位）；“语音停”以 endReaction/hide 近似；close 层仍在 FX 下（PC close 12 最上）；emulator 房间帧 ~10–20fps 导致 emit 调用间隙（真机 60fps 每帧；采样按 frameNow 重放等价）。
 - **验证/环境**：full release 无 canvas 日志 → `accept_skinship.ps1` 需 debug lite（full 仅 MD5/启动/截图验证）；平板 unauthorized/离线未装 EX665、60fps 未验；`-Suits` 正式 15/15 待平板/修脚本；PC 录屏对拍（flick/粒子/口型）未做；`swipeDist/swipeDeg/checkSwipe` 未搬（记录）；legacy 兜底旧阈值/旧近似（`fx2 0`）；save 既有差距（costume 分轨/入史+1/start/playTime/B6 缩略图/纯 Android 0001）未动；旧 SP voiceVolume 未迁移；skinPanT0 未量测；物理/18b/legs/draglimit 入短期。
+
+
+## 十五、EX666：EX665 性能修正 + 平板验证（2026-12-29）
+
+> 用户反馈“改完后有点卡”。main 追加性能 commit（FlatEmoteRenderer/FlatEval/FxRuntime/StageRenderer）；full `9411676C0A62779267D353F9D713EEAD` / 1,621,389,942 B；debug lite `BC459A4BB6FCA49E49E8A012FD09F6A2` / 441,230,689；平板 BAH3-W59 已装且设备 MD5 匹配。
+
+### 定位
+- **同一份 EX665 全量**：emulator 旧实例（运行 ~1.5h、多次安装/测试后）idle `frame avg 36–70ms / p95 105–112ms / over32=100+`、`fps 呈现 10–14`；**重启 emulator 后同一包** idle `avg 6ms p95 10ms`、2×swipe+release `avg 6–7ms p95 12ms`、3.5s drag `avg 7–8ms p95 13ms`、`over32=0`、`fps 呈现 58.8` → **旧 emulator 实例/宿主拖慢**，不是 EX665 固有帧开销。
+- **平板当时仍是 EX663**（`7fabe1d5…`，2026-12-28 11:36 装），未装 EX664/EX665；因此当时平板上的“卡”不是 EX665 引起。
+
+### 低风险性能修正（不改变行为口径）
+- `FlatEmoteRenderer.pollFlick`：dtl/mul 衰减 <0.002 直接归零（原 /6 永不归零）；`active` 只看 `flickTracking || dtl!=0`（释放后 `flickMulCur` 会继续向 row[ofs] 收敛为非 0，旧条件导致永久 active）→ 停止 `flick track` 每 12 帧永久日志、`FlatEval` 空闲仍评估 7 条 flick diff；`flickWOut` 复用避免每帧 `FloatArray(7)`。
+- `FlatEval`：`flickOn`（7 权重 |w|≤1e-4 时跳过 7 条 flick 推进/评估；flick diff out 为常量，跳相位不改变结果）。
+- `FxRuntime`：`evalOneShotAt`/`dragDraws` 同帧内按 `(childObj,childState,age)` 缓存 `MotionDoc.parts`（release L3/L4/L5 各 20 颗同龄 → 20 次 parts → 1 次/色；touch 20 星 → 1 次）；`appendParticleDraws` 增加可选 cache 参数。
+- `StageRenderer.drawFxDrawsCanvas`：复用 `fxSrcRect/fxDstRect`（原每 draw 新建 `Rect/RectF`，release 峰 103 draws/帧）。
+
+### 平板实测（BAH3-W59；2000×1200 横屏；EX666 全量）
+- **EX663 基线**（装前）：idle `avg 15ms p95 18ms max 24`；2×swipe `avg 15ms p95 18ms over32=0`。
+- **EX666**：idle `avg 15ms p95 18ms max 20`；2×swipe `avg 15ms p95 19ms max 27 over32=0`；3.5s 人物拖拽（flick+swipe_effect 拖尾）`avg 15ms p95 18ms max 19 over32=0`；`flat: live draw=7–8ms`；release `fxreport release done t=35.09 emitted=60 removed=40 alive=20 hidden=2`；`flick decay done`；crash 0。
+- **`-Suits` 15/15 PASS**（平板，正式；`r69_tablet_suits.log`）；**`accept flat` 7/7 PASS**（平板，正式；`r70_tablet_accept_flat.log`）；设备 base.apk MD5=`9411676c…` 与本地一致。
+- 结论：EX666 在平板 60fps 稳定；触摸/拖尾/release 无 jank（over32=0）。
+
+### 仍未闭合（承 §十四/R26）
+- 平板逐项复验：面板 16f 排程、门控 12s、fromADV 真实日程、口型逐帧、flick 观感/PC 录屏对拍；平板 perf 仅在 room idle/touch/drag/release 采样（`frame` 256 窗口），未做长时间 GC/热稳定测试；emulator 旧实例慢的原因未定位到具体宿主资源（重启即恢复）。
+- Fx/口型/存档/验证其余差距同 §十四、[短期计划.md](短期计划.md) §G/§I。

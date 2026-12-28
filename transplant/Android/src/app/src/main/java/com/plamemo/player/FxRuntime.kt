@@ -194,7 +194,9 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             val t = dragTime(d, now)
             if (t < 0f) return emptyList()
             val out = ArrayList<Draw>(d.particles.size * 2)
-            d.removed += appendParticleDraws(doc, d.particles, t, d.zoom, out, "drag", null)
+            // EX665 perf：同一帧同 (childState,age) 的粒子共享一次 MotionDoc.parts（20 星/彩环批）
+            val partCache = HashMap<String, List<MotionDoc.Part>>()
+            d.removed += appendParticleDraws(doc, d.particles, t, d.zoom, out, "drag", null, partCache)
             out.sortBy { it.order }
             return out
         }
@@ -326,7 +328,9 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 } else st.goneLogged = false
             }
         }
-        os.removed += appendParticleDraws(doc, os.particles, t, os.zoom, out, os.tag, if (gate) activeKeys else null)
+        // EX665 perf：同帧同 (childState,age) 粒子共享 parts（release L3/L4/L5 各 20 颗同龄）
+        val partCache = HashMap<String, List<MotionDoc.Part>>()
+        os.removed += appendParticleDraws(doc, os.particles, t, os.zoom, out, os.tag, if (gate) activeKeys else null, partCache)
         if (!warm) out.sortBy { it.order }
         val frozen = (if (os.tag == "release") frzRelease else frzTouch) >= 0
         if (!warm && frozen && os.lastLogT != t) {
@@ -565,7 +569,8 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
 
     /** 粒子解析位置绘制 + 回收。activeKeys != null ⇒ content 门控（不在 active 的 emitter 粒子不画/不回收）。 */
     private fun appendParticleDraws(doc: MotionDoc, list: ArrayList<Particle>, t: Float, zoom: Float,
-                                    out: MutableList<Draw>, tag: String, activeKeys: Set<String>?): Int {
+                                    out: MutableList<Draw>, tag: String, activeKeys: Set<String>?,
+                                    partCache: HashMap<String, List<MotionDoc.Part>>? = null): Int {
         if (list.isEmpty()) return 0
         var removed = 0
         val it = list.iterator()
@@ -582,7 +587,12 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 if (inScreen(px, py)) pt.entered = true
                 else if (pt.entered) { pt.alive = false; it.remove(); removed++; continue }
             }
-            val sub = try { doc.parts(pt.childObj, pt.childState, age) } catch (th: Throwable) { emptyList() }
+            val sub = try {
+                if (partCache != null) {
+                    val ck = pt.childObj + "|" + pt.childState + "|" + java.lang.Float.floatToIntBits(age)
+                    partCache.getOrPut(ck) { doc.parts(pt.childObj, pt.childState, age) }
+                } else doc.parts(pt.childObj, pt.childState, age)
+            } catch (th: Throwable) { emptyList() }
             for (q in sub) {
                 if (q.emitter) continue
                 val d = Draw()
