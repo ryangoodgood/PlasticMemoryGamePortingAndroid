@@ -1532,7 +1532,8 @@ class MainActivity : AppCompatActivity() {
                                     val act = if (dx * dx + dy * dy > th * th) 1 else 0
                                     // 换装模式点人物不说话（用户 2026-11-12；PC 换装页本来就没有触摸台词）
                                     if (!renderer.skinshipIsCostume()) {
-                                        showSkinshipFuki(zDown, skinTouchDownX, skinTouchDownY, act)
+                                        // task-50 ⑥ 调试：--es fukizone arm_l/head/arm_r/... 强制 fuki 区（验 @d40/多 diff 用；默认按命中区）
+                                        showSkinshipFuki(intent?.getStringExtra("fukizone")?.takeIf { it.isNotEmpty() } ?: zDown, skinTouchDownX, skinTouchDownY, act)
                                     }
                                     if (act == 1) {
                                         // PC 松手：swipe_release_effect —— 三张图从中心向四面八方炸开（用户要求复刻）
@@ -5317,7 +5318,8 @@ class MainActivity : AppCompatActivity() {
         }
         // EX541：进新场景记一条 flags 快照（PC addHistory 是每场景一条，上限 historyMax=50）
         if (sceneHist.isEmpty() || sceneHist.last().sceneKey != sceneKey) {
-            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str)))
+            // task-50 B2：带上当时 costume 位快照（PC history.flags.costume_00 = 进入该场景当时；不再取写档时实时 Flow.sys）
+            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str), GameSave.liveCostumeBits()))
             while (sceneHist.size > 50) sceneHist.removeAt(0)
         }
         // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息

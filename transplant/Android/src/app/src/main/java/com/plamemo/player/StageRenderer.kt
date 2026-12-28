@@ -11711,8 +11711,9 @@ class StageRenderer(
         skinCostumeAnim = if (b) 0 else 1
         skinPanFrom = skinPanP
         skinPanTo = if (b) 1f else 0f
-        // PC：先面板 show 16 帧，再 kickEmtMove（40 帧）；背景和 WebView 人物都等到 +267ms 再动。
-        skinPanT0 = skinCostumeT0 + 267L
+        // task-50 ⑤（R18 小残留）：背景/几何 pan 与角色/相机同拍——都从 kick 时刻（=skinCostumeT0，watchdog 267ms 后）起缓动；
+        // 旧实现 skinPanT0=skinCostumeT0+267 → pan 比角色晚 267ms（"背景/几何与角色同拍"修正）。
+        skinPanT0 = skinCostumeT0
         if (!b) skinNameIdx = -1          // 收起面板时名字气泡一起退场
         skinPanelDx = 0f                  // EX272：换面板时清掉"随面板滑入"的位移
         skinNameAnchored = false
