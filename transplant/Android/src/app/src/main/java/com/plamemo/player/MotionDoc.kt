@@ -165,6 +165,10 @@ class MotionDoc(src: String) {
         val particleSpread: Int = 0,
         /** `particleTriVolume`（引擎 +0x0E）：散布时第 3 分量要不要随机 */
         val particleTriVolume: Boolean = false,
+        /** EX665（eluna emote.rs:2264-2269）：particleInheritOpacity 缺省 1；particleFlyDirection 缺省 0；particleAccelRatio 缺省 1 */
+        val particleInheritOpacity: Int = 1,
+        val particleFlyDirection: Int = 0,
+        val particleAccelRatio: Float = 1f,
         /** EX479：`joinTarget` —— 同一组的层共享一次变换（摩天轮 = 轮子 + 轿厢两层） */
         val joinTarget: Int = 0
     )
@@ -276,6 +280,10 @@ class MotionDoc(src: String) {
         var pPeriod = 0f
         /** particleDeleteOutsideScreen（数据原值）：1 = 飞出屏幕就删 */
         var pDeleteOutside = false
+        /** EX665：particleInheritOpacity（eluna 缺省 1：1 才把母层 opa 乘给粒子）；particleFlyDirection；particleAccelRatio */
+        var pInheritOpacity = 1
+        var pFlyDir = 0
+        var pAccelRatio = 1f
         /**
          * 网格变形（32 float，见 [Content.mesh]）。null = 这一层画普通四边形。
          * 有值 ⇒ 渲染器按 4×4 格点细分三角形（见 StageRenderer.drawMeshQuad）。
@@ -317,6 +325,7 @@ class MotionDoc(src: String) {
             p.pMax = pMax; p.pApplyZoomToVelocity = pApplyZoomToVelocity; p.pSpreadMode = pSpreadMode
             p.pTriVolume = pTriVolume; p.pRange = pRange; p.pTriggerAt = pTriggerAt; p.pPeriod = pPeriod
             p.pDeleteOutside = pDeleteOutside
+            p.pInheritOpacity = pInheritOpacity; p.pFlyDir = pFlyDir; p.pAccelRatio = pAccelRatio
             p.mesh = mesh?.copyOf(); p.meshRect = meshRect?.copyOf(); p.meshOwn = meshOwn
             p.ox = ox; p.oy = oy; p.hasOxy = hasOxy
             return p
@@ -530,6 +539,9 @@ class MotionDoc(src: String) {
             o.optInt("particleApplyZoomToVelocity", 0),
             o.optInt("particle", 0),
             o.optInt("particleTriVolume", 0) != 0,
+            o.optInt("particleInheritOpacity", 1),
+            o.optInt("particleFlyDirection", 0),
+            o.optDouble("particleAccelRatio", 1.0).toFloat(),
             o.optInt("joinTarget", 0))
     }
 
@@ -1323,6 +1335,9 @@ class MotionDoc(src: String) {
         p.pApplyZoomToVelocity = L.particleApplyZoomToVelocity
         p.pSpreadMode = L.particleSpread
         p.pTriVolume = L.particleTriVolume
+        p.pInheritOpacity = L.particleInheritOpacity
+        p.pFlyDir = L.particleFlyDirection
+        p.pAccelRatio = L.particleAccelRatio
         p.opa = opaMul * (c.opa / 255f)
         val prt = L.frames.optJSONObject(i)?.optJSONObject("content")?.optJSONObject("prt")
         if (prt != null) {

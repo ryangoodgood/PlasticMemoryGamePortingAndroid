@@ -1241,7 +1241,6 @@ class MainActivity : AppCompatActivity() {
                                 }
                             } else {
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
-                                if (skinPetting && !skinReacting && !skinCharOut) renderer.skinshipDragFx(pdF[0], pdF[1])
                             }
                             if (!skinCharOut) {
                                 // R22：PC 11202-11206：反应中（isReaction）在 posSampler.setSample 之前 return → 不更新追踪位置（flick 冻结，delay 继续收敛到上次采样）
@@ -1250,6 +1249,10 @@ class MainActivity : AppCompatActivity() {
                                 if (skinHoldPending && skinModeFix && !skinReacting && skinTouchZone != null) {
                                     log("skinship: hold 300f pending → kick at modeFix " + skinTouchZone)
                                     fireSkinHoldKick(skinTouchZone ?: "", skinTouchCurX, skinTouchCurY)
+                                }
+                                // EX665（PC 11237）：swipe_effect 拖尾只在 modeFix 后启动（长按不动不发射）；之后跟手
+                                if (skinModeFix && zNow == skinTouchZone && skinPetting && !skinReacting) {
+                                    renderer.skinshipDragFx(pdF[0], pdF[1])
                                 }
                             }
                             // EX665 P1（PC 11202-11218）：按住且反应已出；文本/语音结束后 endReactWait 40f(≈667ms) → endReaction + motSwEff.play("swipe_effect") 跟手
@@ -2662,8 +2665,21 @@ class MainActivity : AppCompatActivity() {
             // --ei uifx 0：星屑退回 overlay 画（默认 1 = 页面画，能做加法）
             // 18d-2a：flatroom 生效时星屑/圈走原生 overlay（页面星屑在隐藏 WebView 里不可见）；回退 WebView 时再按 uifx 恢复页面星屑
         renderer.setSkinshipFxInPage((intent?.getIntExtra("uifx", 1) ?: 1) != 0 && !(flatRoomOn && !flatRoomFallback))
-            // --ei fxfrz N：把光环钉在第 N 帧（对 PC 录屏逐帧 A/B）
+            // --ei fxfrz N：把光环钉在第 N 帧（对 PC 录屏逐帧 A/B；旧近似路径）
             renderer.setSkinshipFxFrz(dbgInt("fxfrz", -1))
+            // EX665：--ei fx2 1/0（官方 FxRuntime / 旧近似 A/B）
+            //   --ei fxfrz N / fxrelfrz N / fxdragfrz N：touch / release / drag 特效钉在第 N 帧（截图取证）
+            //   --ei fxspread 0：强制出生偏移 0（R21 §9.2 旧口径 A/B；默认按 eluna 源码 disk16×zoom）
+            //   --ei fxdbg 1：拖尾逐 6 帧打粒子计数
+            renderer.setFx2((intent?.getIntExtra("fx2", 1) ?: 1) != 0)
+            renderer.setSkinshipFxFrzAll(dbgInt("fxfrz", -1), dbgInt("fxrelfrz", -1), dbgInt("fxdragfrz", -1))
+            renderer.setFxSpread(intent?.getIntExtra("fxspread", 1) ?: 1)
+            renderer.setFxDbg((intent?.getIntExtra("fxdbg", 0) ?: 0) == 1)
+            //   --ei fxlife 1：粒子按 child 寿命跑完（忽略 emitter content 门控，R24 A/B）；fxvel/fxchild：速度/child 尺寸因子 %；fxdel：出屏扩边 %
+            renderer.setFxExtra((intent?.getIntExtra("fxlife", 0) ?: 0) == 1,
+                intent?.getIntExtra("fxvel", 100) ?: 100,
+                intent?.getIntExtra("fxchild", 100) ?: 100,
+                intent?.getIntExtra("fxdel", 5) ?: 5)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
         // --ei dragfx 0：关掉拖动拖尾（默认开）

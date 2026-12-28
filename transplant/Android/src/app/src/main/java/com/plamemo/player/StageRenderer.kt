@@ -9701,6 +9701,23 @@ class StageRenderer(
      */
     @Volatile var onSkinshipDragFx: ((Float, Float, Int) -> Unit)? = null
     /** `--ei dragfx 0` 关，默认开 */
+    // ===== EX665 官方 E-mote 触摸特效运行时（touch_effect / swipe_effect / swipe_release_effect）=====
+    // 默认走 FxRuntime（R21 §3/§9 + eluna emote.rs 粒子语义）；--ei fx2 0 回退旧近似做 A/B。
+    private val fxRt = FxRuntime { motion("pm_skinship") }
+    @Volatile private var fxOfficial = true
+    fun setFx2(on: Boolean) { fxOfficial = on; if (!on) fxRt.resetAll() }
+    fun setSkinshipFxFrzAll(touch: Int, rel: Int, drag: Int) {
+        skinFxFrz = touch; fxRt.frzTouch = touch; fxRt.frzRelease = rel; fxRt.frzDrag = drag
+    }
+    fun setFxSpread(mode: Int) { fxRt.spreadForce = if (mode == 0) 0 else -1 }
+    fun setFxDbg(b: Boolean) { fxRt.dbg = b }
+    /** R24 A/B：--ei fxlife 1（按 child 寿命跑完，忽略 content 门控）、fxvel/fxchild（% 附加因子）、fxdel（出屏扩边 %） */
+    fun setFxExtra(life: Boolean, velPct: Int, childPct: Int, delPct: Int) {
+        fxRt.lifeMode = life
+        fxRt.velScale = (velPct.coerceIn(10, 400) / 100f)
+        fxRt.childScale = (childPct.coerceIn(10, 400) / 100f)
+        fxRt.delMargin = (delPct.coerceIn(0, 50) / 100f)
+    }
     @Volatile private var dragFxOn = true
     @Volatile private var dragFxEmit = false
     private var dragFxX = 0f
@@ -9717,18 +9734,21 @@ class StageRenderer(
 
     /** 只停发射，**不清已出生粒子**（PC：粒子按自己 23/26 帧放完） */
     fun stopSkinshipDragFx() {
+        fxRt.dragStop()
         dragFxEmit = false
         dragFxAcc = 0f
         dragFxLastTick = 0L
     }
     fun resetSkinshipDragFx() {
         stopSkinshipDragFx()
+        fxRt.resetDrag()
         synchronized(dragFxList) { dragFxList.clear() }
     }
 
     /** 拖动中调用：只记手指位置 + 打开发射；真正的按帧节拍在 dragFxTick() 里 */
     fun skinshipDragFx(x: Float, y: Float) {
         if (!dragFxOn) return
+        if (fxOfficial) { fxRt.dragEmit(x, y); return }
         dragFxX = x
         dragFxY = y
         dragFxEmit = true
@@ -9737,6 +9757,7 @@ class StageRenderer(
 
     /** 由 SurfaceView 每帧调用：PC trigger=0 ⇒ 每 60/40=1.5 帧一颗（≈25ms），手指不动也继续 */
     fun dragFxTick() {
+        if (fxOfficial) { fxRt.dragTick(); return }
         if (!dragFxEmit) return
         val now = android.os.SystemClock.uptimeMillis()
         if (dragFxLastTick == 0L) { dragFxLastTick = now; return }
@@ -9784,7 +9805,8 @@ class StageRenderer(
     }
 
     /** Surface 渲染线程用：还在发射或还有存活粒子 */
-    fun dragFxActive(): Boolean = dragFxEmit || synchronized(dragFxList) { dragFxList.isNotEmpty() }
+    fun dragFxActive(): Boolean = if (fxOfficial) fxRt.dragActive()
+        else dragFxEmit || synchronized(dragFxList) { dragFxList.isNotEmpty() }
 
     // PC 主环就是 6 色（ring_2/2c/2e/2g/2i/2k = 0081..0086），0086 也参与；闪烁同样是 0086
     private val FX_RING_ICONS = arrayOf("0081", "0082", "0083", "0084", "0085", "0086")
@@ -9870,6 +9892,17 @@ class StageRenderer(
     private val dragDst = RectF()
 
     fun drawSkinshipDragFxSurface(c: Canvas, viewW: Int, viewH: Int): Boolean {
+        if (fxOfficial) {
+            // EX665：官方 swipe_effect 拖尾（六色 ring_2..2k + ring_flash_base，bm19 乘算，zoom1.4）
+            val draws = fxRt.dragDraws()
+            if (draws.isEmpty()) return false
+            val s = minOf(viewW / 960f, viewH / 544f)
+            if (s <= 0f) return false
+            val ox = (viewW - 960f * s) / 2f
+            val oy = (viewH - 544f * s) / 2f
+            drawFxDrawsCanvas(c, draws, s, ox, oy)
+            return true
+        }
         val now = android.os.SystemClock.uptimeMillis()
         val list: List<DragP>
         synchronized(dragFxList) {
@@ -11966,6 +11999,7 @@ class StageRenderer(
         fukiT0 = 0L
         fukiHideT0 = 0L
         resetSkinshipDragFx()
+        fxRt.resetAll()
         // 命中 / overlay 快照
         skinWebCharRect = null
         skinMScale = 0f
@@ -12031,6 +12065,8 @@ class StageRenderer(
      * `--ei uioverlay 0` 时同一份状态退回 GL 画。
      */
     fun startSkinshipTouchFx(x: Float, y: Float) {
+        // EX665：官方运行时（3 环 0060 + 20 星；occ/zcc 曲线、ApplyZoom、inheritOpa=48/255、bm17→16@10f）
+        if (fxOfficial) { fxRt.startTouch(x, y); return }
         // EX657：UI 线程调用；与 GL 的 stepSkinParticlesOnly/drawSkinshipTouchFx 并发 → 统一在 skinFxLock 内改 skStars/burst 标志
         synchronized(skinFxLock) {
             skinFxX = x; skinFxY = y
@@ -12136,6 +12172,8 @@ class StageRenderer(
     @Volatile private var skinSwipeY = 0f
 
     fun startSkinshipSwipeFx(x: Float, y: Float) {
+        // EX665：官方 swipe_release_effect（L0 0060 / L1 0082 / L2 0081 三环层 + L3 20 星 + L4 t10 20 彩环 + L5 t0 20 彩环）
+        if (fxOfficial) { fxRt.startRelease(x, y); return }
         val d = motion("pm_skinship") ?: return
         skinSwipeX = x; skinSwipeY = y; skinSwipeT0 = android.os.SystemClock.uptimeMillis()
         val life = d.stateLastTime("touch_effect", "star").let { if (it > 0f) it else 21f }
@@ -13713,6 +13751,8 @@ class StageRenderer(
         var fxStars: List<FloatArray> = emptyList()
         var swipe: List<MotionDoc.Part> = emptyList()
         var swipeA = 0f
+        /** EX665：官方 FX 运行时（touch/release）的绘制表（sprite+粒子；bm 16/17/19/20 由 drawFxDrawsCanvas 映射） */
+        var fxDraws: List<FxRuntime.Draw> = emptyList()
     }
     @Volatile private var skinUi = SkinUiFrame()
     private var skinUiWork = SkinUiFrame()
@@ -13720,6 +13760,7 @@ class StageRenderer(
     @Volatile private var uiEmptyFrames = 0
     /** EX660：退出房间清 overlay 快照（标题页不残留；配合 SkinshipUiOverlay GONE；重进后首帧由 uiDrawnOnce=false 重建） */
     fun clearSkinshipUiSnapshot() {
+        fxRt.resetAll()
         skinUi = SkinUiFrame()
         skinUiWork = SkinUiFrame()
         uiDrawnOnce = false
@@ -14002,12 +14043,13 @@ class StageRenderer(
         val fxFlash = f0.fxFlash
         val fxFlashA = f0.fxFlashA
         val fxStars = f0.fxStars
+        val fxDraws = f0.fxDraws
         val ringProg = f0.ring
         val closeBtn = f0.closeBtn
         val closeText = f0.closeText
         if (parts.isEmpty() && over.isEmpty() && countRect == null && !frameOn && name.isEmpty() &&
             curtain <= 0.002f && ringProg <= 0.001f && closeBtn.isEmpty() && closeText.isEmpty() &&
-            fxFlash.isEmpty() && fxStars.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty() &&
+            fxFlash.isEmpty() && fxStars.isEmpty() && fxDraws.isEmpty() && f0.swipe.isEmpty() && fukiText.isEmpty() &&
             skinVeilT0 == 0L) {
             uiEmptyFrames++
             if (uiPaintFrames % 120 == 0) AppLog.i("PMEmote", "overlay frames=" + uiPaintFrames + " empty=" + uiEmptyFrames)
@@ -14037,6 +14079,8 @@ class StageRenderer(
         }
         // EX171（A4）：星屑 —— 每个粒子按自己的年龄采样 `touch_effect/star`，居中画在粒子上
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
+        // EX665：官方 FX（touch/release）sprite + 粒子（bm 16/17/19/20；与旧近似二选一）
+        if (fxDraws.isNotEmpty()) drawFxDrawsCanvas(c, fxDraws, 1f, 0f, 0f)
         // EX186（③）：数据气泡（最上层，Canvas 版）
         drawFukiCanvas(c)
         // EX237：进房黑幕（画在**所有东西之上**，所以能盖住 WebView 里的角色）
@@ -14183,6 +14227,7 @@ class StageRenderer(
         val dyn = w.over.isNotEmpty() || w.ring > 0.001f || w.closeBtn.isNotEmpty() ||
                 w.closeText.isNotEmpty() || w.frameOn || w.name.isNotEmpty() ||
                 w.curtain > 0.002f || w.fxFlash.isNotEmpty() || w.fxStars.isNotEmpty() ||
+                w.fxDraws.isNotEmpty() ||
                 w.swipe.isNotEmpty() || fukiText.isNotEmpty() || dragFxList.isNotEmpty()
         val sig = skinUiStaticSig(w.parts, w.countRect)
         val any = w.parts.isNotEmpty() || dyn || w.countRect != null
@@ -14789,10 +14834,18 @@ class StageRenderer(
         }
         // 气泡仍在**页面**画：GL 层在 WebView 角色下面，画在这里会被人物挡住（实测只露出白边）
         drawSkinshipUniformName(d)
-        drawSkinshipTouchFx(d)
-        updateSwipeFx(d)
-        // EX224：星屑状态只有一份 —— overlay 开就拍快照给 overlay 画，否则由 drawSkinshipTouchFx 在 GL 里画
-        if (skinUiOverlayOn) stepSkinParticlesOnly()
+        if (fxOfficial) {
+            // EX665：官方运行时 —— touch_effect + swipe_release_effect 一次求值（sprite 走 parts/occ/zcc；粒子走 prt/child 寿命）
+            val fxDraws = fxRt.frame()
+            if (skinUiOverlayOn) work.fxDraws = fxDraws
+            else if (fxDraws.isNotEmpty()) drawFxDrawsGl(fxDraws)
+        } else {
+            // 旧近似 A/B（--ei fx2 0）：3×20 全星 + overlay 手写曲线
+            drawSkinshipTouchFx(d)
+            updateSwipeFx(d)
+            // EX224：星屑状态只有一份 —— overlay 开就拍快照给 overlay 画，否则由 drawSkinshipTouchFx 在 GL 里画
+            if (skinUiOverlayOn) stepSkinParticlesOnly()
+        }
         // 整帧写完才发布快照（原子引用赋值）
         if (skinUiOverlayOn) {
             skinUi = work
@@ -17309,6 +17362,80 @@ class StageRenderer(
         return n in 0x11..0x40
     }
 
+    // ===== EX665：官方 FX 运行时绘制（touch_effect / swipe_effect / swipe_release_effect）=====
+    // 绘制表由 FxRuntime 求值（sprite 走 MotionDoc.parts 的 occ/zcc 曲线；粒子走子 motion 时间轴）。
+    // 混合按 R21 §9.1 的 bm 表，不套用旧 blendFor 的 color=-1→17 近似：
+    //   16 → SRC_OVER；17 → ADD（Canvas）/ SRC_ALPHA,ONE（GL）；19 → MULTIPLY（Canvas）/ DST_COLOR,ONE_MINUS_SRC_ALPHA（GL）；
+    //   20 → 滤色（Canvas 无 screen，暂用 ADD 近似；本数据无 20）。
+    // 说明：Canvas overlay 是透明层，MULTIPLY 只能与本层已画内容相乘（GL 路径才是真正的 dst 乘算）；见 r67 文档。
+    private fun drawFxDrawsCanvas(c: Canvas, list: List<FxRuntime.Draw>, k: Float, ox: Float, oy: Float) {
+        if (list.isEmpty()) return
+        val doc = motion("pm_skinship") ?: return
+        val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
+        for (d in list) {
+            if (d.opa <= 0.003f) continue
+            val ic = doc.icon(d.tex, d.icon) ?: continue
+            val w = ic.w * d.sx * k
+            val h = ic.h * d.sy * k
+            if (w < 0.4f || h < 0.4f) continue
+            val cx = d.cx * k + ox
+            val cy = d.cy * k + oy
+            val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+            val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+            val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+            val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+            val save = c.save()
+            if (d.angle != 0f) c.rotate(d.angle, cx, cy)
+            canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.colorFilter = null
+            canvasPaint.isFilterBitmap = true
+            canvasPaint.xfermode = when (d.bm) {
+                17 -> xferAdd
+                19 -> xferMul
+                20 -> xferAdd
+                else -> null
+            }
+            val left = cx - ic.ox * d.sx * k
+            val top = cy - ic.oy * d.sy * k
+            c.drawBitmap(bmp, Rect(sl, st, sr, sb), RectF(left, top, left + w, top + h), canvasPaint)
+            canvasPaint.xfermode = null
+            c.restoreToCount(save)
+        }
+    }
+
+    /** GL 版（--ei uioverlay 0 / overlay 关闭时的回退路径）：真实混合方程，bm19 走 DST_COLOR 乘算。 */
+    private fun drawFxDrawsGl(list: List<FxRuntime.Draw>) {
+        if (list.isEmpty()) return
+        val doc = motion("pm_skinship") ?: return
+        // EX665（同标题粒子 EX413）：上一次画 UI 部件可能留下 SCISSOR 裁剪窗 → FX 被裁掉大半；
+        // GL 兜底路径画 FX 前无条件关掉。
+        if (clipOn) { GLES20.glDisable(GLES20.GL_SCISSOR_TEST); clipOn = false }
+        GLES20.glUseProgram(program)
+        resetRot()
+        setBlend(16)
+        for (d in list) {
+            if (d.opa <= 0.003f) continue
+            val ic = doc.icon(d.tex, d.icon) ?: continue
+            val pg = motionPage("pm_skinship", d.tex)
+            if (pg == 0) continue
+            val (pw, ph) = motionPageSize["pm_skinship/" + d.tex] ?: (1024 to 1024)
+            val w = ic.w * d.sx
+            val h = ic.h * d.sy
+            val x = d.cx - ic.ox * d.sx
+            val y = d.cy - ic.oy * d.sy
+            if (d.angle != 0f) {
+                val rad = Math.toRadians(d.angle.toDouble())
+                rotSin = Math.sin(rad).toFloat(); rotCos = Math.cos(rad).toFloat()
+                rotPx = d.cx; rotPy = d.cy
+            } else resetRot()
+            setBlend(d.bm, true)
+            drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
+                x, y, w, h, 1f, 1f, 1f, d.opa.coerceIn(0f, 1f))
+        }
+        resetRot()
+        setBlend(16)
+    }
+
     private fun blendFor(p: MotionDoc.Part): Int {
         if (p.bmExplicit) return p.bm
         // EX444：CONFIG 选中行的文字**不是**"纯白闪光副本"，而是 MODULATE2X 的 2 倍字色
@@ -17363,7 +17490,7 @@ class StageRenderer(
      * 按部件的 `bm` 设混合。17 = 加法（与录屏/参考截图两次吻合），其余按 alpha；
      * 必须无条件设置：舞台/文字/转场那边也会改混合，缓存跳过会让标题屏继承到错误的方程。
      */
-    private fun setBlend(bm: Int) {
+    private fun setBlend(bm: Int, forceMul19: Boolean = false) {
         blendCur = bm
         GLES20.glEnable(GLES20.GL_BLEND)
         // 方程是全局状态：每个部件都要先复位，否则 REVSUBTRACT 会漏给后面的部件
@@ -17391,7 +17518,9 @@ class StageRenderer(
                 else -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             }
             17 -> GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)   // 加法
-            19 -> if (bm19Multiply) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            // EX665：FX 运行时（forceMul19=true）按 R21 §9.1/eluna 混合表强制 bm19=(DST_COLOR, ONE_MINUS_SRC_ALPHA) 乘算；
+            // 全局标题/面板路径仍由 --ei bm19 控制（历史 A/B 结论未推翻）。
+            19 -> if (bm19Multiply || forceMul19) GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                   else GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             // EX626：bm=4/20 的混合表 idx4 = ADD/ONE/INVDESTCOLOR（dst' = src·(1−dst) + dst）。
             // 黑板(0009) 黑色 src ⇒ dst'=dst 完全不可见；彩色 base ⇒ 加法提亮。--ei bmidx4 0 退回普通 alpha。
