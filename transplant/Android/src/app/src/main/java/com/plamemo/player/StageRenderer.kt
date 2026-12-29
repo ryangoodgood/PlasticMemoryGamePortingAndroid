@@ -9713,6 +9713,38 @@ class StageRenderer(
     }
     fun setFxSpread(mode: Int) { fxRt.spreadForce = if (mode == 0) 0 else -1 }
     fun setFxDbg(b: Boolean) { fxRt.dbg = b }
+    // EX674 诊断（只读取证；--ei fxlayers 1）：每 ≥250ms 打 FX 每层 tag/order/icon/bm/opa/layer/child（overlay + GL 两路）
+    @Volatile private var fxLayersDbg = false
+    private val fxLayersLast = HashMap<String, Long>()
+    fun setFxLayersDbg(b: Boolean) { fxLayersDbg = b }
+    /** EX674 诊断：按 tag 分组、紧凑分块打每层 i:order,icon,bm,opa,child,cx,cy（每 tag 每 ≥400ms 一条；不改绘制） */
+    private fun logFxLayers(list: List<FxRuntime.Draw>, path: String) {
+        if (!fxLayersDbg || list.isEmpty()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        var i = 0
+        while (i < list.size) {
+            val tag = list[i].tag
+            var j = i
+            while (j < list.size && list[j].tag == tag) j++
+            val key = path + "/" + tag
+            val last = fxLayersLast[key] ?: 0L
+            if (now - last >= 400L) {
+                fxLayersLast[key] = now
+                val sb = StringBuilder()
+                sb.append("fxL(").append(path).append(") tag=").append(tag).append(" n=").append(j - i).append(" [")
+                var cnt = 0
+                for (k in i until j) {
+                    val d = list[k]
+                    val item = (k - i).toString() + ":" + d.order + "," + d.icon + "," + d.bm + "," + String.format(java.util.Locale.US, "%.3f", d.opa) + "," + d.child + "," + d.cx.toInt() + "," + d.cy.toInt() + (if (d.hasColor && d.color == -1) ",2x" else "")
+                    if (cnt + item.length > 900) { AppLog.i("PMEmote", sb.toString() + "]"); sb.setLength(0); sb.append("fxL(").append(path).append(") tag=").append(tag).append(" cont ["); cnt = 0 }
+                    if (cnt > 0) sb.append(" | ")
+                    sb.append(item); cnt += item.length + 3
+                }
+                AppLog.i("PMEmote", sb.toString() + "]")
+            }
+            i = j
+        }
+    }
     /** R24 A/B：--ei fxlife 1（按 child 寿命跑完，忽略 content 门控）、fxvel/fxchild（% 附加因子）、fxdel（出屏扩边 %） */
     fun setFxExtra(life: Boolean, velPct: Int, childPct: Int, delPct: Int) {
         fxRt.lifeMode = life
@@ -17733,70 +17765,167 @@ class StageRenderer(
     // 说明：Canvas overlay 是透明层，MULTIPLY 只能与本层已画内容相乘（GL 路径才是真正的 dst 乘算）；见 r67 文档。
     // EX667 ⑥：**仅 UI 线程**调用（SkinshipDragFxView.onDraw / overlay onDraw；与 canvasPaint、fxSrcRect/fxDstRect 复用同一前提）。
     // GL 回退走 drawFxDrawsGl（不用这两块 Rect）；不要从 GL 线程调本函数。
-    private val fxLayerPaint = Paint()
     private var fxGroupLogMs = 0L
+    // EX674（R37 更正 2）：color=-1 → MODULATE2X 2×（RGB×2 clamp，normal；不是 white-add）——ring_2..ring_2k 的 L1 带 color=-1
+    private val fxMod2xFilter: android.graphics.ColorFilter by lazy {
+        android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            2f, 0f, 0f, 0f, 0f,
+            0f, 2f, 0f, 0f, 0f,
+            0f, 0f, 2f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f)))
+    }
+    // EX674（reviewer R37 修正）：中心层离屏合成（N=L0 普通层；B=L1/L2 加法层累加；逐像素 A=a0、premul=min(A, N+B)）
+    private var fxRingN: Bitmap? = null
+    private var fxRingB: Bitmap? = null
+    private var fxRingW = 0
+    private var fxRingH = 0
+    private var fxRingArrN = IntArray(0)
+    private var fxRingArrB = IntArray(0)
+
+    /** 画一笔 FX 到指定 Canvas（offX/offY=离屏位图左上在设备像素的位置；xfer 按 d.bm） */
+    private fun drawFxOne(canvas: Canvas, doc: MotionDoc, bmp: Bitmap, d: FxRuntime.Draw, k: Float, ox: Float, oy: Float, offX: Float, offY: Float) {
+        if (d.opa <= 0.003f) return
+        val ic = doc.icon(d.tex, d.icon) ?: return
+        val w = ic.w * d.sx * k
+        val h = ic.h * d.sy * k
+        if (w < 0.4f || h < 0.4f) return
+        val cx = d.cx * k + ox - offX
+        val cy = d.cy * k + oy - offY
+        val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+        val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+        val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+        val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+        val save = canvas.save()
+        if (d.angle != 0f) canvas.rotate(d.angle, cx, cy)
+        canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
+        canvasPaint.colorFilter = if (d.hasColor && d.color == -1) fxMod2xFilter else null
+        canvasPaint.isFilterBitmap = true
+        canvasPaint.xfermode = when (d.bm) {
+            17 -> xferAdd
+            19 -> xferMul
+            20 -> xferAdd
+            else -> null
+        }
+        val left = cx - ic.ox * d.sx * k
+        val top = cy - ic.oy * d.sy * k
+        fxSrcRect.set(sl, st, sr, sb)
+        fxDstRect.set(left, top, left + w, top + h)
+        canvas.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
+        canvasPaint.xfermode = null
+        canvas.restoreToCount(save)
+    }
+
+    /**
+     * EX674（R37 (a)）：中心环层（touch L0-L2 0060 / release L0 0060 + L1 0082 + L2 0081）离屏合成：
+     *   N = L0 普通层（SRC_OVER）；B = L1/L2 加法层（ADD 累加到透明底）；逐像素：
+     *   a0 = N.alpha；aadd = B.alpha；A = if (a0>0) a0 else min(1,aadd)（release t10 后 L0 消失时取加法层）；
+     *   premul = min(A, N.rgb + B.rgb)（N/B 均为预乘 RGBA 字节）；out = (premul, A) → SRC_OVER 贴回 overlay。
+     * 等价 PC：over S = S*(1-a0) + C0*a0 + ΣC_i*a_i（Σ 超过 A 时在本实现被 clamp 到 A；over 白仍 (≈183,255,255)，
+     * 深底略欠饱和→记录）；星/彩虹不进中心组、之后按自身 opa 单独画（不乘组 alpha）。GL 回退走 drawFxDrawsGl 真加法。
+     */
+    private fun drawFxRingGroup(c: Canvas, doc: MotionDoc, bmp: Bitmap, rings: List<FxRuntime.Draw>, k: Float, ox: Float, oy: Float) {
+        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (d in rings) {
+            val ic = doc.icon(d.tex, d.icon) ?: continue
+            val w = ic.w * d.sx * k; val h = ic.h * d.sy * k
+            if (w < 0.4f || h < 0.4f) continue
+            val cx = d.cx * k + ox; val cy = d.cy * k + oy
+            val left = cx - ic.ox * d.sx * k; val top = cy - ic.oy * d.sy * k
+            if (left < minX) minX = left; if (top < minY) minY = top
+            if (left + w > maxX) maxX = left + w; if (top + h > maxY) maxY = top + h
+        }
+        if (minX > maxX) { for (d in rings) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f); return }
+        val bx0 = kotlin.math.floor(minX - 2f).toInt(); val by0 = kotlin.math.floor(minY - 2f).toInt()
+        val bw = kotlin.math.ceil(maxX + 2f).toInt() - bx0
+        val bh = kotlin.math.ceil(maxY + 2f).toInt() - by0
+        if (bw <= 0 || bh <= 0 || bw > 1400 || bh > 1400) { for (d in rings) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f); return }
+        if (fxRingN == null || fxRingW != bw || fxRingH != bh) {
+            fxRingN?.recycle(); fxRingB?.recycle()
+            fxRingN = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            fxRingB = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            fxRingW = bw; fxRingH = bh
+            fxRingArrN = IntArray(bw * bh)
+            fxRingArrB = IntArray(bw * bh)
+        }
+        val bn = fxRingN!!; val bb = fxRingB!!
+        val cn = Canvas(bn); val cb = Canvas(bb)
+        cn.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
+        cb.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR)
+        // EX674 更正（pc-fx-analyst）：ADD 层(bm17)只加色不改 alpha；按 bm==17 分 N/B（不假设 rings[0]=N；L0 缺失时 A=0）。
+        for (d in rings) {
+            if (d.bm == 17) drawFxOne(cb, doc, bmp, d, k, ox, oy, bx0.toFloat(), by0.toFloat())
+            else drawFxOne(cn, doc, bmp, d, k, ox, oy, bx0.toFloat(), by0.toFloat())
+        }
+        // getPixels/setPixels 为**非预乘** ARGB（文档语义；避免 copyPixelsToBuffer 字节序歧义）：premul = straight*alpha/255
+        val nPix = fxRingArrN; val bPix = fxRingArrB
+        bn.getPixels(nPix, 0, bw, 0, 0, bw, bh)
+        bb.getPixels(bPix, 0, bw, 0, 0, bw, bh)
+        val count = bw * bh
+        for (i in 0 until count) {
+            val np = nPix[i]; val bp = bPix[i]
+            val nAl = (np ushr 24) and 255; val bAl = (bp ushr 24) and 255
+            // PC 口径：normal 层(L0) 决定场景衰减 A=a0；ADD 层只加色不改 alpha。L0 缺失（release t≥10 / touch t≥20）→ A=0
+            // （overlay 透明层无法对场景做纯加法，纯加色区在 t≥10 消失——记录为 overlay 局限；GL 真加法则精确）。
+            val A = nAl
+            if (A == 0 && bAl == 0) { nPix[i] = 0; continue }
+            val nR = (np shr 16) and 255; val nG = (np shr 8) and 255; val nB = np and 255
+            val bR = (bp shr 16) and 255; val bG = (bp shr 8) and 255; val bB = bp and 255
+            // premul = min(255, N + B)（允许 premul>A：PC out = ΣC a + S(1-a0)，加法溢出保留，不钳到 A）
+            var r = (nR * nAl + bR * bAl) / 255; if (r > 255) r = 255
+            var g = (nG * nAl + bG * bAl) / 255; if (g > 255) g = 255
+            var b = (nB * nAl + bB * bAl) / 255; if (b > 255) b = 255
+            // 写回字节序：copyPixelsFromBuffer 的 ARGB_8888 原生存法在小端下是 R,G,B,A 字节（= 大端 int 的 ARGB）；
+            // 实测直接写 (A<<24)|(r<<16)|(g<<8)|b 会 R/B 互换（青环变黄环）→ 这里按内存 R,G,B,A 写（int LE: r,g,b,A = (A<<24)|(b<<16)|(g<<8)|r）。
+            nPix[i] = (A shl 24) or (b shl 16) or (g shl 8) or r
+        }
+        // 写回：小端 IntBuffer 直写预乘像素（R,G,B,A 字节序；允许 premul>A；绕开 setPixels 的 premul 钳制）
+        val outBuf = java.nio.ByteBuffer.allocateDirect(bw * bh * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        outBuf.asIntBuffer().put(nPix)
+        outBuf.rewind()
+        bn.copyPixelsFromBuffer(outBuf)
+        val save = c.save()
+        canvasPaint.alpha = 255
+        canvasPaint.xfermode = null
+        canvasPaint.colorFilter = null
+        canvasPaint.isFilterBitmap = true
+        canvasPaint.colorFilter = null
+        c.drawBitmap(bn, bx0.toFloat(), by0.toFloat(), canvasPaint)
+        c.restoreToCount(save)
+    }
+
     private fun drawFxDrawsCanvas(c: Canvas, list: List<FxRuntime.Draw>, k: Float, ox: Float, oy: Float) {
         if (list.isEmpty()) return
         val doc = motion("pm_skinship") ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
-        // EX673：touch/release 组用 saveLayer + 组 alpha（=组内最大 opa）：组内 bm17 照常 ADD 累加颜色/alpha，
-        // 合成回 overlay 时整组再乘组 alpha（0.627=160/255）→ 中心环=半透明青（不再因 ADD 把 alpha 累加到 1 变成不透明块盖住场景/四散环）。
-        // PC 真加法是直接加在画面上；组 alpha 近似：over 白 0.627*(88,255,255)+0.373*255≈(141,255,255)（PC(177,255,255)），37% 场景透出。
-        // GL 回退（uioverlay 0）走 drawFxDrawsGl 真加法（PC 精确）。drag 拖尾独立 view 最上不受影响。
+        // EX674（R37）：不再用整组 saveLayer×maxOpa（双重衰减：中心盘 .42-.55 而星/彩虹再×组 alpha 变 .08-.30 → 看似被中心盖住+变淡）。
+        // 现在：touch/release 各自组 → 中心层（child=touch_effect / swipe_release_effect）离屏合成（A=a0, premul=min(A,N+B)）；
+        // 星/彩虹（child=star / ring_2*）之后按自身 opa/顺序单独画（不乘组 alpha）；层序 touch 全先 → release 全后不变。
+        logFxLayers(list, "overlay")
         var fi = 0
         while (fi < list.size) {
             val tag = list[fi].tag
             var fj = fi
-            var maxOpa = 0f
-            while (fj < list.size && list[fj].tag == tag) { val o = list[fj].opa; if (o > maxOpa) maxOpa = o; fj++ }
-            val grouped = (tag == "touch" || tag == "release") && fj > fi
-            val layerSave = if (grouped) {
-                fxLayerPaint.alpha = (maxOpa.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
-                fxLayerPaint.xfermode = null
-                fxLayerPaint.colorFilter = null
-                val nowMs = android.os.SystemClock.uptimeMillis()
-                if (nowMs - fxGroupLogMs > 300L) {
-                    fxGroupLogMs = nowMs
-                    AppLog.i("PMEmote", "fx group: tag=" + tag + " layers=" + (fj - fi) + " maxOpa=" + String.format(java.util.Locale.US, "%.3f", maxOpa) + " layerAlpha=" + fxLayerPaint.alpha + " (saveLayer 组 alpha; EX673: 组内 ADD 累加颜色, 组 alpha 防不透明块; 中心环半透明青)")
+            while (fj < list.size && list[fj].tag == tag) fj++
+            if (tag == "touch" || tag == "release") {
+                val rings = ArrayList<FxRuntime.Draw>(3)
+                val others = ArrayList<FxRuntime.Draw>(8)
+                for (idx in fi until fj) {
+                    val d = list[idx]
+                    if (d.child == "touch_effect" || d.child == "swipe_release_effect") rings.add(d) else others.add(d)
                 }
-                c.saveLayer(null, fxLayerPaint)
-            } else -1
-            for (idx in fi until fj) {
-                val d = list[idx]
-                if (d.opa <= 0.003f) continue
-                val ic = doc.icon(d.tex, d.icon) ?: continue
-                val w = ic.w * d.sx * k
-                val h = ic.h * d.sy * k
-                if (w < 0.4f || h < 0.4f) continue
-                val cx = d.cx * k + ox
-                val cy = d.cy * k + oy
-                val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
-                val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
-                val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
-                val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
-                val save = c.save()
-                if (d.angle != 0f) c.rotate(d.angle, cx, cy)
-                canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
-                canvasPaint.colorFilter = null
-                canvasPaint.isFilterBitmap = true
-                canvasPaint.xfermode = when (d.bm) {
-                    17 -> xferAdd
-                    19 -> xferMul
-                    20 -> xferAdd
-                    else -> null
+                if (rings.isNotEmpty()) {
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    if (nowMs - fxGroupLogMs > 300L) {
+                        fxGroupLogMs = nowMs
+                        AppLog.i("PMEmote", "fx center: tag=" + tag + " rings=" + rings.size + " others=" + others.size + " a0=" + String.format(java.util.Locale.US, "%.3f", rings[0].opa) + " (EX674: 离屏合成 A=a0/alphaN; premul=min(A,N+B); 星/彩虹后画不衰减; EX673 maxOpa 组 alpha 已废)")
+                    }
+                    drawFxRingGroup(c, doc, bmp, rings, k, ox, oy)
+                    for (d in others) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f)
+                } else {
+                    for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
                 }
-                val left = cx - ic.ox * d.sx * k
-                val top = cy - ic.oy * d.sy * k
-                fxSrcRect.set(sl, st, sr, sb)
-                fxDstRect.set(left, top, left + w, top + h)
-                c.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
-                canvasPaint.xfermode = null
-                c.restoreToCount(save)
-            }
-            if (grouped) {
-                c.restoreToCount(layerSave)
-                canvasPaint.alpha = 255
-                canvasPaint.xfermode = null
+            } else {
+                for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
             }
             fi = fj
         }
@@ -17805,6 +17934,7 @@ class StageRenderer(
     /** GL 版（--ei uioverlay 0 / overlay 关闭时的回退路径）：真实混合方程，bm19 走 DST_COLOR 乘算。 */
     private fun drawFxDrawsGl(list: List<FxRuntime.Draw>) {
         if (list.isEmpty()) return
+        logFxLayers(list, "gl")
         val doc = motion("pm_skinship") ?: return
         // EX665（同标题粒子 EX413）：上一次画 UI 部件可能留下 SCISSOR 裁剪窗 → FX 被裁掉大半；
         // GL 兜底路径画 FX 前无条件关掉。
@@ -17828,8 +17958,10 @@ class StageRenderer(
                 rotPx = d.cx; rotPy = d.cy
             } else resetRot()
             setBlend(d.bm, true)
+            // EX674（R37 更正 2）：color=-1 → MODULATE2X 2×（uColor rgb×2；normal 混合不变）
+            val m2 = if (d.hasColor && d.color == -1) 2f else 1f
             drawQuad(pg, pw.toFloat(), ph.toFloat(), ic.left, ic.top, ic.w, ic.h,
-                x, y, w, h, 1f, 1f, 1f, d.opa.coerceIn(0f, 1f))
+                x, y, w, h, m2, m2, m2, d.opa.coerceIn(0f, 1f))
         }
         resetRot()
         setBlend(16)

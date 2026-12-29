@@ -1045,6 +1045,7 @@ class MainActivity : AppCompatActivity() {
                             skinPetting = false
                             skinOnChar = false
                             skinModeFix = false; skinHoldPending = false; skinCharOut = false
+                            ui.removeCallbacks(skinPetOutRun)
                             skinPetOutAt = 0L; skinPetOutMs = 0L
                             dragPendX = 0f; dragPendY = 0f
                             // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
@@ -1244,31 +1245,46 @@ class MainActivity : AppCompatActivity() {
                             skinTouchCurX = pdF[0]; skinTouchCurY = pdF[1]
                             val nowF = SystemClock.uptimeMillis()
                             val zNow = renderer.skinshipCharacterZone(pdF[0], pdF[1])
-                            // PC 11173-11187：离开同区累计 30 帧(≈500ms) → touchName=null / isTracking=false（沿用现有 500ms left-zone 保持；出区后本次触摸不再恢复）
-                            if (zNow == null || zNow != skinTouchZone) {
-                                if (skinPetOutAt == 0L) skinPetOutAt = nowF
+                            // PC 11173-11187：离开同区累计 30 帧(≈500ms) → touchName=null / isTracking=false（出区后本次触摸不再恢复）
+                            // EX674（R37 ③ 更正）：出区判定加定时器（手指停在区外无 MOVE 也到点触发）；0–0.5s 每帧仍 setCoord(当前手指) → 拖尾跟手发环（PC 同）
+                            val inZone = (zNow != null && zNow == skinTouchZone)
+                            if (!inZone) {
+                                if (skinPetOutAt == 0L) {
+                                    skinPetOutAt = nowF
+                                    ui.removeCallbacks(skinPetOutRun)
+                                    ui.postDelayed(skinPetOutRun, skinPetOutThreshMs)
+                                }
                                 skinPetOutMs = nowF - skinPetOutAt
-                                if (skinPetOutMs >= 500L && !skinCharOut) {
+                                if (skinPetOutMs >= skinPetOutThreshMs && !skinCharOut) {
                                     skinCharOut = true
                                     skinPetting = false
+                                    skinHeldTrail = false
                                     renderer.stopSkinshipDragFx()
                                     renderer.flatFlickUp()
                                     skinModeFix = false
-                                    log("skinship: left char 30f → touchName=null; isTracking=0 (+petting off) z=" + (zNow ?: "null"))
+                                    skinHoldPending = false
+                                    skinHoldGen++
+                                    log("skinship: left char 30f (MOVE " + skinPetOutMs + "ms) → touchName=null; isTracking=0; stopSkinshipDragFx; flatFlickUp; modeFix=0; skinHoldGen++ (cancel hold/kick) z=" + (zNow ?: "null") + " lastIn=(" + skinLastInX.toInt() + "," + skinLastInY.toInt() + ")")
                                 }
                             } else {
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
+                                ui.removeCallbacks(skinPetOutRun)
+                                skinLastInX = pdF[0]; skinLastInY = pdF[1]
                             }
                             if (!skinCharOut) {
                                 // R22：PC 11202-11206：反应中（isReaction）在 posSampler.setSample 之前 return → 不更新追踪位置（flick 冻结，delay 继续收敛到上次采样）
+                                // EX674 更正（Lead/pc-fx-analyst 逐行核 override 11200/11226/11227）：出区 0–29f（areaOutCt<30）每帧仍执行
+                                // motSwEff.setCoord(_pos) / posSampler.setSample(_pos) → **出区后继续跟当前手指坐标（跟手）**，直到 30f 隐藏停发；
+                                // 出区期间只是不累计 areaKeepCt / 不置 kick（kick 只在同区 else 分支）。
                                 if (!skinReacting) renderer.flatFlickMove(pdF[0], pdF[1])
                                 if (renderer.flatFlickModeFixNow()) skinModeFix = true
-                                if (skinHoldPending && skinModeFix && !skinReacting && skinTouchZone != null) {
+                                if (inZone && skinHoldPending && skinModeFix && !skinReacting && skinTouchZone != null) {
                                     log("skinship: hold 300f pending → kick at modeFix " + skinTouchZone)
                                     fireSkinHoldKick(skinTouchZone ?: "", skinTouchCurX, skinTouchCurY)
                                 }
                                 // EX665（PC 11237）：swipe_effect 拖尾只在 modeFix 后启动（长按不动不发射）；之后跟手
-                                if (skinModeFix && zNow == skinTouchZone && skinPetting && !skinReacting) {
+                                // EX674：出区 0–0.5s 仍跟手发（skinCharOut 后由定时器/30f 停发并隐藏）
+                                if (skinModeFix && skinPetting && !skinReacting) {
                                     renderer.skinshipDragFx(pdF[0], pdF[1])
                                 }
                             }
@@ -1289,7 +1305,7 @@ class MainActivity : AppCompatActivity() {
                                 skinEndReactAt = 0L
                             }
                             if (skinHeldTrail && !skinReacting && !skinCharOut) {
-                                // PC：endReaction 后 motSwEff.play("swipe_effect") 循环、跟手（拖尾/环 发射器）
+                                // PC：endReaction 后 motSwEff.play("swipe_effect") 循环、跟手（拖尾/环 发射器）；EX674 出区 0–0.5s 仍跟手
                                 renderer.skinshipDragFx(pdF[0], pdF[1])
                             }
                             if (skinReacting) { skinPetting = false; renderer.stopSkinshipDragFx() }
@@ -1464,6 +1480,8 @@ class MainActivity : AppCompatActivity() {
                         skinTouchZone = null
                         skinReactConsumed = false
                         skinHoldGen++
+                        ui.removeCallbacks(skinPetOutRun)
+                        skinPetOutAt = 0L; skinPetOutMs = 0L
                         renderer.stopSkinshipDragFx()
                     }
                     android.view.MotionEvent.ACTION_UP -> {
@@ -1580,6 +1598,7 @@ class MainActivity : AppCompatActivity() {
                                 skinHeldTrail = false; skinEndReactAt = 0L
                                 skinTouchZone = null
                                 skinHoldGen++
+                                ui.removeCallbacks(skinPetOutRun)
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
                                 renderer.stopSkinshipDragFx()
                                 if (zDown != null && zUp2 == zDown) {
@@ -1621,6 +1640,7 @@ class MainActivity : AppCompatActivity() {
                                 skinHoldGen++
                                 skinPetting = false
                                 skinOnChar = false
+                                ui.removeCallbacks(skinPetOutRun)
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
                                 renderer.stopSkinshipDragFx()
                                 // 2026-11-10（用户）：拖动结束不播任何额外特效（甩动爆炸已取消）。
@@ -2699,8 +2719,12 @@ class MainActivity : AppCompatActivity() {
             //   --ei fxdbg 1：拖尾逐 6 帧打粒子计数
             renderer.setFx2((intent?.getIntExtra("fx2", 1) ?: 1) != 0)
             renderer.setSkinshipFxFrzAll(dbgInt("fxfrz", -1), dbgInt("fxrelfrz", -1), dbgInt("fxdragfrz", -1))
+            // EX674：--ei petoutms N（默认 500）：出区 30f 判定时长（PC 30f≈500ms）
+            skinPetOutThreshMs = dbgInt("petoutms", 500).toLong().coerceIn(120L, 2000L)
             renderer.setFxSpread(intent?.getIntExtra("fxspread", 1) ?: 1)
             renderer.setFxDbg((intent?.getIntExtra("fxdbg", 0) ?: 0) == 1)
+            // EX674 诊断（只读取证，不改行为）：--ei fxlayers 1 → 每 ≥250ms 打当前 FX 绘制表每层 tag/order/icon/bm/opa/layer/child
+            renderer.setFxLayersDbg(dbgInt("fxlayers", 0) == 1)
             //   --ei fxlife 1：粒子按 child 寿命跑完（忽略 emitter content 门控，R24 A/B）；fxvel/fxchild：速度/child 尺寸因子 %；fxdel：出屏扩边 %
             renderer.setFxExtra((intent?.getIntExtra("fxlife", 0) ?: 0) == 1,
                 intent?.getIntExtra("fxvel", 100) ?: 100,
@@ -7557,6 +7581,27 @@ class MainActivity : AppCompatActivity() {
     private val reactMicroOn: Boolean by lazy { intent?.getIntExtra("reactmicro", 0) == 1 }
     private var skinPetOutAt = 0L
     private var skinPetOutMs = 0L
+    // EX674（R37 ③）：出区 30f(500ms) 判定不能只在 MOVE（手指停在区外=无 MOVE → 永不触发 → 无限期钉边缘发环、不清拖尾、不 flickUp）；
+    // 首次出区 postDelayed(500)（--ei petoutms 可调）到点仍出区且未回区 → left-char：skinCharOut=true / stopSkinshipDragFx / flatFlickUp /
+    // modeFix=0 / skinHoldGen++（取消 hold→kick）；**出区 0–0.5s 每帧仍 setCoord(当前手指) → 拖尾继续跟手发环**（pc-fx-analyst 逐行核 override 11226 在 11200 块内）；
+    // 第 30f 才 touchName=null + motSwEff.visible=false（立即隐藏停发）；回区/UP/CANCEL 取消定时。skinLastInX/Y 仅日志用。
+    private var skinPetOutThreshMs = 500L
+    private var skinLastInX = 0f
+    private var skinLastInY = 0f
+    private val skinPetOutRun = Runnable {
+        if (!inSkinship) return@Runnable
+        if (skinOnChar && !skinCharOut && skinPetOutAt != 0L) {
+            skinCharOut = true
+            skinPetting = false
+            skinHeldTrail = false
+            renderer.stopSkinshipDragFx()
+            renderer.flatFlickUp()
+            skinModeFix = false
+            skinHoldPending = false
+            skinHoldGen++
+            log("skinship: left char 30f (timer " + skinPetOutThreshMs + "ms; no MOVE) → touchName=null; isTracking=0; stopSkinshipDragFx; flatFlickUp; modeFix=0; skinHoldGen++ (cancel hold/kick) lastIn=(" + skinLastInX.toInt() + "," + skinLastInY.toInt() + ")")
+        }
+    }
     /** --ei dragms N：把 dragChar 的 JS 下发节流到 N ms（0=不节流），给页面留出 style/paint 时间 */
     private var dragMs = 0
     private var dragPendX = 0f
@@ -9482,6 +9527,8 @@ class MainActivity : AppCompatActivity() {
         closeHoldRunnable = null
         skinNameShowRunnable?.let { ui.removeCallbacks(it) }
         skinNameShowRunnable = null
+        ui.removeCallbacks(skinPetOutRun)   // EX674：退出取消出区定时
+        skinPetOutAt = 0L; skinPetOutMs = 0L
         renderer.cancelPreload()   // EX668 ②a：退出清预读（最多 1 份驻留；连点/取消丢弃）
         renderer.cancelSkinshipClose()
         skinSessionGen++   // 退房：让所有在途 poll 回调作废

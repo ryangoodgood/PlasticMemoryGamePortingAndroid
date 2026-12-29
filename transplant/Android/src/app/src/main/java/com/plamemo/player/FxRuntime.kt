@@ -67,6 +67,10 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         var frame: Float = -1f
         var tag: String = ""
         var order: Int = 0
+        /** EX674（R37 更正 2）：Part 的 color 字段。color=-1（0xFFFFFFFF）= MODULATE2X 2× 提亮（RGB×2 clamp，normal），
+         *  不是加法；FX 里 ring_2..ring_2k 的 L1（t4/t10，opa128/160）带 color=-1 → 之前 FxRuntime 未读 → 1× 偏淡（四散偏淡第二根因）。 */
+        var hasColor: Boolean = false
+        var color: Int = 0
     }
 
     // ---- 调试开关（StageRenderer 写入）
@@ -335,6 +339,7 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                     bm = normBm(p.bm)
                     angle = p.angle
                     layer = p.label; child = os.state; frame = t; tag = os.tag; order = idx
+                    hasColor = p.hasColor; color = p.color
                 })
             }
             idx++
@@ -660,6 +665,7 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 d.angle = pt.angle + q.angle
                 d.layer = q.label; d.child = pt.childState; d.frame = age; d.tag = tag
                 d.order = pt.order
+                d.hasColor = q.hasColor; d.color = q.color
                 out.add(d)
             }
         }
