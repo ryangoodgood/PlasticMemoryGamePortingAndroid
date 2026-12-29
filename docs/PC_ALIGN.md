@@ -293,7 +293,11 @@
 - **`-Suits` 15/15 PASS**（平板，正式；`r69_tablet_suits.log`）；**`accept flat` 7/7 PASS**（平板，正式；`r70_tablet_accept_flat.log`）；设备 base.apk MD5=`9411676c…` 与本地一致。
 - 结论：EX666 在平板 60fps 稳定；触摸/拖尾/release 无 jank（over32=0）。
 
-- **R27 复核**：4 项修改正确/低风险/无行为回归（flick 偏差 ≤0.06°/≤0.003°；parts 缓存局部只读；Rect 仅 UI 线程）→ 通过；evidence 补档 `r71_tablet_perf_ex666.txt`（frame/live/fxreport/flick decay）、`r72_tablet_md5.txt`、`r73_tablet_crash.txt`；小疑点 `hidden=2` 计数待 writer 核（不阻塞）。
+- **R27 复核**：4 项修改正确/低风险/无行为回归（flick 偏差 ≤0.06°/≤0.003°；parts 缓存局部只读；Rect 仅 UI 线程）→ 通过。
+- **证据归档**：`r71_tablet_perf.log`（=`r71_tablet_perf_ex666.txt`，平板 raw：frame/live/fxreport/flick decay）、`r72_tablet_md5.txt`、`r73_tablet_crash.txt`、`r72_emu_perf.log`（24KB，fresh emulator-5554 + EX666 full，local=9411676C=device 9411676c；冷启+预热 run2 raw）、`r73_crash.log`（平板/emulator crash raw 空 + crash=0/FATAL/ANR=0）。
+- **emulator fresh 复测（EX666 full，预热 run2）**：idle `avg 7–8ms p95 16–17ms max 23–26 over32=0`、`fps 呈现 59.0–59.1 / 逻辑 60.0–60.1`；2×swipe+release `avg 9–11ms p95 21–23ms max 43ms over32=4–6`（该 256 帧窗口含 release 峰，`fps 呈现 51.6`）；3.5s drag `avg 10–13ms p95 20–23ms max 27–36 over32=0–1`；`flat: live draw 5.5–8ms`；release done / flick decay done / touch done；crash=0。**与 §十五早先 fresh 记录（6–8ms/58.8fps/over32=0）方向一致，release/drag 窗口有宿主/时间差异（本次 over32 最高 6），raw 如实保留**；旧实例 36–70ms 的 raw 未归档（进程退出无法复现，仅保留 §十五 数字）。
+- **`hidden=2` 已核（非计数错误）**：`MotionDoc.sample` 对非循环状态把 `t≥lastTime` 钳到 `lastTime−0.001`；`swipe_release_effect.lastTime=31`。L5 空帧 t=21(<31)→hidden#1（实测 t=21.4/21.0）；L3 空帧 t=30→hidden#2（t=30.5/31.0）；L4 终止空帧正好 t=31=lastTime→被钳到 30.999，内容一直“在”到 OneShot 结束→不 content-end。L4 粒子 t=10 生、child life 23→t=33 removed 20；L3 星 t=21 removed 20；L5 环 t=21 被 gate 冻结 alive 20 ⇒ `emitted=60 removed=40 alive=20 hidden=2` 自洽（平板/emulator 两处一致，endT=33）；观感 t≈31 起 L4 环已不可见（ring_2 L1 止 t=19、L0 t=22 opa→0），“31f 后静默”成立。若要 hidden=3/严格 t=31 截断可在 FxRuntime 把 t≥lastTime 当 emitter 缺席（纯日志/回收口径、无视觉变化）；为保 EX666 APK 身份（full 9411676C/lite BC459A4B）本轮不改，记下一批。
+- **P3 待下一批**：3 条注释（flick diff out 恒定前提、partCache 局部只读、drawFxDrawsCanvas 仅 UI 线程）已记 EX665_NOTES，改动需重建→APK MD5 变；Draw 池化/长稳 GC 长期。
 
 ### 仍未闭合（承 §十四/R26）
 - 平板逐项复验：面板 16f 排程、门控 12s、fromADV 真实日程、口型逐帧、flick 观感/PC 录屏对拍；平板 perf 仅在 room idle/touch/drag/release 采样（`frame` 256 窗口），未做长时间 GC/热稳定测试；emulator 旧实例慢的原因未定位到具体宿主资源（重启即恢复）。
