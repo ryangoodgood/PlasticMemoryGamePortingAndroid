@@ -2712,8 +2712,9 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("flatmouth", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
-        // EX668 ④：--ei fukidots 0/1/2（0=原 0017；1=整图烘焙 1x 默认；2=整图烘焙 2x；=0 关闭烘焙）；--ei fukibake2x 1 亦可强制 2x；文字色不改 = 0.61/0.61/0.94
-        val fukidotsMode = dbgInt("fukidots", 1)
+        // EX671（用户 01:2x：“还是用原图吧”）：对话框背景**默认改回原图 0017**（不做烘焙）。
+        // --ei fukidots 0/1/2：0=原 0017（默认）；1=整图烘焙 1x（调试 A/B）；2=整图烘焙 2x（调试 A/B）；--ei fukibake2x 1 仍可强制 2x；文字色不改 = 0.61/0.61/0.94
+        val fukidotsMode = dbgInt("fukidots", 0)
         renderer.setFukiDots(fukidotsMode != 0)
         renderer.setFukiBake2x(fukidotsMode == 2 || dbgInt("fukibake2x", 0) == 1)
         suitPrefetchOn = dbgInt("suitprefetch", 1) != 0

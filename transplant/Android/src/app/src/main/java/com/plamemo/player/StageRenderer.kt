@@ -12353,9 +12353,10 @@ class StageRenderer(
     /**
      * EX668 ④（用户：不要局部色块，直接把对话框图片整图放上来）：fukidots=1 时 0017 整图烘焙成“带均匀点阵的壳图”替代原图
      * （局部高通提取 0017 自身点阵 + 统一强度暗化；保留渐变/阴影/边缘/透明；不做局部叠加层）→ 见 fukiBakedShell/drawFukiShellCanvas。
-     * --ei fukidots 0/1 A/B（0=原 0017；1=整图烘焙；默认 1）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，记录）。
+     * EX671（用户：“还是用原图吧”）：**默认原图 0017**（fukidots=0；不做烘焙）；--ei fukidots 1/2 才整图烘焙（调试 A/B）。
+     * 仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，与默认一致）。
      */
-    @Volatile private var fukiDotsOn = true
+    @Volatile private var fukiDotsOn = false
     @Volatile private var fukiBake2x = false
     fun setFukiDots(on: Boolean) { fukiDotsOn = on }
     /** EX668 ④：2x 烘焙（平板 2.08× 放大时点更清晰）；--ei fukibake2x 1 或 fukidots 2 */
@@ -13717,7 +13718,7 @@ class StageRenderer(
      * 把 fukidashi 0017（407×115 RGBA）**整图**烘焙成一张带均匀点阵的 Bitmap：保留灰白渐变/阴影/边缘/透明，
      * 只把 0017 自身点阵（局部高通 min(dH,dV)±2 + 局部范围过滤避开描边/指针/圆角）按统一强度烘进像素
      * （原 1–2 级 → 约 12–20 级暗化，gain=9 / cap=22）。drawFukiShellCanvas 用它**替代原 0017 作为壳**（不经原图）。
-     * --ei fukidots 0/1（0=原 0017；1=整图烘焙，默认 1）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，记录）。
+     * --ei fukidots 0/1/2（0=原 0017 默认；1=整图烘焙 1x 调试；2=整图烘焙 2x 调试）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，与默认一致）。
      * 文字仍原 0.61/0.61/0.94 浅紫、不参与烘焙。
      */
     private fun fukiBakedShell(pkg: String, tex: String, icon: String): Bitmap? {
@@ -13786,7 +13787,7 @@ class StageRenderer(
         return out
     }
 
-    /** 画 fukidashi 壳：fukidots=1 → 0017 用整图烘焙 Bitmap 替代（其它 part 照旧）；0 → 全部原图 */
+    /** 画 fukidashi 壳：fukidots=0（默认）→ 全部原图 0017；fukidots=1/2（调试）→ 0017 用整图烘焙 Bitmap 替代（其它 part 照旧） */
     private fun drawFukiShellCanvas(c: Canvas, parts: List<MotionDoc.Part>) {
         if (!fukiDotsOn) { drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f); return }
         val doc = motion("pm_skinship")
@@ -13835,7 +13836,7 @@ class StageRenderer(
         if (parts.isNotEmpty()) {
             // PC fukiPos + 跟人物坐标（EX246/EX247）：横纵都跟随，各自夹在舞台内
             shiftSkinParts(parts, -76f + fukiDxStage, 128f + fukiDyStage)
-            // EX668 ④：壳直接用整图烘焙 Bitmap（fukidots=1 默认）/ 原 0017（fukidots=0 A/B）；show/hide 缩放/alpha/位移照旧
+            // EX671：壳默认原 0017（fukidots=0）；--ei fukidots 1/2 才用整图烘焙 Bitmap（调试 A/B）；show/hide 缩放/alpha/位移照旧
             runCatching { drawFukiShellCanvas(c, parts) }.onFailure { AppLog.w("PMEmote", "fukibake draw err " + it.message) }
         }
         if (st == "show") return
