@@ -207,23 +207,28 @@ class FlatEmoteRenderer(
             val ev = eval
             val preA = ev?.debugVars(*RESET_VARS_A) ?: ""
             val preB = ev?.debugVars(*RESET_VARS_B) ?: ""
-            val had = ev?.stopTagsReset() ?: false
+            // EX667 ④（PC endReaction 12063-12091 顺序）：先 RESET 再 getStandbyTimeline() → playStandbyTimeline(pose, loop)。
+            // 若新 random pose 与当前 main 同 label 且 main 仍在播 → PC _playTimeline(pose)=no-op（保留 main 不 restart/不 seek0）→ keepPoseMain。
+            val hasPoseRotate = poseRotate && !poseFixed
+            val npEnd = if (room && hasPoseRotate && ev != null) getStandbyTimeline(true) else -1
+            val keepPoseMain = ev != null && npEnd >= 0 && ev.currentMainLabel() == poseLabel(npEnd, curTier) && ev.mainPlaying()
+            val had = ev?.stopTagsReset(keepPoseMain) ?: false
             val loopRestart = ev?.lastEndWasLoopRestart() ?: false
             val now = SystemClock.uptimeMillis()
             // EX-PC-align（PC endReaction 12063-12091）：lastDiff=tag→只移除该一个 tag diff（更早 tagDiffs 继续；loop 连续）；
             // lastDiff=loop（本句无 @d）→ 停 loop 并 seek 0 重启；tag main 不清（PC 不 stop main tags）；RESET 11t + pose 32t；无 fade；end 后 lastDiff=loop
             AppLog.i(tag, "flatroom: tags reset (PC endReact; had=" + (if (had) 1 else 0) + "; reacting=0; mode=" +
                 (if (loopRestart) "lastDiff=loop → remove none + loop restart0 (playStandbyTimeline)" else "lastDiff=tag → remove ONLY latest tag diff; older tagDiffs keep; loop keep") +
-                "; tagMains keep; RESET 11t→0 + pose main 32t; no fade; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + "; after: " + (ev?.tagDebug() ?: ""))
+                "; tagMains keep; RESET 11t→0 + " + (if (keepPoseMain) "pose main KEPT (same label & playing → PC _playTimeline no-op; no restart/seek0)" else "pose main 32t") + "; keepPoseMain=" + (if (keepPoseMain) 1 else 0) + " np=" + npEnd + "; no fade; kept vars/eye/brow/selector; tick=" + (ev?.currentTick() ?: -1) + "; after: " + (ev?.tagDebug() ?: ""))
             // EX-PC-align：endReaction 每次都会 RESET+pose（PC 无"无 tag 不动"特例）→ 总是采样
             AppLog.i(tag, "flatroom: reset pre A  " + preA + " | B " + preB)
             resetSampleAt = now; resetSampleTick0 = ev?.currentTick() ?: -1; resetSampleIdx = 0
             // EX-task44（PC endReaction 12063-12091）：getStandbyTimeline(init) → 新随机 pose（prev=-1 可=上一姿势）+ 新 wait；
             // 同一 evaluator 平滑接管（RESET 11t/loop/tag 残留连续，不瞬切/跳）；--ei flatpose 固定时保持 pose 只记 wait
             if (room) {
-                if (poseRotate && !poseFixed) {
-                    val np = getStandbyTimeline(true)
-                    if (!applyStandbyPose(np, "endReaction random (PC init: prev=-1; 可重复)", true, "endReaction")) {
+                if (hasPoseRotate) {
+                    val np = if (npEnd >= 0) npEnd else getStandbyTimeline(true)   // 已在 RESET 前抽过 → 复用（不重复消耗 RNG）
+                    if (!applyStandbyPose(np, "endReaction random (PC init: prev=-1; 可重复)" + (if (keepPoseMain) " [same label → main kept]" else ""), true, "endReaction")) {
                         poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
                         logStandbyWait("endReaction(fallback wait only)")
                     }
@@ -357,13 +362,22 @@ class FlatEmoteRenderer(
     /** PC playStandbyTimeline：同一 evaluator 新 pose 平滑接管 + 新 wait（resets wait） */
     private fun applyStandbyPose(np: Int, why: String, resetWait: Boolean, waitReason: String): Boolean {
         val ev = eval ?: return false
-        if (!ev.switchStandbyPose(np, curTier)) { AppLog.w(tag, "flatroom: standby pose switch FAIL " + np + " (" + why + ")"); return false }
+        val oldPose = curPose
+        val el0 = ev.mainElapsed()
+        val r = ev.switchStandbyPose(np, curTier)
+        if (r == 0) { AppLog.w(tag, "flatroom: standby pose switch FAIL " + np + " (" + why + ")"); return false }
+        // EX667 ④：r==2 = 同 label 且 main 仍在播 → PC _playTimeline no-op（保留 main，不 restart/不 seek0；新 wait 照 PC 照设）
+        val noop = r == 2
+        val el1 = ev.mainElapsed()
         curPose = np
         if (resetWait) poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs
         if (poseWasFrozen && resetWait) poseWaitRemainMs = stWaitMs   // 冻结中发生 endReaction/tier 等新 wait → 剩余按新 wait
         poseScheduled = true
         posePostponedLogged = false
-        AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, curTier) + "; " + why + "; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+        AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, curTier) + "; " + why + "; wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "]" +
+            (if (noop) "; same label → PC _playTimeline no-op: main kept (no restart/seek0)" else "") +
+            "; same-as-old-pose=" + (if (np == oldPose) 1 else 0) + "; mainNoop=" + (if (noop) 1 else 0) +
+            "; mainElapsed=" + f2(el0) + "->" + f2(el1) + ")")
         if (resetWait) logStandbyWait(waitReason)
         return true
     }
@@ -739,11 +753,12 @@ class FlatEmoteRenderer(
                 return
             }
             val np = if (poseRotate && !poseFixed) getStandbyTimeline(true) else nPose
-            val ok = eval?.switchStandbyPose(np, nTier) == true
+            val r = eval?.switchStandbyPose(np, nTier) ?: 0
             curTier = nTier; curPose = np; wantTier = -1; wantPose = -1; wantCode = null
-            if (ok) {
+            if (r != 0) {
                 AppLog.i(tag, "flatroom: tier -> " + nTier + " (from " + oldTier + "; PC 11077-11109 getStandbyTimeline(init) in-place switch)")
-                if (np != oldPose) AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, nTier) + "; tier change random (PC init: prev=-1); wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
+                if (r == 2) AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, nTier) + "; same label → PC _playTimeline no-op: main kept; wait=" + stWaitMs + "ms)")
+                else if (np != oldPose) AppLog.i(tag, "flatroom: pose -> " + np + " (" + poseLabel(np, nTier) + "; tier change random (PC init: prev=-1); wait=" + stWaitMs + "ms; lotCt=" + stCt + "; base=" + stBase + "; prev=" + stPrev + "; list=[" + stListStr() + "])")
                 if (poseRotate) { poseWaitNextMs = SystemClock.uptimeMillis() + stWaitMs; if (poseWasFrozen) poseWaitRemainMs = stWaitMs; poseScheduled = true; logStandbyWait("tier " + oldTier + "->" + nTier) }
                 return
             }

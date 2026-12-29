@@ -248,7 +248,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     private val flickTls = arrayOfNulls<Timeline>(7)
     private val flickW = FloatArray(7)
     private var flickStarted = false
-    private var flickOn = false   // EX665 perf：权重全 0 时跳过 7 条 flick diff 推进/评估（dtl 归零后 idle 不再占用）
+    /**
+     * EX665 perf：权重全 0 时跳过 7 条 flick diff 推进/评估（dtl 归零后 idle 不再占用）。
+     * EX667 ⑥ 前提（R27 §2）：7 条 flick diff 的 out **恒为常量**（model.bin：loop 0..1、t0=30、t1=None → out=30）；PC 每帧重放
+     * （override 11972-11978）→ 跳相位不改结果。若未来数据改成非恒定帧，跳相位会错 → 届时必须取消本门控（或在关闭前 seek 对齐）。
+     */
+    private var flickOn = false
     private var tagsApplied = false
     /** EX658：软复位临时 main（RESET_LABEL = motion_表情_頭部_身体初期化；t0=0,t12 hold ⇒ 11 tick 回 0）；播完/下次复位清掉 */
     private var resetTl: Timeline? = null
@@ -1316,9 +1321,29 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * RESET 11t（若在软复位中）/ loop diff / tag 残留均保留连续（loop 已播=no-op 连续）；旧 pose 独有变量目标继续走完（不清 ordinaryTargets）。
      * 仅 GL 线程调用。
      */
-    fun switchStandbyPose(pose: Int, tier: Int): Boolean {
+    /** EX667 ④：当前 pose main 的 label / 是否仍在播（PC getTimelinePlaying(pose)：未播完=在播；播完 hold=不在播，再 play 从 0） */
+    fun currentMainLabel(): String = mainLabel
+    fun mainPlaying(): Boolean {
+        val m = mainState ?: return false
+        return !m.finished
+    }
+    /** EX667 ④ 日志：pose main 当前 elapsed（PC _playTimeline 同 label no-op 时前后应相同） */
+    fun mainElapsed(): Float = mainState?.elapsed ?: -1f
+    /**
+     * EX667 ④（PC playStandbyTimeline 12028-12044 + _playTimeline 1923-1942）：
+     *  - 新 random pose 与当前 main **同 label 且 main 仍在播** → PC getTimelinePlaying(name)=true → main 分支 no-op
+     *    （不重启、不 seek0、不重发 targets）；只更新 tierNow/poseNow 元数据 → 返回 2。
+     *  - 否则（label 不同 / main 已播完）→ 从 0 重播（返回 1）；失败返回 0。
+     */
+    fun switchStandbyPose(pose: Int, tier: Int): Int {
         val newLabel = "好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
-        val main = buildTimeline(newLabel, false, vars) ?: return false
+        val curMain = mainState
+        if (newLabel == mainLabel && curMain != null && !curMain.finished) {
+            tierNow = tier
+            poseNow = pose
+            return 2
+        }
+        val main = buildTimeline(newLabel, false, vars) ?: return 0
         main.elapsed = 0f; main.finished = false
         mainState = main
         mainLabel = newLabel
@@ -1326,7 +1351,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         poseNow = pose
         seekOrdinary(main, 0f)
         refreshEv(); applyControls(0f); refreshEv(); applySelector(); refreshEv()
-        return true
+        return 1
     }
 
     /**
@@ -1337,7 +1362,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * loop diff 清 out 后从 0 重新下命令（tag diff 已去掉）。保留 tickNow/物理/pose/tier/talkVal/反应微动；没播过 tag 返回 false 不动。
      * @return 是否真的做了复位
      */
-    fun stopTagsReset(): Boolean {
+    /**
+     * @param keepPoseMain EX667 ④：true = endReaction 的新 random pose 与当前 main 同 label 且 main 仍在播
+     *   （PC _playTimeline(pose) no-op）→ 不重置/不重播 main（也不重发 main targets）；RESET 11t 仍照常下命令（共享变量被 RESET 接管），
+     *   loop/tag diff 处理照旧。false = 旧行为（main 从 0 重播 = PC 播完/换 label 时 playTimeline）。
+     */
+    fun stopTagsReset(keepPoseMain: Boolean = false): Boolean {
         // EX-PC-align（temp/pc-align；PC override endReaction 12063-12091 + playTimeline 12144-12152）：
         //  · diff：PC 只 _stopTimeline(diffVal)（time 缺省=立即）；diffVal = 最新 diff 标签（playTag diff 时记 lastTagDiff；否则 loop）。
         //    - lastDiff 是 tag diff → **只移除该一个 tag diff**（更早 tagDiffs 继续跑）；loop 连续不重置。
@@ -1364,7 +1394,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         resetTl = null
         ordinaryTargets = HashMap()
         val main = mainState
-        if (main != null) {
+        if (main != null && !keepPoseMain) {
             // 只重置游标/目标/时间；⚠️ main.out 就是 vars 的引用（begin 传的 vars），绝不能 clear（会清掉当前值）
             main.elapsed = 0f; main.finished = false
             main.cursors.fill(-1); main.targets.fill(null)
@@ -1381,7 +1411,8 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             resetTl = reset; seekOrdinary(reset, 0f)
         }
         // 2) pose main 从 0 重新下命令：共享变量后写覆盖为 pose 的 32 tick 目标（从当前值缓动）；RESET 独有的变量保留 11 tick 目标
-        if (main != null) {
+        //    EX667 ④：keepPoseMain（同 label 且仍在播）→ PC _playTimeline no-op：不 seek/不重发 main targets（RESET 目标保留）
+        if (main != null && !keepPoseMain) {
             for (v in main.vars) if (v.frames.isNotEmpty()) resetOwnedVars.add(v.name)
             seekOrdinary(main, 0f)
         }

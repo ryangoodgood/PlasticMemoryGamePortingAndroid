@@ -12289,6 +12289,16 @@ class StageRenderer(
     /** `--ei fukifrz N`：把气泡 hide 钉在第 N 帧（0..12），用于逐帧核对"字随气泡一起消失" */
     @Volatile private var fukiFrzFrame = -1
     fun setSkinshipFukiFrz(f: Int) { fukiFrzFrame = f }
+    /**
+     * EX667 ③（用户澄清：气泡背景不是纯白，有灰色、有规律的半透明点，PC 可见 / flat 平板上看不见）：
+     * 0017 底图本身是灰白渐变 + 规则点阵（高 115 内 y≈62 / y≈96 两行，x 间距 32px；原图点对比只有 1–2 级灰度）。
+     * 平板 2.08× 双线性放大 + 207/255 半透明把 1–2 级点阵洗没 → 这里按 0017 **自身**局部高通（min(dH,dV)，±2px）
+     * 提取暗点，用同一 shell 变换/透明度叠加一层深灰点（只还原原有规律点，不发明新图案；不动渐变/阴影/文字）。
+     * --ei fukidots 0/1 A/B；Canvas overlay 路径生效（GL 回退 uioverlay 0 仍用原 0017，记录）。
+     */
+    @Volatile private var fukiDotsOn = true
+    fun setFukiDots(on: Boolean) { fukiDotsOn = on }
+    private val fukiDotCache = HashMap<String, Bitmap?>()
     /** 台词口型：PC SkinVoice —— 用 skinship_mouth[voice] 的逐帧 mlist 驱动 face_talk */
     @Volatile var onFukiTalk: ((Float) -> Unit)? = null
     private var fukiMouthVals: FloatArray? = null
@@ -13630,6 +13640,83 @@ class StageRenderer(
         if (dragFxList.isNotEmpty()) uiInvalidate?.invoke()
     }
 
+    /**
+     * EX667 ③：fukidashi shell 的点阵增强（仅 Canvas overlay 路径）。对 0017 做局部高通提取暗点 → ARGB overlay（黑灰+alpha）；
+     * 绘制时复用 shell part 的 cx/cy/sx/sy/angle/flip/opa（与 drawMotionPartsCanvas 同变换），alpha 再乘 207/255。
+     */
+    private fun fukiDotOverlay(pkg: String, tex: String, icon: String): Bitmap? {
+        val key = pkg + "/" + tex + "/" + icon
+        if (fukiDotCache.containsKey(key)) return fukiDotCache[key]
+        var out: Bitmap? = null
+        try {
+            val doc = motion(pkg)
+            val ic = doc?.icon(tex, icon)
+            val bmp = motionPageBitmap(pkg, tex)
+            if (ic != null && bmp != null) {
+                val w = ic.w.toInt(); val h = ic.h.toInt()
+                val L = ic.left.toInt().coerceIn(0, bmp.width - 1)
+                val T = ic.top.toInt().coerceIn(0, bmp.height - 1)
+                if (w >= 64 && h >= 32 && L + w <= bmp.width && T + h <= bmp.height) {
+                    val src = IntArray(w * h)
+                    bmp.getPixels(src, 0, w, L, T, w, h)
+                    fun lumAt(x: Int, y: Int): Float {
+                        val c = src[y * w + x]
+                        val a = (c ushr 24) and 255
+                        if (a == 0) return 0f
+                        return (0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)) * (a / 255f)
+                    }
+                    val dst = IntArray(w * h)
+                    // 只取壳体内区（避开外描边/指针/圆角；点阵本身在 y≈62/96、x 间距 32）
+                    val x0 = 14; val x1 = w - 12
+                    val y0 = (h * 0.34f).toInt(); val y1 = h - 10
+                    var n = 0
+                    for (y in y0 until y1) for (x in x0 until x1) {
+                        val l = lumAt(x, y)
+                        if (l < 24f) continue
+                        val dH = (lumAt(x - 2, y) + lumAt(x + 2, y)) * 0.5f - l
+                        val dV = (lumAt(x, y - 2) + lumAt(x, y + 2)) * 0.5f - l
+                        val d = minOf(dH, dV)
+                        if (d > 0.8f) {
+                            // 原图点对比 ~2 级 → 放大到可见（上限 64/255；再乘 207/255 透明度后约 2–24 级暗化）
+                            val a = ((d - 0.5f) * 22f).coerceIn(0f, 64f).toInt()
+                            if (a > 0) { dst[y * w + x] = (a shl 24) or 0x1C1C1C; n++ }
+                        }
+                    }
+                    if (n > 0) {
+                        out = Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+                        AppLog.i("PMEmote", "fukidots: overlay " + key + " " + w + "x" + h + " dotsPx=" + n + " (0017 自身局部高通提取，仅还原可见度)")
+                    }
+                }
+            }
+        } catch (t: Throwable) { AppLog.w("PMEmote", "fukidots build err " + t.message) }
+        fukiDotCache[key] = out
+        return out
+    }
+
+    private fun drawFukiDotsCanvas(c: Canvas, parts: List<MotionDoc.Part>) {
+        val doc = motion("pm_skinship") ?: return
+        for (p in parts) {
+            if (p.icon != "0017") continue
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val ov = fukiDotOverlay("pm_skinship", p.tex, p.icon) ?: continue
+            val opa = p.opa * (207f / 255f)
+            if (opa <= 0.004f) continue
+            val save = c.save()
+            if (p.angle != 0f) c.rotate(p.angle, p.cx, p.cy)
+            val w = ic.w * p.sx; val h = ic.h * p.sy
+            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
+            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
+            val x = p.cx - iox * p.sx
+            val y = p.cy - ioy * p.sy
+            if (p.flipX || p.flipY) c.scale(if (p.flipX) -1f else 1f, if (p.flipY) -1f else 1f, p.cx, p.cy)
+            canvasPaint.alpha = (opa * 255f).toInt().coerceIn(0, 255)
+            canvasPaint.xfermode = null
+            c.drawBitmap(ov, null, RectF(x, y, x + w, y + h), canvasPaint)
+            canvasPaint.alpha = 255
+            c.restoreToCount(save)
+        }
+    }
+
     private fun drawFukiCanvas(c: Canvas) {
         if (fukiText.isEmpty()) return
         val d = motion("pm_skinship") ?: return
@@ -13649,6 +13736,7 @@ class StageRenderer(
             // PC fukiPos + 跟人物坐标（EX246/EX247）：横纵都跟随，各自夹在舞台内
             shiftSkinParts(parts, -76f + fukiDxStage, 128f + fukiDyStage)
             drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
+            if (fukiDotsOn) runCatching { drawFukiDotsCanvas(c, parts) }.onFailure { AppLog.w("PMEmote", "fukidots err " + it.message) }
         }
         if (st == "show") return
         var n = fukiRevealCount(age)
@@ -13712,7 +13800,7 @@ class StageRenderer(
             c.scale(z, z, sx0 + sw / 2f, sy0 + sh / 2f)
         }
         for ((i, s2) in lines.withIndex()) {
-            drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, textA)
+            drawTextRunCanvas(c, "textfont24", s2, left, firstTop + i * lineH, 0.61f, 0.61f, 0.94f, textA)  // 文字色不改（用户 2026-12-29 澄清：保持原 0.61/0.61/0.94）
         }
         c.restoreToCount(saveA)
     }
@@ -13763,15 +13851,15 @@ class StageRenderer(
             val maxW = 407f - 48f
             var line = StringBuilder(); var y = top
             for (ch in shown) {
-                if (ch == '\n') { drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA); line = StringBuilder(); y += 30f; continue }
+                if (ch == '\n') { drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA); line = StringBuilder(); y += 30f; continue }  // 文字色不改
                 line.append(ch)
                 if (textWidth(line.toString()) > maxW) {
                     line.deleteCharAt(line.length - 1)
-                    drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)
+                    drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)  // 文字色不改
                     line = StringBuilder(); line.append(ch); y += 30f
                 }
             }
-            if (line.isNotEmpty()) drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)
+            if (line.isNotEmpty()) drawTextRun(fontCodes, "textfont24", line.toString(), left, y, 0.61f, 0.61f, 0.94f, textA)  // 文字色不改
         }
     }
 
@@ -17437,6 +17525,8 @@ class StageRenderer(
     //   16 → SRC_OVER；17 → ADD（Canvas）/ SRC_ALPHA,ONE（GL）；19 → MULTIPLY（Canvas）/ DST_COLOR,ONE_MINUS_SRC_ALPHA（GL）；
     //   20 → 滤色（Canvas 无 screen，暂用 ADD 近似；本数据无 20）。
     // 说明：Canvas overlay 是透明层，MULTIPLY 只能与本层已画内容相乘（GL 路径才是真正的 dst 乘算）；见 r67 文档。
+    // EX667 ⑥：**仅 UI 线程**调用（SkinshipDragFxView.onDraw / overlay onDraw；与 canvasPaint、fxSrcRect/fxDstRect 复用同一前提）。
+    // GL 回退走 drawFxDrawsGl（不用这两块 Rect）；不要从 GL 线程调本函数。
     private fun drawFxDrawsCanvas(c: Canvas, list: List<FxRuntime.Draw>, k: Float, ox: Float, oy: Float) {
         if (list.isEmpty()) return
         val doc = motion("pm_skinship") ?: return

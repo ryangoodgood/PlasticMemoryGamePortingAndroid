@@ -36,7 +36,9 @@ object GameSave {
         playTimeSec: Int,
         sceneReaded: Map<String, IntArray>,
         base: Map<String, Any?>? = null,
-        hist: List<HistEntry> = emptyList()
+        hist: List<HistEntry> = emptyList(),
+        /** EX667 ⑤c：本周目起始场景（PC sceneStart；新游戏首场景/读档 save.start；不随当前场景变） */
+        startKey: String = ""
     ): LinkedHashMap<String, Any?> {
         // EX362（用户："每一个数据都要能被理解、读取和写回"）：**以旧记录为底**再覆盖"我们管得着的字段"。
         // 以前每次都从空表拼 ⇒ 我们不认识的字段（PC 的 `sceneCur`/`sceneArg`/`history`/`historyCount`）
@@ -50,7 +52,8 @@ object GameSave {
         gd["storage"] = storage
         gd["target"] = target
         gd["point"] = store.pointAt(sceneKey, tx)
-        gd["start"] = storage + target          // [G] sceneStart = curSceneName（savesystem.nut:2924）
+        // EX667 ⑤c（PC getSaveData 5469 / setSaveData 5533；新游戏首场景 5623-5625）：start=sceneStart 本周目起点，不是当前场景
+        gd["start"] = if (startKey.isNotEmpty()) startKey else storage + target
         // [G] sceneCur / sceneArg：本移植的 jump 不走这两个字段 ⇒ **不覆盖**（旧记录里有就原样保留，
         // 否则由 PC 存档带来的跳转语义会在一次存档后丢失）。
         if (!gd.containsKey("cur")) gd["cur"] = ""
@@ -99,15 +102,12 @@ object GameSave {
                     /** task-50 B2：进入该场景那一刻的跨周目 costume 位快照（PC history.flags.costume_00 = 当时值，非写档时实时 sys） */
                     val costumeBits: Long = 0L)
 
-    /** task-50 B2：当前 Flow.sys 的 costume_* 位图（= PC setArrayFlag("costume", i, 1, 1) 的位）；录制 history 快照用 */
-    fun liveCostumeBits(): Long {
-        var v = 0L
-        for ((k, x) in Flow.sys) if (k.startsWith("costume_") && x != 0.0) {
-            val n = k.removePrefix("costume_").toIntOrNull() ?: continue
-            if (n in 0..31) v = v or (1L shl n)
-        }
-        return v
-    }
+    /**
+     * EX667 ⑤c（PC 分轨）：**本局 game 的 costume 位图**（unlockCostume → setArrayFlag("costume",i,1,1) → flags0.costume_00）。
+     * 以前这里取 Flow.sys（跨周目系统位）→ history 快照/槽位 flags 被写成 game|sys（0x9 → 0x7fff）。
+     * PC：gamedata.flags.costume_00 = 本局 game 位；history.flags.costume_00 = 进入场景时的本局位；sysflag.costume_00 仅结局 merge 写。
+     */
+    fun liveCostumeBits(): Long = (Flow.game["costume_00"]?.toLong() ?: 0L)
 
     /** 最近一次 `apply()` 从存档里读到的场景历史（MainActivity 在 loadScene 里认领） */
     @Volatile var lastHistory: List<HistEntry> = emptyList()
@@ -115,6 +115,8 @@ object GameSave {
     /** 刚读的那个档落在哪个场景/第几句（EX541：重建回想行时，当前场景只放到这一句） */
     @Volatile var lastLoadedKey: String = ""
     @Volatile var lastLoadedTx: Int = -1
+    /** EX667 ⑤c：刚读档的 gamedata.start（本周目起点；空=PC 场景开始时会置当前场景，由 MainActivity 处理） */
+    @Volatile var lastStart: String = ""
 
     private fun flagsOf(store: PcSave.Store): LinkedHashMap<String, Any?> =
         flagsOf(store, Flow.game, Flow.str)
@@ -128,16 +130,12 @@ object GameSave {
      */
     private fun flagsOf(store: PcSave.Store, game: Map<String, Double>, str: Map<String, String>, costumeSnapshot: Long? = null): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
-        // task-50 B2：history 用**录制时快照**（costumeSnapshot 非 null）；当前槽位/其它 flags 仍用实时 Flow.sys
-        var costume = costumeSnapshot ?: 0L
-        if (costumeSnapshot == null) for ((k, v) in Flow.sys) if (k.startsWith("costume_") && v != 0.0) {
-            val n = k.removePrefix("costume_").toIntOrNull() ?: continue
-            if (n in 0..31) costume = costume or (1L shl n)
-        }
+        // EX667 ⑤c（PC 分轨）：costume_00 = **本局 game 位**（slot/history 同口径；不再 OR Flow.sys 跨周目位）。
+        // history 的 game 快照已是进入场景时的本局位；costumeSnapshot 仅作旧调用兜底。
         for (f in store.fields("flags0")) {
             out[f.name] = when {
                 f.type == PcSave.TYPES.UTF8 -> str[f.name] ?: ""
-                f.name == "costume_00" -> (game["costume_00"]?.toLong() ?: 0L) or costume
+                f.name == "costume_00" -> (game["costume_00"]?.toLong() ?: 0L) or (costumeSnapshot ?: 0L)
                 // true_end / schedule_day 是 int8
                 f.type == PcSave.TYPES.I8 || f.type == PcSave.TYPES.I32 -> (game[f.name] ?: 0.0).toLong()
                 else -> 0L
@@ -297,14 +295,18 @@ object GameSave {
                 when {
                     f.type == PcSave.TYPES.UTF8 -> Flow.str[f.name] = v.toString()
                     f.name == "costume_00" -> {
+                        // EX667 ⑤c（PC 分轨）：读档的槽位 flags.costume_00 是**本局 game 位**（不是跨周目 sys）→ 只写回 Flow.game；
+                        // 系统 costume 位只由 applySystem/loadUnlocks 从 systemdata.sysflag 装配（结束 mergeSysFlag 才合并）。
                         val bits = (v as? Number)?.toLong() ?: 0L
-                        for (i in 0..31) if ((bits shr i) and 1L != 0L) Flow.sys["costume_" + i] = 1.0
+                        Flow.game["costume_00"] = bits.toDouble()
                     }
                     else -> Flow.game[f.name] = (v as? Number)?.toDouble() ?: 0.0
                 }
             }
         }
         val storage = gd["storage"]?.toString() ?: ""
+        // EX667 ⑤c：读档 → 本周目起点 = 存档的 start（PC setSaveData 5533；空则由 loadScene 首场景补）
+        lastStart = gd["start"]?.toString() ?: ""
         val rawTarget = gd["target"]?.toString() ?: ""
         val target = if (rawTarget.isEmpty()) "*start" else rawTarget
         val key = storage + "|" + target

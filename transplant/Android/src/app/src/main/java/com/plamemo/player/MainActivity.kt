@@ -81,9 +81,13 @@ class MainActivity : AppCompatActivity() {
     private var curBgm = ""
     // ---- PC 存档（save/0000 + save/0001，见 PcSave.kt / work/save_impl_notes.md）----
     private val saveStore by lazy { PcSave.Store(applicationContext) }
-    /** systemdata 里已有的累计游玩秒数（读档时叠加本次进程时长） */
+    /** systemdata 里已有的累计游玩秒数（启动时读 0000 的 sysflag.playTime；仅日志/参考，不再当游戏槽位基） */
     private var playBaseSec = 0
-    private val playT0 = SystemClock.elapsedRealtime()
+    // EX667 ⑤c（PC 5374-5382 / 5515-5518）：槽位 playTime = 槽基准 + 本次会话（读档取存档 playTime；新游戏 0）；game/sysflag 同值
+    private var gamePlayBaseSec = 0
+    private var playSessionT0 = SystemClock.elapsedRealtime()
+    /** EX667 ⑤c（PC 5623-5626 / 5533）：本周目起始场景 key（新游戏首场景；读档取 save.start；不随当前场景变） */
+    private var playStartKey = ""
     /** 最近一帧的 178x100 RGB24（自动存档用它当缩略图，避免 onPause 里再抓帧） */
     private var lastThumbRgb: ByteArray? = null
     /**
@@ -173,6 +177,11 @@ class MainActivity : AppCompatActivity() {
     private val history = ArrayList<Triple<String, String, String>>()
     /** EX541：场景历史（与 PC `gamedata0.history` 同构：每场景一条 flags 快照，上限 50） */
     private val sceneHist = ArrayList<GameSave.HistEntry>()
+    // EX667 ⑤c（PC addHistory 只在 loadNextScene 离开场景时调用 5754-5763；当前场景不在史）：
+    // curHistEntry = 当前场景的待入史条目（进入场景时的 game/str/costume 快照；离开时 push 并记 selIdx）
+    private var curHistEntry: GameSave.HistEntry? = null
+    /** EX667 ⑤c（PC curSelectIdx：_loadScene 置 -1 3656；选后 next.selidx 5896）：当前场景所选选项行号（未选 -1） */
+    private var curSelIdx = -1
     private lateinit var bar: LinearLayout
     private var sysBtn: Button? = null
     private lateinit var rootView: FrameLayout
@@ -1008,6 +1017,7 @@ class MainActivity : AppCompatActivity() {
                         if (renderer.skinshipOpen()) {
                             // EX661：记录"本次手势在房间按下"——长按退出时 closeSkinship 会置 swallowUp，把这次手势的 UP 吞掉
                             roomTouchActive = true
+                            skinReactConsumed = false   // EX667：新按下重置；若本次命中 reaction 会在下方置 true（PC 11300）
                             val pd = renderer.screenToStage(e.x, e.y)
                             // EX301（A6-A）：按下时向页面要一张**粗 alpha 掩膜**（120×72，约 11 KB base64）。
                             // 单点实时查是异步的、实测赶不上松手，所以改成"按下推全图、松手同步查"。
@@ -1075,9 +1085,12 @@ class MainActivity : AppCompatActivity() {
                                 // EX224：点击特效只由 WebView 层那一条入口播（`startSkinshipTouchFx`），
                                 // 这里不再重复触发 —— 以前角色/背景各一条分支，点角色会播两套。
                                 if (skinReacting) {
-                                    // PC 11300：反应中按下 = 先结束反应，这一下不再抽新台词
+                                    // PC 11300：反应中按下 = 先结束反应，这一下不再抽新台词；
+                                    // EX667：且本次手势被吞（不设 touchName/base）→ MOVE 不进 flick/petting/拖尾/相机拖动，UP 不抽 fuki/不 release。
                                     endSkinReaction("touch")
                                     skinTouchZone = null
+                                    skinReactConsumed = true
+                                    log("skinship: reaction consumed touch (DOWN while isReaction → endReaction only; no touchName/base; MOVE/UP swallowed; PC 11300)")
                                 } else {
                                     // EX665：从角色身上按下 — 抚摸拖尾 + flick 拉伸（PC touchName != null / baseTouchPos=_pos）；不移动相机
                                     skinPetting = true
@@ -1215,6 +1228,8 @@ class MainActivity : AppCompatActivity() {
                                 return@setOnTouchListener true
                             }
                         }
+                        // EX667 ①：反应中按下的那次手势 → MOVE 全程吞掉（不进入下面的 flick/petting/拖尾/角色/相机拖动分支；PC 11300 不设 touchName/base）
+                        if (skinReactConsumed) return@setOnTouchListener true
                         if (skinDownOnClose) return@setOnTouchListener true
                         // #5 单指上下拖：竖直位移占主导就当成平移（不要求先命中身体分区）
                         // 2026-11-09（用户要求）：换装面板**开着或正在开/合**都不许拖人物
@@ -1445,6 +1460,7 @@ class MainActivity : AppCompatActivity() {
                         skinPetting = false
                         skinOnChar = false
                         skinTouchZone = null
+                        skinReactConsumed = false
                         skinHoldGen++
                         renderer.stopSkinshipDragFx()
                     }
@@ -1467,6 +1483,14 @@ class MainActivity : AppCompatActivity() {
                         ui.removeCallbacks(longPressSkip)
                         if (skipHeld) { skipHeld = false; skipMode = false; syncBadges(); pacerKick(); view.requestRender(); log("longpress → skip off") }
                         if (swallowUp) { swallowUp = false; return@setOnTouchListener true }
+                        // EX667 ①：反应中按下那次手势的 UP → 吞掉（不抽 fuki / 不 release / 不 tap；松手后下一次按正常）
+                        if (skinReactConsumed) {
+                            skinReactConsumed = false
+                            skinTouchZone = null
+                            skinHoldGen++
+                            log("skinship: reaction-consumed touch UP swallowed (no fuki/release/tap; PC 11300)")
+                            return@setOnTouchListener true
+                        }
                         // EX493：回想面板里点一行 = 选中它 + 重播那一句的语音（PC `chkInput` 的释放分支）。
                         // 没拖过才算"点"（PC 用 holdflag/touchtime 判，这里用 6 舞台 px 的位移门槛）。
                         if (renderer.backlogOpen()) {
@@ -2686,6 +2710,8 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("flatmouth", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
+        // EX667 ③：--ei fukidots 0/1 气泡点阵增强 A/B（默认 1；文字色不改 = 0.61/0.61/0.94）
+        renderer.setFukiDots(dbgInt("fukidots", 1) != 0)
         // --ei dragfx 0：关掉拖动拖尾（默认开）
         renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
         dragMs = (intent?.getIntExtra("dragms", 0) ?: 0).coerceIn(0, 200)
@@ -3089,20 +3115,38 @@ class MainActivity : AppCompatActivity() {
             GameSave.historyDirty = false
             adoptSceneHistory()
         }
+        // EX667 ⑤c：离开当前场景才入史（PC addHistory 在 loadNextScene 开头；当前场景不入史；去重 guard 见 pushSceneHistory）
+        val leavingKey = sceneKey
+        val leavingEntry = curHistEntry
+        if (leavingEntry != null && leavingKey.isNotEmpty() && key != leavingKey) {
+            pushSceneHistory(leavingEntry)
+            curHistEntry = null
+        }
         var k = key
         stagePreviewT0 = 0L
         var guard = 0
         while (guard++ < 100) {
             val o = getScene(k)
             if (o == null) { status.text = "missing: $k"; return }
+            // EX667 ⑤c：链式场景（while 继续到下一场景）→ 先把上一场景入史
+            curHistEntry?.let { ce ->
+                if (ce.sceneKey != k) { pushSceneHistory(ce); curHistEntry = null }
+            }
             scene = o
             sceneKey = k
+            // EX667 ⑤c（PC 5623-5626）：本周目起点 = 新游戏首场景（空时置当前场景；读档后由 save.start 预置，不随场景变）
+            if (playStartKey.isEmpty()) { playStartKey = k; log("scene start: " + k + " (PC sceneStart=首场景)") }
             // EX423：进新场景先清舞台，避免闪上一屏的背景。
             // EX578（R3）：PC 每次进场景都 systemTransition(500)（envplayer.nut:5647-5650）——
             // 第一次进入才清舞台；之后的场景保留上一屏，交给首行的 tr 做抓屏淡出。
             if (anyLineShown) sceneEntryTransMs = 500 else renderer.resetStage()
             val pre = o.optJSONArray("pre")
             if (pre != null) for (i in 0 until pre.length()) Flow.runStmt(pre.getString(i))
+            // EX667 ⑤c：当前场景快照（进入时 game/str + 本局 costume 位；PC setHistoryFlag 在场景 preeval 之后 5630/5801）——离开时入史
+            if (curHistEntry == null) {
+                curHistEntry = GameSave.HistEntry(k, -1, HashMap(Flow.game), HashMap(Flow.str), GameSave.liveCostumeBits())
+                curSelIdx = -1
+            }
             lines = o.optJSONArray("lines") ?: JSONArray()
             li = 0
             if (lines.length() > 0) {
@@ -3169,10 +3213,39 @@ class MainActivity : AppCompatActivity() {
      * PC 的 history 是**场景级**的（scene + selidx + flags 快照），回想行要按场景重新从剧本里读；
      * 这里只重建最近 8 个场景（每个剧本 json 最大 ~1 MB，全量重建会卡 UI），更早的只保留快照。
      */
+    /**
+     * EX667 ⑤c：离开场景时入史（PC addHistory 4076-4160 / loadNextScene 5754-5763）。
+     * 去重 guard（R28 §5.3）：last.sceneKey == 离开场景 → 只更新 last.selIdx（不增 count）；上限 50。
+     */
+    private fun pushSceneHistory(entry: GameSave.HistEntry) {
+        entry.selIdx = curSelIdx
+        val last = sceneHist.lastOrNull()
+        if (last != null && last.sceneKey == entry.sceneKey) {
+            last.selIdx = entry.selIdx
+            while (sceneHist.size > 50) sceneHist.removeAt(0)
+            log("sceneHist: leave " + entry.sceneKey + " → dedupe update last selidx=" + entry.selIdx + " (n=" + sceneHist.size + ")")
+            return
+        }
+        sceneHist.add(entry)
+        while (sceneHist.size > 50) sceneHist.removeAt(0)
+        log("sceneHist: leave " + entry.sceneKey + " → add selidx=" + entry.selIdx + " (n=" + sceneHist.size + ")")
+    }
+
+    /** EX667 ⑤c：读档后设置槽 playTime 基/本次会话起点/本周目起点（PC setSaveData 5515-5533） */
+    private fun applyLoadedPlayState(gd: Map<String, Any?>) {
+        gamePlayBaseSec = ((gd["playTime"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+        playSessionT0 = SystemClock.elapsedRealtime()
+        playStartKey = GameSave.lastStart
+        log("play state: base=" + gamePlayBaseSec + "s start=" + (playStartKey.ifEmpty { "(空→loadScene 首场景置)" }))
+    }
+
     private fun adoptSceneHistory() {
         val hist = GameSave.lastHistory
-        if (hist.isEmpty()) return
-        sceneHist.clear(); sceneHist.addAll(hist)
+        // EX667 ⑤c：读档后当前场景不入史（PC history 不含当前场景；离开时再入史）
+        curHistEntry = null; curSelIdx = -1
+        sceneHist.clear()
+        if (hist.isEmpty()) { log("history adopt: 空 history → sceneHist 清空（当前场景不入史）"); return }
+        sceneHist.addAll(hist)
         history.clear()
         for (e in sceneHist.takeLast(8)) {
             val o = getScene(e.sceneKey) ?: continue
@@ -3379,6 +3452,8 @@ class MainActivity : AppCompatActivity() {
         val row = renderer.choiceOf(idx) ?: return
         renderer.closeChoices()
         waitingChoice = false
+        // EX667 ⑤c（PC 5894-5897 next.selidx）：所选行号 0..（留在本场景）/离开时入史；未选场景 -1
+        curSelIdx = idx
         // EX518：登记"这个选项选过" → 下次显示为已读橙；EX581 用 readKey（无跳转项按文案区分）
         runCatching {
             choiceReadSet.add(row.readKey())
@@ -5058,6 +5133,9 @@ class MainActivity : AppCompatActivity() {
         // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
         Flow.resetSlot()
         runCatching { ScheduleStore.initFlag0() }   // PC initFlag0：sys sc/costume 拷回本局 + 9 根置 15
+        // EX667 ⑤c：新游戏 → 槽 playTime 0 + 本次；本周目起点空（loadScene 首场景置）；场景史清空（当前场景不进史）
+        gamePlayBaseSec = 0; playSessionT0 = SystemClock.elapsedRealtime(); playStartKey = ""
+        sceneHist.clear(); curHistEntry = null; curSelIdx = -1
         // EX418：NEW GAME = 唯一需要"重新评估解锁"的时刻之一（换了一档），允许降级成禁用
         runCatching { renderer.refreshIslaEnabled() }
         curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -5439,12 +5517,7 @@ class MainActivity : AppCompatActivity() {
             history.add(Triple(who, text, o.optString("v", "")))
             if (history.size > 400) history.removeAt(0)
         }
-        // EX541：进新场景记一条 flags 快照（PC addHistory 是每场景一条，上限 historyMax=50）
-        if (sceneHist.isEmpty() || sceneHist.last().sceneKey != sceneKey) {
-            // task-50 B2：带上当时 costume 位快照（PC history.flags.costume_00 = 进入该场景当时；不再取写档时实时 Flow.sys）
-            sceneHist.add(GameSave.HistEntry(sceneKey, 0, HashMap(Flow.game), HashMap(Flow.str), GameSave.liveCostumeBits()))
-            while (sceneHist.size > 50) sceneHist.removeAt(0)
-        }
+        // EX667 ⑤c：场景史改为**离开场景时**入史（loadScene 里 pushSceneHistory；当前场景不入史；见 loadScene/adoptSceneHistory）
         // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息
         val scName = sceneKey.substringBefore('|')
         // 这一句是否读过（PC 导入的 rdscene）：tx < 该场景已读文本数
@@ -6022,8 +6095,9 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- 存档槽位（自动 + 3 个手动） ----------------
 
+    // EX667 ⑤c：槽基准（读档=存档 playTime；新游戏 0）+ 本次会话时长（PC envplayer.getPlayTime 5374-5382）
     private fun playSeconds(): Int =
-        playBaseSec + ((SystemClock.elapsedRealtime() - playT0) / 1000L).toInt()
+        gamePlayBaseSec + ((SystemClock.elapsedRealtime() - playSessionT0) / 1000L).toInt()
 
     /** 当前行在剧本 texts 里的 0 基下标（烘焙 JSON 的 tx） */
     private fun txNow(): Int = runCatching { lines.getJSONObject(li).optInt("tx", -1) }.getOrDefault(-1)
@@ -6115,7 +6189,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun makeGamedata(thumb: ByteArray?, base: Map<String, Any?>? = null): LinkedHashMap<String, Any?> = GameSave.gamedata(
         saveStore, sceneKey, if (txNow() >= 0) txNow() else 0, GameSave.saveText(curWho, curText),
-        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base, sceneHist
+        scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base, sceneHist,
+        startKey = playStartKey
     )
 
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
@@ -6256,6 +6331,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadAutoSlot(s: PcSave.Slot) {
         applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        applyLoadedPlayState(s.gd)
         renderer.setSceneReaded(sceneReaded)
         exitTitleForGame()
         curBgm = ""
@@ -6283,6 +6359,7 @@ class MainActivity : AppCompatActivity() {
         val gd = qd as Map<String, Any?>
         applySystemMerged(sys)
         val (key, tx) = GameSave.apply(saveStore, gd, sceneReaded)
+        applyLoadedPlayState(gd)
         renderer.setSceneReaded(sceneReaded)
         exitTitleForGame()
         curBgm = ""
@@ -6427,6 +6504,7 @@ class MainActivity : AppCompatActivity() {
         exitTitleForGame()
         applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        applyLoadedPlayState(s.gd)
         renderer.setSceneReaded(sceneReaded)
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         curBgm = ""
@@ -6450,6 +6528,7 @@ class MainActivity : AppCompatActivity() {
         exitTitleForGame()
         applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
+        applyLoadedPlayState(s.gd)
         renderer.setSceneReaded(sceneReaded)
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         curBgm = ""
@@ -6501,6 +6580,9 @@ class MainActivity : AppCompatActivity() {
         if (sc.isNullOrBlank()) { android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return }
         exitTitleForGame()
         if (fl != null) applyFlags(fl)
+        // EX667 ⑤c：旧 SP 档无 playTime/start/history → 槽基 0、起点由 loadScene 首场景置、场景史清空
+        gamePlayBaseSec = 0; playSessionT0 = SystemClock.elapsedRealtime(); playStartKey = ""
+        sceneHist.clear(); curHistEntry = null; curSelIdx = -1
         if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
         curBgm = ""
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -7405,6 +7487,11 @@ class MainActivity : AppCompatActivity() {
     private var skinFukiDoneAt = 0L
     private var skinEndReactAt = 0L
     private var skinHeldTrail = false
+    /**
+     * EX667 ①（PC 11300）：反应中（skinReacting）按在角色上 → DOWN 只做 endReaction，不设 touchName/base；
+     * 本次手势随后被吞（MOVE 不进入 flick/petting/拖尾/相机拖动；UP 不抽 fuki、不 release）。
+     */
+    private var skinReactConsumed = false
     /** EX665 P2：当前手指舞台坐标（hold kick / release 用当前点，不是 DOWN 点；PC setCoord 跟手） */
     private var skinTouchCurX = 0f
     private var skinTouchCurY = 0f
@@ -9088,14 +9175,16 @@ class MainActivity : AppCompatActivity() {
                     val full = renderer.skinshipCurtainFull()
                     val elapsed = SystemClock.uptimeMillis() - t0
                     val maxWait = if (renderer.curtainSlowOn()) 6000L else 900L
-                    if (!full && elapsed < maxWait) { ui.postDelayed(this, 20); return }
+                    // EX667 ②：轮询 20→10→5ms（show 播满检测更紧；不提前切 show → 不回到 v3 卡顿）
+                    if (!full && elapsed < maxWait) { ui.postDelayed(this, 5); return }
                     switchRequested = true
                     tries = 0
                     log("flatroom: curtain show done (elapsed=" + elapsed + "ms; full=" + (if (full) 1 else 0) + ") → request switch code=" + requestedCode)
-                    // R16：隐藏 WebView changeSuit 延后到 show 播满/switch 同拍（show 期间不后台加载新套抢 CPU/IO）；skinWeb==null 无副作用
-                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null); log("flatroom: hidden WebView changeSuit(" + code + ") sent at switch start") } catch (t: Throwable) { log("flatroom: hidden WebView changeSuit err " + t.message) }
+                    // R16：隐藏 WebView changeSuit 延后到 show 播满/switch 同拍（show 期间不后台加载新套抢 CPU/IO）。
+                    // EX667 ②：再延到 switch 完成（见下 suit switch done）→ 避免 hidden WebView 换套与 flat switch 抢 CPU（R28 §2）；
+                    // 失败/回退路径在对应分支补发。skinWeb==null 无副作用。
                     renderer.setFlatRoomCode(requestedCode)
-                    ui.postDelayed(this, 30)
+                    ui.postDelayed(this, 5)   // EX667 ②：switch 完成轮询 30→10→5ms（suit switch done 更早）
                     return
                 }
                 val switching = renderer.flatRoomSwitching()
@@ -9103,10 +9192,12 @@ class MainActivity : AppCompatActivity() {
                 val failed = renderer.flatRoomFailed()
                 tries++
                 if (switching || (!loaded && !failed && tries < 120)) {
-                    ui.postDelayed(this, 30)
+                    ui.postDelayed(this, 5)   // EX667 ②：30→10→5ms
                     return
                 }
                 if (failed) {
+                    // EX667 ②：switch 失败/回退 → 先把新套码补发给 hidden WebView（fallback 后页面接手新套），再复位帘子
+                    try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null) } catch (t: Throwable) {}
                     // 回退路径：帘子立即复位（fallback 后 WebView 接管），不做 hold
                     renderer.setSkinshipChanging(false)
                     view.requestRender()
@@ -9122,12 +9213,18 @@ class MainActivity : AppCompatActivity() {
                         log("flatroom: suit FAIL restored code=" + curCode + " → hidden WebView changeSuit(" + curCode + ") 重发")
                     }
                     // 即时日志（accept 脚本等它；此时帘子仍在落下/保持中）
-                    log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 30) + "ms)" +
+                    log("flatroom: suit switch done code=" + code + " current=" + curCode + " after " + tries + " polls (" + (tries * 5) + "ms)" +
                         (if (note.isNotEmpty()) " note=" + note else ""))
-                    // task-43：switch 已在 show 播满后完成（帘子保持全屏=PC create）→ hold 33ms（PC create+1f 2f）→ hide 350 + SE + 500 淡入 + 圆圈消失
-                    log("flatroom: curtain hold 33ms (PC create+1f; full until hide; switch done at " + (SystemClock.uptimeMillis() - t0) + "ms)")
-                    ui.postDelayed({
-                        if (!inSkinship) { renderer.setSkinshipChanging(false); return@postDelayed }
+                    // EX667 ②：flat switch 已完成（不再抢 CPU）→ 此时才让 hidden WebView 换新套（失败回滚 note 分支已在上面发过 curCode）
+                    if (note.isEmpty()) {
+                        try { skinWeb?.evaluateJavascript("window.__dyn && __dyn.changeSuit('" + code + "')", null); log("flatroom: hidden WebView changeSuit(" + code + ") sent after switch done (deferred; avoids switch CPU contention)") } catch (t: Throwable) { log("flatroom: hidden WebView changeSuit err " + t.message) }
+                    }
+                    // EX667 ②：hold 33→16 后实测平板全屏停仍 234ms（>220）→ 改为 switch done 即 hide：
+                    // flat switch 已含 create（load+eval+tex≈190ms）；hide 起点 = switch 完成后下一 GL 帧（=PC case3: create 后下一帧；新场景首帧与 hide t=0 同拍，帘子仍全屏）。
+                    // 全屏停 ≈ 请求帧(~16)+switch(190)+检测(≤5) ≈ 210ms（switch>170 允许 ≤220；记录）。
+                    log("flatroom: curtain hold 0ms (hide 起点=switch 后下一 GL 帧=PC case3; switch 已含 create; switch done at " + (SystemClock.uptimeMillis() - t0) + "ms)")
+                    val hideNow = Runnable {
+                        if (!inSkinship) { renderer.setSkinshipChanging(false); return@Runnable }
                         // EX665 ⑦（PC mode 3 = show+hold+hide）：hide 期间仍冻结轮换（skinChanging=true），hide done(~350ms) 后才解除+resume；
                         // 旧：hide start 就 setSkinshipChanging(false) → 比 PC 早 ~350ms resume（r48a: hide start 32.217 → resumed 32.220）
                         ui.postDelayed({
@@ -9146,11 +9243,12 @@ class MainActivity : AppCompatActivity() {
                         // EX655 P2-1：帘子收起 SE —— 与 legacy 页面 console curtain:se → extraSe("curtain","page curtain hide") 同一 sound id；
                         // 只在正常 hide 起点触发（flat 失败/回退不触发，与 legacy 回退行为一致）
                         extraSe("curtain", "flat curtain hide")
-                    }, 33L)
+                    }
+                    hideNow.run()
                 }
             }
         }
-        ui.postDelayed(run, 40)
+        ui.postDelayed(run, 5)   // EX667 ②：首次轮询 40→10→5ms（show 播满检测更紧）
     }
     private fun switchFailNote(code: String): String {
         val s = renderer.flatRoomSwitchFail()

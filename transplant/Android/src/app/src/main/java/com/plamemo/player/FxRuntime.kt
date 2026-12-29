@@ -194,7 +194,8 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             val t = dragTime(d, now)
             if (t < 0f) return emptyList()
             val out = ArrayList<Draw>(d.particles.size * 2)
-            // EX665 perf：同一帧同 (childState,age) 的粒子共享一次 MotionDoc.parts（20 星/彩环批）
+            // EX665 perf：同一帧同 (childState,age) 的粒子共享一次 MotionDoc.parts（20 星/彩环批）；
+            // EX667 ⑥：dragDraws 每次调用新建局部 partCache（列表只读；见 appendParticleDraws 注释）。
             val partCache = HashMap<String, List<MotionDoc.Part>>()
             d.removed += appendParticleDraws(doc, d.particles, t, d.zoom, out, "drag", null, partCache)
             out.sortBy { it.order }
@@ -244,6 +245,11 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         var removed = 0
         var doneLogged = false
         var hiddenLogged = 0
+        var strictLogged = false
+        /** 上一帧（非 strict）仍 active 的 emitter key 集合：进入 strict 状态结束的那一帧，这些 emitter 记为“刚结束” */
+        var prevActive: Set<String> = emptySet()
+        /** strict 状态结束时“刚结束”的 emitter key：粒子不画但**仍按 child 寿命回收**（L4 环 t33 removed → removed=40/alive=20 与旧一致） */
+        var pruneKeys: Set<String> = emptySet()
         /** 钉帧模式：首帧先按 0.5f 步长从 0 预演到目标帧（让 t=0/t=10 的 trigger 边沿都按真实时序爆出） */
         var warmed = false
         var lastLogT = -1f
@@ -284,7 +290,19 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
 
     private fun evalOneShotAt(doc: MotionDoc, os: OneShot, t: Float, out: MutableList<Draw>, warm: Boolean): Boolean {
         val outStart = out.size
-        val parts = try { doc.parts(os.obj, os.state, t) } catch (th: Throwable) { emptyList() }
+        // EX667 ⑤a（R27/R28）：严格 t>=lastTime 视为状态结束（emitter 内容缺席）。
+        // 背景：MotionDoc.sample 对非循环状态把 t>=lastTime 钳到 lastTime-0.001 → swipe_release_effect 的 L4 终止空帧恰在 t=31=lastTime
+        // 永远不会 content-end（R27 hidden=2）；严格口径下 release 三个 emitter 全部缺席 → L5 t21 / L3 t30 / L4 t31 → hidden=3。
+        // 粒子按现有 content gate 冻结（L3 星 t21 到寿 removed 20；L4/L5 冻结 alive=40）→ emitted=60 removed=20 alive=40 hidden=3。
+        // A/B：--ei fxlife 1（lifeMode）保留旧行为（忽略 content 门控、按 child 寿命跑完：L4 于 t33 removed → removed=40 alive=20 hidden=0）。
+        val stateEnd = doc.stateLastTime(os.obj, os.state)
+        val strictEnd = !lifeMode && stateEnd > 0f && t >= stateEnd - 0.0001f
+        if (strictEnd && !os.strictLogged && !warm) {
+            os.strictLogged = true
+            log.line("fxreport " + os.tag + " state end t=" + f(t) + " >= lastTime=" + f(stateEnd) +
+                " → strict: emitters/sprites absent (PC state end; R27 hidden=2→3; --ei fxlife 1 = old A/B)")
+        }
+        val parts = if (strictEnd) emptyList() else try { doc.parts(os.obj, os.state, t) } catch (th: Throwable) { emptyList() }
         val activeKeys = HashSet<String>()
         var idx = 0
         for (p in parts) {
@@ -314,6 +332,15 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 maxNeed = maxOf(maxNeed, p.pTriggerAt + lt)
             }
         }
+        // EX667 ⑤a：strict 状态结束（t>=lastTime）→ activeKeys 为空；把“上一帧还在 active 的 emitter”记为刚结束（pruneKeys），
+        // 其粒子不绘制但继续按 child 寿命回收（R28 §5.1：L4 age21 仍 t=33 removed → removed=40/alive=20 不变）；
+        // 更早 content-end 的 emitter（L5 t21）不在 pruneKeys → 保持冻结 alive=20。
+        if (strictEnd) {
+            os.pruneKeys = os.prevActive
+            os.prevActive = emptySet()
+        } else {
+            os.prevActive = HashSet(activeKeys)
+        }
         // content 门控（eluna：emitter 内容不在 ⇒ 该 emitter 粒子不更新也不绘制；运行时保留）
         val gate = !lifeMode
         if (gate) {
@@ -328,9 +355,13 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 } else st.goneLogged = false
             }
         }
-        // EX665 perf：同帧同 (childState,age) 粒子共享 parts（release L3/L4/L5 各 20 颗同龄）
+        // EX665 perf：同帧同 (childState,age) 粒子共享 parts（release L3/L4/L5 各 20 颗同龄）。
+        // EX667 ⑥：partCache 为**本帧局部** HashMap（不跨帧/不跨 OneShot/无共享字段）→ 线程安全；
+        // 缓存到的 MotionDoc.parts 列表**只读**（appendParticleDraws 只读 q.icon/tex/sx/sy/opa/bm/angle/label 并复制到 Draw；
+        // Draw 不持有 Part/mesh 引用）→ 下游不会修改缓存列表；异常时 getOrPut 不落库（退化 emptyList，与旧一致）。
         val partCache = HashMap<String, List<MotionDoc.Part>>()
-        os.removed += appendParticleDraws(doc, os.particles, t, os.zoom, out, os.tag, if (gate) activeKeys else null, partCache)
+        os.removed += appendParticleDraws(doc, os.particles, t, os.zoom, out, os.tag, if (gate) activeKeys else null, partCache,
+            if (gate && strictEnd) os.pruneKeys else null)
         if (!warm) out.sortBy { it.order }
         val frozen = (if (os.tag == "release") frzRelease else frzTouch) >= 0
         if (!warm && frozen && os.lastLogT != t) {
@@ -570,14 +601,22 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
     /** 粒子解析位置绘制 + 回收。activeKeys != null ⇒ content 门控（不在 active 的 emitter 粒子不画/不回收）。 */
     private fun appendParticleDraws(doc: MotionDoc, list: ArrayList<Particle>, t: Float, zoom: Float,
                                     out: MutableList<Draw>, tag: String, activeKeys: Set<String>?,
-                                    partCache: HashMap<String, List<MotionDoc.Part>>? = null): Int {
+                                    partCache: HashMap<String, List<MotionDoc.Part>>? = null,
+                                    pruneKeys: Set<String>? = null): Int {
         if (list.isEmpty()) return 0
         var removed = 0
         val it = list.iterator()
         while (it.hasNext()) {
             val pt = it.next()
             if (!pt.alive) { it.remove(); continue }
-            if (activeKeys != null && pt.emitterKey !in activeKeys) continue
+            if (activeKeys != null && pt.emitterKey !in activeKeys) {
+                // content-gated：默认冻结（不画不回收）；EX667 ⑤a strict 刚结束的 emitter（pruneKeys）→ 不画但按 child 寿命回收
+                if (pruneKeys != null && pt.emitterKey in pruneKeys) {
+                    val age = t - pt.birthT
+                    if (age >= pt.life) { pt.alive = false; it.remove(); removed++ }
+                }
+                continue
+            }
             val age = t - pt.birthT
             if (age < 0f) continue
             if (age >= pt.life) { pt.alive = false; it.remove(); removed++; continue }
