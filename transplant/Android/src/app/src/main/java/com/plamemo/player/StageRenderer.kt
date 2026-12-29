@@ -12078,10 +12078,14 @@ class StageRenderer(
         val v = n.coerceIn(1, 15)
         val old = skinSelUniform
         if (v != old) {
-            skinSelFrom = old
+            // EX670 fix（R33）：skinSelFrom 统一为 **0-based 旧格索引**（old-1）；selectFramePos 直接 skinCellPos(fromI)。
+            // 之前误存 1-based old → 起点=旧格+1（相邻新=旧+1 时 fromI==toI 瞬跳、3→1 起点 cell4…）。日志/需求仍按 1-based from=old。
+            skinSelFrom = old - 1
             skinSelAnimT0 = android.os.SystemClock.uptimeMillis()
             skinSelUniform = v
-            AppLog.i("PMEmote", "skinship: cursor focus " + old + "→" + v + " (PC cbFocusChange: from old target; easeOutQuint d=" + SKIN_CURSOR_MOVE_F.toInt() + "f≈500ms)")
+            val fp0 = skinCellPos(old - 1)
+            AppLog.i("PMEmote", "skinship: cursor focus " + old + "→" + v + " (PC cbFocusChange: from old target=" + old + " fcsCur; skinSelUniform=" + v + " from=" + old + "; easeOutQuint d=" + SKIN_CURSOR_MOVE_F.toInt() + "f≈500ms)")
+            AppLog.i("PMEmote", "skinship: cursor anim start f=0 k=0.000 pos=(" + String.format(java.util.Locale.US, "%.1f", fp0[0]) + "," + String.format(java.util.Locale.US, "%.1f", fp0[1]) + ") from=" + old + " to=" + v + " (f=0 必=from 格; EX670)")
         }
     }
     /** 面板打开/重进房：选中格直接落到 n，不播滑动（PC 首次不滑） */
@@ -12090,7 +12094,7 @@ class StageRenderer(
         skinSelFrom = -1
         skinSelAnimT0 = 0L
     }
-    /** 红框当前坐标：无动画=当前格；有动画=旧格→新格 easeOutQuint（k=1+(f/30-1)^5） */
+    /** 红框当前坐标：无动画=当前格；有动画=旧格→新格 easeOutQuint（k=1+(f/30-1)^5）；fromI/toI 均 0-based */
     private fun selectFramePos(): FloatArray {
         val toI = (skinSelUniform - 1).coerceIn(0, 14)
         val tp = skinCellPos(toI)

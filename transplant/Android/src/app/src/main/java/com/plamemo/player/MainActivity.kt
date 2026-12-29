@@ -3956,11 +3956,16 @@ class MainActivity : AppCompatActivity() {
                     // flat 原 280ms 才起 hide（=kick+13ms）→ 改 267 与 kick 同拍；hide 16f 完才 show 26f（StageRenderer）
                     requestCostumeMode(true, 267)
                     // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
-                    // PC：面板一打开默认选中第 1 格并显示气泡
-                    skinSelUniform = 1
-                    renderer.resetSkinshipSelectedUniform(1)   // EX668 ③：首次打开面板红框直接在第 1 格（不滑）
-                    renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
-                        same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
+                    // EX670（用户：红线平移起点有时不是点击前选中的位置；PC changeCostumeMode 传 focus=fcsCur）：
+                    // 面板重开**不重置为 1** —— 保留上次焦点（skinSelUniform=上次选中/确认后=新格；选格未确认关闭再开也保留；
+                    // 房间入口 resetSkinshipTransientState / openSkinship 才回 1=当前套 aa）。直接落到 sel（不滑），name/圆钮按 same。
+                    val sel = skinSelUniform.coerceIn(1, 15)
+                    skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+                    skinNameShowRunnable = null
+                    renderer.resetSkinshipSelectedUniform(sel)   // 不播滑动：红框直接在上次焦点
+                    val selSame = (SUIT_ORDER.getOrElse(sel - 1) { "aa" } == skinSuit)
+                    renderer.showSkinshipUniformName(sel, skinCellX(sel), skinCellY(sel), selSame)
+                    log("skinship: panel open keep focus sel=" + sel + " (PC fcsCur; no slide; same=" + selSame + "; skinSelUniform=" + skinSelUniform + ")")
                     // 面板打开：交给 setFrame 从当前位置缓动到默认位（不要先 resetChar 瞬跳）
                     pool.execute { decodeAndPlayBgm("pm_bgm021") { inSkinship } }
                     // PC 的 changeCostumeMode() 会 kickEmtMove(1) 把人物左移 StartOffsetX=-130（40 帧缓动）。
@@ -3994,6 +3999,10 @@ class MainActivity : AppCompatActivity() {
                     view.requestRender()
                 }
                 hit == "skinship" -> {
+                    // EX670（R33 b）：L 关面板 → 取消 pending 的"滑完再出 name"runnable（焦点 skinSelUniform 保留=fcsCur；重开面板再显示）
+                    skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+                    skinNameShowRunnable = null
+                    renderer.hideSkinshipUniformName()
                     renderer.pressSkinshipButton(2)
                     // task-48 ②：PC L：wait16(267) → kick(-1) → hide(costume 21f) → show(skinship_mode 21f) = 58f≈967ms
                     requestCostumeMode(false, 267)
@@ -4045,9 +4054,13 @@ class MainActivity : AppCompatActivity() {
                         skinNameShowRunnable?.let { ui.removeCallbacks(it) }
                         skinNameShowRunnable = null
                         if (same) {
+                            // EX670（R33）：same 分支取消滑动 → 红框瞬到当前焦点格（PC decideCostume curEaseStat=0）
+                            renderer.resetSkinshipSelectedUniform(n)
                             renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), true)
-                            log("skinship: suit " + code + " 已是当前套，跳过 (same-suit 再点不播 ok; PC decideCostume)")
+                            log("skinship: suit " + code + " 已是当前套，跳过 (same-suit 再点不播 ok; PC decideCostume; focus snap=" + n + ")")
                         } else if (code in PACKAGED_SUITS) {
+                            // EX670（R33）：确认 decideCostume：ok 一次 + 取消滑动瞬到 focus 格（PC curEaseStat=0）+ 圆钮/name 该套
+                            renderer.resetSkinshipSelectedUniform(n)
                             renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), false)
                             extraSe("ok", "uniform " + n)
                             skinSuit = code
@@ -7247,6 +7260,10 @@ class MainActivity : AppCompatActivity() {
         // 2026-11-09：进房统一复位「一次性状态」（计时器/索引/命中缓存/手势基准）。
         // 起因：skinCloseDecideT0 没清零 ⇒ 二次进房退出环不显示（EX204）。
         renderer.resetSkinshipTransientState()
+        // EX670：房间入口焦点回 1（当前套 aa）；面板内关闭/重开保留上次焦点
+        skinSelUniform = 1
+        skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+        skinNameShowRunnable = null
         pendingCostume = null
         skinDownOnUi = false
         skinDownOnClose = false
