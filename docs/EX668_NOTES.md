@@ -87,3 +87,47 @@
 - R31 更正（写入 docs 用）：EX668 ③ off-by-one（skinSelFrom=old 1-based 当 0-based → 起点=旧格+1/相邻瞬跳/跨行）**自 417fa5f 起存在**；R31 曾把 r76 from=6（old=5→cell6）误当正确，已更正；EX670 cb1f664 修复（skinSelFrom=old-1、fromI==toI 同基、anim start 自洽）。
 - 记录：emulator 本两轮未复测（tablet 证据）；PC 差异（红框 hide 21f 可见+9f 空、popup 5f 渐隐、重开面板 name 立即显示、首开 pop 不滑）；CostumeSelectFunction fcsCur=4 勿混（房间用 SkinshipFunction fcsCur）；--ei flatpose/like 仅调试不用于验收；same 无 ok；confirm snap=PC curEaseStat=0；L 关取消 pending name（可选已做）；退房/冷启 sel=1（back→标题菜单自动化未单独抓，无持久化）。
 - ② 对话框背景核（docs 可引用）：0017@207 + レイヤ1 area（不绘制=文本排版/命中）+ ExConsole 文字；无其它背景；PC 960×544 1:1；flat 2.08× 洗淡 → 整图烘焙。
+
+
+## EX671（用户 01:2x：“嘶，还是用原图吧”）对话框背景默认改回原图 0017
+- 改动（仅默认值+注释）：MainActivity fukidotsMode = dbgInt("fukidots", 0)（默认 0=原 0017；1=整图烘焙 1x 调试；2=整图烘焙 2x 调试；--ei fukibake2x 1 仍强制 2x）；StageRenderer fukiDotsOn=false（默认原图；原图路径 if(!fukiDotsOn) drawMotionPartsCanvas(...,207/255) 不变；GL 回退原图一致）；fukibake 日志仅开启烘焙时出现。
+- 新 commit：**6610ED3EFFA32D0B495D29771289F448 / 442,090,396**（temp/ex671-fix，父 55514b6；未 amend）。
+- 实测 tablet（log_r83_fukidots.txt）：
+  - 默认（无 fukidots extra，fukivoice pme_001 + tap head +650ms）：无 fukibake 日志（仅 fuki zone=head pme_001）；r83_default_fuki.png / r83_default_crop.png：气泡=原 0017@207（视觉平滑、点很淡，与 r77_dots0 同观感=PC 原图）✓。
+  - --ei fukidots 1：fukibake 1x 日志（dotsPx=371 avg10 max22 bakeMs25）；r83_dots1.png / crop：整壳点阵可见（A/B 仍可用）✓。
+  - --ei fukidots 2：fukibake 2x 日志（814×230 bakeMs32）；r83_dots2.png ✓。
+  - --ei fukibake2x 1（默认 fukidots 0）：无 fukibake 日志（仍原图）✓。
+  - accept 7/7 PASS（r83_accept.log）、crash raw 0B（r83_crash.log）；平板测试后清 recents（force-stop + 无 extras am start）。
+- 记录：烘焙代码保留（fukibake/fukidots 1/2 调试 A/B）；文字浅紫/207/渐变/阴影/边缘不变；GL 回退原图与默认一致；emulator 未复测（tablet 证据）。
+
+
+## R34 终签（EX671 收尾；不改代码，commit e7ec33c）
+- EX671 通过；可合并 main（附记录）；debug lite 6610ED3EFFA32D0B495D29771289F448 / 442,090,396；证据=新包；工作树干净。
+- EX668 ④ 记录更新（docs 用）：**EX671 起对话框背景默认原图 0017@207**（不烘焙）；整图烘焙仅调试开关（--ei fukidots 1/2；--ei fukibake2x 1 单独无效，需配合 fukidots 1/2 才生效）；r83_default_crop=原图平滑（同 r77_dots0）、dots1 整壳均匀、dots2 略大软；烘焙代码/dotsPx371/avg10/max22/bakeMs 25–32 保留可 A/B；文字色/207/渐变/阴影/边缘不变；GL 回退=原图（与默认一致）。
+- 记录：emulator 未复测（tablet 证据）；承 R31–R33 其余记录（off-by-one 自 417fa5f 起、R31 更正；PC 差异；CostumeSelectFunction fcsCur=4 勿混；证据卫生等）。
+
+
+## EX672（用户 PC 实机截图更正：PC 点是整张气泡上密集、一行行交错排列的点阵；不是 0017 自身 2 行）
+- 结论/建模（reviewer R35 独立核）：**PC 密点阵不在 0017**（0017 自身仅 y≈61–63/93–95 两行稀疏暗点，仍在）；PC 密点阵=引擎原生 ::Console 窗体背景（override 14344 ExConsole extends ::Console 仅字体/颜色/位置；Console rect/pos 来自 motFuki レイヤ1 area type1 coord[0,18]/zx23/zy4/mask98）；flat 建模=**原 0017 壳（207/255）+ 合成 PC 交错点阵叠加** ✓。
+- 实现（StageRenderer；仅 Canvas overlay 路径）：
+  - fukistagger 参数（Lead 从 PC 截图量化 + reviewer 复核）：dx=8 stage、dy=4、stagger=4（相邻行错开半格）、半径 r=1.0（+0.5 AA）、y0=4（行 y=4+4r；偶行 x=8c、奇行 x=4+8c）、alpha=11/255≈0.0431 黑/深灰叠在 207 壳上、仅在壳内（×0017 alpha 遮罩）。
+  - fukiStaggerShell：生成/缓存 407×115 RGBA 叠加图（只含点；纯黑 alpha=dotAlpha*cov*iconAlpha；抗锯齿、缓存于 fukiBakeCache）；日志 fukistagger: … dx=8 dy=4 stagger=4 r=1.0 y0=4 alpha=0.0431(11/255) dots=1130 cols=51 rows=28 px=4488 avgA=8 maxA=9 bakeMs=14–17。
+  - drawFukiShellCanvas：mode 0=纯原 0017；**mode 1（默认）=先原 0017@207 → 再交错点阵 overlay（alpha=p.opa，不乘 207）→ 文字最后（最上层）**；mode 2/3=旧 2 行整图烘焙替代（调试）；其它 part 照旧；overlay 与壳同变换（clip/rotate/flip/rect/scale/show-hide 缩放）；GL 回退 uioverlay 0=原 0017 无点（记录）。
+  - 模式：--ei fukidots **默认 1**；0=纯原图（无点，可退回）；1=原图+PC 交错点阵（默认）；2=旧 2 行烘焙 1x（调试）；3=旧 2 行烘焙 2x（调试）；--ei fukibake2x 1 仅旧烘焙（mode 2 时升 2x；mode1 下无效）。
+  - MainActivity：fukidotsMode=dbgInt("fukidots",1)；setFukiDotsMode(mode)；setFukiBake2x(mode==3 || (mode==2 && fukibake2x))。
+- 新 commit：**BA1770BA00EB1335F39B24E8821E1822 / 442,093,495**（temp/ex672-fix，父 e7ec33c；未 amend）。
+- 实测 tablet（log_r84_stagger.txt / log_r84b_showhide.txt）：
+  - 默认（无 extras，fukivoice pme_001 + tap head +650ms）：fukistagger … dots=1130 cols=51 rows=28 px=4488 avgA=8 maxA=9 bakeMs=14，**无 fukibake 日志**；r84_default_stagger.png：整壳密集交错点阵（上/中/下/左/右/文字下方均有）、文字浅紫在上、圆角/渐变/阴影/207 保留。
+  - --ei fukidots 0：无 fukistagger/fukibake 日志；r84_dots0.png=纯原 0017（平滑）。
+  - --ei fukidots 2：fukibake @1x dotsPx=371 bakeMs=26（无 fukistagger）；r84_bake1.png=旧 2 行烘焙。
+  - --ei fukidots 3：fukibake @2x out=814×230 bakeMs=28；r84_bake2.png。
+  - 对照/探针：r84_compare_pc_tablet.png（PC 截图裁气泡按平板宽度缩放 0.788× 并排）：点阵密度/交错/点大小/深浅与 PC 接近（平板 2.083× vs PC 2.644×；点屏幕 ~4px vs PC ~5px）；r84_regions.png（上/中/下/尾角 4× 局部）：全壳覆盖、无局部块/无矩形边界、尾角圆角外无点；r84_probe.txt：气泡检测 bbox dev 602–1453×918–1098（851×180=407×86 stage；0017 sy≈0.75 数据缩放，overlay 同变换）；覆盖 rows 180/180、cols 759/851（缺=圆角/边缘外）；点间距行向 ~8 px→stage 3.9≈4、列向 16–17 px→stage ~8.0、相邻行相位差 ~8 px=半格（stagger 4）；点中心暗化中位 6.3/p90 10.4/max 14 级（PC 6–12）；抽点 RGB 232→225/226（各通道同降 6–7 级，中性黑）；底色 232×11/255≈10 级（PC 6–12）✓。
+  - show/hide：r84_show330_crop.png（show 中 p.opa<1：点随壳同步淡入）；r84_hide_mid_crop.png（hide 中点随壳同淡）；r84_hide_done_crop.png（hide 完=纯场景，无残留点）✓。
+  - 回归：accept 7/7 PASS（r84_accept.log）、crash raw 0B（r84_crash.log）；测试后 force-stop + 无 extras am start 清 recents。
+- 与 PC 差异/记录：PC Console 矩形相位不可精确反推（相对壳相位误差 ≤半格；PC 上缘被裁/Console rect 或从 y≈18 起，本实现按 0017 alpha 遮罩，尾角/顶行可能多 1–2 行点，如截图对比显多可收 y≥体顶）；overlay 为 1x（平板 2.083× 略软；可选 2x）；GL 回退=原 0017 无点；EX671→EX672 默认变化（0=纯原图；1=原+PC 点阵默认；2/3=旧烘焙）；用户解释：PC 气泡底=引擎 Console 窗体的密点阵（非 0017 自身两行）；现默认在原 0017 壳上叠加同规格交错点阵。
+
+
+## R35 附+终签（EX672 收尾；不改代码，commit 7f20b12）
+- EX672 通过；可合并 main（附记录）；debug lite BA1770BA00EB1335F39B24E8821E1822 / 442,093,495；证据=新包；工作树干净。
+- reviewer 独立探针：行距 8.0–8.5 设备→stage≈4；dx 16.1–17→≈8；相位差 ~8px=半格→stagger≈4；暗化中位 7.0/p90 7.7（PC 6.6/10.5）；RGB 中性（R11.8/G11.7/B12.4；我早期 probe 的 R/G 异常为 patch 混底色所致，终版“各通道同降”与中性一致）；rows 180/180 cols 759/851；bbox 851×180=407×86 stage（sy≈0.75 overlay 同变换）。
+- 记录/可选：早期 probe 的 stagger=1px 伪值已由内部列 ~8px=半格更正；尾角/顶行可能多 1–2 行点（PC 上缘被裁/Console rect 或 y≈18；可对比 crop 再收 y≥体顶）；overlay 1x 略软（可选 2x）；GL 回退无点（uioverlay 0=原 0017）；EX671→EX672 默认变化（0 纯原图 / 1 原+PC 点阵默认 / 2-3 旧 2 行烘焙）；emulator 未复测（tablet 证据）；承 R31–R34 记录。
