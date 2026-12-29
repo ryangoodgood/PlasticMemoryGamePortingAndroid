@@ -43,3 +43,19 @@
 - ①②③④ 通过、可合并 main（附已知差距）；debug lite B4322097B1ADF47FD0EFD5417D9126B6 / 442,089,727；证据主包 F5FE05FB… 仅差 confirm 日志去重（SR 删/MA 单行；r77_final_accept/crash/fail=最终包）。
 - 更正：r77_fromadv_A 为 fromAdv（DAY1 calendar、好感条/脸隐藏、A 姿态），不是“3 脸”；菜单 r77_menu_C 只 1 蓝脸+C 姿态。
 - 记录：② 真全屏停 100–121ms（121 略超 110 by ~11ms；worker 预解码→60–80 未做）；show/preload p95 22/over32 2=基线 1+switch 133ms 尖峰 1 帧；hide 349ms→poseFreeze 释放；r77_hide_150/400/620/870 为 reviewer 参考点（旧包行为，新包 hide start 即升 350ms 已用 r77_showframe raw 核对）；suitprefetch 0/1 未 A/B；emulator 未复测；③ PC 21f/9f/5f 渐隐差异记录；④ 默认 1x 合适、2x 备选、gain/默认待用户 PC 截图；GL 回退原图；bake 25/33/冷启 182ms。docs 交 Lead。
+
+
+## EX669（用户澄清 item1：菜单显示 0 档但表情是 B/A）— like 调试一致性修复
+- 根因（Lead 定位）：`--ei like N` 在 !advMode 下只强制姿态档（flatPoseTier=forced）、startKoukando 仍 0（gauge 当前=0）→ 蓝脸 0 + B/A 表情；用户从最近任务重开测试 Intent 会复用 extras（recents 语义）。
+- 修（MainActivity openSkinship）：`startKoukando = when { forced in 0..2 -> forced; advMode -> tier; else -> 0 }`（--ei like N 同时强制 limit=当前档=gauge=姿态档；like 1→B 高亮+B 微笑；like 2→A 高亮+A 脸笑/抬手；like 0→C；正常菜单无 like→0/C/C；B 下 like 0..2 仍 forced；fromadv 不受影响）；日志加 `forced=` 与 `(--ei like forced: gauge+pose+limit 同步)`。
+- 新 commit：**8C19AD027BC5683FB3EB13DDC66929AC / 442,089,759**（temp/ex668-fix，在 417fa5f 之上，未 amend）；tablet 已装 MD5 一致。
+- 实测（tablet，log_r78_like.txt；log_r80_clean.txt）：
+  - 正常菜单（无 like，sysIsla=21 slotIsla=21）：saveTier=0 limit=0 koukando=0 poseTier=0 forced=-1；tier→0、pose C；r78_menu_C.png：仅 1 张蓝脸（C）+ 中性姿态 ✓。
+  - --ei like 0：0/0/0 forced=0、pose C。
+  - --ei like 1：saveTier=1 limit=1 koukando=1 poseTier=1 forced=1；tier→1、pose 好感度B待機ポーズ02；r78_like1_B.png：C（暗）+B（蓝高亮）两脸、B 微笑姿态 ✓。
+  - --ei like 2：saveTier=2 limit=2 koukando=2 poseTier=2 forced=2；tier→2、pose 好感度A待機ポーズ02；r78_like2_A.png：3 脸、A 蓝粉高亮、脸红笑+抬手姿态 ✓。
+  - fromAdv 复测（新包，--ei fromadv 1 --ei setisla 21）：fromAdv=true sysIsla=21 slotIsla=21 saveTier=2 limit=2 koukando=2 poseTier=2 forced=-1 → tier→2 → A 姿态；r80_fromadv_A.png ✓（初始一瞬 C 再切 A，room prepare 后 requestTier，既有行为）。
+  - recents 清理：`am force-stop` + 不带 extras 的 `am start -n com.plamemo.player/.MainActivity` 后 `dumpsys activity activities`：`intent={flg=0x10000000 cmp=com.plamemo.player/.MainActivity}`（无 like/flatpose/fromadv extras）✓。r78_recents_clean.png 黑屏（过渡帧，无效；仅 intent log 记录）。
+- 记录/提醒（给用户/docs）：Android recents 会复用任务 base Intent 的 extras → 测试卡 `--ei like/flatpose/fromadv` 别从最近任务重开；需 force-stop / 划掉任务 / 重启 / 重装，或从桌面图标正常启动；已用无 extras 启动把平板 recents Intent 清干净。--ei like N / setisla 仅调试（B 下 like forced 会临时解除上限=0 到 forced，调试口径）；--ei flatpose 仍可 pose-only 不一致（调试）；legacy 回退 like 初始姿态 0（页内，记录）；真实槽位未单独载入（setisla 注入）；emulator 本轮未复测（tablet 证据）。
+- 回归（新包 8C19AD…）：tablet accept 7/7 PASS（r80_accept.log）、crash raw 空（r80_crash.log 0B）。
+- 证据：log_r78_like.txt、log_r80_clean.txt、r78_menu_C.png、r78_like1_B.png、r78_like2_A.png、r80_fromadv_A.png、r80_accept.log、r80_crash.log；Lead r79_* 为对照/旧包不一致截图（r79_like2_bug=旧包 like2 不一致：gauge 0 + A 表情；r79_C00–C04=C 档各姿态；r79_menu_fresh=干净菜单；r79_reenter_afterA=A→退出重进对照；r79_B00=like1 对照）— 无脚本/无 log，新包以 r78/r80 为准。
