@@ -185,3 +185,37 @@
 - EX674 通过；可合并 main（附记录）；debug lite 9E4FDBA07979B1E6B0B7FD4F4C7DEC22 / 442,098,711；log final4/rel=9E4FDBA0=新包；证据=新包；工作树干净。
 - 核过：中心合成（bm==17 分 N/B、A=N.alpha、premul=min(255,N+B) 不钳 A、LE 写 R,G,B,A 序正确；out=S(1−A)+premul → A=a0 时=PC 式；星/彩虹不进组后画不衰减；order T…R、release L0→L1→L2→星→彩虹）；2×（Canvas ColorMatrix diag=2 alpha 不变 / GL uColor 2×；仅 color=-1→ring_2..2k L1；L0 1×；log 2x + rel_t6 更亮）；出区（inZone；500ms timer；0–0.5s 无 inZone 限制调 dragFx=跟手；stop/flickUp/modeFix=0/gen++/取消；kick 仅 inZone；UP 出区无 release/fuki；dragout_1_crop 手指处环 ✓、2/3/5 无残留）；颜色 core (202,240,255) G−R=38 vs PC 公式 (208,255,255) ✓、dark (193,255,255) ✓；accept 7/7、crash 0B、recents clean；notes EX674 节齐。
 - 记录（非阻塞）：纯加色尾段 A=0→overlay 消失（release t≥10–15 / touch t≥20–40；可后续 A=min(1,aadd) 近似或 GL）；over 白 G 低 ~15；星 bm17 ADD alpha ≈+0.1；GL 回退 FX 未显示待查；hold 5s wall-clock（out>0.5s 已 gen++ 取消；可选 in-zone 累计）；release 位置 UP 坐标 vs PC 最后采样点；证据包中间构建日志建议清理（只留 final4/rel）；emulator 未复测；承 R31–R36。
+
+
+## EX675（用户 03:29 对 EX674 的 5 项反馈：①中心仍盖四散 ②要青白 ③颜色不对 ④拖出别瞬间清空环 ⑤长按结束按钮白闪）
+- 复现（FULL EX674 3F79416A 平板；full 忽略 --ei 调试 extras → 由标题→ISLAの部屋进房（tap 242,917）；r88_*/log_r88_full1/2）：
+  ⑤ **白闪实锤**：full 长按 kick 期间抓帧 r88_kick_0…7：kick#0（~5s kick/松手瞬间）**档位脸整张变白、R 按钮同步变亮**（R_mean 108.9→104.2、R_white .112→.101、tier_white .078→.006；Lead _ex675d f2 独立统计 tier 白 26.3→53.5%）；其余帧正常。根因（Lead/Reviewer 定位+本轮吻合）：**canvasPaint.colorFilter 泄漏**——drawFxOne 对 ring_2 L1（color=-1）设 2× filter 后不重置；drawFxRingGroup/drawFxDrawsCanvas 结束不清；overlay 与 SkinshipDragFxView 跨线程共享 canvasPaint → 下一帧静态 UI/按钮 ×2 画白，随后某次非 2× FX 置 null 恢复 → 闪 1 帧。与 over/press/skinship_mode 重播无关。
+  ①/③ **根因（R38）**：EX674 中心 composite A=a0(仅 L0) 且 L1 0082 紫/L2 0081 蓝 ADD 与 L0 一起进 composite → 超出 L0 纹理处 / L0 结束（release t≥10 / touch t≥20）a0=0 → alpha=0 **0082/0081 散环不可见**，只剩 0060 中心大环 → 用户“中心背景层盖四散/颜色不对（紫蓝散环缺失、整体偏白）”。
+  ④：出区/UP 走 stopSkinshipDragFx()（dragStop+resetDrag）→ **瞬间清空全部拖尾环**；用户要求停发后已有粒子自然淡出。
+  ②：青白=PC 加法结果（0060 蓝白贴图 L0 normal+L1/L2 ADD 叠加：over 白≈(208,255,255) 白核/青边，深≈(102,255,255)）；非贴图自带青。
+- 修（commit temp/ex675-fix）：
+  ①/③ **拆 pass + 按 N 遮罩（R38 附修正）**：rings 按 bm==17 分 N(普通层)/B(ADD 层)；N 画 bitmapN（SRC_OVER）、B 画 bitmapB（ADD）；逐像素（getPixels 非预乘）：
+      - N.alpha>0（Pass1，后画）：A=a0=N.alpha；premul=min(255,N+B)（不钳到 A；=EX674/PC 式 S(1-a0)+ΣCa；over 白≈(208,255,255)/深≈(102,255,255)）→ 写 LE R,G,B,A 缓冲；
+      - N.alpha==0（Pass2，先画，**masked-B 按 N 遮罩防重叠区 B 双计**）：A_add=B.alpha；premul=B（合法 ≤A_add）→ 0082/0081 散环在 L0 之外与 t≥10 尾段可见、按自身 alpha 自然淡出；over 亮底 S(1-A_add)+B 略暗于 PC（记录）。
+      - 先画 masked-B 再画 Pass1（不重叠）；星/彩虹不进组、之后按自身 opa 顺序画（2× 保留）。
+  ② **青白**：中心（N 存在区）用上述 unclamped N+B 合法像素写出 PC 式青白（白核→白、蓝晕→青；不依赖烘焙、不改 0060）；over 白环 core (199,240,255)（PC 公式 (208,255,255)，G 低 ~15/R 低 ~9 记录）；深窗亮青环；touch 三层同 0060 纹理 → 全环区统一。
+  ④ **自然消失**：stopSkinshipDragFx(clearParticles: Boolean = true)；出区 left-char（timer/MOVE）/UP 出区/CANCEL 用 **false** → 仅 fxRt.dragStop()（emit=false、保留 particles；dragActive 仍 true）→ drag surface 继续 tick/绘制，粒子按 ring_2 occ 寿命（≤23f≈0.38s）自然淡尽；空后 CLEAR；resetDrag 仅新 DOWN（on-char DOWN 调 resetSkinshipDragFx）/切房/退出；release 仍立即清（startRelease 清 drag；记录）。PC visible=false 为整对象立即隐藏——按用户口径做自然淡出（记录差异）。
+  ⑤ **colorFilter 泄漏**：2× 改用局部 fxPaintOne（overlay 与 drag surface 共享 canvasPaint 永不设 colorFilter）；drawFxOne 结束清 fxPaintOne.colorFilter/xfermode；drawFxRingGroup/drawFxDrawsCanvas 末尾复位 canvasPaint（alpha=255/xfermode=null/colorFilter=null）；drawMotionPartsCanvas / paintSkinUiStatic / drawStarsCanvas 入口显式 canvasPaint.colorFilter=null。
+  （附带保留 --ei fxlayers 诊断、fx center/order 日志。）
+- 实测 tablet（debug lite **88BC886B458C8A21B6405ECC870011AE / 442,099,123**；full 忽略 extras 故调试项用 lite；full/lite 代码同、release minify/shrink=false 无 R8）：
+  - ① 中心不盖四散：r89_overlap.png（+crop）：touch t8 大环上 release 四散（2× 彩虹环）可见、中心半透明青白无白雾盘；r89_rel_t6_crop.png：中心淡青环+粉/黄/青/绿彩虹环+星可见；r89_rel_t12_crop.png：L0 结束后 0082/0081 以 A≈.082 淡出（极淡，记录）；fx order tags=TTT…RRR、release L0→L1→L2→星→彩虹。
+  - ②/③ 颜色：tap body t2 白衬衫环 core (199,240,255) G−R=42（PC 公式 t2 (208,255,255)；EX674 (202,240,255) 同量级）；tap dark t2 环 core (190,252,255)（区域混亮底，目视 r89_tap_dark_crop 亮青环）；实测 log fx center a0=.456（touch t2）/.350（release t2）/.108（t6）；release t12 rings=2（0082+0081，ADD-only masked-B）。
+  - ④ 拖出：r89_out_1..7 + log_r89_ui_dragout：出区 0–0.5s 跟手（r89_out_1 环在手指+头）；timer 到点 log left char 30f (timer 500ms)→ stopSkinshipDragFx(false)；随后 fxL tag=drag **n=29**（旧粒子仍在，继续淡出，非瞬间清空）；约 0.38s 后无环；UP 出区 release outside no fuki/effect。
+  - ⑤ UI 白闪：r89_ui_1..7（长按拖动 2.2s 松手连拍）tier/R 统计**全程基线**：R_mean=104.2/R_white=.101、tier_mean=110.0/tier_white=.006（无闪帧；方法：设备端连续 screencap ≈0.12s 间隔 + 区域白像素占比）；2× 仍生效（彩虹环亮、fxL 带 2x）。
+  - 回归：accept 7/7 PASS（r89_accept.log）、crash raw 0B（r89_crash.log）；force-stop+无 extras am start 清 recents（intent={flg=0x10000000 cmp=com.plamemo.player/.MainActivity}）✓。
+- 复现附加观察/记录：
+  - full 长按拖动 4s 连拍 r88_holddrag_1..9：c2/c3 拖尾环在头可见；c4 无环；c5 意外出现系统桌面、c6 黑、c7 回房（crash buffer 空、app.log 无 FATAL；疑似系统手势/窗口切换干扰，未能复现于其它轮次；记录待查，与 ①② 无直接关联）；c1..c4 期间未见白闪/异常盘。
+  - full 启动流程含 boot movie → title card → title menu（约 12–15s）；调试脚本进房用标题 ISLA 徽章 tap(242,917)→enter tier fromAdv=false。
+  - 证据包 r88_*/r89_*、log_r88_*/log_r89_*；EX674 旧结论更新：EX674 的 A=0 纯加色局限已由 masked-B pass 解决；over 白 G 低 ~15 仍在。
+- 待 Lead/Reviewer：full 新包（Lead 构建）复核 ⑤+①②③④；GL 回退 FX 未显示（仍待查）；hold 5s wall-clock（记录）；emulator 未复测。
+
+
+## R38 附 2 终签（EX675 收尾；不改代码，commit 13af460）
+- EX675 通过；可合并 main（附记录）；debug lite 88BC886B458C8A21B6405ECC870011AE / 442,099,123；log local/device=88BC886B ✓；工作树干净。
+- 核过：masked-B（nAl>0→N+B unclamped/B=0；nAl==0→B-only premul≤bAl；B 先 N 后不重叠无 B 双计）✓；⑤ 局部 fxPaintOne+canvasPaint 仅 null+入口/末尾复位、2× 仍生效 ✓；④ stop(false) 路径（DOWN resetSkinshipDragFx；出区 timer/MOVE、CANCEL、UP 出区 false；同区 UP true）✓；实证：r89_overlap/rel_t6/rel_t12 目视四散 2× 可见、中心青白无白雾盘；tap dark 白核+青蓝晕；tap white core (199,240,255) vs PC (208,255,255)；reviewer 独立统计 r89_ui_1..7 档位脸区全部 155.3/26.3%=基线（无闪帧）、R 区同值；out#1 手指环→timer→fxL drag n=29→后续无环（≤0.38s 淡尽）；UP 出区无 fuki/effect；accept 7/7、crash 0B、recents clean；notes EX675 节齐。
+- 记录（非阻塞）：④ 可选补 stop 后 ~0.15s 残环帧；release 仍立即清（PC aligned）；over 白 G 低 ~15；masked-B 亮底略暗；0082/0081 t≥10 极淡；premul>A 依赖 HWUI；**full 长按拖动 4s 连拍 r88_holddrag_5..7 桌面/黑/回房异常待查**（crash 空/无 FATAL/他轮未复现；建议 full 实测抓 logcat/window 事件）；GL 回退 FX 未显示待查；hold 5s wall-clock；release 位置；emulator 未复测；承 R31–R37。

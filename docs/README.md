@@ -1,5 +1,6 @@
 # docs/
 
+- [R38_ex675_review.md](R38_ex675_review.md) - EX675 复核（masked-B 拆 pass、青白、自然淡出、colorFilter 2x 泄漏白闪；含 full EX674 复现）
 - [R37_ex674_review.md](R37_ex674_review.md) - EX674 复核（中心环离屏合成 A=a0/premul 不钳；ring_2 L1 2x；出区跟手+500ms 定时器；含对 R36/R37 出区口径更正）
 - [R37_pc_fx_logic.md](R37_pc_fx_logic.md) - PC 触摸/长按/拖出/FX 层序与混合字节语义独立分析（analyst）
 - [R36_ex673_fx_order_color.md](R36_ex673_fx_order_color.md) - EX673 复核（FX 层序/ADD 组 alpha；PC 青环=0060 加法叠出；可合并）
