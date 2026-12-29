@@ -1,5 +1,6 @@
 # docs/
 
+- [R36_ex673_fx_order_color.md](R36_ex673_fx_order_color.md) - EX673 复核（FX 层序/ADD 组 alpha；PC 青环=0060 加法叠出；可合并）
 - [R35_ex672_bubble_dots_review.md](R35_ex672_bubble_dots_review.md) - EX672 复核（PC 气泡=0017+引擎 Console 交错点阵；可合并）
 - [R33_ex670_cursor_dialog_spec.md](R33_ex670_cursor_dialog_spec.md) - EX670 复核（红框焦点/off-by-one/连点验收 + PC 气泡背景核；可合并）
 - [R32_ex669_like_consistency.md](R32_ex669_like_consistency.md) - EX669 复核（--ei like 一致性 + recents 复用；可合并）

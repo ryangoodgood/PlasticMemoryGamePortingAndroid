@@ -131,3 +131,30 @@
 - EX672 通过；可合并 main（附记录）；debug lite BA1770BA00EB1335F39B24E8821E1822 / 442,093,495；证据=新包；工作树干净。
 - reviewer 独立探针：行距 8.0–8.5 设备→stage≈4；dx 16.1–17→≈8；相位差 ~8px=半格→stagger≈4；暗化中位 7.0/p90 7.7（PC 6.6/10.5）；RGB 中性（R11.8/G11.7/B12.4；我早期 probe 的 R/G 异常为 patch 混底色所致，终版“各通道同降”与中性一致）；rows 180/180 cols 759/851；bbox 851×180=407×86 stage（sy≈0.75 overlay 同变换）。
 - 记录/可选：早期 probe 的 stagger=1px 伪值已由内部列 ~8px=半格更正；尾角/顶行可能多 1–2 行点（PC 上缘被裁/Console rect 或 y≈18；可对比 crop 再收 y≥体顶）；overlay 1x 略软（可选 2x）；GL 回退无点（uioverlay 0=原 0017）；EX671→EX672 默认变化（0 纯原图 / 1 原+PC 点阵默认 / 2-3 旧 2 行烘焙）；emulator 未复测（tablet 证据）；承 R31–R34 记录。
+
+
+## EX673（用户 01:31：① 长按人物四散光环被中心光环遮住；② PC 中心光环为何青色而原图无青）
+- 根因（reviewer R36 核 + 本轮实测）：
+  1. FxRuntime.frame() 旧序：先 release 后 touch → out=release[0..5]+touch[0..3]；下游按 order 稳定排序 → 交错 [rel0,touch0,rel1,touch1,...] ⇒ 同序 **touch 压 release**（PC motEff=touch priority 6 < motSwEff=swipe/release priority 8 → 高=后画=上；release 四散/拖尾应在 touch 中心环之上）。
+  2. overlay Canvas 透明层上 bm17 用 PorterDuff.ADD：alpha 也累加（L0 .627 + L1 .627 + L2 .627 ≥1）→ 中心环变**实心不透明青/白盘**（盖住场景/拖尾/rainbow）；PC 是真加法（GL SRC_ALPHA,ONE：颜色加在画面上，非透明块）。
+  3. 拖尾 SkinshipDragFxView 已 setZOrderOnTop(true)（EX254，透明 Surface 在 window 最上）→ 实际不被 overlay 盖（R36 提的拖尾改 overlay / setZOrderOnTop 在代码里已满足；记录）。
+  4. 中心环颜色：0060 贴图=蓝(47,144,246)+白(240,240,240)（无青）；touch = L0 0060 normal opa160 + L1/L2 0060 bm17 ADD opa160；PC over 白：L0(119,185,249)→+L1(148,255,255)→+L2(177,255,255)=青（R<G≈B=255）；over 深底如 (0,200,200)→(89,255,255)；release=0060+0082 紫+0081 蓝 + rainbow(0081..0086)；**PC 中心环青=bm17 加法把蓝的 G/B 推到饱和（R 低），不是贴图里有青**；flat 现用同一 ADD 语义（组内 ADD）+ 组 alpha 半透明 → 也呈青。
+- 修（StageRenderer/FxRuntime；默认 overlay 路径为主）：
+  1. FxRuntime.frame()：**touch 全部层先、release 全部层后**（不同 OneShot 不交错）；release 组 order += 1000 后按 order 排序（下游再按 order 排序也保持分组）；touch+release 同活时每 ≥250ms 打 fx order: touch=.. release=.. tags=TTTT…RRRR (EX673…)。
+  2. StageRenderer.drawFxDrawsCanvas：按 tag 分组（touch/release 各自一组）；组内正常画（bm17→xferAdd 照旧累加颜色/alpha），整组用 saveLayer + layerPaint alpha = 组内最大 opa（fx group: tag=.. layers=.. maxOpa=.. layerAlpha=..）→ 合成回 overlay 时整组乘组 alpha ⇒ 中心环=半透明青（不再 alpha 累加到 1 成实心块；透出场景/rainbow/拖尾）；其它 tag（drag 等）不变；文字/fuki/close 层级未动。
+  3. GL 回退（--ei uioverlay 0）：frame() 分组序共享；drawFxDrawsGl 仍真加法（setBlend）；本轮实测 uioverlay 0 tap 环未显示（灰底/无环）→ **记录：GL 回退 FX 需另查（非默认路径）**。
+- 新 commit：**009602AF9A8C0F267EE014E254CC978C / 442,095,225**（temp/ex673-fix，父 1330cde；未 amend）。
+- 实测 tablet（debug lite 009602AF；log_r85_before/after/rel/color）：
+  - BEFORE（BA1770BA）：--ei fxfrz 8 --ei fxrelfrz 3 + 短划（1000,319→1050,319 250ms，head 区 release 触发）→ r85_before_overlap.png；hold-kick 5.6s（1000,319→1030,319）+ --ei fxrelfrz 4 → r85_before_rel4.png（release 实心感较强）。
+  - AFTER：同场景 fx order: touch=23 release=63 tags=TTTT…(23)…RRRR…(63)（touch 全部先→release 全部后）✓；fx group: tag=touch layers=23 maxOpa=0.350 layerAlpha=89（overlap）/ maxOpa=0.526 layerAlpha=134（tap t2）；fx group: tag=release layers=63 maxOpa=0.417 layerAlpha=106（rel t2）/ 0.544 layerAlpha=138（rel t6）/ layers=102 maxOpa=0.554 layerAlpha=141（rel t12）。
+  - 截图：r85_after_overlap.png（touch t8+release t3：release 四散环在 touch 大环之上；半透明）；r85_after_tap.png / r85_tap_body_t2.png（tap 中心环半透明青，衬衫/领带透出）；r85_rel_t2/t6/t12.png（hold-kick release 四散 rainbow 可见、中心环淡青在其下、无实心盘）；r85_tap_body_crop.png 目视：环半透明（场景透出）。
+  - 颜色探针（白衬衫上 tap body t2）：overlay 环像素中位 RGB=(208,230,248)：R<G<B，G-R=22、B-R=40，R<G 占 100%、G≤B+8 占 100% → 浅青蓝（PC over 白约 (177,255,255) 更饱和；overlay 组 alpha 近似→更透/更浅）；GL 回退 (188,193,199) 近中性灰且环几乎不可见（记录）。
+  - 回归：accept 7/7 PASS（r85_accept.log）、crash raw 0B（r85_crash.log）；测试后 force-stop + 无 extras am start 清 recents（intent={flg=0x10000000 cmp=com.plamemo.player/.MainActivity}）✓。
+- 记录/差异：overlay 为近似：组 alpha=maxOpa（touch .35–.526 / release .417–.554），over 白环=(208,230,248) vs PC (177,255,255)（更浅、欠饱和）；PC 真加法在 GL 路径才精确；touch 组内星屑随组 alpha 略暗；close 仍按现顺序（PC close12>fx 未上移）；拖尾已 ZOrderOnTop（不被遮）；R25 P2-② 遮挡根因 / R25 P3-1 图标本色 1.0 / R21 bm17=SRC_ALPHA,ONE / EX254 surface z 层记录更正（R36）；emulator 未复测（tablet 证据）。
+
+
+## R36 附+终签（EX673 收尾；不改代码，commit 1800379）
+- EX673 通过；可合并 main（附记录）；debug lite 009602AF9A8C0F267EE014E254CC978C / 442,095,225；log local/device=009602AF=新包（证据标题里 7DE66CA9 为中间构建旧标签，记录；实际 APK/设备=009602AF）。
+- 核过：frame touch 全先→release 全后（order+=1000、GL 共用）；SR 按 tag saveLayer+maxOpa 组 alpha（touch .350/.526；release .417/.544/.554；组后复位）→ 中心环 ≤~0.55 半透明不再实心；before_overlap/before_rel4=实心盘+环被吞 vs after_overlap/rel_t6/t12 六色环可见无实心盘；tap_body_crop 半透明青环、衬衫/领带透出；探针 (208,230,248) R<G<B（PC (177,255,255) 更饱和→记录浅/透）；order 日志 touch=23 release=63 tags=TTTT…RRRR；accept 7/7、crash 0B、recents clean；notes EX673 节齐。
+- 更正记录：R36 §①(a) 拖尾被盖不成立（SkinshipDragFxView 已 setZOrderOnTop(true)）；用户①根因=release/touch 交错 + overlay ADD 不透明；R25 P2-② / P3-1 / R21 / EX254 更正已记。
+- 非阻塞记录：overlay 组 alpha=maxOpa 比 PC 浅/欠饱和（可选后续 1−Π(1−a) 或饱和补偿）；GL 回退 tap 环未显示（待查，非默认路径）；close 仍在 FX 下（PC close12>fx 未上移）；touch 组内星屑随组 alpha 略暗；emulator 未复测；承 R31–R34。
