@@ -158,3 +158,30 @@
 - 核过：frame touch 全先→release 全后（order+=1000、GL 共用）；SR 按 tag saveLayer+maxOpa 组 alpha（touch .350/.526；release .417/.544/.554；组后复位）→ 中心环 ≤~0.55 半透明不再实心；before_overlap/before_rel4=实心盘+环被吞 vs after_overlap/rel_t6/t12 六色环可见无实心盘；tap_body_crop 半透明青环、衬衫/领带透出；探针 (208,230,248) R<G<B（PC (177,255,255) 更饱和→记录浅/透）；order 日志 touch=23 release=63 tags=TTTT…RRRR；accept 7/7、crash 0B、recents clean；notes EX673 节齐。
 - 更正记录：R36 §①(a) 拖尾被盖不成立（SkinshipDragFxView 已 setZOrderOnTop(true)）；用户①根因=release/touch 交错 + overlay ADD 不透明；R25 P2-② / P3-1 / R21 / EX254 更正已记。
 - 非阻塞记录：overlay 组 alpha=maxOpa 比 PC 浅/欠饱和（可选后续 1−Π(1−a) 或饱和补偿）；GL 回退 tap 环未显示（待查，非默认路径）；close 仍在 FX 下（PC close12>fx 未上移）；touch 组内星屑随组 alpha 略暗；emulator 未复测；承 R31–R34。
+
+
+## EX674（用户 02:12：① 中心环背景层仍盖四散；② 颜色变淡；③ 长按拖出部位时环卡在边缘）
+- 根因（reviewer R37 + pc-fx-analyst 逐行核 override，含两处更正）：
+  1. **EX673 组 alpha=maxOpa 双重衰减（①+②同根因）**：中心层组内 L0 normal+L1/L2 ADD 饱和到 alpha≈1，restore × maxOpa(.35–.55) → 中心盘 .42–.55；星(.188)/彩虹(.42–.55) 再 × 组 alpha → .08–.10/.18–.30 → 比中心盘更淡 → 看似“被中心环背景不透明层盖住”+整体变淡。层序/拖尾/touch→release 顺序均无 bug（release 内 L0 0060→L1 0082→L2 0081→星→rainbow；touch 全先→release 全后；SkinshipDragFxView ZOrderOnTop 在 overlay 上）。
+  2. **color=-1 = MODULATE2X 2×**（reviewer/analyst 更正；非 white-add）：FX 里 ring_2..ring_2k 的 L1（icon 0081..0086，opa128/160）带 color=-1；FxRuntime 旧不读 color → 四散外圈只有 PC 一半亮度（四散偏淡第二根因）。
+  3. **出区跟手/计时（③）**：PC 出区 0–29f 每帧仍执行 11226 motSwEff.setCoord(_pos)/11227 posSampler.setSample（在 11200 if(touchName!=null) 块内，与 11173/11185 if/else 同级）→ **出区 0–0.5s 拖尾继续跟当前手指坐标发环**；第 30f 才 touchName=null+motSwEff.visible=false（立即隐藏停发）；30f 内回区恢复；出区 UP 无 release/fuki；kick 只在同区（areaKeepCt/else 分支）。flat 缺陷：30f/500ms 判定只在 ACTION_MOVE（手指停住=无 MOVE → 永不触发 → 无限期钉边缘发环、不清拖尾、不 flickUp、skinCharOut 不置）；且 hold 5s kick 计时 DOWN 起 wall-clock，不随出区取消。
+- 修（commit 新分支 temp/ex674-fix）：
+  A. FxRuntime.frame()（EX673 已有）：touch 全部先→release 全部后（order += 1000 + sort）；log fx order tags=TTT…RRR。
+  B. **中心环离屏合成（analyst 最终口径）**：rings（child=touch_effect/swipe_release_effect）按 bm==17 分 N(普通层)/B(加法层)；N 画入 bitmapN（SRC_OVER）、B 画入 bitmapB（ADD）；getPixels 读（非预乘）→ 逐像素 A=N.alpha（L0 缺失 t≥10 时 A=0，不回退 bAl）、premul=min(255, N+B)（**不钳到 A**，允许 premul>A）→ 小端 IntBuffer 直写预乘像素：**(A<<24)|(b<<16)|(g<<8)|r**（内存 R,G,B,A；直接写 ARGB 会 R/B 互换→青环变黄环，已实测修正）→ copyPixelsFromBuffer → drawBitmap SRC_OVER。星/彩虹不进组，之后按自身 opa/顺序单独画（不乘组 alpha）。log fx center: tag/rings/others/a0。
+  C. **ring_2 L1 2×**：Draw 加 hasColor/color（Part 已有）；Canvas color=-1 → ColorMatrixColorFilter diag=2（alpha 不变）；GL uColor×(2,2,2)；log fxL 项带 2x 标记；L0 1× 不变。
+  D. **出区**：首次出区 postDelayed(skinPetOutThreshMs=--ei petoutms 默认 500)（手指停住也触发）；到点仍 out 且未回区 → left-char：skinCharOut=true / skinPetting=false / skinHeldTrail=false / stopSkinshipDragFx() / flatFlickUp() / skinModeFix=false / skinHoldPending=false / **skinHoldGen++（取消 hold→kick）** / log；回区/UP/CANCEL/closeSkinship 取消 runnable；**出区 0–0.5s 仍用当前手指坐标调 skinshipDragFx(pdF) 跟手发环**（不再只在 inZone）；kick 条件加 inZone；UP 出区（skinCharOut 或 zUp2 null）无 release/fuki。
+  E. 诊断：--ei fxlayers 1（debug）打每层 tag/order/icon/bm/opa/child/pos[+2x]（compact 分块）与 fx center/fx group；不改行为。
+- 实测 tablet（debug lite **9E4FDBA07979B1E6B0B7FD4F4C7DEC22 / 442,098,711**；log_r87_final4 / log_r87_rel / log_r87_final3 等）：
+  - 中心青环颜色（tap body t2，a0=.456/L1 .500/L2 .526）：白衬衫上环 core 中位 (202,240,255)（G−R=38；PC 公式 t2 over 白=(208,255,255)）；EX673 旧 (201,226,246)（G−R=25）→ 更青更亮；深窗上环 core (193,255,255) 且目视亮青白（公式 over 深(60,90,120)=(102,255,255) ≈ PC (89–99,255,255)；probe 区域混入亮背景仅作参考）；旧 EX673 为实心浅蓝盘。
+  - 截图：r87_tap_body_crop.png（白衬衫：半透明青白环，衬衫/领带透出、无白雾盘）；r87_tap_dark_crop.png（深窗：亮青环+星屑）；r87_rel_t6.png（release t6：中心半透明淡青环在四散之下、粉/黄/青/绿彩虹环（L1 2× 更亮）与星可见、无实心盘）；r87_rel_t2/t12.png；r87_overlap_crop.png（touch t8+release t3：release 四散在 touch 环上）。
+  - 四散 2×：fxL log ring_2 第二笔带 2x（如 0082 0.478 无 2x + 0.559,2x）；r87_rel_t6 彩虹环比 EX673 明显亮。
+  - 出区（r87_dragout_1..5.png + log）：DOWN head(480,137)→MOVE(518,156 modeFix)→MOVE(624,253 出区) 后：tag=drag 粒子坐标在手指处（627,220 / 654,303 / 666,242 / 676,247 / 633,262 …；r87_dragout_1_crop 可见环在手指处+旧环在头）；出区 0–0.5s 跟手发环 ✓；0.5s 定时到点 log left char 30f (timer 500ms; no MOVE) → stopSkinshipDragFx/flatFlickUp/modeFix=0/skinHoldGen++；此后帧无环；UP 出区 log release outside zone (down=head up=null; no fuki/effect) 无 release/fuki ✓。
+  - 层序：fx order tags=TTTT…(23)…RRRR…(63) ✓；release 内 L0 0060→L1 0082→L2 0081→星→彩虹。
+  - 回归：accept 7/7 PASS（r87_accept.log）、crash raw 0B（r87_crash.log）；测试后 force-stop + 无 extras am start 清 recents（intent={flg=0x10000000 cmp=com.plamemo.player/.MainActivity}）✓。
+- 记录/局限：overlay 透明层无法对场景纯加色：release t≥10 / touch t≥20 后 L0 缺失 → A=0 纯加色区在 overlay 消失（PC 仍可见；GL 真加法才精确）；release 环 core over 深底公式 (102,255,255)≈PC 但 HWUI 对 premul>A 保留正常（未截断）；星 bm17 直接 ADD 叠 overlay alpha 略增（≈0.1，PC 同形态）；hold 5s kick 计时仍 DOWN 起 wall-clock（出区已 skinHoldGen++ 取消；PC areaKeepCt 仅同区累计——记录/可选）；GL 回退（uioverlay 0）FX 仍未显示（FX 在 GL 组先于 flatRoom.draw 被角色盖住；本轮未改，记录：把 FX 挪到 flatRoom.draw 之后即可、fuki/close 层级另核）；emulator 未复测；配套 R37/R37_pc_fx_logic.md。
+
+
+## R37 附 2 终签（EX674 收尾；不改代码，commit 3eacf22）
+- EX674 通过；可合并 main（附记录）；debug lite 9E4FDBA07979B1E6B0B7FD4F4C7DEC22 / 442,098,711；log final4/rel=9E4FDBA0=新包；证据=新包；工作树干净。
+- 核过：中心合成（bm==17 分 N/B、A=N.alpha、premul=min(255,N+B) 不钳 A、LE 写 R,G,B,A 序正确；out=S(1−A)+premul → A=a0 时=PC 式；星/彩虹不进组后画不衰减；order T…R、release L0→L1→L2→星→彩虹）；2×（Canvas ColorMatrix diag=2 alpha 不变 / GL uColor 2×；仅 color=-1→ring_2..2k L1；L0 1×；log 2x + rel_t6 更亮）；出区（inZone；500ms timer；0–0.5s 无 inZone 限制调 dragFx=跟手；stop/flickUp/modeFix=0/gen++/取消；kick 仅 inZone；UP 出区无 release/fuki；dragout_1_crop 手指处环 ✓、2/3/5 无残留）；颜色 core (202,240,255) G−R=38 vs PC 公式 (208,255,255) ✓、dark (193,255,255) ✓；accept 7/7、crash 0B、recents clean；notes EX674 节齐。
+- 记录（非阻塞）：纯加色尾段 A=0→overlay 消失（release t≥10–15 / touch t≥20–40；可后续 A=min(1,aadd) 近似或 GL）；over 白 G 低 ~15；星 bm17 ADD alpha ≈+0.1；GL 回退 FX 未显示待查；hold 5s wall-clock（out>0.5s 已 gen++ 取消；可选 in-zone 累计）；release 位置 UP 坐标 vs PC 最后采样点；证据包中间构建日志建议清理（只留 final4/rel）；emulator 未复测；承 R31–R36。
