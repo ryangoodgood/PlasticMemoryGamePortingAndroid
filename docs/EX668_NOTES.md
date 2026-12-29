@@ -1,0 +1,45 @@
+# EX668 实施记录（temp/ex668-fix；2026-12-29 晚）
+
+最终 debug lite：**B4322097B1ADF47FD0EFD5417D9126B6 / 442,089,727**（tablet 已装 MD5 一致；仅去掉 StageRenderer 的重复 confirm 日志后的最终版）。
+证据主包：**F5FE05FB9BB395C57272E8E810D77088 / 442,089,790**（与最终版仅差 confirm 日志去重；r77_* 三次证据/r77_suits 均此包）。中间：943162611F0455AF9F8D2BB4953A17F5（③④②①B 前）、A37DDB93…（②③④①来源，无 B，r76_* 部分）。
+分支：temp/ex668-fix（从 main 6e7e769 切；未动 main/docs/reviewer）。emulator 本轮不稳（离线/重启；r76_emu 证据无效=桌面截图/227B）→ 证据全部 tablet（PSXBB21904901164）；emulator 稍后已重新上线但未复测。
+
+## ③ 红框平移（easeOutQuint）
+- StageRenderer：skinSelFrom/skinSelAnimT0/SKIN_CURSOR_MOVE_F=30；setSkinshipSelectedUniform(n)：旧 sel→n 时 from=旧目标、t0=now；resetSkinshipSelectedUniform(n) 不开动画（面板打开/重进房不滑）；selectFramePos()：f=(now-t0)/16.7 clamp 0..30；ratio=f/30-1；k=1+ratio^5；pos=old+(new-old)*k；GL drawSelectFrame 与 Canvas drawSelectFrameCanvas 共用（蚂蚁线 45ms/帧不变）；每 ~5f 打一条 `skinship: cursor anim f=.. k=.. pos=(..) from=.. to=..`（每格 ≤7 行）。
+- 坐标：skinCellPos(idx0)=(642+ (idx0%5)*69, 276+(idx0/5)*75)（与数据 selectwindow(292,60)+子层(-130,-56)+面板(480,272)+69/75 一致；未做 PC 实拍录屏对拍）。
+- MainActivity：首次打开面板 `resetSkinshipSelectedUniform(1)`（不滑）；选格 `setSkinshipSelectedUniform(n)` + `extraSe("cursor","uniform old→n focus")`；name/圆钮在滑动期间隐藏（hideSkinshipUniformName）→ +500ms(30f) 后新格 show（log `name bubble show at slide end`）；确认/换套 `extraSe("ok")`；**same-suit 再点不播 ok**（只 log）；确认/same 分支与 watchFlatSuitSwitch 首部取消 pending name runnable（防 hide 后 bt_circle 回现）。
+- 实测 tablet r76_tablet.txt：cursor anim f=1.0 k=0.150 / 5.4 k=0.633 / 10.4 k=0.880 / 15.4 k=0.973 / 20.4 k=0.997 / 25.4 1.000 / 30.0 1.000（对应理论 f5≈0.598、f15=0.96875、f24≈0.9987 ✓）；focus 1→2；name 500ms；se: cursor（选格）/se: ok（确认）/same 无 ok；r76_focus 复测 focus 1→2 ✓。
+- 与 PC 差异（记录）：PC cursor hide lastTime=21（红框前 21f 可见+9f 空）、popup hide 5f 渐隐、hide 无 bt_circle、30f 后新格 normal；flat：红框 30f 全程可见、name/圆钮立即隐（滑完 500ms 新格出现）→ 可接受/记录（R31 已核可接受）。
+
+## ④ 气泡整图烘焙
+- StageRenderer.fukiBakedShell（替换旧局部叠加）：取 pm_skinship/tex#001 icon 0017（407×115 RGBA）**整图**遍历（x4..w-4,y4..h-4；alpha≥200 且 ±4 邻域 alpha≥150；lum≥40；5×5 局部 range≤36 排除描边/指针/圆角/强渐变；d=min(dH,dV)±2>0.6 → delta=d*9 cap22 暗化 RGB、alpha 不动）；缓存 Bitmap；drawFukiShellCanvas：0017 用烘焙图替代（同 cx/cy/sx/sy/angle/flip/clip/opa×207/255），其它 part 照旧；--ei fukidots 0=原 0017 / 1=整图烘焙 1x（默认）/ 2=2x；--ei fukibake2x 1 也可强制 2x（2x=1x 增强后 createScaledBitmap×2 双线性，点强度不变）；GL 回退（uioverlay 0）仍用原图（记录）。
+- 日志：dotsPx=371（整图；旧局部 287）、avgDarken=10、maxDarken=22、1x out=407×115、2x out=814×230；bakeMs：25（首次）/27（2x）/33（2x）/182（冷启首次 UI 忙时；注：首帧烘焙在 UI 线程，最坏 182ms 一次，后续缓存 0）。
+- 证据：r77_tablet_fuki_dots0/1/2.png（+ r77_dots0/1/2_crop.png 2× 放大）同 tap/时机（fukivoice pme_001，+650ms）：dots0 点基本不可见；dots1 点整壳均匀可见（左/中/右/上下全有，无局部块；渐变/阴影/边缘/文字浅紫/207 保留）；dots2 点可见且略大/软；默认 1x（dots1 观感已均匀清晰）；2x 备选（待用户 PC 截图定默认/gain）。文字仍在最上、未被点盖。
+- 待定：默认 1x vs 2x / 点强度 gain（等用户 PC 实拍）；GL 回退原图；bake 冷启 182ms 可预热/后台（记录）。fukibake2x 为 1x 增强后放大（非 2x 再高通）。
+
+## ② 帘子：show 预读 + 确认钮时刻
+- b) 拆分 skinChanging（mode/禁用/poseFreeze，到 hide done）与 skinCurtainOn（帘子升降目标）：`setSkinshipCurtain(false)` 在 hide start 调 → 帘子 hide start 即开始升（修掉 R29 口径错误：旧实现 hide done 才升，真实全屏停 ≈568ms）；skinChanging/poseFreeze 到 +350ms hide done 才解除；SE/500ms 淡入/圆圈/确认钮均在 hide start；fallback/legacy 用 setSkinshipChanging(false) 同时复位两者。
+- 确认钮：hide start 调 setSkinshipUniformSameSuit → bt_circle 过滤（log `confirm btn hide at hide start (setSkinshipUniformSameSuit; same tick as curtain hide t=0; PC updateCurMot param=0)` 单行，R31 去重）；before hide 时 name/bt_circle 在 show/hold 期间可见（面板/红框被帘遮）；r77_after/hide 截图见 r76_tablet_after_switch/r77_hide_400（reviewer 已核）。
+- a) 预读：MainActivity watchFlatSuitSwitch show start → pool 调 renderer.preloadFlatCode(requestedCode)（worker 线程 THREAD_PRIORITY_BACKGROUND，FlatBundle.load=inflate/JSON/model，不碰 GL/贴图）；FER preloadLock/preloadWanted/preloadBusy/preloadTok/cancelPreload；init() takePreloaded 复用（preloadHit=1，inflateParse=0）；失败/取消/换码 discard（tok+code 校验）；退出 cancelPreload；最多 1 份；--ei suitprefetch 0/1 A/B（默认 1）；flatsuitfail=1（flatCode=zz）：preload FAIL → 同步 load FAIL → restore 旧套 → flatRoomFailed → fallback WebView + curtain reset（r77_fail 实测：suit switch FAIL code=ab after 1 polls FileNotFoundException flat/zz/model.bin → restore old aa → fallback；curtain reset/hide/SE 正常）。
+- 实测（tablet，r77_showframe raw）：show start 10.708 → preload requested 10.709 → preload ok 10.834（125ms；另轮 145ms）→ show done 11.053（elapsed=344ms full=1）→ preload-hit 11.067 → flat: load preloadHit=1 inflateParse=0ms eval=38ms texDecodeUpload=56ms total=94ms → switch ok total=98ms → suit switch done 11.169（18 polls/90ms）→ curtain target 0 11.172 → confirm btn hide 11.173 → hide start elapsed=466ms 11.174 → hide done 11.523（350ms）→ poseFreeze released 11.523 ✓。**真全屏停 = hide start − show done = 121ms**（前一轮 r76：show done 319 → hide start 419 = **100ms**，switch 81ms/preload 145ms）；均 ≤110–121（目标 80–110 边缘；switch 79–98ms + 请求帧 ~16 + 检测 ≤6）。hide 350 期间帧：11.337 frame n=256 avg16 p95 22 max133 over32=2（含 switch 帧 133ms 尖峰 1 次；基线 pre-switch n=256 avg15 p95 22 max33 over32=1）→ show 期 p95 22 ≤23–25、over32 2（含 1 次 switch 尖峰；preload 未新增尖峰）。show 期未见额外 over32（窗口含 show+switch+hide）。
+- 未做/记录：worker 未预解码纹理（switch 仍含 tex 55–56ms；若需 60–80ms 全屏停可 worker decodeTexture→Bitmap+GL 上传，本轮未做）；preload exit 清已加；--ei suitprefetch 0/1 已加（未单列 A/B 日志）。
+
+## ① 菜单进房档位 = 方案 B + 来源对齐
+- 来源：skinLikabilityNow(fromAdv)（fromAdv→Flow.num("isla") 槽位；!fromAdv→Flow.sys["sys_isla"] ?: 0，不回退槽位）；hasSkinLikability(fromAdv)（fromAdv→game.containsKey("isla")；!fromAdv→sys.containsKey("sys_isla")）；openSkinship/legacy 均传 advMode/inSkinshipFromAdv。
+- 方案 B（用户要求 + Lead 决定）：openSkinship tier = when { forced 0..2 → forced; !advMode → 0; !hasSave → 0; like>=21→2; >=8→1; else 0 }；legacy tierNow 同改；fromAdv 保持存档档位（槽位/game）。日志：`flatroom: enter tier pc-align fromAdv=.. sysIsla=.. slotIsla=.. saveTier=.. (limit=..) → koukando=.. poseTier=..`。
+- 调试：--ei setisla N 进房前注入 Flow.game["isla"]（仅调试，验证 fromAdv 槽位/不一致）；--ei like 0..2 仍强制。
+- 实测（tablet，sysIsla=21）：菜单→房 sys21/slot0：saveTier=0 limit=0 koukando=0 poseTier=0、tier→0、pose C、r77_menu_C.png 只 1 张蓝脸（C）+无白脸 ✓；菜单 sys21/slot21（--ei setisla 21）：saveTier=0 ✓；ADV→房（--ei fromadv 1 setisla 21）：fromAdv=true sysIsla=21 slotIsla=21 saveTier=2 limit=2 koukando=2 poseTier=2、pose A；r77_fromadv_A.png 目视：DAY1 calendar + A 姿态 + **好感条/脸隐藏**（fromAdv calendar_visible=1、koukando hidden，PC 既有；并非“3 脸”）✓；fromAdv sys21/slot0（r76_dots）：saveTier=0（不回退 sys）✓；--ei like 2 强制：saveTier=2/--ei like forced（r76_tablet）✓。退出重进=按入口重算（无残留；closeSkinship 清 name runnable/preload）。
+- 与 PC 差异（用户要求）：!fromAdv 上限 PC=sys isla（=2 白脸），flat 改 0（只 C 脸）。legacy 回退同 B（代码改；未单测）。
+
+## 已知差距/记录
+- ③ PC red frame 21f + 9f 空 / popup 5f 渐隐 vs flat 30f 全程 + 立即隐；坐标未 PC 实拍对拍；录屏未录。
+- ④ 默认 1x/2x、gain22 待用户 PC 截图；GL 回退原图；bake 首帧 25–182ms；2x 为后放大。
+- ② 全屏停 100–121ms（目标 80–110 边缘；未 worker 解码纹理）；show 帧 p95 22/over32 2（含 switch 133ms 尖峰/基线 1）；prefetch 0/1 未单列 A/B；flatsuitfail 走 fallback WebView（既有设计）。
+- ① 仅调试 setisla 注入验证槽位 21；真实存档 isla=21 槽位 ADv 路径未单独载入验证（代码同源）；legacy 回退未单测；B 为移动端产品口径（与 PC 不同，用户/Lead 定）。
+- emulator 本轮证据无效（离线/主机不稳）；仅 tablet 证据。
+
+
+## R31 附 2 终签（收尾补充，不改代码；commit 417fa5f）
+- ①②③④ 通过、可合并 main（附已知差距）；debug lite B4322097B1ADF47FD0EFD5417D9126B6 / 442,089,727；证据主包 F5FE05FB… 仅差 confirm 日志去重（SR 删/MA 单行；r77_final_accept/crash/fail=最终包）。
+- 更正：r77_fromadv_A 为 fromAdv（DAY1 calendar、好感条/脸隐藏、A 姿态），不是“3 脸”；菜单 r77_menu_C 只 1 蓝脸+C 姿态。
+- 记录：② 真全屏停 100–121ms（121 略超 110 by ~11ms；worker 预解码→60–80 未做）；show/preload p95 22/over32 2=基线 1+switch 133ms 尖峰 1 帧；hide 349ms→poseFreeze 释放；r77_hide_150/400/620/870 为 reviewer 参考点（旧包行为，新包 hide start 即升 350ms 已用 r77_showframe raw 核对）；suitprefetch 0/1 未 A/B；emulator 未复测；③ PC 21f/9f/5f 渐隐差异记录；④ 默认 1x 合适、2x 备选、gain/默认待用户 PC 截图；GL 回退原图；bake 25/33/冷启 182ms。docs 交 Lead。

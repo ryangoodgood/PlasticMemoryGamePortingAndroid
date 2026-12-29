@@ -344,3 +344,40 @@
 - **debug lite**：`4D8B64427CDEF2849C023EBD439322A0` / 442,082,119（全量 31cac7a 中间版 1,621,392,310 / C9BB1012…，R29 ④ 回退后重出 full 660062BD…）；平板 + emulator 已装同包；平板 `r75_tablet_accept.log` 7/7、`r75_tablet_suits.log` 15/15、crash 空/FATAL/ANR 0。
 - **R29**：① ② ③ ⑤a ⑤b ⑤c 通过/可接受；④ 首次 keepPoseMain 中性需修 → 5a8e69d 方案 B 回退后通过；可合并（附已知差距）。
 - **证据**：`work/flat_impl/EX667_NOTES.md`（含 R29 修订/附节）、`log_r74_*`/`log_r75_*`、`r74_tablet_dots0/1*.png`、`r74_*json`、`r75_crash.log`、`r76_tablet_accept_ex667_full.log`；`work/flat_review/R28_ex667_spec.md`/`R29_ex667_review.md`。
+
+## 十七、EX668（2026-12-29 晚，main 417fa5f）
+
+用户四项（22:01）：① 从菜单进入档位不是默认 0；② 帘子落下来停很久 + PC 确认按钮在帘子开始上升瞬间消失；③ 换装红色方框选中态切换时平移的曲线；④ 对话框背景仍不对，想把图片直接放上来而非不均匀色块。R30 规格（`work/flat_review/R30_ex668_spec.md`），实现，R31 复核（`work/flat_review/R31_ex668_review.md`；附 2/附 3 终签：①②③④ 通过，可合并）。
+
+### 1) 菜单进房档位（用户 B：菜单上限也 0；来源对齐）
+- **实测/根因**：标题到 ISLAの部屋（PC 0000 sys isla=21）：flat 原 `fromAdv=false saveTier=2 -> koukando=0 poseTier=0`、`tier->0`、pose C；当前档已是 0/C，与 PC 一致（PC 11453-11532：!fromAdv 读 sys isla -> likabilityMax=存档、tempLikability=0；fromAdv 读槽位/game isla、当前=上限）。用户看到的“不是 0”是上限/两张白脸（读 sys isla=21）。
+- **按用户要求 B**：`!fromAdv`（菜单/标题进房）上限/当前均 0（只 C 一张脸；`r77_menu_C` 1 蓝脸+C 姿态）；`fromAdv`（ADV 进房）仍按槽位/game 档（`setisla 21` -> 2/2/2/A；`r77_fromadv_A` = DAY1 calendar + 好感条/脸隐藏 + A 姿态，不是 3 脸）；legacy 同 B。
+- **来源修正**：`skinLikabilityNow(fromAdv)/hasSkinLikability(fromAdv)`：fromAdv -> `Flow.game["isla"]`（槽位）；!fromAdv -> `sys_isla?:0`（不回退槽位）；避免 sys/槽位不一致时错。
+- **调试**：`--ei like 0..2` 仍强制（验收勿带）；`--ei setisla N` 仅调试（进房前注入 Flow.game[isla]；写档会带测试值，勿作产品路径）；真实槽位 isla>=21 未单独载入（setisla 同源）、legacy 未单测，记录。B 是用户选择的移动端口径，偏离 PC（PC 菜单上限=sys isla）；承 R26/R28。
+
+### 2) 帘子全屏停 + 确认按钮（R29 口径更正：568ms -> 100-121ms）
+- **R29 口径更正（重要）**：EX667 `hideNow` 只在 hide start+350ms 才 `setSkinshipChanging(false)`；`curtainTarget=if(skinChanging)`，帘子在 hide done 才升（hide 350 实际在 +884-1234ms）；`hide start-show done=218-221` 只是关确认/SE/淡入的时刻，**真实全屏静止约 568ms**，用户“停很久”的根因。R29 按 hide start 口径接受是错的。
+- **EX668 修**：拆分 `skinChanging`（mode/poseFreeze，到 hide done 释放）与 `skinCurtainOn`（hide start 即升）：`setSkinshipChanging(b)` 同设两者；仅 hide start 调 `setSkinshipCurtain(false)`，hide 350ms 真实升起；hide done +350ms 释放 poseFreeze；失败/退出/legacy/reset 全走 `setSkinshipChanging(false)` + 清 `skinCurtainOn`。
+- **预读**：show 起点（watchFlatSuitSwitch 同拍）worker 线程 `FlatBundle.load`（inflateParse）+ code 令牌；show 满后 `preload-hit` 只做 GL 侧（eval/纹理上传/release 旧）；show 满未就绪保持全屏等 <=400-600ms 回同步；失败/退出/连点丢弃+recycle；`--ei suitprefetch 0/1`（默认 1）；`--ei flatsuitfail 1` 实测（preload ok、switch zz FAIL -> restore 旧套 -> fallback WebView+curtain reset/SE，保持旧套）。
+- **实测（平板）**：r77_showframe：`preload ok 125ms` -> `show done 344ms full=1` -> `preload-hit` -> `flat: load preloadHit=1 inflateParse=0 eval=38 texDecodeUpload=56 total=94ms` -> `switch ok total=98ms` -> `suit switch done 18 polls(90ms)` -> `curtain target 0` -> `confirm btn hide`（单行）-> `hide start elapsed=466ms` -> hide done `349ms` -> poseFreeze 释放；**真全屏停 = 121ms**（r76 前一轮 100ms）。show/preload 窗口帧 `avg16 p95 22 max133 over32=2`（133ms=switch 帧 1 次；基线 avg15/p95 22/max33/over32=1，preload 无新增尖峰；over32=基线+1 switch 帧）；hide 窗口同；vsync 60。
+- **确认按钮**：PC `cursor` 的 `bt_circle`（cursor popup 子层；`param=1` 当且仅当 cosStat==1 && fcsCur!=crntCos）；确认 -> mode3/nextCos/ok -> case1 crntCos=nextCos -> **case2 create+updateCurMot，fcsCur==crntCos，param=0（圆钮关，全屏帘内，约 hide start）** -> case3 hide -> case4 hide done。flat `hideNow` 在 hide start 同拍 `setSkinshipUniformSameSuit()`（`bt_circle` 过滤；`confirm btn hide at hide start` 单行日志）；`r77_hide_400` 目视：帘已升约 1/8、红框 cell2、name 夏制服、无圆钮；hide 后红框选中格/无圆钮/name 新套；same-suit 再点不播 ok。
+- **记录**：全屏停 100-121ms（目标 80-110；r77 121 略超约 11ms；worker 尚未预解码纹理，60-80 未做）；`r77_hide_*` 参考点归属（旧包/同行为）；suitprefetch 0/1 未单列 A/B；emulator 本轮不稳未复测（仅 tablet 主证）。
+
+### 3) 红框平移（PC CursorMoveFrame=30f + easeOutQuint）
+- **PC**：`cursor` motCur（normal 0051..0057 蚂蚁线 7 帧）；`cbFocusChange`（11877-11914）：旧格 `uniformNN.getLeft/getTop` -> 新格；`curParams.d=curMoveFrame`（`skinship_param.CursorMoveFrame=30f`=500ms）；`easeOutQuint`（11647-11672）：`t+=passed clamp d; ratio=t/d-1; quint=ratio^5; pos=c*(quint+1)+b`（快起步慢收尾）；`curEaseStat=1`；`sysse.play("cursor")`；滑动期间 cursor+name 播 hide、滑完（30f）才在新格 normal 出现；首次打开（old null）不滑；连点中途 from=上次目标（fcsCur）；确认打断动画（curEaseStat=0）；确认 SE=ok、选格 SE=cursor；same-suit 再点不播 ok。
+- **flat**：`skinSelFrom/T0/30f`；`k=1+(f/30-1)^5`（Canvas+GL 共用）；坐标 `(642+(idx%5)*69, 276+(idx/5)*75)`（=selectwindow(292,60)+子层(-130,-56)+面板(480,272)，与 PC uniformNN 同源推导）；首开/重进不滑；连点 from 上次目标；确认/换套/watchFlatSuitSwitch 取消 pending name runnable；name+圆钮滑动期间隐藏、+500ms 新格出现；选格 `cursor`、确认 `ok`、same 无 ok。
+- **实测（平板 log_r76_focus）**：f1.0 -> k0.150 pos(652.3,339.8)；5.4 -> 0.633；10.4 -> 0.880；15.4 -> 0.973；20.4 -> 0.997；25.4 -> 1.000；30 -> 1.000（cell6 642,351 -> cell2 711,276）；理论 f5=0.598/f15=0.96875/f24 约 0.9987 吻合；SE cursor/ok 次数、same 无 ok；确认分支取消 runnable（避免 hide 后圆钮回来）。
+- **记录**：PC 红框 21f 可见+9f 空、popup 5f 渐隐，flat 30f 全程+立即隐（可接受，R31 核）；PC 实拍坐标/录屏未对拍。
+
+### 4) 对话框背景：整张 0017 均匀烘焙壳图直接画
+- **PC 资源核**：`pm_skinship` 的 `fukidashi` normal/show/hide 各 2 层（`icon1` type0 shell icon 0017 + `レイヤ1` type1），**无其它背景贴图**；文字=独立 ExConsole（0xFF303030，无底）；`motFuki.setOpacity(207)` 唯一透明，PC 背景=**0017 原图**（灰白渐变+自带点阵：y 约 62/96 两行、x 周期 32、对比 1-2 级）@207/255。
+- **之前问题**：EX667 的 `fukidots` 只在下半/内区做局部高通叠小方块，看着是“不均匀色块”、仍不像。
+- **EX668**：`fukiBakedShell` 对 **0017 整张**（407x115 RGBA，不裁内区）做整图遍历：排除边缘/文字/强渐变后 `d=min(dH,dV)*9 cap22` 只暗化点像素（alpha/渐变/阴影/边缘不动），单张壳图直接画（替代原 0017；207/clip/rotate/flip 保留；旧局部 overlay 删除）；`--ei fukidots 0=原 0017 / 1=1x 烘焙（默认）/ 2=2x`（`--ei fukibake2x`；2x=1x 增强后双线性放大）；GL 回退原图。
+- **实测**：日志 `fukibake ... 1x src=407x115 out=407x115 dotsPx=371 avgDarken=10 maxDarken=22 bakeMs=25`（2x out=814x230 dotsPx=371 bakeMs=33；冷启 182ms 记录）；`r77_tablet_fuki_dots0/1/2.png` + `r77_dots0/1/2_crop.png`：dots0 平滑、dots1 整壳均匀点阵（左/中/右/上下/边缘；无局部块；渐变/阴影/边缘/圆角/浅紫文字/207 保留）、dots2 略大/软；文字在点之上；默认 1x 合适。
+- **记录**：默认 1x/2x 与 gain 待用户 PC 截图定；2x 为后放大；GL 回退无烘焙；bake 冷启 182ms 一次（可预热/后台）。
+
+### 验收 / 包 / 证据
+- **全量 EX668**：`pm-player-full-EX668.apk` **1,621,394,612 B** / `22C398CF123AD951068C0ACE8212A52E`；平板已装、设备 base.apk MD5 匹配；**accept flat 7/7 PASS**（`r78_tablet_accept_ex668_full.log`）；crash 0。
+- **debug lite**：`B4322097B1ADF47FD0EFD5417D9126B6` / 442,089,727（证据主包 F5FE05FB.../442,089,790 仅差 confirm 日志去重）；平板：accept 7/7（r77_accept/r77_final_accept）、-Suits 15/15（r77_suits）、crash 0B/FATAL/ANR 0。
+- **R31**：①②③④ 通过；可合并（附已知差距/记录）；含 R29 ② 更正（568 -> 100-121ms）。
+- **证据**：`work/flat_impl/EX668_NOTES.md`、`log_r77_showframe.txt`、`log_r77_tablet.txt`、`log_r77_fail.txt`、`log_r76_tablet.txt`、`log_r76_dots.txt`、`log_r76_focus.txt`、`r77_*`/`r76_*` png、`r78_tablet_accept_ex668_full.log`；`work/flat_review/R30_ex668_spec.md`/`R31_ex668_review.md`。
