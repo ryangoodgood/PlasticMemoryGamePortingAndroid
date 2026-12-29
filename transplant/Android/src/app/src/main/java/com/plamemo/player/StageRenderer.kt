@@ -12351,15 +12351,23 @@ class StageRenderer(
     @Volatile private var fukiFrzFrame = -1
     fun setSkinshipFukiFrz(f: Int) { fukiFrzFrame = f }
     /**
-     * EX668 ④（用户：不要局部色块，直接把对话框图片整图放上来）：fukidots=1 时 0017 整图烘焙成“带均匀点阵的壳图”替代原图
-     * （局部高通提取 0017 自身点阵 + 统一强度暗化；保留渐变/阴影/边缘/透明；不做局部叠加层）→ 见 fukiBakedShell/drawFukiShellCanvas。
-     * EX671（用户：“还是用原图吧”）：**默认原图 0017**（fukidots=0；不做烘焙）；--ei fukidots 1/2 才整图烘焙（调试 A/B）。
-     * 仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，与默认一致）。
+     * EX672（用户 PC 截图更正）：对话框背景 = **原 0017 壳（207/255）不动 + PC 交错点阵叠加**（默认）。
+     * PC 的点是整张气泡上密集、一行行交错排列的点阵（不是 0017 自身那两行）：x 间距 8 stage px、y 间距 4、相邻行错开 4（半格）、
+     * 半径 1.0 stage px、黑/深灰 alpha≈0.045（11/255）叠在 207 壳之上；只在壳内（0017 alpha 遮罩）；文字仍最后画。
+     * --ei fukidots：0=纯原图（无点）；**1=原 0017 + PC 交错点阵（默认）**；2=旧 2 行整图烘焙 1x（调试）；3=旧 2 行整图烘焙 2x（调试）；
+     * --ei fukibake2x 仅对旧烘焙（mode 2 时强制 2x）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 = 原 0017 无点，记录）。
      */
-    @Volatile private var fukiDotsOn = false
+    @Volatile private var fukiDotsMode = 1        // 0 纯原图 / 1 原图+交错点阵(默认) / 2 旧 2 行烘焙 1x / 3 旧 2 行烘焙 2x
+    @Volatile private var fukiDotsOn = false      // 旧 2 行烘焙开关（仅 mode 2/3；保留原字段/API 兼容）
+    @Volatile private var fukiStaggerOn = true    // PC 交错点阵叠加（默认开；mode 1）
     @Volatile private var fukiBake2x = false
+    fun setFukiDotsMode(m: Int) {
+        fukiDotsMode = m.coerceIn(0, 3)
+        fukiDotsOn = fukiDotsMode >= 2
+        fukiStaggerOn = fukiDotsMode == 1
+    }
     fun setFukiDots(on: Boolean) { fukiDotsOn = on }
-    /** EX668 ④：2x 烘焙（平板 2.08× 放大时点更清晰）；--ei fukibake2x 1 或 fukidots 2 */
+    /** EX668 ④：2x 烘焙（仅旧 2 行烘焙；--ei fukibake2x 1 或 fukidots 3） */
     fun setFukiBake2x(b: Boolean) { fukiBake2x = b }
     /** EX668 ②a：show 期间 worker 预读新套（转发给 FlatEmoteRenderer；worker 线程调用，不碰 GL） */
     fun preloadFlatCode(code: String) { flatRoom?.preloadFlatCode(code) }
@@ -13713,6 +13721,82 @@ class StageRenderer(
         if (dragFxList.isNotEmpty()) uiInvalidate?.invoke()
     }
 
+    // EX672：PC 交错点阵参数（Lead 从 PC 截图量化；截图气泡宽 ~1070px / 407 stage ≈2.63×：x 屏幕 ~21→stage 8；y 屏幕 ~11→stage 4；
+    // 相邻行错开半格=4；点屏幕直径 ~4–5→stage 1.5–2→半径 1.0；干净区点中心比底色暗 ~8–10 灰阶 → 黑 alpha≈0.045=11/255 叠在 207 壳上）。
+    private val FUKI_STAGGER_DX = 8
+    private val FUKI_STAGGER_DY = 4
+    private val FUKI_STAGGER_HALF = 4
+    private val FUKI_STAGGER_Y0 = 4
+    private val FUKI_STAGGER_R = 1.0f
+    private val FUKI_STAGGER_ALPHA = 11f / 255f   // ≈0.0431（比 207 壳暗 ~9 灰阶）
+
+    /**
+     * EX672：生成/缓存 **407×115 RGBA 交错点阵叠加图**（只含点；黑、alpha = dotAlpha * 圆覆盖 * 0017 alpha 遮罩 → 只在壳内）。
+     * 坐标相对气泡壳左上：行 y=4+4r；偶行 x=8c、奇行 x=4+8c（交错半格）；半径 1.0 stage px（抗锯齿圆点）。
+     * 画法见 drawFukiShellCanvas：原 0017 壳（207/255）之后、文字之前，用壳同变换叠加（overlay alpha 乘 p.opa，不乘 207）。
+     * 仅 Canvas overlay 路径；GL 回退 uioverlay 0 = 原 0017 无点（记录）。
+     */
+    private fun fukiStaggerShell(pkg: String, tex: String, icon: String): Bitmap? {
+        val key = pkg + "/" + tex + "/" + icon + "@stagger"
+        if (fukiBakeCache.containsKey(key)) return fukiBakeCache[key]
+        var out: Bitmap? = null
+        try {
+            val doc = motion(pkg)
+            val ic = doc?.icon(tex, icon)
+            val bmp = motionPageBitmap(pkg, tex)
+            if (ic != null && bmp != null) {
+                val w = ic.w.toInt(); val h = ic.h.toInt()
+                val L = ic.left.toInt().coerceIn(0, bmp.width - 1)
+                val T = ic.top.toInt().coerceIn(0, bmp.height - 1)
+                if (w >= 64 && h >= 32 && L + w <= bmp.width && T + h <= bmp.height) {
+                    val t0 = android.os.SystemClock.uptimeMillis()
+                    val src = IntArray(w * h)
+                    bmp.getPixels(src, 0, w, L, T, w, h)
+                    val dst = IntArray(w * h)   // ARGB_8888 透明底；点 = 纯黑 + alpha（SRC_OVER 叠在壳上=暗化）
+                    var dots = 0; var colsMax = 0; var rows = 0
+                    val r = FUKI_STAGGER_R
+                    var row = 0
+                    var y = FUKI_STAGGER_Y0
+                    while (y < h) {
+                        var colCount = 0
+                        var x = (row % 2) * FUKI_STAGGER_HALF
+                        while (x < w) {
+                            var hit = false
+                            val y0 = (y - 2).coerceAtLeast(0); val y1 = (y + 2).coerceAtMost(h - 1)
+                            val x0 = (x - 2).coerceAtLeast(0); val x1 = (x + 2).coerceAtMost(w - 1)
+                            for (py in y0..y1) for (px in x0..x1) {
+                                val ddx = px + 0.5f - x; val ddy = py + 0.5f - y
+                                val dist = kotlin.math.sqrt(ddx * ddx + ddy * ddy)
+                                val cov = (r + 0.5f - dist).coerceIn(0f, 1f)   // 半径 1.0 + 0.5 抗锯齿过渡
+                                if (cov <= 0.01f) continue
+                                val a0 = (src[py * w + px] ushr 24) and 255
+                                if (a0 == 0) continue
+                                val a = (FUKI_STAGGER_ALPHA * cov * (a0 / 255f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                                if (a <= 0) continue
+                                val idx = py * w + px
+                                if (a > ((dst[idx] ushr 24) and 255)) dst[idx] = (a shl 24)   // 黑 (0,0,0)
+                                hit = true
+                            }
+                            if (hit) dots++
+                            colCount++
+                            x += FUKI_STAGGER_DX
+                        }
+                        if (colCount > colsMax) colsMax = colCount
+                        rows++
+                        row++
+                        y += FUKI_STAGGER_DY
+                    }
+                    out = Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+                    var pxN = 0; var aSum = 0; var aMax = 0
+                    for (c in dst) { val a = (c ushr 24) and 255; if (a > 0) { pxN++; aSum += a; if (a > aMax) aMax = a } }
+                    AppLog.i("PMEmote", "fukistagger: " + key + " " + w + "x" + h + " dx=" + FUKI_STAGGER_DX + " dy=" + FUKI_STAGGER_DY + " stagger=" + FUKI_STAGGER_HALF + " r=" + FUKI_STAGGER_R + " y0=" + FUKI_STAGGER_Y0 + " alpha=" + String.format(java.util.Locale.US, "%.4f", FUKI_STAGGER_ALPHA) + "(" + (FUKI_STAGGER_ALPHA * 255f).toInt() + "/255) dots=" + dots + " cols=" + colsMax + " rows=" + rows + " px=" + pxN + " avgA=" + (if (pxN > 0) aSum / pxN else 0) + " maxA=" + aMax + " bakeMs=" + (android.os.SystemClock.uptimeMillis() - t0) + " (原0017+PC交错点阵叠加; EX672)")
+                }
+            }
+        } catch (t: Throwable) { AppLog.w("PMEmote", "fukistagger err " + t.message) }
+        fukiBakeCache[key] = out
+        return out
+    }
+
     /**
      * EX668 ④（用户：不要局部色块，直接把对话框图片整图放上来）：
      * 把 fukidashi 0017（407×115 RGBA）**整图**烘焙成一张带均匀点阵的 Bitmap：保留灰白渐变/阴影/边缘/透明，
@@ -13787,34 +13871,53 @@ class StageRenderer(
         return out
     }
 
-    /** 画 fukidashi 壳：fukidots=0（默认）→ 全部原图 0017；fukidots=1/2（调试）→ 0017 用整图烘焙 Bitmap 替代（其它 part 照旧） */
+    /** 按 part 变换（clip/rotate/flip/rect/scale）画一张壳位图（407×115 烘焙图或交错点阵叠加图）；alpha01=最终 alpha（0..1） */
+    private fun drawFukiShellBitmap(c: Canvas, icW: Float, icH: Float, icOx: Float, icOy: Float, p: MotionDoc.Part, bmp: Bitmap, alpha01: Float) {
+        if (alpha01 <= 0.004f) return
+        val save = c.save()
+        val clip = p.clip
+        if (clip != null) {
+            val cw = clip[2]; val ch = clip[3]
+            if (cw > 0.5f && ch > 0.5f) c.clipRect(clip[0], clip[1], clip[0] + cw, clip[1] + ch)
+        }
+        if (p.angle != 0f) c.rotate(p.angle, p.cx, p.cy)
+        val w = icW * p.sx; val h = icH * p.sy
+        val iox = icOx + (if (p.hasOxy) p.ox else 0f)
+        val ioy = icOy + (if (p.hasOxy) p.oy else 0f)
+        val x = p.cx - iox * p.sx
+        val y = p.cy - ioy * p.sy
+        if (p.flipX || p.flipY) c.scale(if (p.flipX) -1f else 1f, if (p.flipY) -1f else 1f, p.cx, p.cy)
+        canvasPaint.alpha = (alpha01 * 255f).toInt().coerceIn(0, 255)
+        canvasPaint.xfermode = null
+        c.drawBitmap(bmp, null, RectF(x, y, x + w, y + h), canvasPaint)
+        canvasPaint.alpha = 255
+        c.restoreToCount(save)
+    }
+
+    /**
+     * 画 fukidashi 壳（EX672）：
+     *  mode 0 → 纯原图 0017（无点）；
+     *  mode 1（默认）→ 原 0017 壳（207/255）+ PC 交错点阵叠加（fukiStaggerShell；overlay alpha 乘 p.opa，不乘 207）；
+     *  mode 2/3（调试）→ 旧 2 行整图烘焙 Bitmap 替代原 0017（无交错点阵）。
+     * 其它 part 照旧 drawMotionPartsCanvas；文字由 drawFukiCanvas 在壳之后画（文字在最上层）。
+     */
     private fun drawFukiShellCanvas(c: Canvas, parts: List<MotionDoc.Part>) {
-        if (!fukiDotsOn) { drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f); return }
         val doc = motion("pm_skinship")
+        if (doc == null || fukiDotsMode == 0) { drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f); return }
         for (p in parts) {
-            val ov = if (doc != null && p.icon == "0017") runCatching { fukiBakedShell("pm_skinship", p.tex, p.icon) }.getOrNull() else null
-            if (ov == null) { drawMotionPartsCanvas(c, "pm_skinship", listOf(p), 1f, 0f, 207f / 255f); continue }
-            val ic = doc?.icon(p.tex, p.icon) ?: continue
-            val opa = p.opa * (207f / 255f)
-            if (opa <= 0.004f) continue
-            val save = c.save()
-            val clip = p.clip
-            if (clip != null) {
-                val cw = clip[2]; val ch = clip[3]
-                if (cw > 0.5f && ch > 0.5f) c.clipRect(clip[0], clip[1], clip[0] + cw, clip[1] + ch)
+            if (p.icon != "0017") { drawMotionPartsCanvas(c, "pm_skinship", listOf(p), 1f, 0f, 207f / 255f); continue }
+            val ic = doc.icon(p.tex, p.icon) ?: continue
+            val baseOpa = p.opa * (207f / 255f)
+            if (baseOpa <= 0.004f) continue
+            // 1) 壳：mode 1 = 原 0017；mode 2/3 = 旧 2 行烘焙图（失败回退原图）
+            val baked = if (fukiDotsMode >= 2) runCatching { fukiBakedShell("pm_skinship", p.tex, p.icon) }.getOrNull() else null
+            if (baked != null) drawFukiShellBitmap(c, ic.w, ic.h, ic.ox, ic.oy, p, baked, baseOpa)
+            else drawMotionPartsCanvas(c, "pm_skinship", listOf(p), 1f, 0f, 207f / 255f)
+            // 2) 交错点阵叠加（mode 1）：壳之后、文字之前；alpha = p.opa（淡入淡出；点本身 alpha 已含 11/255 与壳 alpha 遮罩）
+            if (fukiStaggerOn) {
+                val st = runCatching { fukiStaggerShell("pm_skinship", p.tex, p.icon) }.getOrNull()
+                if (st != null) drawFukiShellBitmap(c, ic.w, ic.h, ic.ox, ic.oy, p, st, p.opa)
             }
-            if (p.angle != 0f) c.rotate(p.angle, p.cx, p.cy)
-            val w = ic.w * p.sx; val h = ic.h * p.sy
-            val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
-            val ioy = ic.oy + (if (p.hasOxy) p.oy else 0f)
-            val x = p.cx - iox * p.sx
-            val y = p.cy - ioy * p.sy
-            if (p.flipX || p.flipY) c.scale(if (p.flipX) -1f else 1f, if (p.flipY) -1f else 1f, p.cx, p.cy)
-            canvasPaint.alpha = (opa * 255f).toInt().coerceIn(0, 255)
-            canvasPaint.xfermode = null
-            c.drawBitmap(ov, null, RectF(x, y, x + w, y + h), canvasPaint)
-            canvasPaint.alpha = 255
-            c.restoreToCount(save)
         }
     }
 
@@ -13836,7 +13939,7 @@ class StageRenderer(
         if (parts.isNotEmpty()) {
             // PC fukiPos + 跟人物坐标（EX246/EX247）：横纵都跟随，各自夹在舞台内
             shiftSkinParts(parts, -76f + fukiDxStage, 128f + fukiDyStage)
-            // EX671：壳默认原 0017（fukidots=0）；--ei fukidots 1/2 才用整图烘焙 Bitmap（调试 A/B）；show/hide 缩放/alpha/位移照旧
+            // EX672：壳 = 原 0017 + PC 交错点阵（默认）；--ei fukidots 0 纯原图 / 2/3 旧 2 行烘焙（调试）；show/hide 缩放/alpha/位移照旧
             runCatching { drawFukiShellCanvas(c, parts) }.onFailure { AppLog.w("PMEmote", "fukibake draw err " + it.message) }
         }
         if (st == "show") return

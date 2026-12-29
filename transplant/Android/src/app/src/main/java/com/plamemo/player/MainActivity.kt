@@ -2712,11 +2712,12 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("flatmouth", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
-        // EX671（用户 01:2x：“还是用原图吧”）：对话框背景**默认改回原图 0017**（不做烘焙）。
-        // --ei fukidots 0/1/2：0=原 0017（默认）；1=整图烘焙 1x（调试 A/B）；2=整图烘焙 2x（调试 A/B）；--ei fukibake2x 1 仍可强制 2x；文字色不改 = 0.61/0.61/0.94
-        val fukidotsMode = dbgInt("fukidots", 0)
-        renderer.setFukiDots(fukidotsMode != 0)
-        renderer.setFukiBake2x(fukidotsMode == 2 || dbgInt("fukibake2x", 0) == 1)
+        // EX672（用户 PC 截图更正）：对话框背景默认 = **原 0017 壳（207/255）+ PC 交错点阵叠加**（不是旧 2 行烘焙，也不是纯原图）。
+        // --ei fukidots 0=纯原图（无点）；1=原 0017 + PC 交错点阵（**默认**）；2=旧 2 行整图烘焙 1x（调试）；3=旧 2 行整图烘焙 2x（调试）；
+        // --ei fukibake2x 1 仅对旧烘焙生效（mode 2 时升 2x）；文字色不改 = 0.61/0.61/0.94
+        val fukidotsMode = dbgInt("fukidots", 1)
+        renderer.setFukiDotsMode(fukidotsMode)
+        renderer.setFukiBake2x(fukidotsMode == 3 || (fukidotsMode == 2 && dbgInt("fukibake2x", 0) == 1))
         suitPrefetchOn = dbgInt("suitprefetch", 1) != 0
         // --ei dragfx 0：关掉拖动拖尾（默认开）
         renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
