@@ -303,3 +303,44 @@
 ### 仍未闭合（承 §十四/R26）
 - 平板逐项复验：面板 16f 排程、门控 12s、fromADV 真实日程、口型逐帧、flick 观感/PC 录屏对拍；平板 perf 仅在 room idle/touch/drag/release 采样（`frame` 256 窗口），未做长时间 GC/热稳定测试；emulator 旧实例慢的原因未定位到具体宿主资源（重启即恢复）。
 - Fx/口型/存档/验证其余差距同 §十四、[短期计划.md](短期计划.md) §G/§I。
+
+## 十六、EX667（2026-12-29 晚，main 5a8e69d = 31cac7a + 5a8e69d）
+
+用户五项：① 长按人物结束后快速长按误入拖动；② 帘子落下来停止时间长；③ 人物说话时对话框 PC 不是纯白（后澄清：气泡背景有灰色规则半透明点；文字色不改）；④ 档位变化时切换动作逻辑不一样；⑤ 补未做代码。R28 规格（`work/flat_review/R28_ex667_spec.md`）→ 实现 → R29 复核（`work/flat_review/R29_ex667_review.md`；① ② ③ ⑤a ⑤b ⑤c 通过，④ 首次需修 → 方案 B 回退后通过）→ 可合并。
+
+### 1) 误拖（`skinReactConsumed`；对照 PC 11288-11324）
+- **根因**：reaction 中 DOWN 命中 `if (skinReacting) { endSkinReaction("touch"); skinTouchZone=null }`，但手势未吞；`skinOnChar=false` → 0.5s 内快速 press+move 的 MOVE 落进背景 drag 分支（平板旧日志 `drag start (non-character; flat camera)` → `drag end off=0.0,29.6`）。
+- **PC 语义**：reaction 中 DOWN 仍播 `motEff.play("touch_effect",1)`+setCoord，然后只 `endReaction()`（不建 touchName/base、不抽 fuki）；MOVE 因 touchName==null 无角色分支；UP 需 touchName!=null；PC 房间无背景相机拖动处理器 → 该手势 PC 全无动作。
+- **修法**：DOWN 新按先清 `skinReactConsumed`；命中 reaction → endSkinReaction + skinTouchZone=null + `skinReactConsumed=true` + 日志 `skinship: reaction consumed touch`；MOVE 在房间分支最前 `if (skinReactConsumed) return true`；UP 首判 consumed → 清标记 + skinHoldGen++ + 吞掉；touch_effect 仍在 reaction 分支前执行（照播）。背景 z==null 且 reacting 时 PC 也 endReaction、flat 仍仅 z!=null → 记录不本轮改。
+- **实测**：平板 `log_r74_tablet1.txt`：hold 5.6s → `hold 300f reached but !modeFix → kick pending` → 松手 fuki pme_001 → 0.5s 内 press+move 300ms：`touch fx at 480,137` → `reaction consumed touch` → `reaction-consumed touch UP swallowed`；无 flick down/modeFix、无 drag start/drag end off、无 hold/petting/fuki/swipe；随后 tap 正常 flick down+fuki。emulator `log_r74_item1.txt` 同。
+
+### 2) 帘子全屏停（249 → 218–221ms）
+- **旧**：show done 341ms → switch 173–210ms（7 polls×30）→ hold 33 → hide start 590ms = 全屏停 249ms。PC（11586-11645）：show 20f≈333 → case2 下一帧 createEmtObj+updateCurMot（全屏阻塞）→ case3 再下一帧 hide 21f≈350；全屏静止 ≈ create + 1–2 帧，无显式 hold。
+- **修法**：首轮 40→5ms、show 满 20→5ms、switch 轮询 30→5ms；hidden WebView `changeSuit` 从 switch start 延到 switch done（失败/回退分支先补发；回滚 note 分支发 curCode）；hold 33→16→**0**（实测 hold16 全屏停 234ms > 220；flat switch 已含 create，hide 起点=switch 完成后下一 GL 帧=PC case3）。
+- **实测（平板 hold0 版，`log_r74_tablet3.txt`）**：ac show done 313 full=1 → `flat: load inflateParse=112 eval=30 texDecodeUpload=56 total=198` → `switch ok total=201` → suit switch done after 38 polls (190ms) → hidden changeSuit sent after switch done → hold 0 → hide start 534 = **221ms**；ab show done 324 → switch 196 → hide start 542 = **218ms**。show 期无 `flat: switch`；hide 350/SE 一次/500 淡入/圆圈/fallback/poseFreeze 到 hide done 未破。
+- **未闭合**：目标 180–200 未达（switch 196–201 为主项，余 ~16ms 为 UI→GL 请求帧；再压需 GL 同帧触发 switch 或 show 期后台预读，未做）；show done 313–324 ≈ 19f（PC 20f=333），full=1 全盖不提前切；ac 221 超 220 允许 1ms；--ei flatsuitfail 1 回退注入未加（fallback 逻辑未改）。
+
+### 3) 气泡背景点阵（文字色按用户要求不改）
+- **用户澄清**：文字颜色不改（回退 4 处到 `0.61/0.61/0.94`；PC `printText` 12110-12111 `setColor(4281348144)=0xFF303030` 深灰 → 记录为已知差异/用户选择）。
+- **气泡**：PC `motFuki.setOpacity(207)`（207/255≈81%）；flat 同样 207/255。用户说的“灰色规则半透明点”= `fukidashi` icon 0017 底图**自带的灰白渐变+规则点阵**（放大 `work/flat_impl/_fuki_icon17_amp.png`：y≈62/96 两行、x 间距 32、原对比仅 1–2 级）；平板 2.08× 双线性 + 207 半透明把点洗淡 → 看起来纯白。
+- **实现 A（保守）**：StageRenderer `fukiDotOverlay` 从 `motionPageBitmap("pm_skinship","tex#001")` 的 0017 区域做局部高通 `d=min(dH,dV)`（±2px，阈值 0.8）→ `a=((d-0.5)*22).coerce(0,64)` 深灰 0x1C1C1C；仅壳体内区（x14..w−12、y0.34h..h−10）、随壳变换/207、不动渐变/阴影/文字；缓存 bitmap；每帧 +1 drawBitmap；`--ei fukidots 0/1`（默认开）；日志 `fukidots: overlay ... dotsPx=287`；仅 overlay/Canvas 路（GL 回退 `uioverlay 0` 无点）。
+- **实测**：`r74_tablet_dots1.png`（开）vs `r74_tablet_dots0.png`（关）+ `*_crop2.png`：开时壳内下缘两行规则小点可见、关时基本平滑；文字=原浅紫。
+- **未闭合**：增强 ~10×（1–2 级→12–20 级暗化）可能比 PC 明显 → 等用户 PC 实拍调 gain(22)/cap(64) 或默认关；GL 回退无点阵。
+
+### 4) 档位变化→动作（主流程一致；同姿势 no-op 精确对齐回退为已知差距）
+- **与 PC 一致（核过）**：`likeList=[bad,normal,good]=C/B/A`；`StandbyTimeline` 每档 5 姿势、loop 全档共享 `待機ループ02`（tier 变不重启 loop）；tier 变 !reaction：`getStandbyTimeline()` 默认 init=true → refill/prev=-1/新 wait → 新档 main 从 0 播；reaction 中只换 tier，endReaction 用新档+init 随机；rotation 用当前档、排除 prev；endReaction 新随机可重复；`koukando` 只属面板。平板日志：`tier -> 2 (from 0; PC 11077-11109 getStandbyTimeline(init) in-place switch)` → `pose -> 4 (好感度A待機ポーズ04; tier change random (PC init: prev=-1); wait=9000ms; lotCt=1; base=4; prev=4; list=[0,1,2,3,-1])` 与 PC 公式一致。
+- **尝试/回退**：真实窄差=同姿势且旧 main 仍在播（endReaction 抽同姿势 1/5 且距上次 pose 切换 <52f≈0.87s）：PC `_playTimeline` 同 label 时 no-op，flat 重建+seek0。首次实现 `keepPoseMain`/同 label no-op → R29 实测**中性回归**（RESET 清 ordinaryTargets+共享 19 变量压 0；旧 main 过末帧后不再下发 → head/eye/brow/mouth 停 0 ≥0.68s，直至下次切换）；**方案 B 回退**：`stopTagsReset()` 无参总是清 targets/重置 main/seek0，`switchStandbyPose` 总是 build/seek0 重播（=EX666 行为，同姿势 ±1–2° 回摆、无中性）；保留诊断 `same-as-old-pose`/`mainElapsedBeforeReset`。PC 同 label no-op 与“换新姿势时旧 main 续播”未精确对齐（需 PC 多 main 逐帧录屏/NUT），列已知差距。
+- **实测**：emulator `log_r74_item4.txt`（12 次 2 次 same）、`log_r74_defer2.txt`（reaction 中切档→endReaction C02）；tablet `log_r75_tablet_item4.txt`（10 次 2 次 same=1，reset t+1..40 沿 pose、无全 0；t+40 head_UD 14.9/16.34 等）；emulator `log_r75_emu_item4.txt`（8 次 3 次 same=1）。
+
+### 5) 补未做代码
+- **⑤a FxRuntime 严格 `t>=lastTime`**：`evalOneShotAt` `stateEnd=doc.stateLastTime`；`strictEnd=(!lifeMode && stateEnd>0 && t>=stateEnd-0.0001)` → parts 空；`prevActive/pruneKeys`（strict 首帧把上一活跃 emitter（release=L4）不画但按寿命回收；L5 早结束冻结）；日志 `fxreport ... state end`；emulator `log_r74_5a.txt`：live release `done t=37.485 emitted=60 removed=40 alive=20 hidden=3 endT=33`；frozen t30 draws=20 / t31 draws=0；`--ei fxlife 1` 旧行为 A/B；touch done hidden=1。末帧有效状态才会 1 帧差（FX 无）。
+- **⑤b 3 条 P3 注释**：`FlatEval.flickOn`（7 条 flick diff out=30 常量；数据变非恒定须取消门控）；`FxRuntime.partCache`（本帧局部、只读、Draw 不持有 Part/mesh）；`StageRenderer.drawFxDrawsCanvas`（仅 UI 线程；GL 走 drawFxDrawsGl）。
+- **⑤c B2 存档**：history 入史改“离开场景”+去重（last.sceneKey==leaving 只更新 selIdx 不增；上限 50；load 后 adopt 清 curHistEntry；旧“进场景即 add”删除）；selidx=-1/所选 index（pickChoice 记 idx）；start=周目起点（新游戏首场景；读档=save.start；不再写当前场景）；playTime=槽基+本次（新游戏 0；读档 slot playTime；game 与 sysflag 同值）；costume 最小分轨：`GameSave.flagsOf`/`liveCostumeBits`/`apply`/history 只取 Flow.game 本局位（不 OR Flow.sys），sysflag 仅 mergeSysFlag 写（结局后跨周目，PC 对齐）。面板 15 格全可选无 costume 门控；gallery 用静态 `unlocks.json`（既有设计）。
+- **实测（PC 0001 往返，emulator；`log_r74_b2.txt`/`log_r74_b2_new.txt`）**：push PC 0001+0000 → loadslot1 → saveafter1：historyCount **23**、history[0..22] 全同（scene/selidx 含 0/1/flags，costume_00 全 9）、start=**pm00_01.txt*start**、playTime=**6641**（=6637+4s）、slot0 flags.costume_00=**9**（非 0x7fff）、cur/arg/fileNo/timeOrigin/storage/target/point 同、slots1–5 与 PC 字节相同、slot0 其它差异仅 date/playTime；systemdata 差异仅 path/config.voiceVolume(SP)/sysflag.playTime=6641/lastSave/rdscene 合并；新游戏首场景：history=0、start=首场景、playTime=7、costume_00=9；pcsave --check 通过。
+- **未闭合**：history 行号簿记/hasSelect/outline remove 未实现；costume 分轨后“未结局换装不跨周目”为 PC 对齐观感变化；gallery 静态 unlocks/面板无门控为既有；B4 60 槽/quickdata、B6 缩略图（普通存档路径）、纯 Android 0001、B3 0000 逐字节、旧 SP voiceVolume。
+
+### 验收 / 包 / 证据
+- **全量 EX667**：`pm-player-full-EX667.apk` **1,621,392,150 B** / `660062BDDCE5D508785D47380C7072FE`；平板 PSXBB21904901164 已装，设备 base.apk MD5 匹配；**accept flat 7/7 PASS**（`r76_tablet_accept_ex667_full.log`）；crash 0。
+- **debug lite**：`4D8B64427CDEF2849C023EBD439322A0` / 442,082,119（全量 31cac7a 中间版 1,621,392,310 / C9BB1012…，R29 ④ 回退后重出 full 660062BD…）；平板 + emulator 已装同包；平板 `r75_tablet_accept.log` 7/7、`r75_tablet_suits.log` 15/15、crash 空/FATAL/ANR 0。
+- **R29**：① ② ③ ⑤a ⑤b ⑤c 通过/可接受；④ 首次 keepPoseMain 中性需修 → 5a8e69d 方案 B 回退后通过；可合并（附已知差距）。
+- **证据**：`work/flat_impl/EX667_NOTES.md`（含 R29 修订/附节）、`log_r74_*`/`log_r75_*`、`r74_tablet_dots0/1*.png`、`r74_*json`、`r75_crash.log`、`r76_tablet_accept_ex667_full.log`；`work/flat_review/R28_ex667_spec.md`/`R29_ex667_review.md`。

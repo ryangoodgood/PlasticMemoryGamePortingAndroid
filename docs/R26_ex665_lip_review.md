@@ -11,8 +11,8 @@
 | 首：setVariable(face_talk, _mouth[0]); _prev=_mouth[0]（立即） | 首：prev=arr[0]; sink(arr[0])；日志 talk first idx=0；len<=1 特判 end 0 | ✓（时刻见 §4 观察①） |
 | loop: suspend; _itvl+=passedFrame; _idx+=passedFrame | while (!ended && last<frameNow){ last++; itvl++ }，frameNow=age/16.7 | ✓ 60fps 等价（jank 差异见 §4 观察③） |
 | if _idx>=_max−1 { _idx=_max−1; _end=true } | end = last>=maxIdx；idx=min(last,maxIdx) | ✓ |
-| _val=_mouth[_idx]; _diff=_val−_prev | v=arr[idx]; d=|v−prev| | ✓ |
-| if (_end || _itvl>5 || |_diff|>1.0) { setVariable(end?0:_val); _itvl=0; _prev=_val } | if (end || itvl>5 || d>1.0) { sent = end?0:v; sink(sent); prev=v; itvl=0; if end ended=true } | ✓（end 时 prev 仍更新为 arr[maxIdx] ✓ 与 PC _val 一致） |
+| _val=_mouth[_idx]; _diff=_val−_prev | v=arr[idx]; d=\|v−prev\| | ✓ |
+| if (_end \|\| _itvl>5 \|\| \|_diff\|>1.0) { setVariable(end?0:_val); _itvl=0; _prev=_val } | if (end \|\| itvl>5 \|\| d>1.0) { sent = end?0:v; sink(sent); prev=v; itvl=0; if end ended=true } | ✓（end 时 prev 仍更新为 arr[maxIdx] ✓ 与 PC _val 一致） |
 - 日志核对：pmal_005 first idx0 frame18 v0.28 → 首调用 frameNow=18 时 while 重放 idx1..18：send idx1(d2.29>1)、idx2(d1.03>1)、idx8(itvl6>5)、idx11(itvl3,d1.20)、idx16(itvl5,d1.09) ✓ 条件全对；末尾 idx=250 frame=255 v=0.76 sent=0.00 itvl=5 d=0.01 → end→0 ✓；pmal_001 end idx=271；pmcl_003 248；pmcl_004 236；pme_008 104 ✓（idx=max−1；end 必发 0 且 mouth close 日志 ✓）。
 - stopFukiTalk(why)（12319-12327）：无论 wasActive 都 sink(0) + 清 mlist/状态；调用点：hide start（voice stop/endReaction）、hide done、room reset/enter、exit room（MA 9312）、换装 flat（MA 9060）/legacy（MA 3965）✓；退出实测：pmal_005 句中 back → talk zero (exit room; idx=60) + talk v=0.00 (mouth close) ✓；showSkinshipFuki/setFukiMouthCsv 复位采样器（fukiMouthStarted=false 等；mlist 新句）✓。
 - 结论：① 采样条件/首帧/end→0/exit/switch 复位 = PC 对齐 ✓（时刻/jank 细节见 §4 观察①②③，记录级）。

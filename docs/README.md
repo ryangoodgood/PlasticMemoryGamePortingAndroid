@@ -1,5 +1,7 @@
 # docs/
 
+- [EX667_NOTES.md](EX667_NOTES.md) — EX667 施工与验证记录（误拖/帘子全屏停/气泡点阵/档位动作/Fx strict/B2 存档）
+- [R29_ex667_review.md](R29_ex667_review.md) — EX667 复核（① ② ③ ⑤ 通过；④ 回退 EX666 行为后通过；附已知差距）
 - [EX665_NOTES.md](EX665_NOTES.md) — EX665 施工与验证记录（flick/触摸/FxRuntime/口型）\n- [R24_eluna_fx_correction.md](R24_eluna_fx_correction.md) / [R25_ex665_fxruntime_review.md](R25_ex665_fxruntime_review.md) / [R26_ex665_lip_review.md](R26_ex665_lip_review.md) — 粒子/口型规格、复核与已知差距\n- [PC_ALIGN2.md](PC_ALIGN2.md) — **temp/pc-align-2（v6→v6d）PC 对齐过程与已知差距**（已并入 EX664）
 - [短期计划.md](短期计划.md) — **短期计划**：fromADV 进房、存档（PC 兼容非一致）待办；附星屑/圈/拖尾/气泡/口型评估
 - [PC_ALIGN.md](PC_ALIGN.md) — **扁平运行时 PC 对齐记录**（EX663 起 main：动作切换/换装帘/退出/缓动/轮换/存档兼容口径 + 残余差异）
