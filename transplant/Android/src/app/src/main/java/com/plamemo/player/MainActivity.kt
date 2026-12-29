@@ -7306,8 +7306,12 @@ class MainActivity : AppCompatActivity() {
             advMode -> tier
             else -> 0
         }
+        // EX669（用户澄清：“菜单进入后三档按钮显示 0 档，但表情是其他挡位的”；根因=调试 --ei like N 在 !advMode 下只强制姿态档、
+        // gauge 当前档仍 0 → 蓝脸 0 + B/A 表情；用户从最近任务重开测试 Intent 会带上 like extras）：
+        // --ei like N 必须**同时**强制当前档/姿态档/gauge（limit=forced）：like 1→B 高亮+B 微笑；like 2→A 高亮+A 脸笑；like 0→C。
+        // 正常菜单无 like → 0/C/C；fromadv 不受影响（仍按槽位存档档）；flatpose 调试保持只固定姿势索引。
         val startKoukando = when {
-            advMode && forced in 0..2 -> forced
+            forced in 0..2 -> forced
             advMode -> tier
             else -> 0
         }
@@ -7315,7 +7319,7 @@ class MainActivity : AppCompatActivity() {
         // task-46 A3：PC setCalendarVar 11539-11556 —— fromAdv → calendar_visible=1/mumber=tempDay/week=tempDay%7（隐藏好感条）；!fromAdv → koukando_visible=1
         renderer.setSkinshipFromAdv(advMode)
         renderer.setSkinshipCalendarDay(ScheduleStore.currentDay())
-        log("flatroom: enter tier pc-align fromAdv=" + advMode + " sysIsla=" + sysIslaForLog + " slotIsla=" + slotIslaForLog + " saveTier=" + tier + " (limit=" + tier + ") → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else "") + (if (advMode) " (fromAdv: 档位=槽位/game; 上限=存档档)" else " (!fromAdv: 菜单进房 → EX668-B 上限/当前均 0/C，只 C 脸)") + (if (advMode) " calendarDay=" + ScheduleStore.currentDay() + " (calendar_visible=1, koukando hidden)" else ""))
+        log("flatroom: enter tier pc-align fromAdv=" + advMode + " sysIsla=" + sysIslaForLog + " slotIsla=" + slotIslaForLog + " saveTier=" + tier + " (limit=" + tier + ") → koukando=" + startKoukando + " poseTier=" + flatPoseTier + " forced=" + forced + (if (forced in 0..2) " (--ei like forced: gauge+pose+limit 同步)" else "") + (if (advMode) " (fromAdv: 档位=槽位/game; 上限=存档档)" else " (!fromAdv: 菜单进房 → EX668-B 上限/当前均 0/C，只 C 脸)") + (if (advMode) " calendarDay=" + ScheduleStore.currentDay() + " (calendar_visible=1, koukando hidden)" else ""))
         skinSuit = "aa"
         // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）；显式 --es flatcode 时尊重它（flatroom+ab 做 18b A/B）
         if (flatRoomOn && renderer.flatRoomSet()) {
