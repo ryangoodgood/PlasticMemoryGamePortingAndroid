@@ -328,6 +328,53 @@ class FlatEmoteRenderer(
     private var poseSeeded = false
     // R17：换装面板打开/换装帘期间冻结轮换（PC pollingStandby 仅 mode 0/2；换装=PC mode 3 不轮换、不扣 wait）；关闭后按剩余 wait 继续（不重置随机 wait）
     @Volatile private var poseFreeze = false
+    // EX668 ②a（用户：帘子下拉的时候就开始读取）：show 期间 worker 预读新套 FlatBundle（inflateParse ~112ms 那段）；
+    // show 满后 switch 只做 GL 侧（纹理 decode/upload + eval + 首帧）→ 全屏停目标 80–110ms。
+    // 失败 → switch 回退同步 load（flatsuitfail 仍失败保持旧套）；取消/换码 → 旧 preload discard；只保留最新 1 份。
+    private val preloadLock = Any()
+    @Volatile private var preloadWanted = ""
+    @Volatile private var preloadBundle: FlatBundle? = null
+    @Volatile private var preloadBusy = false
+    private var preloadTok = 0
+    /** worker 线程调用（MainActivity pool）：预读 code 的 FlatBundle（纯数据；不碰 GL/贴图上传） */
+    fun preloadFlatCode(code: String) {
+        if (code.isEmpty() || code == curCode) return
+        if (preloadBusy && preloadWanted == code) return
+        val b0 = preloadBundle
+        if (b0 != null && b0.code == code) return
+        val tok: Int
+        synchronized(preloadLock) { preloadWanted = code; preloadBusy = true; preloadTok++; tok = preloadTok }
+        val cur = curCode
+        Thread({
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) } catch (_: Throwable) {}
+            val t0 = SystemClock.uptimeMillis()
+            try {
+                val b = FlatBundle.load(ctx, code)
+                val keep = synchronized(preloadLock) { tok == preloadTok && preloadWanted == code && curCode != code && code != cur }
+                if (keep) {
+                    preloadBundle = b
+                    AppLog.i(tag, "flatroom: preload " + code + " ok in " + (SystemClock.uptimeMillis() - t0) + "ms (worker: inflate/JSON/model; GL switch 复用 → 省 inflateParse)")
+                } else {
+                    AppLog.i(tag, "flatroom: preload " + code + " discarded in " + (SystemClock.uptimeMillis() - t0) + "ms (want=" + preloadWanted + " cur=" + curCode + ")")
+                }
+            } catch (t: Throwable) {
+                AppLog.w(tag, "flatroom: preload " + code + " FAIL in " + (SystemClock.uptimeMillis() - t0) + "ms: " + t.javaClass.simpleName + ": " + t.message + " (switch 回退同步 load；flatsuitfail 仍失败保持旧套)")
+            } finally {
+                synchronized(preloadLock) { if (tok == preloadTok) preloadBusy = false }
+            }
+        }, "flat-preload").start()
+    }
+    /** EX668 ②a：退出/取消 → 丢弃预读（不碰 GL；最多 1 份） */
+    fun cancelPreload() {
+        synchronized(preloadLock) { preloadBundle = null; preloadWanted = ""; preloadTok++; preloadBusy = false }
+    }
+    private fun takePreloaded(code: String): FlatBundle? {
+        synchronized(preloadLock) {
+            val b = preloadBundle
+            if (b != null && b.code == code) { preloadBundle = null; preloadWanted = ""; return b }
+            return null
+        }
+    }
     private var poseWasFrozen = false
     private var poseWaitRemainMs = -1L
     fun setPoseFreeze(b: Boolean) { poseFreeze = b }
@@ -624,9 +671,14 @@ class FlatEmoteRenderer(
             fukiReacting = false
             // 18d：仅 tier/pose 变化时复用同一 bundle+贴图（不重读模型/不解码贴图）；code 变化才重新 load
             val reuse = curBundle != null && curBundle!!.code == curCode && texId.isNotEmpty()
-            val bundle = if (reuse) curBundle!! else FlatBundle.load(ctx, curCode)
+            var preloaded = false
+            val bundle = if (reuse) curBundle!! else {
+                val b = takePreloaded(curCode)
+                if (b != null) { preloaded = true; b } else FlatBundle.load(ctx, curCode)
+            }
             curBundle = bundle
             val t1 = SystemClock.uptimeMillis()
+            if (preloaded) AppLog.i(tag, "flatroom: preload-hit code=" + curCode + " (worker 预读复用; inflateParse 已省; GL 只做 tex/eval/首帧)")
             // S2.2：物理锚点用**模型单位**（scale=1, coord=0）——reviewer 裁决：官方原生物理吃的是 pre-player-transform 的模型位姿；
             // eluna 2159-2183 把 player.scale 乘进锚点与官方页实际行为不符（×1.3708 会整体偏大）。
             // --ei flatpscale N 可覆盖为 N/100（0/缺省=100→模型单位 1.0；1370 可复现 eluna 式 ×1.3708 对照）。
@@ -681,7 +733,7 @@ class FlatEmoteRenderer(
             val t3 = SystemClock.uptimeMillis()
             if (prog == 0) buildProgram()
             if (whiteTex == 0) whiteTex = makeWhite()
-            AppLog.i(tag, "flat: load code=" + curCode + (if (reuse) " reuseBundle=1" else "") + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
+            AppLog.i(tag, "flat: load code=" + curCode + (if (reuse) " reuseBundle=1" else "") + (if (preloaded) " preloadHit=1" else "") + " inflateParse=" + (t1 - t0) + "ms eval=" + (t2 - t1) +
                 "ms texDecodeUpload=" + decMs + "ms glInit=" + (SystemClock.uptimeMillis() - t3) +
                 "ms total=" + (SystemClock.uptimeMillis() - t0) + "ms slots=" + texId.keys + " icons=" +
                 bundle.textures.values.joinToString("/") { it.slot + ":" + it.icons.length() } +

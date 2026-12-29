@@ -11901,6 +11901,9 @@ class StageRenderer(
 
     /** 换装帘在 GL 里的下沿进度 0..1（1=完全盖住）。GL 画在**面板下面**，所以帘子不会挡 UI */
     @Volatile private var curtainProg = 0f
+    // EX668 ②b：PC mode 3 = show→hide→mode0；skinChanging 管 mode/禁用/poseFreeze（到 hide done 才解除），
+    // 帘子上升目标单独用 skinCurtainOn（hide start 即 false → 帘子开始上升；之前误等 hide done 350ms 后才升 = 全屏停多 350ms + 确认钮早 350ms 消失）。
+    @Volatile private var skinCurtainOn = false
     /** task-43：预热换装帘碎片带（20 张 960×55 位图；避免 show 首帧才构建造成卡顿） */
     @Volatile private var curtainWarmReq = false
     fun warmCurtainBands() { curtainWarmReq = true }
@@ -11908,7 +11911,12 @@ class StageRenderer(
     fun skinshipCurtainFull(): Boolean = curtainProg >= 0.999f
     private var curtainT0 = 0L
 
-    fun setSkinshipChanging(b: Boolean) { skinChanging = b; syncFlatPoseFreeze() }
+    fun setSkinshipChanging(b: Boolean) { skinChanging = b; skinCurtainOn = b; syncFlatPoseFreeze() }
+    /** EX668 ②b：只切帘子升降目标（hide start=false），不动 skinChanging/poseFreeze（PC mode 3 到 hide done 才结束） */
+    fun setSkinshipCurtain(b: Boolean) {
+        skinCurtainOn = b
+        AppLog.i("PMEmote", "curtain: target -> " + (if (b) 1 else 0) + " (EX668: hide start sets target 0 immediately; skinChanging/poseFreeze 保持到 hide done)")
+    }
     /** task-48 ①（R18 更正）：PC 换装选择面板 = mode 0 → 轮换/计时照常；仅 mode 3（换套帘 show/hold/hide，skinChanging）不轮换不扣 wait → 冻结只看 skinChanging */
     private fun syncFlatPoseFreeze() { flatRoom?.setPoseFreeze(skinChanging) }
 
@@ -12015,7 +12023,9 @@ class StageRenderer(
         uiLastDyn = false
         // 交叉检查补漏（第三轮）：帘子/禁用态、选中格、名字气泡起点、三类特效时间戳、按钮按下
         skinChanging = false
+        skinCurtainOn = false   // EX668 ②b
         skinSelUniform = 1
+        skinSelFrom = -1; skinSelAnimT0 = 0L   // EX668 ③：重进房/复位不滑
         skinNameStart = 0L
         skinSwipeT0 = 0L
         // 收尾体检 D：这三个不清的话，重进房 ≤900ms 会在**旧坐标**补播一次闪光/星屑
@@ -12055,7 +12065,54 @@ class StageRenderer(
     fun resetSkinshipPan() { bgOfsY = 79.08f; bgZoom = 1.0f }
     /** 换装面板当前选中格（1..15），用于画 PC 的红色虚线选中框 */
     @Volatile private var skinSelUniform = 1
-    fun setSkinshipSelectedUniform(n: Int) { skinSelUniform = n.coerceIn(1, 15) }
+    // EX668 ③（PC cbFocusChange 11877-11914 + easeOutQuint 11647-11672）：红框从**旧格**（上次目标=fcsCur）滑到新格；
+    // curParams.d = CursorMoveFrame（skinship_param=30f→500ms@60）；k = 1 + (f/30 - 1)^5（前快后慢）；f 0..30；t=0→旧格、t=30→新格。
+    // 首次面板打开/初始化用 resetSkinshipSelectedUniform（不滑）；连点/中途切换从旧目标起滑（非动画中间点）。
+    @Volatile private var skinSelFrom = -1
+    @Volatile private var skinSelAnimT0 = 0L
+    private val SKIN_CURSOR_MOVE_F = 30f
+    private var skinSelDbgT0 = 0L
+    private var skinSelDbgNext = 0f
+    private fun skinCellPos(idx0: Int): FloatArray = floatArrayOf(642f + (idx0 % 5) * 69f, 276f + (idx0 / 5) * 75f)
+    fun setSkinshipSelectedUniform(n: Int) {
+        val v = n.coerceIn(1, 15)
+        val old = skinSelUniform
+        if (v != old) {
+            skinSelFrom = old
+            skinSelAnimT0 = android.os.SystemClock.uptimeMillis()
+            skinSelUniform = v
+            AppLog.i("PMEmote", "skinship: cursor focus " + old + "→" + v + " (PC cbFocusChange: from old target; easeOutQuint d=" + SKIN_CURSOR_MOVE_F.toInt() + "f≈500ms)")
+        }
+    }
+    /** 面板打开/重进房：选中格直接落到 n，不播滑动（PC 首次不滑） */
+    fun resetSkinshipSelectedUniform(n: Int) {
+        skinSelUniform = n.coerceIn(1, 15)
+        skinSelFrom = -1
+        skinSelAnimT0 = 0L
+    }
+    /** 红框当前坐标：无动画=当前格；有动画=旧格→新格 easeOutQuint（k=1+(f/30-1)^5） */
+    private fun selectFramePos(): FloatArray {
+        val toI = (skinSelUniform - 1).coerceIn(0, 14)
+        val tp = skinCellPos(toI)
+        val fromI = skinSelFrom
+        if (fromI < 0 || fromI == toI || skinSelAnimT0 == 0L) return tp
+        val f = ((android.os.SystemClock.uptimeMillis() - skinSelAnimT0) / 16.7f).coerceIn(0f, SKIN_CURSOR_MOVE_F)
+        val ratio = f / SKIN_CURSOR_MOVE_F - 1f
+        val quint = ratio * ratio * ratio * ratio * ratio
+        val k = quint + 1f
+        val fp = skinCellPos(fromI.coerceIn(0, 14))
+        val cx = fp[0] + (tp[0] - fp[0]) * k
+        val cy = fp[1] + (tp[1] - fp[1]) * k
+        // 验收采样：f≈0/5/10/15/20/25/30 各打一条（每格移动最多 7 行）
+        if (skinSelDbgT0 != skinSelAnimT0 || f >= skinSelDbgNext) {
+            if (skinSelDbgT0 != skinSelAnimT0) { skinSelDbgT0 = skinSelAnimT0; skinSelDbgNext = 0f }
+            skinSelDbgNext = (f.toInt() / 5 + 1) * 5f
+            AppLog.i("PMEmote", "skinship: cursor anim f=" + String.format(java.util.Locale.US, "%.1f", f) + " k=" + String.format(java.util.Locale.US, "%.3f", k) +
+                " pos=(" + String.format(java.util.Locale.US, "%.1f", cx) + "," + String.format(java.util.Locale.US, "%.1f", cy) + ")" +
+                " from=" + (fromI + 1) + " to=" + (toI + 1) + " (easeOutQuint; PC 11647-11672/11877-11914)")
+        }
+        return floatArrayOf(cx, cy)
+    }
 
     /**
      * **点击特效的唯一入口**（EX224）：圈（数据 `touch_effect/touch_effect`，41 帧）+ 星屑
@@ -12290,15 +12347,19 @@ class StageRenderer(
     @Volatile private var fukiFrzFrame = -1
     fun setSkinshipFukiFrz(f: Int) { fukiFrzFrame = f }
     /**
-     * EX667 ③（用户澄清：气泡背景不是纯白，有灰色、有规律的半透明点，PC 可见 / flat 平板上看不见）：
-     * 0017 底图本身是灰白渐变 + 规则点阵（高 115 内 y≈62 / y≈96 两行，x 间距 32px；原图点对比只有 1–2 级灰度）。
-     * 平板 2.08× 双线性放大 + 207/255 半透明把 1–2 级点阵洗没 → 这里按 0017 **自身**局部高通（min(dH,dV)，±2px）
-     * 提取暗点，用同一 shell 变换/透明度叠加一层深灰点（只还原原有规律点，不发明新图案；不动渐变/阴影/文字）。
-     * --ei fukidots 0/1 A/B；Canvas overlay 路径生效（GL 回退 uioverlay 0 仍用原 0017，记录）。
+     * EX668 ④（用户：不要局部色块，直接把对话框图片整图放上来）：fukidots=1 时 0017 整图烘焙成“带均匀点阵的壳图”替代原图
+     * （局部高通提取 0017 自身点阵 + 统一强度暗化；保留渐变/阴影/边缘/透明；不做局部叠加层）→ 见 fukiBakedShell/drawFukiShellCanvas。
+     * --ei fukidots 0/1 A/B（0=原 0017；1=整图烘焙；默认 1）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，记录）。
      */
     @Volatile private var fukiDotsOn = true
+    @Volatile private var fukiBake2x = false
     fun setFukiDots(on: Boolean) { fukiDotsOn = on }
-    private val fukiDotCache = HashMap<String, Bitmap?>()
+    /** EX668 ④：2x 烘焙（平板 2.08× 放大时点更清晰）；--ei fukibake2x 1 或 fukidots 2 */
+    fun setFukiBake2x(b: Boolean) { fukiBake2x = b }
+    /** EX668 ②a：show 期间 worker 预读新套（转发给 FlatEmoteRenderer；worker 线程调用，不碰 GL） */
+    fun preloadFlatCode(code: String) { flatRoom?.preloadFlatCode(code) }
+    fun cancelPreload() { flatRoom?.cancelPreload() }
+    private val fukiBakeCache = HashMap<String, Bitmap?>()
     /** 台词口型：PC SkinVoice —— 用 skinship_mouth[voice] 的逐帧 mlist 驱动 face_talk */
     @Volatile var onFukiTalk: ((Float) -> Unit)? = null
     private var fukiMouthVals: FloatArray? = null
@@ -12490,6 +12551,8 @@ class StageRenderer(
 
     /** task-42（用户：确认圆圈一直留着）：换套完成/帘子收起后，选中==当前套 → PC updateCurMot param=0（圆圈消失；气泡可留到 2.6s 结束） */
     fun setSkinshipUniformSameSuit() {
+        // EX668 ②b（用户：PC 确认按钮在帘子开始上升的一瞬间消失）：hide start 调用 → bt_circle 过滤 + 与 curtain hide t=0 同拍。
+        // 日志由 MainActivity hideNow 统一打一条 "confirm btn hide at hide start ..."（R31：去重，避免两行）
         skinNameSameSuit = true
     }
 
@@ -12500,6 +12563,11 @@ class StageRenderer(
         skinNameY = y
         skinNameStart = android.os.SystemClock.uptimeMillis()
         skinNameAnchored = false  // 若面板正在滑入，等"面板开始滑入"那一帧再锚一次计时
+    }
+    /** EX668 ③（PC 滑动期间 cursor+name 播 hide）：选格瞬间先收起旧 name/圆钮，滑完(30f≈500ms)再于新格出 name（bt_circle 随 same 决定） */
+    fun hideSkinshipUniformName() {
+        skinNameStart = 0L
+        skinNameAnchored = false
     }
 
     /** 一批部件的包围盒 [x,y,w,h]（舞台坐标）；空/取不到 icon 时返回 null */
@@ -13641,12 +13709,16 @@ class StageRenderer(
     }
 
     /**
-     * EX667 ③：fukidashi shell 的点阵增强（仅 Canvas overlay 路径）。对 0017 做局部高通提取暗点 → ARGB overlay（黑灰+alpha）；
-     * 绘制时复用 shell part 的 cx/cy/sx/sy/angle/flip/opa（与 drawMotionPartsCanvas 同变换），alpha 再乘 207/255。
+     * EX668 ④（用户：不要局部色块，直接把对话框图片整图放上来）：
+     * 把 fukidashi 0017（407×115 RGBA）**整图**烘焙成一张带均匀点阵的 Bitmap：保留灰白渐变/阴影/边缘/透明，
+     * 只把 0017 自身点阵（局部高通 min(dH,dV)±2 + 局部范围过滤避开描边/指针/圆角）按统一强度烘进像素
+     * （原 1–2 级 → 约 12–20 级暗化，gain=9 / cap=22）。drawFukiShellCanvas 用它**替代原 0017 作为壳**（不经原图）。
+     * --ei fukidots 0/1（0=原 0017；1=整图烘焙，默认 1）；仅 Canvas overlay 路径（GL 回退 uioverlay 0 用原 0017，记录）。
+     * 文字仍原 0.61/0.61/0.94 浅紫、不参与烘焙。
      */
-    private fun fukiDotOverlay(pkg: String, tex: String, icon: String): Bitmap? {
-        val key = pkg + "/" + tex + "/" + icon
-        if (fukiDotCache.containsKey(key)) return fukiDotCache[key]
+    private fun fukiBakedShell(pkg: String, tex: String, icon: String): Bitmap? {
+        val key = pkg + "/" + tex + "/" + icon + (if (fukiBake2x) "@2x" else "@1x")
+        if (fukiBakeCache.containsKey(key)) return fukiBakeCache[key]
         var out: Bitmap? = null
         try {
             val doc = motion(pkg)
@@ -13657,51 +13729,75 @@ class StageRenderer(
                 val L = ic.left.toInt().coerceIn(0, bmp.width - 1)
                 val T = ic.top.toInt().coerceIn(0, bmp.height - 1)
                 if (w >= 64 && h >= 32 && L + w <= bmp.width && T + h <= bmp.height) {
+                    val t0 = android.os.SystemClock.uptimeMillis()
                     val src = IntArray(w * h)
                     bmp.getPixels(src, 0, w, L, T, w, h)
+                    fun alphaAt(x: Int, y: Int): Int = (src[y * w + x] ushr 24) and 255
                     fun lumAt(x: Int, y: Int): Float {
                         val c = src[y * w + x]
                         val a = (c ushr 24) and 255
                         if (a == 0) return 0f
                         return (0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)) * (a / 255f)
                     }
-                    val dst = IntArray(w * h)
-                    // 只取壳体内区（避开外描边/指针/圆角；点阵本身在 y≈62/96、x 间距 32）
-                    val x0 = 14; val x1 = w - 12
-                    val y0 = (h * 0.34f).toInt(); val y1 = h - 10
-                    var n = 0
-                    for (y in y0 until y1) for (x in x0 until x1) {
+                    val dst = src.copyOf()
+                    var dots = 0; var darkSum = 0; var maxDark = 0
+                    // 整图遍历（不只下半/壳内区）；以 alpha 内区 + 局部范围过滤代替硬编码区域，避免把描边/指针/圆角当点
+                    for (y in 4 until h - 4) for (x in 4 until w - 4) {
+                        if (alphaAt(x, y) < 200) continue
+                        if (alphaAt(x - 4, y) < 150 || alphaAt(x + 4, y) < 150 || alphaAt(x, y - 4) < 150 || alphaAt(x, y + 4) < 150) continue
                         val l = lumAt(x, y)
-                        if (l < 24f) continue
+                        if (l < 40f) continue
+                        var mn = l; var mx = l
+                        for (dy in -2..2) for (dx in -2..2) {
+                            val q = lumAt(x + dx, y + dy)
+                            if (q < mn) mn = q
+                            if (q > mx) mx = q
+                        }
+                        if (mx - mn > 36f) continue   // 边缘/文字/强渐变 → 不是点
                         val dH = (lumAt(x - 2, y) + lumAt(x + 2, y)) * 0.5f - l
                         val dV = (lumAt(x, y - 2) + lumAt(x, y + 2)) * 0.5f - l
                         val d = minOf(dH, dV)
-                        if (d > 0.8f) {
-                            // 原图点对比 ~2 级 → 放大到可见（上限 64/255；再乘 207/255 透明度后约 2–24 级暗化）
-                            val a = ((d - 0.5f) * 22f).coerceIn(0f, 64f).toInt()
-                            if (a > 0) { dst[y * w + x] = (a shl 24) or 0x1C1C1C; n++ }
+                        if (d > 0.6f) {
+                            val delta = (d * 9f).coerceAtMost(22f)   // 统一强度：原 1–2 级 → ~9–18 级（上限 22）
+                            val c = dst[y * w + x]
+                            val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+                            val nr = (r - delta).toInt().coerceAtLeast(0)
+                            val ng = (g - delta).toInt().coerceAtLeast(0)
+                            val nb = (b - delta).toInt().coerceAtLeast(0)
+                            dst[y * w + x] = (c and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
+                            dots++; darkSum += delta.toInt(); if (delta.toInt() > maxDark) maxDark = delta.toInt()
                         }
                     }
-                    if (n > 0) {
-                        out = Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
-                        AppLog.i("PMEmote", "fukidots: overlay " + key + " " + w + "x" + h + " dotsPx=" + n + " (0017 自身局部高通提取，仅还原可见度)")
+                    var baked = Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+                    if (fukiBake2x) {
+                        // 2x 双线性升采样后再画（平板 2.08× 放大时点更清晰；点强度不变）
+                        baked = Bitmap.createScaledBitmap(baked, w * 2, h * 2, true)
                     }
+                    out = baked
+                    AppLog.i("PMEmote", "fukibake: " + key + " src=" + w + "x" + h + " out=" + baked.width + "x" + baked.height + " dotsPx=" + dots + " avgDarken=" + (if (dots > 0) darkSum / dots else 0) + " maxDarken=" + maxDark + " bakeMs=" + (android.os.SystemClock.uptimeMillis() - t0) + " (整图点阵烘焙 0017; " + (if (fukiBake2x) "2x" else "1x") + ")")
                 }
             }
-        } catch (t: Throwable) { AppLog.w("PMEmote", "fukidots build err " + t.message) }
-        fukiDotCache[key] = out
+        } catch (t: Throwable) { AppLog.w("PMEmote", "fukibake err " + t.message) }
+        fukiBakeCache[key] = out
         return out
     }
 
-    private fun drawFukiDotsCanvas(c: Canvas, parts: List<MotionDoc.Part>) {
-        val doc = motion("pm_skinship") ?: return
+    /** 画 fukidashi 壳：fukidots=1 → 0017 用整图烘焙 Bitmap 替代（其它 part 照旧）；0 → 全部原图 */
+    private fun drawFukiShellCanvas(c: Canvas, parts: List<MotionDoc.Part>) {
+        if (!fukiDotsOn) { drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f); return }
+        val doc = motion("pm_skinship")
         for (p in parts) {
-            if (p.icon != "0017") continue
-            val ic = doc.icon(p.tex, p.icon) ?: continue
-            val ov = fukiDotOverlay("pm_skinship", p.tex, p.icon) ?: continue
+            val ov = if (doc != null && p.icon == "0017") runCatching { fukiBakedShell("pm_skinship", p.tex, p.icon) }.getOrNull() else null
+            if (ov == null) { drawMotionPartsCanvas(c, "pm_skinship", listOf(p), 1f, 0f, 207f / 255f); continue }
+            val ic = doc?.icon(p.tex, p.icon) ?: continue
             val opa = p.opa * (207f / 255f)
             if (opa <= 0.004f) continue
             val save = c.save()
+            val clip = p.clip
+            if (clip != null) {
+                val cw = clip[2]; val ch = clip[3]
+                if (cw > 0.5f && ch > 0.5f) c.clipRect(clip[0], clip[1], clip[0] + cw, clip[1] + ch)
+            }
             if (p.angle != 0f) c.rotate(p.angle, p.cx, p.cy)
             val w = ic.w * p.sx; val h = ic.h * p.sy
             val iox = ic.ox + (if (p.hasOxy) p.ox else 0f)
@@ -13735,8 +13831,8 @@ class StageRenderer(
         if (parts.isNotEmpty()) {
             // PC fukiPos + 跟人物坐标（EX246/EX247）：横纵都跟随，各自夹在舞台内
             shiftSkinParts(parts, -76f + fukiDxStage, 128f + fukiDyStage)
-            drawMotionPartsCanvas(c, "pm_skinship", parts, 1f, 0f, 207f / 255f)
-            if (fukiDotsOn) runCatching { drawFukiDotsCanvas(c, parts) }.onFailure { AppLog.w("PMEmote", "fukidots err " + it.message) }
+            // EX668 ④：壳直接用整图烘焙 Bitmap（fukidots=1 默认）/ 原 0017（fukidots=0 A/B）；show/hide 缩放/alpha/位移照旧
+            runCatching { drawFukiShellCanvas(c, parts) }.onFailure { AppLog.w("PMEmote", "fukibake draw err " + it.message) }
         }
         if (st == "show") return
         var n = fukiRevealCount(age)
@@ -13864,9 +13960,10 @@ class StageRenderer(
     }
 
     private fun drawSelectFrame(d: MotionDoc) {
-        val idx = (skinSelUniform - 1).coerceIn(0, 14)
-        val cx = 642f + (idx % 5) * 69f
-        val cy = 276f + (idx / 5) * 75f
+        // EX668 ③：位置走 easeOutQuint 动画（selectFramePos）；蚂蚁线帧仍 45ms/帧
+        val sp = selectFramePos()
+        val cx = sp[0]
+        val cy = sp[1]
         val frame = ((android.os.SystemClock.uptimeMillis() / 45L) % 7L).toInt()
         val iconId = "005" + (1 + frame)
         val ic = d.icon("tex#001", iconId) ?: return
@@ -14124,9 +14221,10 @@ class StageRenderer(
     /** 红色虚线选中框（PC 素材 0051..0057 逐帧轮播，45ms/帧）的 Canvas 版。 */
     private fun drawSelectFrameCanvas(c: Canvas) {
         val d = motion("pm_skinship") ?: return
-        val idx = (skinSelUniform - 1).coerceIn(0, 14)
-        val cx = 642f + (idx % 5) * 69f
-        val cy = 276f + (idx / 5) * 75f
+        // EX668 ③：位置=easeOutQuint（旧格→新格，30f≈500ms）；蚂蚁线帧仍 45ms/帧
+        val sp = selectFramePos()
+        val cx = sp[0]
+        val cy = sp[1]
         val frame = ((android.os.SystemClock.uptimeMillis() / 45L) % 7L).toInt()
         val ic = d.icon("tex#001", "005" + (1 + frame)) ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
@@ -14679,7 +14777,7 @@ class StageRenderer(
         val pressHold = pressing
         // 换装帘：PC 的 curtain 在 UI 层**下面**（面板/L 压在帘子上），所以画在背景之后、面板之前。
         // 页面那边的 #curtain 已停用（它在 WebView 里，永远盖住 GL 面板）。
-        val curtainTarget = if (skinChanging) 1f else 0f
+        val curtainTarget = if (skinCurtainOn) 1f else 0f   // EX668 ②b：独立于 skinChanging（hide 起点即开始上升）
         val cnow = android.os.SystemClock.uptimeMillis()
         if (curtainT0 == 0L) curtainT0 = cnow
         val cdt = ((cnow - curtainT0) / 1000f).coerceIn(0f, 0.1f)

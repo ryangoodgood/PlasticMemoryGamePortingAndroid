@@ -83,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     private val saveStore by lazy { PcSave.Store(applicationContext) }
     /** systemdata 里已有的累计游玩秒数（启动时读 0000 的 sysflag.playTime；仅日志/参考，不再当游戏槽位基） */
     private var playBaseSec = 0
+    /** EX668 ②a：--ei suitprefetch 0/1 A/B（默认 1：show 期 worker 预读新套；0=旧同步 load） */
+    private var suitPrefetchOn = true
     // EX667 ⑤c（PC 5374-5382 / 5515-5518）：槽位 playTime = 槽基准 + 本次会话（读档取存档 playTime；新游戏 0）；game/sysflag 同值
     private var gamePlayBaseSec = 0
     private var playSessionT0 = SystemClock.elapsedRealtime()
@@ -2710,8 +2712,11 @@ class MainActivity : AppCompatActivity() {
                 intent?.getIntExtra("flatmouth", -1) ?: -1)
         // --ei fukifrz N：把气泡 hide 钉在第 N 帧（0..12），逐帧核对文字与壳同步消失
         renderer.setSkinshipFukiFrz(dbgInt("fukifrz", -1))
-        // EX667 ③：--ei fukidots 0/1 气泡点阵增强 A/B（默认 1；文字色不改 = 0.61/0.61/0.94）
-        renderer.setFukiDots(dbgInt("fukidots", 1) != 0)
+        // EX668 ④：--ei fukidots 0/1/2（0=原 0017；1=整图烘焙 1x 默认；2=整图烘焙 2x；=0 关闭烘焙）；--ei fukibake2x 1 亦可强制 2x；文字色不改 = 0.61/0.61/0.94
+        val fukidotsMode = dbgInt("fukidots", 1)
+        renderer.setFukiDots(fukidotsMode != 0)
+        renderer.setFukiBake2x(fukidotsMode == 2 || dbgInt("fukibake2x", 0) == 1)
+        suitPrefetchOn = dbgInt("suitprefetch", 1) != 0
         // --ei dragfx 0：关掉拖动拖尾（默认开）
         renderer.setSkinshipDragFx((intent?.getIntExtra("dragfx", 1) ?: 1) != 0)
         dragMs = (intent?.getIntExtra("dragms", 0) ?: 0).coerceIn(0, 200)
@@ -3953,7 +3958,7 @@ class MainActivity : AppCompatActivity() {
                     // 面板 show(26 帧≈430ms) 走完再拍快照贴到页面上层
                     // PC：面板一打开默认选中第 1 格并显示气泡
                     skinSelUniform = 1
-                    renderer.setSkinshipSelectedUniform(1)
+                    renderer.resetSkinshipSelectedUniform(1)   // EX668 ③：首次打开面板红框直接在第 1 格（不滑）
                     renderer.showSkinshipUniformName(1, skinCellX(1), skinCellY(1),
                         same = (SUIT_ORDER.getOrElse(0) { "aa" } == skinSuit))
                     // 面板打开：交给 setFrame 从当前位置缓动到默认位（不要先 resetChar 瞬跳）
@@ -4014,18 +4019,37 @@ class MainActivity : AppCompatActivity() {
                     val same = (code == skinSuit)
                     // PC decideCostume：第一次点只改焦点 + 弹气泡；再点**同一格**才真正换。
                     if (n != skinSelUniform) {
+                        // EX668 ③（PC cbFocusChange 11877-11914 + easeOutQuint + cursor/name 播 hide）：选格 = 红框从旧格滑 30f≈500ms + sysse cursor；
+                        // name/确认圆钮在滑动期间收起，滑完才在新格出现（PC cursor hide→normal）→ 500ms 后 showSkinshipUniformName。
+                        val oldSel = skinSelUniform
                         skinSelUniform = n
                         renderer.setSkinshipSelectedUniform(n)
-                        extraSe("ok", "uniform " + n + " select")
-                        renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
-                        log("skinship: uniform " + n + " selected (再点一次才换)")
+                        renderer.hideSkinshipUniformName()
+                        extraSe("cursor", "uniform " + oldSel + "→" + n + " focus (PC sysse cursor)")
+                        skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+                        val nr = Runnable {
+                            if (inSkinship && skinSelUniform == n) {
+                                renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
+                                log("skinship: name bubble show at slide end (30f≈500ms; name+bt_circle 滑完才出新格; PC cursor hide→normal)")
+                                view.requestRender()
+                            }
+                        }
+                        skinNameShowRunnable = nr
+                        ui.postDelayed(nr, 500L)
+                        log("skinship: uniform " + n + " selected (再点一次才换; cursor move " + oldSel + "→" + n + "; name hide → +500ms show)")
                         view.requestRender()
                     } else {
-                        renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), same)
-                        extraSe("ok", "uniform " + n)
+                        // EX668 ③（R30）：same-suit 再点**不播 ok**；只有不同套确认才 ok + 换套
+                        // EX668 ③（R30 C）：确认/same 分支先取消 pending 的“滑完再出 name”runnable → 否则它会在 hide start 后把 same 覆盖回 false，
+                        // 造成 hide 后 bt_circle 回现/name 重显；确认后保持 same=true。
+                        skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+                        skinNameShowRunnable = null
                         if (same) {
-                            log("skinship: suit " + code + " 已是当前套，跳过")
+                            renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), true)
+                            log("skinship: suit " + code + " 已是当前套，跳过 (same-suit 再点不播 ok; PC decideCostume)")
                         } else if (code in PACKAGED_SUITS) {
+                            renderer.showSkinshipUniformName(n, skinCellX(n), skinCellY(n), false)
+                            extraSe("ok", "uniform " + n)
                             skinSuit = code
                             // 18d：flatroom 生效时由 flat 原生切套（GL 线程重建场景）；隐藏 WebView changeSuit 保持双轨
                             val flatOn = flatRoomOn && !flatRoomFallback && renderer.flatRoomSet()
@@ -7170,12 +7194,14 @@ class MainActivity : AppCompatActivity() {
      * 我们的落点：sysflag0.isla → `Flow.sys["sys_isla"]`；槽位 flags → `Flow.game["isla"]`。
      * 以前只读后者 ⇒ 标题进房永远拿不到存档里的好感度（档位/解锁对不上）。
      */
-    private fun skinLikabilityNow(): Int =
-        Flow.sys["sys_isla"]?.toInt() ?: Flow.num("isla").toInt()
+    // EX668 ①（R30 来源对齐；PC getSysFlags 11486-11500）：fromAdv → 槽位 getFlag("isla")（Flow.game）；
+    // !fromAdv（标题/菜单进房）→ 只读系统位 getSystemFlag("isla")（Flow.sys["sys_isla"]，缺省 0，**不回退槽位**）。
+    private fun skinLikabilityNow(fromAdv: Boolean = false): Int =
+        if (fromAdv) Flow.num("isla").toInt() else (Flow.sys["sys_isla"]?.toInt() ?: 0)
 
-    /** 存档里到底有没有 isla（没有 = 全新存档，按移植兜底"全解锁"处理） */
-    private fun hasSkinLikability(): Boolean =
-        Flow.sys.containsKey("sys_isla") || Flow.game.containsKey("isla")
+    /** 存档里到底有没有 isla（EX668：fromAdv 看槽位 game；!fromAdv 看系统位 sys） */
+    private fun hasSkinLikability(fromAdv: Boolean = false): Boolean =
+        if (fromAdv) Flow.game.containsKey("isla") else Flow.sys.containsKey("sys_isla")
 
     private fun openSkinship(fromAdv: Boolean = false) {
         // EX273：已经在房间里就别再来一次。实测（2026-11-12 22:35:14）连点两下 ISLA 会在 232ms 内
@@ -7190,6 +7216,8 @@ class MainActivity : AppCompatActivity() {
             if (hasNativeSkinAssets()) false else { log("skinship: --ei webfallback 但 assets/eluna 缺失，改用 WebView"); true }
         } else true
         // task-48 ③：--ei fromadv 1 调试时 inSkinshipFromAdv 也要 true（A2 点脸/摸头保护、A5 日志一致）
+        // EX668 ① 调试：--ei setisla N 在进房前注入槽位 isla（验证 fromAdv 槽位来源 / 不一致用例；仅调试）
+        intent?.getIntExtra("setisla", -1)?.let { n -> if (n >= 0) { Flow.game["isla"] = n.toDouble(); log("debug: setisla " + n + " → Flow.game[isla]=" + n + " (EX668 ① 验收用)") } }
         inSkinshipFromAdv = fromAdv || (intent?.getIntExtra("fromadv", 0) == 1)
         // 房间内被挂起/杀进程：SP 里写 sel_skin_XX.ks，冷启动"继续上次"由 loadScene 重进房间
         skinRoomResumeKey = "sel_skin_%02d.ks".format(ScheduleStore.currentDay() - 1)
@@ -7251,21 +7279,26 @@ class MainActivity : AppCompatActivity() {
         //（override.nut:11490，在 getSysFlags() 的 !fromAdv 分支里），只有从 ADV 进房才用槽位 flag
         //（:11499）。以前我们只读 `Flow.game["isla"]`（槽位），标题进房永远拿不到存档里的好感度 ⇒
         // 档位/解锁对不上（有存档也恒为"无存档 → 全解锁"）。现在优先系统位，再退回槽位。
-        val like = skinLikabilityNow()
+        // task-46 A3/A5 调试：--ei fromadv 1 强制 fromAdv（模拟 ADV/日程进房；无 ADV 流程时用于 emulator 验 fromAdv UI/日志）
+        val advMode = inSkinshipFromAdv
+        // EX668 ①（PC 11486-11500 + 用户要求选 B）：fromAdv → 槽位 isla；!fromAdv → 系统位 isla（不回退）
+        val like = skinLikabilityNow(advMode)
         // --ei like N：调试入口，直接指定上限档位（0/1/2），用来验三条底条 + 三张脸
         val forced = intent?.getIntExtra("like", -1) ?: -1
-        // 真的没有任何 isla（既不在 sysflag0 也不在槽位）时按"全解锁"处理 —— 纯移植版没导存档时的兜底。
-        val hasSave = hasSkinLikability()
-        // task-46 A4：无存档兜底 saveTier 2→0（PC like=0 → likabilityMax=0；原 2 是纯移植版"全解锁"兜底）
+        // 没有 isla（按入口来源判断）→ 无存档兜底 tier 0
+        val hasSave = hasSkinLikability(advMode)
+        // EX668 ①-B（用户 2026-12-29 22:01：“从菜单进入档位不是默认为0，要修改”）：!fromAdv（标题/菜单进房）→ **上限也 0**
+        // （tier=0；只有 C 一张脸；当前 0/C）；fromAdv（ADV→房）保持存档档位（槽位/game isla）。PC 标题进房其实上限=sys isla（=2 白脸）→ 这里按用户要求改移动端口径。
+        val sysIslaForLog = Flow.sys["sys_isla"]?.toInt() ?: 0
+        val slotIslaForLog = Flow.num("isla").toInt()
         val tier = when {
             forced in 0..2 -> forced
+            !advMode -> 0
             !hasSave -> 0
             like >= 21 -> 2
             like >= 8 -> 1
             else -> 0
         }
-        // task-46 A3/A5 调试：--ei fromadv 1 强制 fromAdv（模拟 ADV/日程进房；无 ADV 流程时用于 emulator 验 fromAdv UI/日志）
-        val advMode = inSkinshipFromAdv
         // EX-PC-align（temp/pc-align；PC override 11515-11532）：fromAdv 进房时 tempLikability=存档档位（koukando=上限 tier，姿态档=tier）；
         // !fromAdv（标题进）→ 0（flat 原本已 0）。--ei like 0..2 强制初档（测试 A/B）仍尊重；--ei flattier 覆盖在 StageRenderer 内优先。
         val flatPoseTier = when {
@@ -7282,7 +7315,7 @@ class MainActivity : AppCompatActivity() {
         // task-46 A3：PC setCalendarVar 11539-11556 —— fromAdv → calendar_visible=1/mumber=tempDay/week=tempDay%7（隐藏好感条）；!fromAdv → koukando_visible=1
         renderer.setSkinshipFromAdv(advMode)
         renderer.setSkinshipCalendarDay(ScheduleStore.currentDay())
-        log("flatroom: enter tier pc-align fromAdv=" + advMode + " saveTier=" + tier + " → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else "") + (if (advMode) " calendarDay=" + ScheduleStore.currentDay() + " (calendar_visible=1, koukando hidden)" else ""))
+        log("flatroom: enter tier pc-align fromAdv=" + advMode + " sysIsla=" + sysIslaForLog + " slotIsla=" + slotIslaForLog + " saveTier=" + tier + " (limit=" + tier + ") → koukando=" + startKoukando + " poseTier=" + flatPoseTier + (if (forced in 0..2) " (--ei like forced)" else "") + (if (advMode) " (fromAdv: 档位=槽位/game; 上限=存档档)" else " (!fromAdv: 菜单进房 → EX668-B 上限/当前均 0/C，只 C 脸)") + (if (advMode) " calendarDay=" + ScheduleStore.currentDay() + " (calendar_visible=1, koukando hidden)" else ""))
         skinSuit = "aa"
         // 18d：进房时 flatroom 套件与房间状态同步（默认 aa；上局换过套也复位）；显式 --es flatcode 时尊重它（flatroom+ab 做 18b A/B）
         if (flatRoomOn && renderer.flatRoomSet()) {
@@ -7462,6 +7495,8 @@ class MainActivity : AppCompatActivity() {
     private var camStJsList = ArrayList<Long>()
     /** 换装面板当前选中的格子（1..15）。PC decideCostume：第一次点只改焦点，再点同一格才换 */
     private var skinSelUniform = 1
+    /** EX668 ③：选格后延迟到滑动结束(500ms)再出新格 name/圆钮的 runnable（连点时取消旧定时） */
+    private var skinNameShowRunnable: Runnable? = null
 
     /** 第 n 格（1..15）在舞台上的中心：selectwindow(292,60) + 子层 (-130,-56)+col*69/row*75 */
     private fun skinCellX(n: Int): Float {
@@ -8895,12 +8930,14 @@ class MainActivity : AppCompatActivity() {
             }
             // 好感度档位：与 PC 一致（isla>=21 良い(A) / >=8 普通(B) / 否则 悪い(C)），
             // --ei like N 可强制。档位决定待机姿势组（好感度A/B/C待機ポーズ0N）。
-            val likeNow = skinLikabilityNow()   // EX277：系统位优先（PC getSysFlags 的 !fromAdv 分支）
+            val advW = inSkinshipFromAdv   // EX668 ①：legacy 也按入口来源（fromAdv=槽位 / !fromAdv=系统位）
+            val likeNow = skinLikabilityNow(advW)
             val forcedTier = intent?.getIntExtra("like", -1) ?: -1
             // 好感度档位（isla 决定：解锁到哪一档 / 刻度点 / 能点到哪张脸）
-            val hasSave2 = hasSkinLikability()
+            val hasSave2 = hasSkinLikability(advW)
             val tierNow = when {
                 forcedTier in 0..2 -> forcedTier
+                !advW -> 0   // EX668 ①-B：菜单/标题进房上限也 0（只有 C 脸）
                 !hasSave2 -> 0
                 likeNow >= 21 -> 2
                 likeNow >= 8 -> 1
@@ -9158,8 +9195,18 @@ class MainActivity : AppCompatActivity() {
         //   阶段1 setFlatRoomCode 发起 switch（帘子保持全屏 = PC create；期间 GL 忙但画面=全屏 0059 静态，无可见卡顿）→
         //   阶段2 switch 完成 hold 33ms（PC create+1f）→ setSkinshipChanging(false)（hide 350）+ SE + 500 淡入 + 圆圈消失。
         val t0 = SystemClock.uptimeMillis()
+        // EX668 ③（R30 C）：换套开始 → 取消 pending 的 name 延迟显示（防止 hide 后 bt_circle 回现）；确认时已 same=true
+        skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+        skinNameShowRunnable = null
         renderer.setSkinshipChanging(true)
         log("flatroom: curtain show start (switch deferred until show full; PC show→create→hide) code=" + code)
+        // EX668 ②a（用户：帘子下拉的时候就开始读取）：show 期间 worker 预读新套 FlatBundle（inflate/JSON/model，~112ms），不碰 GL/不阻塞 show；
+        // show 满后 switch 只做 GL 侧（纹理 decode/upload+eval+首帧）→ 全屏停目标 80–110ms；失败/取消走原同步 load 或 discard。
+        val preCode = if (suitPrefetchOn && !flatRoomFallback && renderer.flatRoomSet() && requestedCode != renderer.flatRoomCode()) requestedCode else ""
+        if (preCode.isNotEmpty()) {
+            pool.execute { runCatching { renderer.preloadFlatCode(preCode) }.onFailure { log("flatroom: preload err " + it.message) } }
+            log("flatroom: preload requested " + preCode + " at show start (worker; show 期不碰 GL)")
+        }
         var switchRequested = false
         var tries = 0
         val run = object : Runnable {
@@ -9233,11 +9280,17 @@ class MainActivity : AppCompatActivity() {
                                 log("flatroom: curtain hide done (~350ms) → setSkinshipChanging(false) / pose freeze released → standby resume (PC mode 3 ends after hide)")
                             }
                         }, 350L)
+                        // EX668 ②b（用户：PC 确认按钮在帘子开始上升的一瞬间消失）：hide start 即切帘子目标 0（开始上升）；
+                        // skinChanging/poseFreeze 仍保持到 hide done(+350ms)。确认钮=名字气泡 bt_circle：hide start 置 same → 过滤（与 curtain hide t=0 同拍）。
+                        renderer.setSkinshipCurtain(false)
                         // task-42：换套完成（帘子收起）→ 选中==当前套 → 确认圆圈消失（PC updateCurMot param=0；气泡继续留到 2.6s）
                         // R16：失败回滚（note 非空：新套失败已回滚旧套）不置 same → 保持圆圈（若已有）
-                        if (note.isEmpty()) renderer.setSkinshipUniformSameSuit() else log("flatroom: suit rollback note=" + note + " → 不置 same（圆圈保留）")
+                        if (note.isEmpty()) {
+                            renderer.setSkinshipUniformSameSuit()
+                            log("confirm btn hide at hide start (setSkinshipUniformSameSuit; same tick as curtain hide t=0; PC updateCurMot param=0)")
+                        } else log("flatroom: suit rollback note=" + note + " → 不置 same（圆圈保留）")
                         view.requestRender()
-                        log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; hide ~350ms)")
+                        log("flatroom: curtain hide start (elapsed=" + (SystemClock.uptimeMillis() - t0) + "ms; curtain rises now 350ms; skinChanging/poseFreeze until hide done)")
                         // EX-PC-align（R13）：新 loop 的 500ms 淡入起点放在 hide 起点（PC 是 updateCurMot 在换套时 blend 500；flat applySwitch 偏早 → 移到 hide/cut）
                         renderer.setFlatDiffWeight(1f, 500L)
                         // EX655 P2-1：帘子收起 SE —— 与 legacy 页面 console curtain:se → extraSe("curtain","page curtain hide") 同一 sound id；
@@ -9404,6 +9457,9 @@ class MainActivity : AppCompatActivity() {
         closeHolding = false
         closeHoldRunnable?.let { ui.removeCallbacks(it) }
         closeHoldRunnable = null
+        skinNameShowRunnable?.let { ui.removeCallbacks(it) }
+        skinNameShowRunnable = null
+        renderer.cancelPreload()   // EX668 ②a：退出清预读（最多 1 份驻留；连点/取消丢弃）
         renderer.cancelSkinshipClose()
         skinSessionGen++   // 退房：让所有在途 poll 回调作废
         // 2026-11-09（交叉检查·确定 1）：换装轮询必须在退出时取消，并把帘子/禁用态复位
