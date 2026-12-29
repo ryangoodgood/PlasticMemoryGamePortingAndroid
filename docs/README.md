@@ -1,5 +1,6 @@
 # docs/
 
+- [R33_ex670_cursor_dialog_spec.md](R33_ex670_cursor_dialog_spec.md) - EX670 复核（红框焦点/off-by-one/连点验收 + PC 气泡背景核；可合并）
 - [R32_ex669_like_consistency.md](R32_ex669_like_consistency.md) - EX669 复核（--ei like 一致性 + recents 复用；可合并）
 - [EX668_NOTES.md](EX668_NOTES.md) — EX668 施工与验证记录（菜单档位 B/帘子预读 100–121ms/红框 easeOutQuint/气泡整图烘焙）
 - [R31_ex668_review.md](R31_ex668_review.md) — EX668 复核（含 R29 ② 全屏停口径更正；四项通过）

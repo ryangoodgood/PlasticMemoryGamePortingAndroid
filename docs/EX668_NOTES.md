@@ -59,3 +59,31 @@
 - 记录/提醒（给用户/docs）：Android recents 会复用任务 base Intent 的 extras → 测试卡 `--ei like/flatpose/fromadv` 别从最近任务重开；需 force-stop / 划掉任务 / 重启 / 重装，或从桌面图标正常启动；已用无 extras 启动把平板 recents Intent 清干净。--ei like N / setisla 仅调试（B 下 like forced 会临时解除上限=0 到 forced，调试口径）；--ei flatpose 仍可 pose-only 不一致（调试）；legacy 回退 like 初始姿态 0（页内，记录）；真实槽位未单独载入（setisla 注入）；emulator 本轮未复测（tablet 证据）。
 - 回归（新包 8C19AD…）：tablet accept 7/7 PASS（r80_accept.log）、crash raw 空（r80_crash.log 0B）。
 - 证据：log_r78_like.txt、log_r80_clean.txt、r78_menu_C.png、r78_like1_B.png、r78_like2_A.png、r80_fromadv_A.png、r80_accept.log、r80_crash.log；Lead r79_* 为对照/旧包不一致截图（r79_like2_bug=旧包 like2 不一致：gauge 0 + A 表情；r79_C00–C04=C 档各姿态；r79_menu_fresh=干净菜单；r79_reenter_afterA=A→退出重进对照；r79_B00=like1 对照）— 无脚本/无 log，新包以 r78/r80 为准。
+
+
+## EX670（用户 00:39：红线平移起点有时不是点击前选中的位置；PC 对话框背景解释）
+- 根因 1（Lead/reviewer）：面板重开 hit==costume 每次 skinSelUniform=1 + resetSkinshipSelectedUniform(1) → 焦点被重置为 1（PC changeCostumeMode 传 focus=fcsCur=上次焦点）。修：面板重开保留 skinSelUniform（上次焦点；选格确认后=确认格；选格未确认 L 关→重开保留；房间入口 openSkinship/resetSkinshipTransientState 才回 1=当前套 aa）；重开用 resetSkinshipSelectedUniform(sel) 直接落 sel（不滑）+ showSkinshipUniformName(sel,…, same=SUIT_ORDER[sel-1]==skinSuit)；日志 skinship: panel open keep focus sel=.. same=..
+- 根因 2（reviewer R33 发现 off-by-one）：skinSelFrom=old（1-based）被 selectFramePos 当 0-based → 起点=旧格+1；fromI==toI 混基 → 相邻新=旧+1 瞬跳；跨行 old=5 → cell6。修：skinSelFrom=old-1（0-based）；selectFramePos fromI/toI 均 0-based、skinCellPos(fromI)、日志 from=(fromI+1)；set 日志 cursor focus old→new … from=old + cursor anim start f=0 k=0.000 pos=旧格 from=old to=new。
+- R33 补充：confirm 与 same 分支 resetSkinshipSelectedUniform(n)（取消滑动→瞬到目标格=PC decideCostume curEaseStat=0；same-suit 不播 ok）；L 关面板（hit==skinship）取消 pending name runnable + hideSkinshipUniformName（焦点保留）。
+- 实测 tablet（build 3E7D4D8E9C1BF155753084022E04B6F8 / 442,090,377；log_r82_focus / log_r82b_focus / log_r82c_focus）：
+  - 首开：panel open sel=1 same=true（不滑）✓；1→2：focus 1→2, start (642,276), f=1.4 k=0.209 pos=656.4, f=30 (711,276) ✓（不再瞬跳）。
+  - 2→5：start (711,276) f=1.1 747.4 → (918,276)；5→2：start (918,276) f=1.0 887.0 → (711,276)（不是 cell6 (642,351)）✓；2→3/3→4：start (711,276)/(780,276) f=1.1 723.1/791.5 ✓；4→1：start (849,276) f=1.3 807.4 ✓；1→3：start (642,276) ✓；3→5、5→6 跨行：start (918,276) → (642,351) ✓。
+  - 中途：6→3 后 200ms 点 2：focus 3→2 from=3 start (780,276) ✓；name 仅最后滑完 +500ms 一次。
+  - 连点 1→2→3→4→1 ×3 轮（13 击，100ms）：focus 链每步 from=上步目标（6→3→…→2→1→2→3→4→1…），f=0 各=上步格；仅最后一次滑完 name bubble show at slide end 1 次（无旧 nr 覆盖）✓。
+  - 同格确认（<500ms，单 shell tap c3 +120ms tap c3）：focus 5→3 from=5；se: ok @uniform 3 一次；无 name bubble at slide end（pending 取消）；suit→ac；confirm btn hide/hide start/hide done ✓；r82_confirm_fast.png（4.8s 后）：红框 cell3（ac 制服）、无圆钮、无 name ✓。
+  - 换套后重开：L 关→R 开：panel open sel=2 same=true（不滑）✓；点 3：focus 2→3 from=2 start (711,276) ✓。r82_after_confirm.png（ab 换套 4.6s）：红框 cell2、无圆钮、无 name ✓。
+  - 选格未确认→L 关（单 shell tap c5 +150ms L）：focus 1→5，L 关闭后无 name bubble at slide end（pending 取消）；重开：panel open sel=5 same=false（不滑）✓；点 2：focus 4→2 from=4 start (849,276) ✓。
+  - 退房重进：冷启/重进房首开 sel=1 same=true ✓（openSkinship 回 1 + resetTransient；back 退出后从标题菜单自动化未单独抓，状态无持久化，冷启等价）。
+  - same-suit：log suit aa 已是当前套，跳过 (same-suit 再点不播 ok; PC decideCostume; focus snap=1)，无 ok ✓。
+  - accept 7/7 PASS（r82_accept.log）、crash raw 0B（r82_crash.log）；测试后 force-stop + 无 extras am start 清 recents：intent={flg=0x10000000 cmp=com.plamemo.player/.MainActivity} ✓。
+- 记录/差异：PC 红框 hide 21f 可见+9f 空、popup 5f 渐隐 vs flat 30f 全程+立即隐（EX668 已记录）；flat 重开面板 name 立即显示（PC show pop 不滑）；confirm snap=PC curEaseStat=0；L 关取消 pending name（可选，已做）；CostumeSelectFunction fcsCur=4 勿混（房间用 SkinshipFunction fcsCur）；--ei flatpose/like 仅调试不用于验收。
+- ② PC 对话框背景（R33 已核，供 Lead 回用户）：fukidashi icon1=0017（tex#001 407×115、fukiPos(-76,128)、207、priority4、normal1f/show17f/hide13f）+ レイヤ1 type1=area（文本排版/命中区，不绘制）；无其它背景层；文字 ExConsole 独立 0xFF303030；PNG 点两行 y≈62/94–96、x=45+32k（11 列/周期 32）、d≈0.5–2 级；PC 窗口 960×544=1:1；flat 2.08× 双线性+207 洗淡 → 整图烘焙（d*9 cap22/avg10）恢复可见。
+- 证据：log_r82_focus.txt、log_r82b_focus.txt、log_r82c_focus.txt、r82_after_confirm.png、r82_confirm_fast.png、r82_accept.log、r82_crash.log。
+
+
+## R33 附 2 终签（EX670 收尾；不改代码，commit cb1f664）
+- ①②③ 通过；可合并 main（附记录）；debug lite 3E7D4D8E9C1BF155753084022E04B6F8 / 442,090,377；证据=新包；工作树干净。
+- 证据卫生：log_r82_focus.txt 头部混入 r81 旧 build（4BB07420）残留行（如 5→3 from=6/pos=(668.6)），新 build 新事件已核（5→3 from=5 start 891.4）；后续 Grab 采用 logcat -c 后等 150ms 或按时间戳/epoch 过滤（r82b/r82c 已用 epoch 过滤）；以 r82b/r82c 为准。
+- R31 更正（写入 docs 用）：EX668 ③ off-by-one（skinSelFrom=old 1-based 当 0-based → 起点=旧格+1/相邻瞬跳/跨行）**自 417fa5f 起存在**；R31 曾把 r76 from=6（old=5→cell6）误当正确，已更正；EX670 cb1f664 修复（skinSelFrom=old-1、fromI==toI 同基、anim start 自洽）。
+- 记录：emulator 本两轮未复测（tablet 证据）；PC 差异（红框 hide 21f 可见+9f 空、popup 5f 渐隐、重开面板 name 立即显示、首开 pop 不滑）；CostumeSelectFunction fcsCur=4 勿混（房间用 SkinshipFunction fcsCur）；--ei flatpose/like 仅调试不用于验收；same 无 ok；confirm snap=PC curEaseStat=0；L 关取消 pending name（可选已做）；退房/冷启 sel=1（back→标题菜单自动化未单独抓，无持久化）。
+- ② 对话框背景核（docs 可引用）：0017@207 + レイヤ1 area（不绘制=文本排版/命中）+ ExConsole 文字；无其它背景；PC 960×544 1:1；flat 2.08× 洗淡 → 整图烘焙。
