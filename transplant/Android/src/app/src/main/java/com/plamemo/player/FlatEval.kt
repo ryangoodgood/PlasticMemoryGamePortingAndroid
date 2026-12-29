@@ -1330,19 +1330,12 @@ class FlatEvaluator(private val bundle: FlatBundle) {
     /** EX667 ④ 日志：pose main 当前 elapsed（PC _playTimeline 同 label no-op 时前后应相同） */
     fun mainElapsed(): Float = mainState?.elapsed ?: -1f
     /**
-     * EX667 ④（PC playStandbyTimeline 12028-12044 + _playTimeline 1923-1942）：
-     *  - 新 random pose 与当前 main **同 label 且 main 仍在播** → PC getTimelinePlaying(name)=true → main 分支 no-op
-     *    （不重启、不 seek0、不重发 targets）；只更新 tierNow/poseNow 元数据 → 返回 2。
-     *  - 否则（label 不同 / main 已播完）→ 从 0 重播（返回 1）；失败返回 0。
+     * EX667 ④（R29 方案 B 回退）：**恢复 EX666 行为——总是 build/seek0 从 0 重播**（同 label 也重播，±1–2° 回摆，但不会中性）。
+     * PC _playTimeline 同 label 且 main 仍在播 = no-op 的精确对齐暂不做（列已知差距：需 PC 多 main 逐帧语义录屏/NUT 证实）。
+     * 保留返回值 Int（0=失败 1=成功；2 不再产生）以便调用方日志/未来对齐。诊断日志 same-as-old-pose/mainElapsed 保留。
      */
     fun switchStandbyPose(pose: Int, tier: Int): Int {
         val newLabel = "好感度" + (if (tier <= 0) "C" else if (tier == 1) "B" else "A") + "待機ポーズ" + (if (pose < 10) "0" + pose else "" + pose)
-        val curMain = mainState
-        if (newLabel == mainLabel && curMain != null && !curMain.finished) {
-            tierNow = tier
-            poseNow = pose
-            return 2
-        }
         val main = buildTimeline(newLabel, false, vars) ?: return 0
         main.elapsed = 0f; main.finished = false
         mainState = main
@@ -1363,11 +1356,10 @@ class FlatEvaluator(private val bundle: FlatBundle) {
      * @return 是否真的做了复位
      */
     /**
-     * @param keepPoseMain EX667 ④：true = endReaction 的新 random pose 与当前 main 同 label 且 main 仍在播
-     *   （PC _playTimeline(pose) no-op）→ 不重置/不重播 main（也不重发 main targets）；RESET 11t 仍照常下命令（共享变量被 RESET 接管），
-     *   loop/tag diff 处理照旧。false = 旧行为（main 从 0 重播 = PC 播完/换 label 时 playTimeline）。
+     * EX667 ④（R29 方案 B 回退）：恢复 EX666 无参语义 —— 总是 RESET 11t + main 从 0 重播（清 ordinaryTargets、重置 main、重下目标）。
+     * keepPoseMain/no-op 精确对齐撤销（同姿势会从 0 重播：±1–2° 回摆，但不会像 keep 那样停中性）；列已知差距。
      */
-    fun stopTagsReset(keepPoseMain: Boolean = false): Boolean {
+    fun stopTagsReset(): Boolean {
         // EX-PC-align（temp/pc-align；PC override endReaction 12063-12091 + playTimeline 12144-12152）：
         //  · diff：PC 只 _stopTimeline(diffVal)（time 缺省=立即）；diffVal = 最新 diff 标签（playTag diff 时记 lastTagDiff；否则 loop）。
         //    - lastDiff 是 tag diff → **只移除该一个 tag diff**（更早 tagDiffs 继续跑）；loop 连续不重置。
@@ -1394,7 +1386,9 @@ class FlatEvaluator(private val bundle: FlatBundle) {
         resetTl = null
         ordinaryTargets = HashMap()
         val main = mainState
-        if (main != null && !keepPoseMain) {
+        // EX667 ④（R29 方案 B 回退）：恢复 EX666 —— 总是重置 main 并 seek0 重播；不再有 keepPoseMain 分支
+        //（keepPoseMain 时 RESET 会把共享变量压 0 且旧 main 过末关键帧后不再下发 → 停中性；已撤销）
+        if (main != null) {
             // 只重置游标/目标/时间；⚠️ main.out 就是 vars 的引用（begin 传的 vars），绝不能 clear（会清掉当前值）
             main.elapsed = 0f; main.finished = false
             main.cursors.fill(-1); main.targets.fill(null)
@@ -1411,8 +1405,7 @@ class FlatEvaluator(private val bundle: FlatBundle) {
             resetTl = reset; seekOrdinary(reset, 0f)
         }
         // 2) pose main 从 0 重新下命令：共享变量后写覆盖为 pose 的 32 tick 目标（从当前值缓动）；RESET 独有的变量保留 11 tick 目标
-        //    EX667 ④：keepPoseMain（同 label 且仍在播）→ PC _playTimeline no-op：不 seek/不重发 main targets（RESET 目标保留）
-        if (main != null && !keepPoseMain) {
+        if (main != null) {
             for (v in main.vars) if (v.frames.isNotEmpty()) resetOwnedVars.add(v.name)
             seekOrdinary(main, 0f)
         }
