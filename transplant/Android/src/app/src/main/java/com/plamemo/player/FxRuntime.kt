@@ -83,6 +83,8 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
     /** 出屏删的屏幕扩边（默认 5%；R24 §7 待核，保持可配） */
     @Volatile var delMargin = 0.05f
     @Volatile var dbg = false
+    /** EX673：touch+release 同时存活时每 ≥250ms 打一条绘制序（T= touch 层 / R= release 层） */
+    private var lastOrderLogMs = 0L
 
     private val lock = Any()
     private val rnd = java.util.Random()
@@ -151,15 +153,28 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
             val out = ArrayList<Draw>()
+            // EX673（PC 层序）：motSwEff=swipe_effect/swipe_release_effect priority 8（drag/release）；motEff=touch_effect priority 6；
+            // 高=后画=上 ⇒ **touch 全部层先、release 全部层后**（不同 OneShot 不交错；旧实现 release 先求值+touch 后求值 →
+            // 同一 out 里 release[0..5] 后跟 touch[0..3]，touch 中心环压在 release 四散环之上=用户①“四散光环被中心光环遮住”）。
+            val tc = touch
+            if (tc != null) {
+                val t = if (frzTouch >= 0) frzTouch.toFloat() else ((now - tc.startMs) / 16.7f).coerceAtLeast(0f)
+                if (evalOneShot(doc, tc, t, out)) touch = null
+            }
             val rel = release
             if (rel != null) {
                 val t = if (frzRelease >= 0) frzRelease.toFloat() else ((now - rel.startMs) / 16.7f).coerceAtLeast(0f)
                 if (evalOneShot(doc, rel, t, out)) release = null
             }
-            val tc = touch
-            if (tc != null) {
-                val t = if (frzTouch >= 0) frzTouch.toFloat() else ((now - tc.startMs) / 16.7f).coerceAtLeast(0f)
-                if (evalOneShot(doc, tc, t, out)) touch = null
+            // EX673：分组排序（touch 全部先、release 全部后；不同 OneShot 不交错）。加组偏移 1000 + 按 order 排序：
+            // 下游若再按 order 稳定排序（StageRenderer/GL 路径）也保持分组；release 组整体压在 touch 组之上（PC swipe8 > touch6）。
+            for (d in out) if (d.tag == "release") d.order += 1000
+            out.sortBy { it.order }
+            if ((tc != null || touch != null) && rel != null && now - lastOrderLogMs > 250L) {
+                lastOrderLogMs = now
+                val tags = out.joinToString("") { if (it.tag == "touch") "T" else if (it.tag == "release") "R" else "?" }
+                val nt = out.count { it.tag == "touch" }; val nr = out.count { it.tag == "release" }
+                AppLog.i("PMEmote", "fx order: touch=" + nt + " release=" + nr + " tags=" + tags + " (EX673: touch 全部先 → release 全部后; PC priority touch6 < swipe/release8; release 四散环在中心环之上)")
             }
             return out
         }

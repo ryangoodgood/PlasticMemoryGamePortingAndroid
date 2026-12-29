@@ -17733,40 +17733,72 @@ class StageRenderer(
     // 说明：Canvas overlay 是透明层，MULTIPLY 只能与本层已画内容相乘（GL 路径才是真正的 dst 乘算）；见 r67 文档。
     // EX667 ⑥：**仅 UI 线程**调用（SkinshipDragFxView.onDraw / overlay onDraw；与 canvasPaint、fxSrcRect/fxDstRect 复用同一前提）。
     // GL 回退走 drawFxDrawsGl（不用这两块 Rect）；不要从 GL 线程调本函数。
+    private val fxLayerPaint = Paint()
+    private var fxGroupLogMs = 0L
     private fun drawFxDrawsCanvas(c: Canvas, list: List<FxRuntime.Draw>, k: Float, ox: Float, oy: Float) {
         if (list.isEmpty()) return
         val doc = motion("pm_skinship") ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
-        for (d in list) {
-            if (d.opa <= 0.003f) continue
-            val ic = doc.icon(d.tex, d.icon) ?: continue
-            val w = ic.w * d.sx * k
-            val h = ic.h * d.sy * k
-            if (w < 0.4f || h < 0.4f) continue
-            val cx = d.cx * k + ox
-            val cy = d.cy * k + oy
-            val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
-            val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
-            val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
-            val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
-            val save = c.save()
-            if (d.angle != 0f) c.rotate(d.angle, cx, cy)
-            canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
-            canvasPaint.colorFilter = null
-            canvasPaint.isFilterBitmap = true
-            canvasPaint.xfermode = when (d.bm) {
-                17 -> xferAdd
-                19 -> xferMul
-                20 -> xferAdd
-                else -> null
+        // EX673：touch/release 组用 saveLayer + 组 alpha（=组内最大 opa）：组内 bm17 照常 ADD 累加颜色/alpha，
+        // 合成回 overlay 时整组再乘组 alpha（0.627=160/255）→ 中心环=半透明青（不再因 ADD 把 alpha 累加到 1 变成不透明块盖住场景/四散环）。
+        // PC 真加法是直接加在画面上；组 alpha 近似：over 白 0.627*(88,255,255)+0.373*255≈(141,255,255)（PC(177,255,255)），37% 场景透出。
+        // GL 回退（uioverlay 0）走 drawFxDrawsGl 真加法（PC 精确）。drag 拖尾独立 view 最上不受影响。
+        var fi = 0
+        while (fi < list.size) {
+            val tag = list[fi].tag
+            var fj = fi
+            var maxOpa = 0f
+            while (fj < list.size && list[fj].tag == tag) { val o = list[fj].opa; if (o > maxOpa) maxOpa = o; fj++ }
+            val grouped = (tag == "touch" || tag == "release") && fj > fi
+            val layerSave = if (grouped) {
+                fxLayerPaint.alpha = (maxOpa.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                fxLayerPaint.xfermode = null
+                fxLayerPaint.colorFilter = null
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                if (nowMs - fxGroupLogMs > 300L) {
+                    fxGroupLogMs = nowMs
+                    AppLog.i("PMEmote", "fx group: tag=" + tag + " layers=" + (fj - fi) + " maxOpa=" + String.format(java.util.Locale.US, "%.3f", maxOpa) + " layerAlpha=" + fxLayerPaint.alpha + " (saveLayer 组 alpha; EX673: 组内 ADD 累加颜色, 组 alpha 防不透明块; 中心环半透明青)")
+                }
+                c.saveLayer(null, fxLayerPaint)
+            } else -1
+            for (idx in fi until fj) {
+                val d = list[idx]
+                if (d.opa <= 0.003f) continue
+                val ic = doc.icon(d.tex, d.icon) ?: continue
+                val w = ic.w * d.sx * k
+                val h = ic.h * d.sy * k
+                if (w < 0.4f || h < 0.4f) continue
+                val cx = d.cx * k + ox
+                val cy = d.cy * k + oy
+                val sl = ic.left.toInt().coerceIn(0, bmp.width - 1)
+                val st = ic.top.toInt().coerceIn(0, bmp.height - 1)
+                val sr = (ic.left + ic.w).toInt().coerceIn(sl + 1, bmp.width)
+                val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
+                val save = c.save()
+                if (d.angle != 0f) c.rotate(d.angle, cx, cy)
+                canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
+                canvasPaint.colorFilter = null
+                canvasPaint.isFilterBitmap = true
+                canvasPaint.xfermode = when (d.bm) {
+                    17 -> xferAdd
+                    19 -> xferMul
+                    20 -> xferAdd
+                    else -> null
+                }
+                val left = cx - ic.ox * d.sx * k
+                val top = cy - ic.oy * d.sy * k
+                fxSrcRect.set(sl, st, sr, sb)
+                fxDstRect.set(left, top, left + w, top + h)
+                c.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
+                canvasPaint.xfermode = null
+                c.restoreToCount(save)
             }
-            val left = cx - ic.ox * d.sx * k
-            val top = cy - ic.oy * d.sy * k
-            fxSrcRect.set(sl, st, sr, sb)
-            fxDstRect.set(left, top, left + w, top + h)
-            c.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
-            canvasPaint.xfermode = null
-            c.restoreToCount(save)
+            if (grouped) {
+                c.restoreToCount(layerSave)
+                canvasPaint.alpha = 255
+                canvasPaint.xfermode = null
+            }
+            fi = fj
         }
     }
 
