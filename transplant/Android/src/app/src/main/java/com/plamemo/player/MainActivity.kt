@@ -1101,6 +1101,7 @@ class MainActivity : AppCompatActivity() {
                                     skinModeFix = false; skinHoldPending = false; skinCharOut = false
                                     skinEndReactAt = 0L; skinHeldTrail = false
                                     val th = flickThresholds()
+                                    renderer.resetSkinshipDragFx()   // EX675 ④：resetDrag 仅新 DOWN（清上次未淡完的拖尾/粒子）
                                     renderer.flatFlickDown(z, pd[0], pd[1], th[0], th[1])
                                     val gen = ++skinHoldGen
                                     ui.postDelayed({
@@ -1259,7 +1260,7 @@ class MainActivity : AppCompatActivity() {
                                     skinCharOut = true
                                     skinPetting = false
                                     skinHeldTrail = false
-                                    renderer.stopSkinshipDragFx()
+                                    renderer.stopSkinshipDragFx(false)   // EX675 ④：出区 30f 只停发射；旧拖尾环自然淡出
                                     renderer.flatFlickUp()
                                     skinModeFix = false
                                     skinHoldPending = false
@@ -1482,7 +1483,7 @@ class MainActivity : AppCompatActivity() {
                         skinHoldGen++
                         ui.removeCallbacks(skinPetOutRun)
                         skinPetOutAt = 0L; skinPetOutMs = 0L
-                        renderer.stopSkinshipDragFx()
+                        renderer.stopSkinshipDragFx(false)   // EX675 ④：CANCEL 只停发射，已有拖尾环自然淡出
                     }
                     android.view.MotionEvent.ACTION_UP -> {
                         // EX661：本次手势结束（若刚才 closeSkinship 触发了长按退出，下面 swallowUp 会先吃掉这次 UP，不会落到标题 tapAt）
@@ -1593,6 +1594,8 @@ class MainActivity : AppCompatActivity() {
                                 val pb2 = renderer.screenToStage(e.x, e.y)
                                 val zUp2 = if (skinCharOut) null else renderer.skinshipCharacterZone(pb2[0], pb2[1])
                                 val modeFix = skinModeFix
+                                // EX675 ④：出区/不同区松手 → 只停发射，旧拖尾环自然淡出；同区松手 → 清拖尾（release 接管，PC motSwEff 切 release）
+                                val outUp = skinCharOut || zDown == null || zUp2 != zDown
                                 renderer.flatFlickUp()
                                 skinOnChar = false; skinPetting = false; skinModeFix = false; skinHoldPending = false; skinCharOut = false
                                 skinHeldTrail = false; skinEndReactAt = 0L
@@ -1600,7 +1603,7 @@ class MainActivity : AppCompatActivity() {
                                 skinHoldGen++
                                 ui.removeCallbacks(skinPetOutRun)
                                 skinPetOutAt = 0L; skinPetOutMs = 0L
-                                renderer.stopSkinshipDragFx()
+                                renderer.stopSkinshipDragFx(!outUp)
                                 if (zDown != null && zUp2 == zDown) {
                                     val act = if (modeFix) 1 else 0
                                     if (modeFix && skinReacting) {
@@ -7594,7 +7597,7 @@ class MainActivity : AppCompatActivity() {
             skinCharOut = true
             skinPetting = false
             skinHeldTrail = false
-            renderer.stopSkinshipDragFx()
+            renderer.stopSkinshipDragFx(false)   // EX675 ④：出区 30f 只停发射；旧拖尾环自然淡出（用户口径）
             renderer.flatFlickUp()
             skinModeFix = false
             skinHoldPending = false

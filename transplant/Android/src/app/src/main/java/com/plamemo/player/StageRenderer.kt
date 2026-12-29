@@ -9767,11 +9767,13 @@ class StageRenderer(
     fun setSkinshipDragFx(on: Boolean) { dragFxOn = on }
 
     /** 只停发射，**不清已出生粒子**（PC：粒子按自己 23/26 帧放完） */
-    fun stopSkinshipDragFx() {
-        // EX665（R25 P2①）：PC motSwEff 切 release / visible=false 后旧 emitter content 失效 → 旧拖尾立即不画；
-        // 官方路 stop 时清拖尾粒子（旧近似 fx2=0 仍只停发射、按寿命跑完）。A/B 由 --ei fx2 0 提供。
+    fun stopSkinshipDragFx(clearParticles: Boolean = true) {
+        // EX665（R25 P2①）：PC motSwEff 切 release / visible=false 后旧 emitter content 失效 → 旧拖尾立即不画（clearParticles=true 清粒子）。
+        // EX675 ④（用户口径）：出区 30f / UP 出区 / CANCEL 用 clearParticles=false → **只停发射（emit=false）、保留已有粒子**，
+        // 由 drag surfaces 继续 tick 按寿命自然淡出（ring_2 occ L0 t22 / L1 t18，≤23f≈0.38s）；空后 dragActive=false → CLEAR 一次。
+        // PC visible=false 是整对象立即隐藏（记录差异：按用户要求做自然淡出）。
         fxRt.dragStop()
-        fxRt.resetDrag()
+        if (clearParticles) fxRt.resetDrag()
         dragFxEmit = false
         dragFxAcc = 0f
         dragFxLastTick = 0L
@@ -14268,6 +14270,7 @@ class StageRenderer(
     private fun drawMotionPartsCanvas(c: Canvas, pkg: String, parts: List<MotionDoc.Part>,
                                       k: Float, dyOff: Float, alpha: Float) {
         if (alpha <= 0.004f || parts.isEmpty()) return
+        canvasPaint.colorFilter = null   // EX675 ⑤：FX 2× 泄漏防护（共享 paint 进 UI 绘制前显式清）
         if (pkg == "pm_extra_panel") fixTabLabelOx(parts)   // EX290：同 [drawMotionParts]
         val doc = motion(pkg) ?: return
         for (p in parts) {
@@ -14588,6 +14591,7 @@ class StageRenderer(
 
     private fun paintSkinUiStatic(c: Canvas, parts: List<MotionDoc.Part>, countRect: FloatArray?) {
         if (parts.isEmpty() && countRect == null) return
+        canvasPaint.colorFilter = null   // EX675 ⑤：静态 UI 缓存绘制前清 colorFilter（防被 FX 2× 泄漏画白）
         val sig = skinUiStaticSig(parts, countRect)
         var bmp = uiStaticBmp
         if (bmp == null) {
@@ -14648,6 +14652,7 @@ class StageRenderer(
 
     /** 星屑：逐粒子按年龄取 star 的部件，居中绘制（与 GL 版同口径：opa×scale） */
     private fun drawStarsCanvas(c: Canvas, stars: List<FloatArray>) {
+        canvasPaint.colorFilter = null   // EX675 ⑤：FX 2× 泄漏防护
         val d = motion("pm_skinship") ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
         for (st in stars) {
@@ -17766,6 +17771,8 @@ class StageRenderer(
     // EX667 ⑥：**仅 UI 线程**调用（SkinshipDragFxView.onDraw / overlay onDraw；与 canvasPaint、fxSrcRect/fxDstRect 复用同一前提）。
     // GL 回退走 drawFxDrawsGl（不用这两块 Rect）；不要从 GL 线程调本函数。
     private var fxGroupLogMs = 0L
+    /** EX675 ⑤：FX 专用局部 Paint（2× colorFilter 只放这里；共享 canvasPaint 永不设 colorFilter） */
+    private val fxPaintOne = Paint()
     // EX674（R37 更正 2）：color=-1 → MODULATE2X 2×（RGB×2 clamp，normal；不是 white-add）——ring_2..ring_2k 的 L1 带 color=-1
     private val fxMod2xFilter: android.graphics.ColorFilter by lazy {
         android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
@@ -17797,10 +17804,13 @@ class StageRenderer(
         val sb = (ic.top + ic.h).toInt().coerceIn(st + 1, bmp.height)
         val save = canvas.save()
         if (d.angle != 0f) canvas.rotate(d.angle, cx, cy)
-        canvasPaint.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
-        canvasPaint.colorFilter = if (d.hasColor && d.color == -1) fxMod2xFilter else null
-        canvasPaint.isFilterBitmap = true
-        canvasPaint.xfermode = when (d.bm) {
+        // EX675 ⑤：2× 用**局部** fxPaintOne（绝不改共享 canvasPaint 的 colorFilter；overlay 与 SkinshipDragFxView 跨线程共享 canvasPaint，
+        // 旧实现 2× 设 colorFilter 后未重置 → 下一帧静态 UI/按钮被 ×2 画白（_ex675d/f2 白闪根因））。
+        val twoX = d.hasColor && d.color == -1
+        fxPaintOne.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
+        fxPaintOne.colorFilter = if (twoX) fxMod2xFilter else null
+        fxPaintOne.isFilterBitmap = true
+        fxPaintOne.xfermode = when (d.bm) {
             17 -> xferAdd
             19 -> xferMul
             20 -> xferAdd
@@ -17810,8 +17820,9 @@ class StageRenderer(
         val top = cy - ic.oy * d.sy * k
         fxSrcRect.set(sl, st, sr, sb)
         fxDstRect.set(left, top, left + w, top + h)
-        canvas.drawBitmap(bmp, fxSrcRect, fxDstRect, canvasPaint)
-        canvasPaint.xfermode = null
+        canvas.drawBitmap(bmp, fxSrcRect, fxDstRect, fxPaintOne)
+        fxPaintOne.xfermode = null
+        fxPaintOne.colorFilter = null
         canvas.restoreToCount(save)
     }
 
@@ -17856,40 +17867,54 @@ class StageRenderer(
             if (d.bm == 17) drawFxOne(cb, doc, bmp, d, k, ox, oy, bx0.toFloat(), by0.toFloat())
             else drawFxOne(cn, doc, bmp, d, k, ox, oy, bx0.toFloat(), by0.toFloat())
         }
-        // getPixels/setPixels 为**非预乘** ARGB（文档语义；避免 copyPixelsToBuffer 字节序歧义）：premul = straight*alpha/255
+        // EX675（R38 ①/③）：**拆 pass** ——
+        //  Pass2（先画）：B=ADD 层自身（合法 premul：A_add=min(1,Σa_i)、premul=B≤A_add）→ 0082 紫/0081 蓝散环在 L0 之外
+        //    以及 L0 结束（release t≥10 / touch t≥20）后都可见、按自身 alpha 自然淡出；亮底略暗于 PC（记录）。
+        //  Pass1（后画）：仅 N.alpha>0 像素：A=a0=N.alpha；premul=min(255, N+B)（中心=PC 式 S(1-a0)+ΣCa；保留加法溢出，不钳到 A
+        //    → over 白≈(208,255,255)/深底≈(102,255,255) 青白；HWUI 实测保留 premul>A；touch 三层同 0060 纹理→全环区 PC 式）。
+        //  Pass1 N.alpha==0 → 透明（由 Pass2 决定）；星/彩虹之后单独画（2×/不衰减）。写回字节序 R,G,B,A（LE int: (A<<24)|(b<<16)|(g<<8)|r）。
         val nPix = fxRingArrN; val bPix = fxRingArrB
         bn.getPixels(nPix, 0, bw, 0, 0, bw, bh)
         bb.getPixels(bPix, 0, bw, 0, 0, bw, bh)
+        val outPixN = IntArray(bw * bh)
+        val outPixB = IntArray(bw * bh)
         val count = bw * bh
         for (i in 0 until count) {
-            val np = nPix[i]; val bp = bPix[i]
-            val nAl = (np ushr 24) and 255; val bAl = (bp ushr 24) and 255
-            // PC 口径：normal 层(L0) 决定场景衰减 A=a0；ADD 层只加色不改 alpha。L0 缺失（release t≥10 / touch t≥20）→ A=0
-            // （overlay 透明层无法对场景做纯加法，纯加色区在 t≥10 消失——记录为 overlay 局限；GL 真加法则精确）。
-            val A = nAl
-            if (A == 0 && bAl == 0) { nPix[i] = 0; continue }
+            val np = nPix[i]; val nAl = (np ushr 24) and 255
+            val bp = bPix[i]; val bAl = (bp ushr 24) and 255
             val nR = (np shr 16) and 255; val nG = (np shr 8) and 255; val nB = np and 255
             val bR = (bp shr 16) and 255; val bG = (bp shr 8) and 255; val bB = bp and 255
-            // premul = min(255, N + B)（允许 premul>A：PC out = ΣC a + S(1-a0)，加法溢出保留，不钳到 A）
-            var r = (nR * nAl + bR * bAl) / 255; if (r > 255) r = 255
-            var g = (nG * nAl + bG * bAl) / 255; if (g > 255) g = 255
-            var b = (nB * nAl + bB * bAl) / 255; if (b > 255) b = 255
-            // 写回字节序：copyPixelsFromBuffer 的 ARGB_8888 原生存法在小端下是 R,G,B,A 字节（= 大端 int 的 ARGB）；
-            // 实测直接写 (A<<24)|(r<<16)|(g<<8)|b 会 R/B 互换（青环变黄环）→ 这里按内存 R,G,B,A 写（int LE: r,g,b,A = (A<<24)|(b<<16)|(g<<8)|r）。
-            nPix[i] = (A shl 24) or (b shl 16) or (g shl 8) or r
+            if (nAl > 0) {
+                // Pass1（N 存在）：A=a0=N.alpha；premul=min(255, N+B)（PC 式 S(1-a0)+ΣCa；不钳到 A；非预乘读→premul=straight*alpha/255）
+                var r = (nR * nAl + bR * bAl) / 255; if (r > 255) r = 255
+                var g = (nG * nAl + bG * bAl) / 255; if (g > 255) g = 255
+                var b = (nB * nAl + bB * bAl) / 255; if (b > 255) b = 255
+                outPixN[i] = (nAl shl 24) or (b shl 16) or (g shl 8) or r
+                outPixB[i] = 0
+            } else {
+                // Pass2（仅 N.alpha==0 像素，**按 N 遮罩**防与 Pass1 重叠区 B 双计）：A_add=bAl；premul=B（合法 ≤A_add）
+                outPixN[i] = 0
+                if (bAl > 0) {
+                    var r = (bR * bAl + 127) / 255; if (r > bAl) r = bAl
+                    var g = (bG * bAl + 127) / 255; if (g > bAl) g = bAl
+                    var b = (bB * bAl + 127) / 255; if (b > bAl) b = bAl
+                    outPixB[i] = (bAl shl 24) or (b shl 16) or (g shl 8) or r
+                } else outPixB[i] = 0
+            }
         }
-        // 写回：小端 IntBuffer 直写预乘像素（R,G,B,A 字节序；允许 premul>A；绕开 setPixels 的 premul 钳制）
-        val outBuf = java.nio.ByteBuffer.allocateDirect(bw * bh * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        outBuf.asIntBuffer().put(nPix)
-        outBuf.rewind()
-        bn.copyPixelsFromBuffer(outBuf)
+        val outBufN = java.nio.ByteBuffer.allocateDirect(bw * bh * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        outBufN.asIntBuffer().put(outPixN); outBufN.rewind(); bn.copyPixelsFromBuffer(outBufN)
+        val outBufB = java.nio.ByteBuffer.allocateDirect(bw * bh * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        outBufB.asIntBuffer().put(outPixB); outBufB.rewind(); bb.copyPixelsFromBuffer(outBufB)
         val save = c.save()
         canvasPaint.alpha = 255
         canvasPaint.xfermode = null
         canvasPaint.colorFilter = null
         canvasPaint.isFilterBitmap = true
+        c.drawBitmap(bb, bx0.toFloat(), by0.toFloat(), canvasPaint)   // Pass2: ADD-only（合法；散环/tail 可见）
+        c.drawBitmap(bn, bx0.toFloat(), by0.toFloat(), canvasPaint)   // Pass1: N-present composite（中心 PC 式）
         canvasPaint.colorFilter = null
-        c.drawBitmap(bn, bx0.toFloat(), by0.toFloat(), canvasPaint)
+        canvasPaint.xfermode = null
         c.restoreToCount(save)
     }
 
@@ -17929,6 +17954,9 @@ class StageRenderer(
             }
             fi = fj
         }
+        canvasPaint.alpha = 255
+        canvasPaint.xfermode = null
+        canvasPaint.colorFilter = null
     }
 
     /** GL 版（--ei uioverlay 0 / overlay 关闭时的回退路径）：真实混合方程，bm19 走 DST_COLOR 乘算。 */
