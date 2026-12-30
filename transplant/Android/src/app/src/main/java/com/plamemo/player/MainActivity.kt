@@ -7470,8 +7470,11 @@ class MainActivity : AppCompatActivity() {
         renderer.kickSkinshipEnter()
         // PC loadEmtBgData：!fromAdv && 7<=hour<19 → 正午背景；WebGL 路线下背景是 GL 画的 motion 对象
         val bgHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-        renderer.setSkinshipBgNoon(bgHour in 7..18)
-        log("skinship: bg noon=" + (bgHour in 7..18) + " (hour=" + bgHour + ")")
+        // debug: --ei bgnoon 1/0 强制正午/夜背景（验证 flat 房背景是否按 PC hour 选 noon）
+        val forceNoon = dbgInt("bgnoon", -1)
+        val noonOn = if (forceNoon >= 0) forceNoon == 1 else bgHour in 7..18
+        renderer.setSkinshipBgNoon(noonOn)
+        log("skinship: bg noon=" + noonOn + " (hour=" + bgHour + " force=" + forceNoon + ")")
         // 好感度档位（PC override.nut:11488-11526）：isla >= 21 → 良い、>= 8 → 普通、否则 悪い。
         // 左上角那条 好感度調節 就是按这个档位画底条长度 + 换脸。
         // EX277：**从标题进房（fromAdv=false）时 PC 读的是系统位** `getSystemFlag("isla")`

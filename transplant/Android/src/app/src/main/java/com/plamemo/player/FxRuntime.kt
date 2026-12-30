@@ -332,9 +332,12 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             } else {
                 out.add(Draw().apply {
                     icon = p.icon; tex = p.tex
+                    // EX679（真实 PC 对照）：swipe/release 的 sprite 层（0060/0082/0081）只按自身 zx/zy 缩放，
+                    // **不乘 motSwEff.zoom(1.4)**；zoom 只作用在坐标偏移（cx/cy）与粒子出生偏移/速度（见 spawnParticle）。
+                    // 旧实现 sx=p.sx*1.4 → release 中心环/紫蓝环大 1.4 倍、光晕盖住四散彩虹（用户"中心环背景盖住四散"）。
                     cx = os.x + (p.cx - 480f) * os.zoom
                     cy = os.y + (p.cy - 272f) * os.zoom
-                    sx = p.sx * os.zoom; sy = p.sy * os.zoom
+                    sx = p.sx; sy = p.sy
                     opa = p.opa
                     bm = normBm(p.bm)
                     angle = p.angle
