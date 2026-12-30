@@ -53,8 +53,7 @@ class MainActivity : AppCompatActivity() {
     private var waitingChoice = false
     private var pendingLi = -1
     private var pendingScene: String? = null
-    /** 冷启动时发现上次在游戏中未正常回标题（cleanTitle=false）：提示"继续上次"，不静默恢复。 */
-    private var resumePromptPending = false
+    // EX677 G：cleanTitle/resumePromptPending 已删 —— 冷启动恒标题，无"继续上次"（PC 同；CONTINUE=LOAD/QUICK LOAD）
     /** 房间内挂起用的伪场景键（sel_skin_XX.ks）；loadScene 看到它直接重进房间。null=不在房间。 */
     private var skinRoomResumeKey: String? = null
     /** WebView 失败后是否已经重建重试过一次；再次失败则体面退出房间（审查项 5）。 */
@@ -120,8 +119,12 @@ class MainActivity : AppCompatActivity() {
     private var pendingBgm = ""
     /** 场景已读表（来自 PC systemdata 的 rdscene）：key -> [select 位图, 已读文本数] */
     private val sceneReaded = HashMap<String, IntArray>()
-    /** `--ei fresh 1`：本次运行按「全新存档」处理（不导入 unlocks.json，见 loadUnlocks） */
+    /** `--ei fresh 1`：本次运行按「全新存档」处理（清 save/ 目录 + 不读 0000 全局状态） */
     private var freshSave = false
+    /** EX677 G：config 原始值（save/0000 config 的 51 键；类型按 backup schema：I8/I32→Int、F32→Float）。
+     *  CONFIG 改值走 cfgSink 改这里 + 内存生效；落盘只在 sysSave（writeSystemData→0000）→ 启动/恢复默认都不直接写盘。 */
+    private val cfgRaw = LinkedHashMap<String, Any?>()
+    private var cfgRawReady = false
     /** 当前这句是否读过（决定「跳过」要不要停在这里） */
     private var curIsRead = false
     private var curWho = ""
@@ -1735,7 +1738,10 @@ class MainActivity : AppCompatActivity() {
                             // EX542（用户：「打开 save/load/quickload 面板时页数有时会加一页」）：
                             // 打开面板的那一下点击，DOWN 发生在面板**出现之前**；面板一开，UP 的位置相对面板
                             // 就是一段"横滑"⇒ 会被当成翻页。判据：手势起点早于面板打开就整段忽略。
-                            if (downAt < slOpenAt) return@setOnTouchListener true
+                            // EX677 G（实机 r103 取证）：QUICKLOAD 面板是在 DOWN 里同步打开的 ⇒ 这一下 UP 从这里提前 return，
+                            // 没走到 1843 的 `if (skipNextUp) skipNextUp=false` ⇒ skipNextUp 泄漏到「面板上的第一下点击」被吞
+                            // （SAVE/LOAD 面板是异步 open，UP 时还没开 → 走 1843 清掉，所以只有 QUICKLOAD 首击丢）。这里补清。
+                            if (downAt < slOpenAt) { skipNextUp = false; return@setOnTouchListener true }
                             val a = renderer.screenToStage(downX, downY)
                             val b = renderer.screenToStage(e.x, e.y)
                             // EX381（B1）：手指在面板上移动时同步 6 格的 hover 态（数据里是 2=over）；
@@ -1837,6 +1843,7 @@ class MainActivity : AppCompatActivity() {
                             return@setOnTouchListener true
                         }
                         // EX560：菜单行在 DOWN 里派发过 ⇒ 同手势的 UP 不再进 tapAt（否则刚打开的面板被立刻关闭）
+                        if (renderer.screenPanelDbg) log("touch up skipNextUp=" + skipNextUp + " downAt=" + downAt + " slOpenAt=" + slOpenAt + " saveLoad=" + renderer.saveLoadOpen())
                         if (skipNextUp) skipNextUp = false else tapAt(e.x, e.y)
                     }
                 }
@@ -1860,8 +1867,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("清除当前进度？")
                     .setMessage("只清当前进度位置与本局分支标志，保留图鉴/EXTRA 解锁与 save/0000、save/0001 里的存档文件。")
                     .setPositiveButton("清除进度") { _, _ ->
-                        getSharedPreferences("save", 0).edit().clear().apply()
-                        // 全局属性（readed/sys/medals）保留：它们现在以 save/0000 为准
+                        // EX677 G：SharedPreferences 已删；只清本局 flags（全局属性以 save/0000 为准）
                         Flow.resetSlot()
                         curBgm = ""
                         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -2049,13 +2055,8 @@ class MainActivity : AppCompatActivity() {
         // EX422（用户：「下次启动弹窗不要」）：EX420 那个"下次启动再弹"的看门狗**已移除** ——
         // 现在只在崩溃那一刻用 `:crash` 进程里的 CrashActivity 显示（见上面的 handler）。
 
-        val sp = getSharedPreferences("save", 0)
-        pendingScene = sp.getString("scene", null)?.takeIf { it.isNotBlank() }
-        pendingLi = sp.getInt("li", -1)
-        pendingBgm = sp.getString("bgm", "") ?: ""
-        // "继续上次"弹窗只在调试构建显示（用户要求：正式包不弹）；上次在游戏中（cleanTitle=false）才保留。
-        // 正常回标题/标题退出时 cleanTitle=true，不打扰。调试 extras 下面会关掉这个提示。
-        resumePromptPending = debugBuild && pendingScene != null && pendingLi >= 0 && !sp.getBoolean("cleanTitle", true)
+        // EX677 G：不再从 SharedPreferences("save") 读续玩指针（scene/li/bgm/cleanTitle 全删）——
+        // 冷启动恒标题卡；要进游戏只走 NEW GAME / CONTINUE→LOAD / CONTINUE→QUICK LOAD / 调试 extra。
         // 调试入口（不影响正常流程）：
         //   adb shell am start -n com.plamemo.player/.MainActivity --es scene "pm01_01.txt|*start" --ei li 47
         // 调试入口（避开 shell 的 | 和 * —— 分两段传）：
@@ -2065,12 +2066,10 @@ class MainActivity : AppCompatActivity() {
             val lb = intent.getStringExtra("lbl") ?: ""
             pendingScene = s + "|" + (if (lb.isEmpty()) "*start" else "*" + lb)
             pendingLi = intent.getIntExtra("li", -1)
-            resumePromptPending = false
         }
         intent?.getStringExtra("scene")?.let { sc ->
             pendingScene = sc
             pendingLi = intent.getIntExtra("li", -1)
-            resumePromptPending = false
         }
         fadeOverride = intent?.getIntExtra("fadems", 0) ?: 0
         trOverride = intent?.getIntExtra("trms", 0) ?: 0
@@ -2106,40 +2105,21 @@ class MainActivity : AppCompatActivity() {
         renderer.setExtraGridFlickPx(intent?.getIntExtra("gridflick", 0) ?: 0)
         // --ei swipetrig N：MUSIC/MEMORY 竖滑滚一行的最小位移（舞台 px；默认 0 = scale/6）
         renderer.setExtraSwipeTriggerPx(intent?.getIntExtra("swipetrig", 0) ?: 0)
-        // ── EX303：CONFIG 的值要能**跨进程读回**（以前只有 cfgSink 写，没有读 ⇒ 重启后全回默认）──
+        // ── EX677 G（PC 口径）：CONFIG 值只从 save/0000 的 config 段读（51 键，类型按 backup schema）；
+        //  改值只改内存 + cfgRaw（cfgSink 不直接写盘），关闭 CONFIG 时 sysSave 写回 0000；
+        //  不再用 SharedPreferences plamemo_config（启动/恢复默认不会把默认值写盘覆盖 PC config）。──
         runCatching {
-            val spCfg = getSharedPreferences("plamemo_config", MODE_PRIVATE)
-            StageRenderer.cfgSource = { k ->
-                if (spCfg.contains("cfg." + k)) spCfg.getFloat("cfg." + k, 0f) else null
-            }
+            StageRenderer.cfgSource = { k -> (cfgRaw[k] as? Number)?.toFloat() }
             StageRenderer.cfgSink = { k, v ->
-                spCfg.edit().putFloat("cfg." + k, v).apply()
+                cfgRaw[k] = cfgRawValue(k, v)
                 applyConfigValue(k, v)
             }
             renderer.configInit()
-            val nSaved = renderer.configApplySaved()
-            // EX441：**不管有没有读回存档，都要把生效值打回去**。以前只在 nSaved>0 时打，
-            // 而全量包没有 `unlocks.json`、`"loadUnlocks"` 那段又 early return ⇒ 一次都不会调
-            // `applyConfigValue`，msPerChar / autoWaitMs 永远停在字段默认值上（28ms / 800ms），
-            // 与 PC 的 0.6/0.4（20ms / 1200ms）对不上。
-            // 迁移：旧版本把 backup 的类型码当档位算，SP 里可能存着 textSpeed=1.0 / autoSpeed=1.0
-            // （= 4ms / 200ms，肉眼"瞬显 + 秒切"）。那是 bug 的指纹，直接改回 PC 默认。
-            val spMig = getSharedPreferences("plamemo_config", MODE_PRIVATE)
-            if (!spMig.getBoolean("mig441", false)) {
-                val ts0 = spMig.getFloat("cfg.textSpeed", -1f)
-                val as0 = spMig.getFloat("cfg.autoSpeed", -1f)
-                if (ts0 == 1.0f && as0 == 1.0f) {
-                    spMig.edit().putFloat("cfg.textSpeed", 0.6f).putFloat("cfg.autoSpeed", 0.4f).apply()
-                    renderer.setConfigValue("textSpeed", 0.6f)
-                    renderer.setConfigValue("autoSpeed", 0.4f)
-                    log("config 迁移（EX441）：textSpeed 1.0→0.6 / autoSpeed 1.0→0.4")
-                }
-                spMig.edit().putBoolean("mig441", true).apply()
-            }
+            // 默认值先打回生效（没 0000 时就是 PC configDefaults：textSpeed 0.6→20ms、autoSpeed 0.4→1200ms、音量 0.6）
             for ((k, v) in renderer.configValues()) applyConfigValue(k, v)
-            log("config 载入已保存设置 " + nSaved + " 键（生效 msPerChar=" + setMsPerChar +
-                " autoWait=" + autoWaitMs + "）")
-        }.onFailure { log("config 载入失败: " + it) }
+            log("config 默认值就绪（生效 msPerChar=" + setMsPerChar + " autoWait=" + autoWaitMs +
+                "）；已保存值在读完 save/0000 后重载")
+        }.onFailure { log("config 初始化失败: " + it) }
         // --ei cfgbarfix 0：关掉"选中条实心层拉满盖掉边线"（EX442，A/B 用）
         renderer.cfgBarFix = (intent?.getIntExtra("cfgbarfix", 1) ?: 1) != 0
         renderer.setHelpDbg((intent?.getIntExtra("helpdbg", 0) ?: 0) != 0)
@@ -2362,13 +2342,11 @@ class MainActivity : AppCompatActivity() {
             renderer.setInstDbg(true)
             log("animdbg=1 → 逐帧日志（实例时钟 / animFrame / titleRows）")
         }
-        // 首次启动（没有本地存档）时，如果 assets 里有 resume.json，就从 PC 存档的位置开始
-        if (pendingScene == null) applyResume()
+        // EX677 G：不再有 resume.json/SP 续玩 —— 冷启动恒标题（PC 同）；CONTINUE 只走 LOAD / QUICK LOAD
         // 调试：--ei skip 1 直接开「跳过」，方便验证「碰到未读就停」
         // EX459：PC 的 allSkip = getConfig("skipMode", 0) != 0（envplayer.nut:3233）—— 既读/全部由配置决定，
-        // 调试 extra 仍可强制打开。
-        skipAll = (dbgInt("skipall", 0) == 1) ||
-            runCatching { sp.getFloat("cfg.skipMode", 0f) >= 0.5f }.getOrDefault(false)
+        // 调试 extra 仍可强制打开；cfg.skipMode 在读完 0000 config 后补判（见下方 skipAll 重判）。
+        skipAll = dbgInt("skipall", 0) == 1
         if (dbgInt("skip", 0) == 1 || skipAll) {
             skipMode = true; skipCount = 0; skipBtn.alpha = 1f
             renderer.setAutoSkipBadges(false, true)
@@ -2415,33 +2393,26 @@ class MainActivity : AppCompatActivity() {
         // 看不到真正的未解锁表现）。只用于验收/截图，正常流程不传这个参数。
         if (intent?.getIntExtra("fresh", 0) == 1) {
             freshSave = true
-            getSharedPreferences("save", 0).edit().clear().apply()
+            // EX677 G：fresh = 清 save/ 目录（旧：清 SP）→ 下面重新 seed PC 默认 0000；Flow 全清
+            runCatching { saveStore.root.deleteRecursively() }
             Flow.resetAll()
-            log("fresh=1 → 全新存档（清本地存档 + 不导入 unlocks.json）")
+            log("fresh=1 → 全新存档（清 save/ 目录 + 重新 seed 0000）")
         }
-        loadFlags()
-        loadUnlocks()
+        // EX677 G：删掉 SP flags / unlocks.json 导入；全局状态只从 save/0000 来（下面 applySystemMerged）
+        renderer.setSceneReaded(sceneReaded)
         // EX590：日程数据先加载/自检（UI 在后续阶段接）
         runCatching {
             ScheduleStore.load(assets)
             log("schedule: " + ScheduleStore.items.size + " 条")
         }.onFailure { log("schedule load fail: " + it) }
-        // EX362：**一次性迁移种子**。没有 save/0000 时：
-        //   ① SP/unlocks.json 里有旧数据 → 迁移成 PC 格式（之后 0000 就是唯一真相源）；
-        //   ② 什么都没有（全新安装）→ 按 PC 源码默认值生成（config 用 root.init 36 项，其余全 0，
-        //      quickdata = 一条空 gamedata0），见 docs/存档字段表.md §5。
+        // EX677 G：**只 seed**。没有 save/0000 时按 PC 默认值生成（config 51 项 = configDefaults，其余全 0）；
+        // 旧 SP/unlocks.json 迁移已删（旧 Android SP 档不可读，用户接受；旧 0000 直接可读）。
         runCatching {
             if (!saveStore.systemFile().isFile) {
-                val legacy = Flow.readed.isNotEmpty() || Flow.sys.isNotEmpty() || sceneReaded.isNotEmpty()
-                if (legacy) {
-                    saveStore.writeSystem(GameSave.system(saveStore, null, sysPlaySeconds(), sceneReaded, saveCfg()))
-                    log("migrate: SP + unlocks.json → save/0000（一次性迁移种子）")
-                } else {
-                    saveStore.writeSystem(saveStore.seedSystem())
-                    log("seed: save/0000 不存在 → 按 PC 默认值生成（config root.init 36 项，其余全 0）")
-                }
+                saveStore.writeSystem(saveStore.seedSystem())
+                log("seed: save/0000 不存在 → 按 PC 默认值生成（config 51 项 = configDefaults，其余全 0）")
             }
-        }.onFailure { log("seed/migrate fail: " + it) }
+        }.onFailure { log("seed fail: " + it) }
         // PC 存档目录与已有累计时长（save/0000/savedata_00.bin 的 sysflag.playTime）
         runCatching {
             val sys = saveStore.readSystem()
@@ -2461,7 +2432,15 @@ class MainActivity : AppCompatActivity() {
                 log("seen bits: album=" + hexBits("album") + " movie=" + hexBits("movie") +
                         " diary=" + hexBits("diary") + " isla=" + skinLikabilityNow())
             } else {
-                log("system state: 0000 为空/无全局状态 → 保留 SP + unlocks.json（freshSave=" + freshSave + "）")
+                log("system state: 0000 为空/无全局状态（freshSave=" + freshSave + "）")
+            }
+            // EX677 G：启动从 save/0000 config 装 cfgRaw 并生效（无 0000→seed 的 configDefaults；旧 0000 缺 autoSaveMode→1）
+            // applySystemMerged 里也会重载一次（读档路径用），这里再调一次保证 fresh/无全局状态时也生效。
+            reloadConfigFromSystem(sys)
+            // 调试/配置：PC allSkip = cfg.skipMode != 0；config 刚读回后重判（--ei skipall 仍强制）
+            if (dbgInt("skipall", 0) == 1 || cfgNum("skipMode") >= 0.5f) {
+                skipAll = true
+                if (!skipMode) { skipMode = true; skipCount = 0; skipBtn.alpha = 1f; renderer.setAutoSkipBadges(false, true); log("skip on: cfg.skipMode/allSkip") }
             }
             log("PcSave dir=" + saveStore.root.absolutePath + " system=" + saveStore.systemFile().exists() +
                     " playBase=" + playBaseSec)
@@ -2668,16 +2647,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun beginGame() {
-        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", false).apply()
         // 进游戏前把标题 BGM 停掉（场景里没有 bgm 事件时它会一直留着）
         runCatching { renderer.cancelDialog() }
         AudioPlayer.stopBgm()
         // 顶部工具条（AUTO/跳过/回想/图鉴/存档）是调试用的，原版开始界面没有 —— 只在对局里显示
         if (::bar.isInitialized) bar.visibility = View.VISIBLE
-        // 存档里的场景可能是空串（早期版本写过空值）—— 空也算没有
-        if (pendingScene.isNullOrBlank()) {
-            if (!applyResume()) pendingScene = "pm00_01.txt|*start"
-        }
+        // EX677 G：无 resume.json / 无 SP 续玩 → 空就 PC 新游戏首场景
+        if (pendingScene.isNullOrBlank()) pendingScene = "pm00_01.txt|*start"
         loadScene(pendingScene ?: "pm00_01.txt|*start")
     }
 
@@ -2845,50 +2821,7 @@ class MainActivity : AppCompatActivity() {
         startTitleBgm()
         log("title: card")
         scheduleOp()
-        if (resumePromptPending && debugBuild) {
-            resumePromptPending = false
-            ui.postDelayed({ maybePromptResume() }, 900L)
-        }
-    }
-
-    /** 冷启动「继续上次」提示：默认焦点在否；是 → 用 SP 的当前行（onPause 已写 flags/bgm）恢复。 */
-    private fun maybePromptResume() {
-        if (!debugBuild) return   // 正式包不弹"继续上次"（用户要求；仅调试构建保留）
-        // 验收脚本用 --ei fastboot 1 直开标题；此时不弹，避免挡住标题/读档自动验收
-        if (intent?.getIntExtra("fastboot", 0) == 1) return
-        if (titleMode != true || renderer.titleStateName() == null) return
-        val sp = getSharedPreferences("save", 0)
-        val rr = readResume()
-        val sc = rr?.first ?: sp.getString("scene", "") ?: ""
-        val liNow = rr?.second ?: sp.getInt("li", -1)
-        if (sc.isBlank() || liNow < 0) return
-        runCatching {
-            renderer.setDialogTestText("检测到上次未完成的进度。\n是否继续上次的位置？")
-            renderer.setDialogYesNo("YESNO_INIT", focusNo = false) { r ->
-                runCatching { renderer.setDialogTestText(null) }
-                if (r == 1) ui.post { resumeFromSp() }
-                else log("resume prompt → 否（留在标题）")
-            }
-            view.requestRender()
-        }
-    }
-
-    private fun resumeFromSp() {
-        val sp = getSharedPreferences("save", 0)
-        val rr = readResume()
-        val sc = rr?.first ?: sp.getString("scene", "") ?: ""
-        if (sc.isBlank()) return
-        val fl = sp.getString("flags", null)
-        if (fl != null) applyFlags(fl)
-        exitTitleForGame()
-        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
-        curBgm = ""
-        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
-        pendingBgm = rr?.third ?: (sp.getString("bgm", "") ?: "")
-        pendingLi = rr?.second ?: sp.getInt("li", -1)
-        pendingScene = sc
-        log("resume prompt → 继续上次 " + sc + "#" + pendingLi)
-        beginGame()
+        // EX677 G："继续上次"提示（调试用 cleanTitle/resume）已删；冷启动/回标题都停卡片（PC 同）
     }
 
     /** PC playTitleBgm()：起 pm_bgm048，并 setFileReaded(TITLEBGM)；卡片/菜单共用，幂等 */
@@ -2957,7 +2890,6 @@ class MainActivity : AppCompatActivity() {
             beginGame()
         }
         item("开始新游戏") {
-            getSharedPreferences("save", 0).edit().clear().apply()
             Flow.resetSlot()
             runCatching { ScheduleStore.initFlag0() }   // PC initFlag0：sys sc/costume 拷回本局 + 9 根置 15
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
@@ -2983,113 +2915,8 @@ class MainActivity : AppCompatActivity() {
         log("title shown hasSave=" + hasSave)
     }
 
-    /**
-     * 导入 PC 的「已读 / 解锁」表（`Android/tools/make_unlocks.js` 产物）：
-     *  · rdfile 400 位 → 193 个已读资源名（事件 CG / BGM / 影片）
-     *  · rdscene 800 条 → 620 个场景的已读文本数（下标 ↔ scenelist.list[i]，已验证 0 条越界）
-     *  · sysflag0 → 19 个全局解锁位（diary/movie/scn_end/costume…）
-     * 只在本地还没有这些数据时导一次，之后以本地存档为准。
-     */
-    private fun loadUnlocks() {
-        try {
-            // 全新存档：不导入 PC 存档（否则 rdfile/rdscene/sysflag 一上来就是"通关过的"状态）
-            if (freshSave) {
-                renderer.setSceneReaded(sceneReaded)
-                log("unlocks: fresh=1 → 跳过 unlocks.json 导入（rdfile/rdscene/sysflag 全空）")
-                return
-            }
-            // 2026-10-27：**包内不再放默认存档**（unlocks.json / resume.json 已删除）。
-            // 全局属性只从 save/0000 来；这里只保留"如果包里有旧文件就导入"的兼容路径。
-            val text = runCatching {
-                assets.open("unlocks.json").bufferedReader().use { it.readText() }
-            }.getOrNull()
-            if (text == null) {
-                renderer.setSceneReaded(sceneReaded)
-                log("unlocks: 包内无 unlocks.json（默认存档已移除）→ 只用 save/0000/SP")
-                return
-            }
-            val j = JSONObject(text)
-            val rd = j.optJSONArray("readedFiles")
-            if (rd != null && Flow.readed.isEmpty()) for (i in 0 until rd.length()) {
-                val e = rd.opt(i)
-                val name = if (e is JSONObject) e.optString("name", "") else e?.toString() ?: ""
-                if (name.isNotEmpty()) Flow.readed.add(name)
-            }
-            val sc = j.optJSONObject("scenes")
-            if (sc != null) for (k in sc.keys()) {
-                val o = sc.getJSONObject(k)
-                sceneReaded[k] = intArrayOf(o.optInt("s", 0), o.optInt("t", 0))
-            }
-            // 回想（MEMORY/DIARY）的解锁判据查的是 **rdscene**（场景已读文本数），不是 rdfile
-            // （`ReplayModeFunction.isCgView`，system.nut:1286-1318 + `isSceneReaded` savesystem.nut:949-952）。
-            // 渲染器要这份表才能判 `isCgOpen`（StageRenderer.sceneReadedAt）。
-            renderer.setSceneReaded(sceneReaded)
-            val fl = j.optJSONObject("flags")
-            if (fl != null) for (k in fl.keys()) {
-                val key = "sys_" + k
-                val v = fl.getDouble(k)
-                val cur = Flow.sys[key]
-                // 只补「值为 0、解锁表非 0」的全局位：旧版本的 flags JSON 里这些键存在但值是 0，
-                // 老写法 containsKey 会直接跳过 ⇒ 升级后 costume/album/movie/diary/scn_end/sc*
-                // 全变 0（写 systemdata 时丢解锁）。sc* 日程是 4 bit 状态，目前没有日程 UI 会改它，
-                // 所以也按补种处理；接日程玩法后要改成"按状态合并"。
-                val monotonic = k == "costume_00" || k == "isla" || k == "diary_00" || k == "movie_00" ||
-                        k.startsWith("album_") || k.startsWith("movie_") || k.startsWith("diary_") ||
-                        k.startsWith("scn_end_") || k.matches(Regex("sc[1-5]_[0-9]{2}"))
-                if (cur == null || (cur == 0.0 && v != 0.0 && monotonic)) Flow.sys[key] = v
-            }
-            // 文字速度与自动间隔：引擎 envplayer.nut:3227/3228
-            //   chStep   = (1 - textSpeed) * 50      → 每字毫秒
-            //   autoWait = (1 - autoSpeed) * 2000    → 自动模式等待
-            val cfg = j.optJSONObject("config")
-            if (cfg != null) {
-                val ts = cfg.optDouble("textSpeed", 0.6)
-                val aspeed = cfg.optDouble("autoSpeed", 0.4)
-                // EX441：下限放到 **0**（PC 的 6 档最快档就是 0ms = 整句瞬显），上限 50/2000 就是 PC 的两端
-                val ms = Math.round((1.0 - ts) * 50.0).coerceIn(0L, 50L)
-                setMsPerChar = ms
-                renderer.setMsPerChar(ms)
-                autoWaitMs = Math.round((1.0 - aspeed) * 2000.0).coerceIn(0L, 2000L)
-                // 音量：不按 PC 配置设会削波（语音+BGM+SE 叠加），听起来就是爆音
-                val vb = cfg.optDouble("bgmVolume", 0.6).toFloat()
-                val vs = cfg.optDouble("seVolume", 0.6).toFloat()
-                val vv = cfg.optDouble("voiceVolume", 0.6).toFloat()
-                setVolMovie = cfg.optDouble("movieVolume", 0.6).toFloat()
-                for (i in 1..9) voiceLevels["voiceMainChar$i"] = cfg.optDouble("voiceMainChar$i", 2.0 / 3.0).toFloat()
-                voiceLevels["voiceSubMChar"] = cfg.optDouble("voiceSubMChar", 2.0 / 3.0).toFloat()
-                voiceLevels["voiceSubFChar"] = cfg.optDouble("voiceSubFChar", 2.0 / 3.0).toFloat()
-                // F2-4：CONFIG（save data）是音量的唯一权威。PC 音量只存 CONFIG（存档），
-                // 不应被 Android「settings」prefs 覆盖 —— 旧调试对话框写过 volBgm/volSe/volVoice，
-                // 会把 cfg 值盖掉（EX614：voice 被盖成 0.6 ⇒ 0.6×0.6=0.36）。
-                // EX441：**每字毫秒也不再从这里覆盖** —— 该存的是 CONFIG 的 textSpeed（6 档，PC 口径），
-                // 由 `applyConfigValue` 统一换算；旧调试对话框存过的 40/20/12 不是 PC 档位。
-                setMsPerChar = ms
-                setVolBgm = vb
-                setVolSe = vs
-                setVolVoice = vv
-                renderer.setMsPerChar(setMsPerChar)
-                AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice)
-                log("speed: msPerChar=" + setMsPerChar + " autoWait=" + autoWaitMs +
-                    " vol bgm=" + setVolBgm + " se=" + setVolSe + " voice=" + setVolVoice)
-            }
-            log("unlocks: files=" + Flow.readed.size + " scenes=" + sceneReaded.size + " flags=" + (fl?.length() ?: 0))
-        } catch (e: Throwable) { log("unlocks load failed: " + e) }
-    }
-
-    /**
-     * PC 存档 → 起点。resume.json 由 `Android/tools/make_resume.js` 生成：
-     * point = curPoint 标签 → texts 下标 → 烘焙行的 tx → li（见 docs/PC存档格式.md §五）。
-     */
-    private fun applyResume(): Boolean = try {
-        val j = JSONObject(assets.open("resume.json").bufferedReader().use { it.readText() })
-        val sc = j.optString("scene", "")
-        if (sc.isEmpty()) false else {
-            pendingScene = sc
-            pendingLi = j.optInt("li", -1)
-            log("resume applied " + sc + " #" + pendingLi + " verified=" + j.optBoolean("verified", false))
-            true
-        }
-    } catch (e: Throwable) { false }
+    // EX677 G：loadUnlocks（assets/unlocks.json 导入）与 applyResume（assets/resume.json）已删 ——
+    // 解锁/已读只从 save/0000（rdfile/rdscene/sysflag0）来；冷启动恒标题（无续玩）
 
     /** [[t0,d0],[t1,d1],…] → 扁平 FloatArray；没有就 null */
     private fun parseAx(a: JSONArray?): FloatArray? {
@@ -3560,7 +3387,7 @@ class MainActivity : AppCompatActivity() {
             ))
         }
         choiceMenuAllowed = items.any { it.jump }   // EX677 B：普通 jump 选项可开 ≡；无 jump（okigae 等）不可
-        renderer.choiceReadKeys = choiceReadSet
+        // EX677 G：已读橙只按 rdscene[sceneKey].select 位（PC getSelectReaded）计算，不再用 SP readchoice
         renderer.choiceHoverForce = (intent?.getIntExtra("chover", -1) ?: -1)
         renderer.setMsgWinHidden(true)   // EX676（R1/PC tag_msgoff）：选项显示期间隐藏消息窗（屏上正常态即无消息窗；捕获帧同态，不闪）
         renderer.openChoices(items)
@@ -3574,9 +3401,9 @@ class MainActivity : AppCompatActivity() {
         optionSaveSeq++
         optionSavePending = true
         ui.postDelayed(optionThumbRun, 560L)
-        // EX667/EX676：选项已读位 —— rdscene[sceneId].select |= 1<<idx（PC setSelectReaded）；先按当前 sceneReaded 位补 SP 集合
+        // EX677 G（PC setSelectReaded）：已读橙只按 rdscene[sceneKey].select 位（按 sceneKey+idx）→ 不用 SP readchoice
         val selBits0 = sceneReaded[sceneKey]?.getOrNull(0) ?: 0
-        if (selBits0 != 0) for (i in items.indices) if (((selBits0 shr i) and 1) != 0) choiceReadSet.add(items[i].readKey())
+        renderer.choiceReadKeys = items.indices.filter { i -> ((selBits0 shr i) and 1) != 0 }.map { items[it].readKey() }.toSet()
     }
 
     /** EX502：点中选项面板的某一行 → 存档 bit0 + 跳转（与旧 Button 版同一语义） */
@@ -3595,12 +3422,7 @@ class MainActivity : AppCompatActivity() {
         waitingChoice = false
         // EX667 ⑤c（PC 5894-5897 next.selidx）：所选行号 0..（留在本场景）/离开时入史；未选场景 -1
         curSelIdx = idx
-        // EX518：登记"这个选项选过" → 下次显示为已读橙；EX581 用 readKey（无跳转项按文案区分）
-        runCatching {
-            choiceReadSet.add(row.readKey())
-            getSharedPreferences("save", 0).edit().putStringSet("readchoice", choiceReadSet.toHashSet()).apply()
-        }
-        // EX676（PC setSelectReaded）：rdscene[sceneId].select |= 1<<idx 入 systemdata（读档/跨设备也认；SP readchoice 保留兼容）
+        // EX677 G：已读橙只写 rdscene[sceneKey].select 位（PC setSelectReaded；读档/跨设备也认）；SP readchoice 已删
         runCatching {
             val rec0 = sceneReaded[sceneKey]
             val sel0 = rec0?.getOrNull(0) ?: 0
@@ -4094,6 +3916,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tapAt(vx: Float, vy: Float) {
+        if (renderer.screenPanelDbg) log("tapAt " + vx.toInt() + "," + vy.toInt() + " saveLoad=" + renderer.saveLoadOpen() + " uiBusy=" + renderer.uiBusy())
         // EX544（用户：「弹窗显示时还能点到下面的系统面板」）：弹窗是**模态**。
         // 弹窗自己的点击在 DOWN 分支就处理完了（`dialogHitResult` → `dialogPick`），
         // 这里必须整段吞掉 —— 否则 UP 会继续走下面的面板/菜单命中（实机就是这样点到系统菜单的）。
@@ -5011,14 +4834,8 @@ class MainActivity : AppCompatActivity() {
             //  见 override.nut:6845-6848 / 6892-6907）。这里改成走 GL 面板，
             // **不再用自制设置弹窗**（原来那条 `showSettings()` 只剩调试菜单里那个入口）。
             "config" -> {
-                // 值落盘：SharedPreferences（键前缀 cfg.）。脚本自己不落盘（规格 §7），
-                // 我们落自己的设置存储并实时生效（音量→分组音量、文字速度→setMsPerChar 等效实现）。
+                // EX677 G：CONFIG 值来自 save/0000（cfgRaw）；cfgSink 在 onCreate 已接（改内存+cfgRaw，关闭时 sysSave 写 0000）
                 renderer.configInit()
-                val sp = getSharedPreferences("plamemo_config", MODE_PRIVATE)
-                StageRenderer.cfgSink = { k, v ->
-                    sp.edit().putFloat("cfg." + k, v).apply()
-                    applyConfigValue(k, v)
-                }
                 // EX297（用户："进入 help 的黑屏速度不对，直接套用进入 extra 的黑屏曲线"）：
                 // 原来这里是 setTitle(null) + openTitlePanel 两步**同帧**做 —— 菜单瞬间消失、黑屏
                 // "啪"一下出现，和 EXTRA 那种 32 帧（8/255 每帧）淡到黑再接面板的观感不一致。
@@ -5381,8 +5198,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startGameNew() {
-        getSharedPreferences("save", 0).edit().clear().apply()
-        // 只清本局 flags；全局的 readed/sys/medals（PC 的 rdfile/sysflag0）必须保留
+        // EX677 G：SharedPreferences 已删；只清本局 flags（全局 readed/sys = save/0000 的 rdfile/sysflag0 保留）
         Flow.resetSlot()
         runCatching { ScheduleStore.initFlag0() }   // PC initFlag0：sys sc/costume 拷回本局 + 9 根置 15
         // EX667 ⑤c：新游戏 → 槽 playTime 0 + 本次；本周目起点空（loadScene 首场景置）；场景史清空（当前场景不进史）
@@ -5672,10 +5488,7 @@ class MainActivity : AppCompatActivity() {
         dvGen++      // EX579：换句 ⇒ 上一句的 delayrun 定时全部作废
         // 在影片 early-return 之前消费：否则 previewStage 的时刻会留到影片后的下一句
         val previewT0 = stagePreviewT0; stagePreviewT0 = 0L
-        // 先只记位置（影片行会 early return，位置也得留住）；BGM 与标志在函数末尾一起写
-        getSharedPreferences("save", 0).edit().putString("scene", sceneKey).putInt("li", i)
-            .putBoolean("cleanTitle", false).apply()
-        writeResume(sceneKey, i, curBgm, "line")
+        // EX677 G：不再逐行写 SP/resume（PC 无逐行存档）；位置只在内存（li）
         val mv = o.optString("mv", "")
         if (mv.isNotEmpty()) { playMovie(mv); return }
         // 背景是【数组】：stage/layer 全部图层，已按 zpos 降序（老数据是字符串，兼容）
@@ -5839,10 +5652,7 @@ class MainActivity : AppCompatActivity() {
             val vn = o.optString("vn", "")
             pool.execute { playVoice(v, vols, vn, g) }
         }
-        // 逐行存档：位置 + 当前 BGM + 全部标志（进程被系统冻结/杀死时 onPause 不一定跑得到）
-        getSharedPreferences("save", 0).edit()
-            .putString("scene", sceneKey).putInt("li", i).putString("bgm", curBgm).apply()
-        saveFlags()
+        // EX677 G：逐行 SP/flags 写已删（PC 无逐行存档；要保留进度只能靠自动档/手动档）
         maybeSweep(i)
     }
 
@@ -6089,7 +5899,48 @@ class MainActivity : AppCompatActivity() {
     /** EX442：系统菜单刚派发过一个动作（子层关掉时用来判断"菜单本来就开着"） */
     private var sysMenuActPending = false
 
+    /** EX677 G：按 backup schema 类型把 config 值归一成写 0000 的形式（I8/I32→Int、F32→Float） */
+    private fun cfgRawValue(k: String, v: Float): Any {
+        val t = runCatching { saveStore.fields("config").firstOrNull { it.name == k }?.type }.getOrNull()
+        return if (t == PcSave.TYPES.F32 || t == null) v.coerceIn(0f, 1f) else Math.round(v.coerceIn(0f, 1f)).toInt()
+    }
+    /** EX677 G：从 save/0000 config（缺失键用 configDefaults）装 cfgRaw；缺 autoSaveMode → 1（configDefaults）。
+     *  F32 读回 Float 原样、I8/I32 读回 Int → CONFIG 打开/关闭不改值时写回 0000 字节不变。 */
+    private fun loadCfgRaw(sys: Map<String, Any?>?) {
+        cfgRaw.clear()
+        val types = runCatching { saveStore.fields("config").associate { it.name to it.type } }.getOrDefault(emptyMap())
+        val cfg = sys?.get("config") as? Map<*, *>
+        for ((k, dv) in saveStore.configDefaults) {
+            val t = types[k]
+            val raw = cfg?.get(k)
+            cfgRaw[k] = when {
+                raw is Number && t == PcSave.TYPES.F32 -> raw.toFloat()
+                raw is Number -> raw.toInt()
+                raw is Boolean -> if (raw) 1 else 0
+                t == PcSave.TYPES.F32 -> (dv as? Number)?.toFloat() ?: 0f
+                else -> (dv as? Number)?.toInt() ?: if (dv == true) 1 else 0
+            }
+        }
+        cfgRawReady = true
+        log("config raw: " + cfgRaw.size + " 键 autoSaveMode=" + cfgRaw["autoSaveMode"] +
+            " textSpeed=" + cfgRaw["textSpeed"] + " autoSpeed=" + cfgRaw["autoSpeed"] +
+            " bgmVolume=" + cfgRaw["bgmVolume"] + " voiceVolume=" + cfgRaw["voiceVolume"])
+    }
+    /** EX677 G：读 0000/读档后重载 config（PC：config 在 systemdata；读档先读 0000 → 设置随之生效） */
+    private fun reloadConfigFromSystem(sys: Map<String, Any?>?) {
+        runCatching {
+            loadCfgRaw(sys)
+            val n = renderer.configApplySaved()
+            for ((k, v) in renderer.configValues()) applyConfigValue(k, v)
+            log("config 重载(0000): " + n + " 键（生效 msPerChar=" + setMsPerChar + " autoWait=" + autoWaitMs +
+                " vol bgm=" + setVolBgm + " se=" + setVolSe + " voice=" + setVolVoice + "）")
+        }.onFailure { log("config 重载失败: " + it) }
+    }
+    private fun cfgNum(k: String): Float = (cfgRaw[k] as? Number)?.toFloat() ?: 0f
+
     private fun applyConfigValue(k: String, v: Float) {
+        // CONFIG 面板里改值才算 dirty（启动/接续重载不算）：只有 titlePanelName==config 且面板打开时？
+        // 注意：reloadConfigFromSystem 在 CONFIG 面板开着时不会跑；保留原判据（面板名 config 时标脏）
         if (renderer.titlePanelName() == "config") cfgDirtySinceOpen = true
         when (k) {
             "textSpeed" -> {
@@ -6097,14 +5948,12 @@ class MainActivity : AppCompatActivity() {
                 // 最快档是 **0** —— 以前 coerceIn(4,120) 把它截成 4ms，永远比 PC 慢一点。
                 setMsPerChar = Math.round((1f - v) * 50f).toLong().coerceIn(0L, 50L)
                 renderer.setMsPerChar(setMsPerChar)
-                getSharedPreferences("settings", 0).edit().putLong("msPerChar", setMsPerChar).apply()
                 log("config→ textSpeed " + v + " ⇒ msPerChar=" + setMsPerChar)
             }
             "autoSpeed" -> {
                 // EX441：PC 的 autoWait = (1-autoSpeed)*2000，6 档 {2000,1600,1200,800,400,0}，
                 // 最快档 0ms（PC 里 <=0 按 1ms 走）。以前下限 200ms 把最快档顶掉了。
                 autoWaitMs = Math.round((1f - v) * 2000f).toLong().coerceIn(0L, 2000L)
-                getSharedPreferences("settings", 0).edit().putLong("autoWaitMs", autoWaitMs).apply()
                 log("config→ autoSpeed " + v + " ⇒ autoWait=" + autoWaitMs)
             }
             "bgmVolume" -> { setVolBgm = v; AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice) }
@@ -6296,56 +6145,8 @@ class MainActivity : AppCompatActivity() {
         exo = null
     }
 
-    // ---------------- 存档：位置 + 游戏标志 ----------------
-
-    /**
-     * 存档状态 = 游戏标志（f.xxx）+ 系统标志（scn_end / costume）+ 已读表 + 勋章 + 路线结局。
-     * 只存 scene+li 的话，读档后所有分支条件都会退回默认值。
-     * 格式：{"game":{...},"sys":{...},"readed":[...],"medals":[...],"routeEnd":n}
-     * 兼容旧存档：没有 "game" 键就按「扁平的游戏标志」读。
-     */
-    /** 当前所有存档状态序列化成 JSON（自动存档与手动槽位共用） */
-    private fun flagsJson(): String {
-        val o = JSONObject()
-        val g = JSONObject(); for ((k, v) in Flow.game) g.put(k, v); o.put("game", g)
-        val st = JSONObject(); for ((k, v) in Flow.str) st.put(k, v); o.put("str", st)
-        val sy = JSONObject(); for ((k, v) in Flow.sys) sy.put(k, v); o.put("sys", sy)
-        val rd = JSONArray(); for (x in Flow.readed) rd.put(x); o.put("readed", rd)
-        val md = JSONArray(); for (x in Flow.medals) md.put(x); o.put("medals", md)
-        o.put("routeEnd", Flow.routeEnd)
-        return o.toString()
-    }
-
-    private fun saveFlags() {
-        getSharedPreferences("save", 0).edit().putString("flags", flagsJson()).apply()
-        // 自动存档也留一张缩略图（每 20 行一次，避免每句都 readPixels）
-        if (li % 20 == 12) captureThumb("slot0")   // 避开刚切场景那一帧（常常还是黑的）
-        if (li % 20 == 13) log("audio underrun=" + AudioPlayer.underrunCount())   // BGM 欠载计数（爆音的一个客观指标）
-        log("save flags game=" + Flow.game.size + " sys=" + Flow.sys.size + " readed=" + Flow.readed.size + " medals=" + Flow.medals.size)
-    }
-
-    private fun loadFlags() {
-        val s = getSharedPreferences("save", 0).getString("flags", null) ?: return
-        applyFlags(s)
-    }
-
-    private fun applyFlags(s: String) {
-        Flow.resetAll()
-        runCatching {
-            val o = JSONObject(s)
-            if (o.has("game")) {
-                val g = o.optJSONObject("game"); if (g != null) for (k in g.keys()) Flow.game[k] = g.getDouble(k)
-                val st = o.optJSONObject("str"); if (st != null) for (k in st.keys()) Flow.str[k] = st.getString(k)
-                val sy = o.optJSONObject("sys"); if (sy != null) for (k in sy.keys()) Flow.sys[k] = sy.getDouble(k)
-                val rd = o.optJSONArray("readed"); if (rd != null) for (i in 0 until rd.length()) Flow.readed.add(rd.getString(i))
-                val md = o.optJSONArray("medals"); if (md != null) for (i in 0 until md.length()) Flow.medals.add(md.getString(i))
-                Flow.routeEnd = o.optInt("routeEnd", -1)
-            } else {
-                for (k in o.keys()) Flow.game[k] = o.getDouble(k)
-            }
-            log("load flags game=" + Flow.game.size + " sys=" + Flow.sys.size + " readed=" + Flow.readed.size + " medals=" + Flow.medals.size)
-        }
-    }
+    // EX677 G：SP flags 序列化（flagsJson/saveFlags/loadFlags/applyFlags）已删 ——
+    // 状态权威 = save/0000+0001：本局 flags 由 GameSave.apply / applySystemMerged 重建；medal 仅内存（PC 本机不持久化）
 
     // ---------------- 存档槽位（自动 + 3 个手动） ----------------
 
@@ -6372,6 +6173,10 @@ class MainActivity : AppCompatActivity() {
         val cfg = (sys["config"] as? Map<*, *>) ?: return 1
         val m = (cfg["autoSaveMode"] as? Number)?.toInt() ?: -1
         if (m in 0..3) return m
+        // EX677 G：旧 0000 缺 autoSaveMode 且连三个布尔位都没有 → PC configDefaults autoSaveMode=1（仅 select）；
+        // 有布尔位（PC 旧档）→ 按位解码
+        val hasBool = cfg.containsKey("autoSaveSelect") || cfg.containsKey("autoSaveScene") || cfg.containsKey("autoSaveEvent")
+        if (!hasBool) return 1
         val sel = (cfg["autoSaveSelect"] as? Number)?.toInt() ?: 0
         val scn = (cfg["autoSaveScene"] as? Number)?.toInt() ?: 0
         val ev = (cfg["autoSaveEvent"] as? Number)?.toInt() ?: 0
@@ -6456,7 +6261,9 @@ class MainActivity : AppCompatActivity() {
     /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
     private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null, quick: Map<String, Any?>? = null) {
         val base = runCatching { saveStore.readSystem() }.getOrNull()
-        saveStore.writeSystem(GameSave.system(saveStore, base, sysPlaySeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
+        // EX677 G：cfgRaw（save/0000 config 51 键原值 + CONFIG 改动）整表写回；未改的键保持读回值 → 字节不变
+        saveStore.writeSystem(GameSave.system(saveStore, base, sysPlaySeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick,
+            if (cfgRawReady) cfgRaw else null))
         // EX418（用户拍板）：**写档后不刷新 ISLA 解锁**。这条以前是 "EXTRA/CONFIG/房间/存档面板退出后徽章消失"
         // 的直接触发点：刚写完盘、`Flow.sys` 还没重新装配，读到不含 scn_end 的表就判成"未通关"。
         // 现在改由"读系统数据"那条路统一刷（applySystemMerged），退出这些界面不再重算。
@@ -6563,10 +6370,30 @@ class MainActivity : AppCompatActivity() {
 
     /** EX677 F（PC getMotionFocus/motFcs）：SAVE/LOAD 打开/刷新页时预选槽 = (lastSave-1)%6（非 lastSave 页=0）；只高亮不触发点击 */
     private fun applyPanelFocus(pageNo: Int) {
-        val focus = if (pageNo == lastSavePage()) lastSaveFocus() else 0
+        // EX677 G/F（PC getMotionFocus）：手动 SAVE/LOAD：page==lastSavePage → (lastSave-1)%6；QUICKLOAD(10..19)：
+        // point=autopoint-1（<0 → 探 slot59 可读→59 否则 0）→ point%6；其余页 → 0
+        val focus = when {
+            pageNo >= 10 -> quickLoadFocus()
+            pageNo == lastSavePage() -> lastSaveFocus()
+            else -> 0
+        }
         renderer.clearSaveSlotSelect()
         renderer.setSaveSlotSelect(focus, 2f)
-        log("panel focus: page=" + (pageNo.coerceIn(0, 9) + 1) + "/10 focus=" + (focus + 1) + " (lastSave page=" + (lastSavePage() + 1) + ")")
+        log("panel focus: page=" + (if (pageNo >= 10) pageNo - 9 else pageNo.coerceIn(0, 9) + 1) + "/10 focus=" + (focus + 1) +
+            " (" + (if (pageNo >= 10) "quick autopoint" else "lastSave page=" + (lastSavePage() + 1)) + ")")
+    }
+    /** EX677 G/F（PC MyQuickLoad.fileStart 7890-7924）：QUICKLOAD 焦点 = point%6（point=autopoint-1；<0 探 slot59） */
+    private fun quickLoadFocus(): Int {
+        val sys = runCatching { saveStore.readSystem() }.getOrNull() ?: return 0
+        val t0 = sys["title0"] as? Map<*, *> ?: return 0
+        var ap = (t0["autopoint"] as? Number)?.toInt() ?: 0
+        if (ap !in 0 until 60) ap = 0
+        var point = ap - 1
+        if (point < 0) {
+            val s59 = runCatching { saveStore.readSlot(19, 5) }.getOrNull()
+            point = if (s59 != null && !s59.empty) 59 else 0
+        }
+        return ((point % PcSave.PAGE_SIZE) + PcSave.PAGE_SIZE) % PcSave.PAGE_SIZE
     }
     /** EX677 F：lastSave 槽焦点 = (lastSave-1)%6 */
     private fun lastSaveFocus(): Int {
@@ -6691,7 +6518,6 @@ class MainActivity : AppCompatActivity() {
         pendingBgm = ""
         pendingLi = targetLi(key, tx)
         pendingLoadedPoint = s.point
-        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave quick load page=" + s.page + " idx=" + s.index +
                 " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
@@ -6738,6 +6564,8 @@ class MainActivity : AppCompatActivity() {
         val oldScenes = HashMap(sceneReaded)
         val oldSys = HashMap(Flow.sys)
         GameSave.applySystem(saveStore, sys, sceneReaded)
+        // EX677 G（PC：config 在 systemdata，读档先读 0000）→ 读档/读系统数据后 config 重载并生效
+        reloadConfigFromSystem(sys)
         Flow.readed.addAll(oldReaded)
         for ((k, v) in oldScenes) {
             val cur = sceneReaded[k]
@@ -6811,50 +6639,15 @@ class MainActivity : AppCompatActivity() {
         log("title → game（读档入口）")
     }
 
-    /**
-     * 独立 resume 档（审查项 4）：filesDir/session/resume.json，与 PC 的 save/0000+0001 完全分离。
-     * 只存"上次行位置 + BGM + 时间/原因"；完整 flags 仍在 SP/自动档里，冷启动提示优先读它。
-     */
-    private fun sessionFile() = java.io.File(filesDir, "session/resume.json")
-
-    private fun writeResume(scene: String, line: Int, bgm: String, reason: String) {
-        if (scene.isBlank() || line < 0) return
-        runCatching {
-            val f = sessionFile()
-            f.parentFile?.mkdirs()
-            val o = org.json.JSONObject()
-                .put("version", 1).put("scene", scene).put("li", line).put("bgm", bgm)
-                .put("savedAt", System.currentTimeMillis()).put("reason", reason)
-            val tmp = java.io.File(f.parentFile, "resume.json.tmp")
-            tmp.writeText(o.toString())
-            if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
-        }
-    }
-
-    private fun readResume(): Triple<String, Int, String>? = runCatching {
-        val f = sessionFile()
-        if (!f.exists() || f.length() == 0L) return@runCatching null
-        val o = org.json.JSONObject(f.readText())
-        val sc = o.optString("scene", "")
-        val li2 = o.optInt("li", -1)
-        if (o.optInt("version", 0) != 1 || sc.isBlank() || li2 < 0) return@runCatching null
-        Triple(sc, li2, o.optString("bgm", ""))
-    }.getOrNull()
-
-    /** 读档后立刻把"当前行指针 + flags"写进 SP：读档后马上被杀也不会回到旧档（审查项 4）。 */
-    private fun markLoadedPointer(key: String, p: Int) {
-        getSharedPreferences("save", 0).edit()
-            .putString("scene", key).putInt("li", p).putString("bgm", "")
-            .putBoolean("cleanTitle", false).apply()
-        saveFlags()
-    }
+    // EX677 G：session/resume.json（writeResume/readResume）与 markLoadedPointer（SP 指针/flags）已删 —— 无逐行/挂起续玩（PC 同；冷启动恒标题）
 
     private fun loadSlot(i: Int) {
-        if (i == 0) { if (loadAutoFromPc()) return; loadSlotSp(0); return }
+        if (i == 0) { if (loadAutoFromPc()) return; android.widget.Toast.makeText(this, "没有自动存档", android.widget.Toast.LENGTH_SHORT).show(); return }
         val s = runCatching { saveStore.readSlot(0, i - 1) }.getOrNull()
         if (s == null || s.empty) {
             android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return
         }
+        runCatching { if (renderer.sysMenuOpen()) renderer.closeSysMenuNow() }
         exitTitleForGame()
         applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
@@ -6866,7 +6659,6 @@ class MainActivity : AppCompatActivity() {
         pendingBgm = ""                 // [G] PC 格式里没有 BGM 字段，loadScene 用 bgmBefore(li) 回扫
         pendingLi = targetLi(key, tx)
         pendingLoadedPoint = s.point
-        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
         // task-51 B5 调试：--ei loadslot N --ei saveafter 1 → 读档 3.2s 后回存同一槽（PC 0001 push→load→save 逐字节用；仅调试）
@@ -6880,6 +6672,9 @@ class MainActivity : AppCompatActivity() {
             android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
+        // EX677 G：读档前把系统菜单收干净（游戏内 菜单→LOAD/QUICKLOAD 读档后 sysMenuOn 残留 → 之后 BACK 会先「关」看不见的菜单）；
+        // PC 读档 = exitGame 直接进场景（菜单不保留）。
+        runCatching { if (renderer.sysMenuOpen()) { renderer.closeSysMenuNow(); log("load: close sysmenu (was open under panel)") } }
         exitTitleForGame()
         applySystemMerged(runCatching { saveStore.readSystem() }.getOrNull())
         val (key, tx) = GameSave.apply(saveStore, s.gd, sceneReaded)
@@ -6891,9 +6686,9 @@ class MainActivity : AppCompatActivity() {
         pendingBgm = ""
         pendingLi = targetLi(key, tx)
         pendingLoadedPoint = s.point
-        runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load page=" + page + " slot=" + slot + " " + key + " point=" + s.point + " tx=" + tx)
         loadScene(key)
+        ui.post { updateSysBtn(); view.requestRender() }
     }
 
     private fun loadAutoFromPc(): Boolean {
@@ -6909,47 +6704,13 @@ class MainActivity : AppCompatActivity() {
             pendingBgm = ""
             pendingLi = targetLi(key, tx)
             pendingLoadedPoint = s.point
-            runCatching { markLoadedPointer(key, pendingLi) }
-            log("PcSave load auto " + key + " point=" + s.point + " tx=" + tx)
+                log("PcSave load auto " + key + " point=" + s.point + " tx=" + tx)
             loadScene(key)
             true
         }.getOrDefault(false)
     }
 
-    /** 旧 SharedPreferences 存档的读法（自动存档的兼容回退；手动槽位已改走 PC 格式） */
-    private fun loadSlotSp(i: Int) {
-        val sp = getSharedPreferences("save", 0)
-        val sc: String
-        val li2: Int
-        val bgm: String
-        val fl: String?
-        if (i == 0) {
-            sc = sp.getString("scene", "") ?: ""
-            li2 = sp.getInt("li", -1)
-            bgm = sp.getString("bgm", "") ?: ""
-            fl = sp.getString("flags", null)
-        } else {
-            sc = sp.getString("slot" + i + "_scene", "") ?: ""
-            li2 = sp.getInt("slot" + i + "_li", -1)
-            bgm = sp.getString("slot" + i + "_bgm", "") ?: ""
-            fl = sp.getString("slot" + i + "_flags", null)
-        }
-        if (sc.isNullOrBlank()) { android.widget.Toast.makeText(this, "这个槽位是空的", android.widget.Toast.LENGTH_SHORT).show(); return }
-        exitTitleForGame()
-        if (fl != null) applyFlags(fl)
-        // EX667 ⑤c：旧 SP 档无 playTime/start/history → 槽基 0、起点由 loadScene 首场景置、场景史清空
-        gamePlayBaseSec = 0; playSessionT0 = SystemClock.elapsedRealtime(); playStartKey = ""
-        sceneHist.clear(); curHistEntry = null; curSelIdx = -1
-        if (::titleOverlay.isInitialized) titleOverlay.visibility = View.GONE
-        curBgm = ""
-        AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
-        pendingBgm = bgm
-        pendingLi = li2
-        pendingLoadedPoint = -1
-        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", false).apply()
-        log("load slot(SP) " + i + " " + sc + "#" + li2)
-        loadScene(sc)
-    }
+    // EX677 G：loadSlotSp（旧 SP 档回退）已删 —— 旧 Android SP 档不可读（用户接受）；读档只认 PC 格式 save/0000+0001
 
     /**
      * 自动存档（10 页 × 6 = 60 个轮转槽；PC doAutoSave no = autopoint，见 savesystem.nut:3219-3269）。
@@ -7188,9 +6949,8 @@ class MainActivity : AppCompatActivity() {
         view.requestRender()          // RENDERMODE_WHEN_DIRTY：不请求就不会出帧，回调也就不会来
     }
 
-    /** 设置：文字速度 + 三条总线音量。点一行就在候选值里循环，改完立刻生效并存盘。 */
+    /** 设置（调试弹窗，标题 legacy overlay 用）：文字速度 + 三条总线音量。EX677 G：SP 已删，只改内存生效。 */
     private fun showSettings() {
-        val sp = getSharedPreferences("settings", 0)
         val speeds = longArrayOf(40L, 20L, 12L)
         val speedNames = arrayOf("慢", "标准", "快")
         val vols = floatArrayOf(0f, 0.25f, 0.5f, 0.6f, 0.75f, 1f)
@@ -7216,8 +6976,6 @@ class MainActivity : AppCompatActivity() {
                     2 -> if (debugBuild) setVolSe = vols[(volIdx(setVolSe) + 1) % vols.size]
                     3 -> if (debugBuild) setVolVoice = vols[(volIdx(setVolVoice) + 1) % vols.size]
                 }
-                sp.edit().putLong("msPerChar", setMsPerChar)
-                    .putFloat("volBgm", setVolBgm).putFloat("volSe", setVolSe).putFloat("volVoice", setVolVoice).apply()
                 renderer.setMsPerChar(setMsPerChar)
                 AudioPlayer.setVolumes(setVolBgm, setVolSe, setVolVoice)
                 log("settings: msPerChar=" + setMsPerChar + " bgm=" + setVolBgm + " se=" + setVolSe + " voice=" + setVolVoice)
@@ -7319,10 +7077,6 @@ class MainActivity : AppCompatActivity() {
     // 长按 420ms 进入 skip；松手退出。**是否跳过未读**由既有的 `skipAll = cfg.skipMode!=0` 决定，
     // 这里只负责"长按 = 开快进"这一件事。
     private var skipHeld = false
-    /** EX518：已选过的选项键（`s|g`）—— PC 用 `getSelectReaded` 判断，已读的选项文字画成橙色 `0xFFFFC788` */
-    private val choiceReadSet: MutableSet<String> by lazy {
-        getSharedPreferences("save", 0).getStringSet("readchoice", emptySet())!!.toMutableSet()
-    }
     private val longPressSkip = Runnable {
         if (renderer.skinshipOpen() || renderer.backlogOpen() || renderer.choicesOpen() ||
             renderer.sysMenuOpen() || renderer.titlePanelOpen() || renderer.saveLoadOpen()) return@Runnable
@@ -7476,7 +7230,10 @@ class MainActivity : AppCompatActivity() {
                 // 走和 EXTRA/标题同一条"淡到黑 → 黑里切场景 → 内容就绪再淡出"的转场。
                 renderer.startFade(hold = { renderer.contentReady() }, downFrames = 24f, why = "load") {
                     renderer.clearScreen()
-                    loadSlotPage(page, slot)
+                    // EX677 G（crash 修复）：fade 回调在 GL 线程；读到「落在选项点」的档时 loadSlotPage→loadScene→showChoices
+                    // 会碰 View（choices.removeAllViews）→ CalledFromWrongThreadException 崩溃（r95e 实测，PC 读选项档会重显选项）。
+                    // 统一 post 回 UI 线程执行；黑罩 hold 等 contentReady 再淡出。
+                    ui.post { loadSlotPage(page, slot) }
                 }
             } else {
                 log("load panel: 槽 " + abs + " 取消读取（留在面板）")
@@ -9994,8 +9751,7 @@ class MainActivity : AppCompatActivity() {
         // 再 QUICK LOAD 只能回到旧检查点（审查项 4）。
         autoSavePaused()
         runCatching { writeSystemData() }
-        writeResume(sceneKey, li, curBgm, "backToTitle")
-        getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
+        // EX677 G：不再写 resume/cleanTitle（SP 已删；冷启动恒标题）
         AudioPlayer.stopVoice()
         AudioPlayer.stopBgm(300)
         renderer.clearScreen()
@@ -10343,18 +10099,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        // onPause 之后再用 onStop 兜一次（部分机型/进程回收只保证走到 onStop）；同一槽覆盖，不推进 autopoint。
-        if (!titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
-            runCatching { saveFlags(); writeResume(sceneKey, li, curBgm, "stop") }
-        }
+        // EX677 G：onStop 的 SP flags/resume 写已删（PC 无挂起写；进度只在自动档/手动档）
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
-            !titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
-            runCatching { saveFlags(); writeResume(sceneKey, li, curBgm, "trim") }
-        }
+        // EX677 G：onTrimMemory 的 SP 写已删（同上）
     }
 
     override fun onPause() {
@@ -10368,22 +10118,8 @@ class MainActivity : AppCompatActivity() {
             gapPausedLeft = (gapEndAt - android.os.SystemClock.uptimeMillis()).coerceAtLeast(1L)
             ui.removeCallbacks(gapRunnable)
         }
-        if (titleMode) {
-            getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
-        } else if (inSkinship && skinRoomResumeKey != null) {
-            // 房间内挂起：不写旧 ADV 场景的自动档（否则恢复会回到进房前的旧行）；
-            // SP 指针写房间伪键，冷启动"继续上次"重进房间（审查项 4）。
-            getSharedPreferences("save", 0).edit()
-                .putString("scene", skinRoomResumeKey).putInt("li", 0).putString("bgm", "")
-                .putBoolean("cleanTitle", false).apply()
-            writeResume(skinRoomResumeKey!!, 0, "", "room")
-        } else {
-            getSharedPreferences("save", 0).edit()
-                .putString("scene", sceneKey).putInt("li", li).putString("bgm", curBgm)
-                .putBoolean("cleanTitle", false).apply()
-            writeResume(sceneKey, li, curBgm, "pause")
-        }
-        saveFlags()
+        // EX677 G：onPause 不再写 SP（scene/li/bgm/flags/cleanTitle/resume 全删）—— PC 无挂起写；
+        // 强杀/切后台只保留上次自动档/手动档（EX677 A 已去 onPause/onStop 自动存）。
         // EX677 A：挂起写已去掉（PC 无 onPause/onStop 自动存; 旧 Android 额外）
         // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
         PerfMode.setPlaying(this, false)

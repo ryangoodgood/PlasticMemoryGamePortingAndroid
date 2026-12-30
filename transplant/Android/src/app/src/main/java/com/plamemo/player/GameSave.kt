@@ -183,11 +183,15 @@ object GameSave {
         cfg: Cfg,
         autopoint: Int? = null,
         lastSave: Int? = null,
-        quick: Map<String, Any?>? = null
+        quick: Map<String, Any?>? = null,
+        /** EX677 G：save/0000 config 51 键原始值（读回值 + CONFIG 改动；I8/I32→Int、F32→Float）。null=不动 base */
+        rawCfg: Map<String, Any?>? = null
     ): LinkedHashMap<String, Any?> {
         val sys = base ?: LinkedHashMap()
         val config = nested(sys, "config")
         for ((k, v) in store.configDefaults) if (!config.containsKey(k)) config[k] = v
+        // EX677 G（PC sysSave：config 整表按当前值写）：cfgRaw 覆盖 51 键；CONFIG 打开/关闭未改值 → 与读回值同字节
+        if (rawCfg != null) for ((k, v) in rawCfg) if (k.isNotEmpty()) config[k] = v
         config["bgmVolume"] = cfg.bgmVolume
         config["seVolume"] = cfg.seVolume
         config["sysseVolume"] = cfg.seVolume
