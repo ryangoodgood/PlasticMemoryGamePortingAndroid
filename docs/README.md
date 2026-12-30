@@ -1,5 +1,8 @@
 # docs/
 
+- [R39_ex676_review.md](R39_ex676_review.md) - EX676 复核（选项自动档/FBO-PixelCopy 捕获、history、60 档、语义差异；终审初判需修 M1/M2 -> 复核稿）
+- [R39_ex676_pc_save_history.md](R39_ex676_pc_save_history.md) - EX676 PC 侧只读研究（缩略图捕获层/自动档/手动 60/history/差异清单）
+- [R39_ex676_save_early.md](R39_ex676_save_early.md) - EX676 WIP 早期审（B1/B2 blocker 等）
 - [R38_ex675_review.md](R38_ex675_review.md) - EX675 复核（masked-B 拆 pass、青白、自然淡出、colorFilter 2x 泄漏白闪；含 full EX674 复现）
 - [R37_ex674_review.md](R37_ex674_review.md) - EX674 复核（中心环离屏合成 A=a0/premul 不钳；ring_2 L1 2x；出区跟手+500ms 定时器；含对 R36/R37 出区口径更正）
 - [R37_pc_fx_logic.md](R37_pc_fx_logic.md) - PC 触摸/长按/拖出/FX 层序与混合字节语义独立分析（analyst）

@@ -219,3 +219,41 @@
 - EX675 通过；可合并 main（附记录）；debug lite 88BC886B458C8A21B6405ECC870011AE / 442,099,123；log local/device=88BC886B ✓；工作树干净。
 - 核过：masked-B（nAl>0→N+B unclamped/B=0；nAl==0→B-only premul≤bAl；B 先 N 后不重叠无 B 双计）✓；⑤ 局部 fxPaintOne+canvasPaint 仅 null+入口/末尾复位、2× 仍生效 ✓；④ stop(false) 路径（DOWN resetSkinshipDragFx；出区 timer/MOVE、CANCEL、UP 出区 false；同区 UP true）✓；实证：r89_overlap/rel_t6/rel_t12 目视四散 2× 可见、中心青白无白雾盘；tap dark 白核+青蓝晕；tap white core (199,240,255) vs PC (208,255,255)；reviewer 独立统计 r89_ui_1..7 档位脸区全部 155.3/26.3%=基线（无闪帧）、R 区同值；out#1 手指环→timer→fxL drag n=29→后续无环（≤0.38s 淡尽）；UP 出区无 fuki/effect；accept 7/7、crash 0B、recents clean；notes EX675 节齐。
 - 记录（非阻塞）：④ 可选补 stop 后 ~0.15s 残环帧；release 仍立即清（PC aligned）；over 白 G 低 ~15；masked-B 亮底略暗；0082/0081 t≥10 极淡；premul>A 依赖 HWUI；**full 长按拖动 4s 连拍 r88_holddrag_5..7 桌面/黑/回房异常待查**（crash 空/无 FATAL/他轮未复现；建议 full 实测抓 logcat/window 事件）；GL 回退 FX 未显示待查；hold 5s wall-clock；release 位置；emulator 未复测；承 R31–R37。
+
+
+## EX676（用户 10:05 四项；分支 temp/ex676-save @ c208ba9；commit f2679c6；emulator AVD Medium_Phone_API_37.0 = 本轮实测机；平板锁屏无法解锁 → full 复核待 Lead/用户）
+- ① 选项缩略图（PC 口径：手动=capture(9) 纯舞台；自动/快速档=getSaveScreenCapture；选项自动档 onFirstSelectShow(5162-5170) 首显 show 完存一次，条件 (startPoint==null||curPoint>startPoint) && autoSaveMode&1；PC 自动档样本 10_00/17_00：0 行选项节点 *dummyselect1、point=1、text=空、target=*dummyselect1；gamedata0 无 options 字段，靠 storage/target/point 重放到选项）：
+  - 修：StageRenderer captureSceneFbo(keepChoices,cb)：FBO(960×544) 或非 FBO 整屏（按 stageRectPx 裁舞台）读回；捕获帧按 capM 隐藏 msgwin/sysMenu/titlePanel/saveload/backlog/dialog/help/badge/blacktrans；keepChoices=2 保留 pm_envselect；=1 纯场景。
+  - MainActivity：showChoices → setMsgWinHidden(true)（PC tag_msgoff；屏上正常态即无消息窗，捕获同态不闪）→ openChoices → 560ms（show 30f≈500ms 播完）后 optionThumbRun：若 sceneStartPc>=0 && curPointPc()<=sceneStartPc → skip（读档落在选项点不存）；否则 captureSceneThumb(true)（场景+选项）→ autoSavePc(rgb)（单次写盘）；pickChoice 取消未完成自动存、不再 autoSavePc（不烘 exp）；选后 setMsgWinHidden(false)。
+  - sceneStartPc：loadScene 进入场景 = 读档落点 point（pendingLoadedPoint，loadSlot/loadSlotPage/loadAuto/quickload/quickdata 设）否则 -1（null：fresh/nexts）；curPointPc：0 行选项节点=1，否则 pointAt(末行 tx)。
+  - autoSavePc：允许 0 行选项节点（lines==0 && waitingChoice/sel>0）；choiceNode 时 pointOverride=1、textOverride=""；makeGamedata/GameSave.gamedata 支持覆写。
+  - endScene：场景尾带 sel 或 next 是 0 行选项节点 → 不存（由选项首显存一格；避免一次选项两格）；普通场景切换仍存（Android 额外，item4）。
+  - 手动/QUICKSAVE：lastCrispThumb 主路径（纯场景）；无缓存 fallback 改 captureSceneThumb(false) FBO 纯场景。
+  - 实测（emulator；r91 首测 build 9C70B272，在 endScene 门/crop 之前的 89BB511C 复测见下）：skip 至 pm01_04 选项（pm01_04|*start → *dummyselect1 0 行节点）：log choices open n=2 → option autosave: show 30f done → capture scene+options & write (curPoint=1 > startPoint=-1) → captureSceneFbo req mode=2 → PcSave auto savedata_10.bin idx=1 scene=pm01_04.txt|*dummyselect1 → option autosave: write page=10 idx=1 point=1 thumb=scene+options；savedata_10 slot1 解码：storage=pm01_04.txt target=*dummyselect1 point=1 text=空 start=pm01_04.txt|*start historyCount=1（离开 *start 入史）autopoint=2；缩略图 r91_emudata_10_s1_4x.png = 立绘+两条选项条（与 PC 10_00/17_00 同构；首测含黑边因 fbo=false 读整屏 → 已改 crop stageRectPx，复测见下）；r91_choice_live.png 实拍选项屏=场景+两条选项条、无消息窗/无菜单（R1 ✓）。
+  - 待复测/未做（最新 89BB511C）：crop 后缩略图无黑边（r91c/d 复测）；endScene 门后一次选项只占 1 格；读 PC 10_00 档→不新增自动槽/autopoint 不变；手动 60（savepage=9/savedata_09/lastSave=60）实测；history 23 条 load→save 实测（静态：gamedata 只写 sceneHist，adopt 后不 push，不 +1）。
+- ② history：去 pushSceneHistory last-same dedupe → 无条件 append（回环/重复进同场景也追加）；cap 50 removeAt(0)；adopt 置 curHistEntry=null、loadScene 不 push（读档→存/读→存 不 +1）；PC 23/36/5 条档 load→save 实测待跑；historyRemoveMap 本作空不实现；回跳截断（PC getHistoryInfo clear→resizeHistory）未实现（记录）。
+- ③ 手动档 60：静态核已完整 10×6（PcSave.MANUAL_PAGES=10/AUTO=10、PAGE_SIZE=6、AUTO_START=60、savedata_%02d、applyLoadPage 10 页环绕、onSaveSlotTap/onLoadSlotTap(page,slot)、doSaveAt(page,slot,absSlot)、putSlot(page,slot)、refreshSlotThumbs(page)/pushSaveLoadTexts(page)、QUICKLOAD 10..19）→ 修 PC 口径：openLoadPanel/openSavePanel 默认 page=-1 → lastSavePage()=((lastSave-1)/6)（title LOAD/系统菜单 SAVE/LOAD/游戏内存档按钮传 -1；显式 page 调试照旧）；QUICKLOAD 初始页=(autopoint-1)/6（apNext==0 探 slot59 可读→页9 否则页0）——PC PACKMODE=1（savedata_10..19 每页 6 槽）下 MyQuickLoad.fileStart 7905-7923 即此口径；analyst 的页0=最新逻辑 6 槽属 PACKMODE=0 路径，本作不适用（记录）。残留：pcSlotInfo 无调用者（死代码 page0）；saveSlot/loadSlot 旧 1..6 调试口写死 page0（仅 --ei saveslot/loadslot/slotdlg）；--ei savepage 确实开 SAVE 页（MA 2227-2230）；焦点预选（PC motFcs=(last-1)%6 / quick=point%6）未做；lastSave 写 absSlot=page*6+slot+1（=PC setLastSave no+1）✓；实测待跑。
+- ④ 语义清单（精简；Lead 结合 analyst R39 汇总；【建议】）：
+  1) autoSaveMode 位（PC 实档 default=1 仅 select；2=+scene 3=+event）：Android 无存档位，选项总是存；scene-end 无 sel 仍存、onPause/onStop 挂起写 advance=false 仍写（PC 无挂起写）→ Android 额外【请用户定：是否按 PC 关掉 scene/onPause 自动存】。
+  2) 选项自动档时机：show 完(≈500ms) 一次；curPoint>startPoint（读档落选项不存）已做；exp 在选后（不烘）✓。
+  3) 选项点手动档：PC 普通选项可开菜单（key12→cmdSysMenu，先 hide select/msg）→ 手动=纯场景；Android ≡ 在 choicesOpen 隐藏→选项点手动不可达【记录/可选】。
+  4) 缩略图：选项自动=场景+选项 ✓；手动/QUICKSAVE=纯场景（lastCrispThumb/FBO fallback）；场景自动/onPause 仍 lastThumbRgb（可能旧帧/含消息窗；PC 场景自动=新场景首屏 capture；event/日程档 PC 13_04/14_00 含日程 UI，Android openScheduleFallback pick 时用旧 lastThumbRgb、无 startPoint 守卫）【需一致：后续可改】。
+  5) history：removeMap 空；无条件 append/cap50/读档不 +1 ✓；回跳截断未做；adopt 只重建 8 场景回想（PC 全 50/按需）【记录】；backlog 400 行 vs PC 50 场景/3 行截断【记录】。
+  6) playTime：本轮已拆：gamedata=槽基准+会话；systemdata sysflag.playTime=全局累计（sysPlaySeconds：启动读全局基+会话）→ 对齐 PC【已对齐】。
+  7) rdscene.select：本轮选项选择写 sceneReaded[sceneKey].select |= 1<<idx 并入 systemdata（writeSystemData），SP readchoice 保留兼容；showChoices 按 select 位补 choiceReadSet【已对齐 PC setSelectReaded】。
+  8) curSelIdx/history.selidx（离开场景时当前所选，未选 -1）✓；当前场景不入史 ✓。
+  9) 手动档打开页=lastSave/6 ✓；焦点预选未做（记录）；QUICKLOAD 页=(autopoint-1)/6+apNext==0 探 59 ✓。
+  10) 空 hist 覆盖旧槽：Android hist 空时保留旧记录（不写 0）；PC 按当前 history 写（0）【待用户定/记录】。
+  11) 读档重建 sceneHist：adopt 全部 hist、回想只重放 takeLast(8)（当前场景到最后读点）；PC 全 50/按需【记录】。
+  12) Android SP 额外：resume 续玩/cleanTitle/medal/readchoice（兼容）/BGM 恢复；PC 无等价【可不必/记录】。
+  13) quickdata：cmdQuickSave 无 UI 调用者（PC 同 QUICKSAVE=cmdAutoSave）；quickdata 兼容读保留【可不必】。
+  14) 其它（已对齐/记录）：timeOrigin=-1、cur/arg 保留不覆盖（jump 不走 cur/arg）、未知字段保留、rdscene/rdfile 位保留（rdfile 400 位、rdscene 800 项）、config 1ULP/voiceETC、scene id 映射、单行 3 行截断、emulator 实测（平板未测）。
+
+### EX676 缩略图捕获迭代记录（emulator；最终代码状态 f067b4d / lite 927295F26F35503E509718310E95D259 / 442,106,575）
+- ① f2679c6：非 FBO 帧内读默认帧缓冲 + stageRect 裁 → 带选项但黑带/偏暗（r91e_cmp：缩略图 vs 实拍舞台裁切 MAE 66.7）。
+- ② B88EE204（强制 FBO 单帧）：960x544 fromFbo=true 但黑底无背景（r91e_cmp 上）。③ f0f565b：强制 FBO + 1 帧预热（未验证）。
+- ④ 4d3cb82（deferred read：下一帧开头读上一帧缓冲）：实测黑（mean≈7；r91l_cmp；默认帧缓冲 swap 后不保留）。
+- ⑤ f067b4d（PixelCopy(SurfaceView) 当前呈现帧 → 裁 stageRect → rgbOf；不动渲染/不隐藏屏上内容/不写 lastCrispThumb）：**代码已编译并装 emulator，但 r91m/r91n/r91o 三轮未触发**（emulator 导航时序：tap 中心 → 命中 title card/menu bg；长按 skipall 未进 NEW GAME；最后 emulator 自身进入 Android Updating 竖屏界面不稳定）→ 无 PixelCopy 日志/result，未验证；期望输出=实屏（r91k_choice_live.png 的选项屏：场景+两条选项条；裁 [247,1,1905,1079] → 178x100）。
+- 已实测（与缩略图无关、多 build 一致）：fresh 选项自动档只写 1 格 + 字段同 PC 10_00（point=1/text=''/target=*dummyselect1/historyCount=1/autopoint 推进；endScene 门 next 选项节点不存/pick 不存）；选项屏无消息窗无菜单（r91k_choice_live.png）；accept PASS 0 项（r91_accept.log，f0f565b）；crash 0B（r91_crash.log）。
+- 未测：PixelCopy 缩略图；读 PC 10_00 不新增自动槽/autopoint 不变；history 23 条 load→save 不+1/回环追加；手动 60（savepage=9/savedata_09/lastSave=60/重开页；仅 --ei savepanel 1 --ei savepage 9 日志 page=10/10）；连拍无闪；playTime/rdscene.select 读回；M1 BACK→TITLE→消息窗；full 新包/平板。
+- 后续建议：优先在平板（真机默认帧缓冲行为与 emulator 不同）用 PixelCopy 版复核；若仍异常，备选：强制 fboOn 默认开（EX326 原设计）+ 读 sceneFbId 正常帧；或保存时同步 PixelCopy 到 bitmap 再写档（当前已是异步 PixelCopy→rgbOf）。
