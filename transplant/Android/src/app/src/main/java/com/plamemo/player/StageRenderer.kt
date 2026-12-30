@@ -18074,13 +18074,15 @@ class StageRenderer(
                 outPixN[i] = (nAl shl 24) or (b shl 16) or (g shl 8) or r
                 outPixB[i] = 0
             } else {
-                // Pass2（仅 N.alpha==0 像素，**按 N 遮罩**防与 Pass1 重叠区 B 双计）：A_add=bAl；premul=B（合法 ≤A_add）
+                // Pass2（仅 N.alpha==0 像素，**按 N 遮罩**防与 Pass1 重叠区 B 双计）：EX678 改为**真 ADD 近似**：
+                // A=0、premul=B=straight*alpha（不钳 A；HWUI 保留 premul>A，SRC_OVER 时 out=B+dst*(1-0)=dst+B => 与 PC ADD 同式，
+                // 不再像旧版 A=bAl 那样做 SRC_OVER 遮住/压暗底图与四散环）；亮底 clamp 到白与 PC 同。
                 outPixN[i] = 0
                 if (bAl > 0) {
-                    var r = (bR * bAl + 127) / 255; if (r > bAl) r = bAl
-                    var g = (bG * bAl + 127) / 255; if (g > bAl) g = bAl
-                    var b = (bB * bAl + 127) / 255; if (b > bAl) b = bAl
-                    outPixB[i] = (bAl shl 24) or (b shl 16) or (g shl 8) or r
+                    var r = (bR * bAl + 127) / 255; if (r > 255) r = 255
+                    var g = (bG * bAl + 127) / 255; if (g > 255) g = 255
+                    var b = (bB * bAl + 127) / 255; if (b > 255) b = 255
+                    outPixB[i] = (b shl 16) or (g shl 8) or r
                 } else outPixB[i] = 0
             }
         }
