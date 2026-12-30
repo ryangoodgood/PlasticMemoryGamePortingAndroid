@@ -29,3 +29,20 @@
 - 已有产物待汇总：r109 m0/m2/m3（0=无自动/QUICKLOAD 空 r109_m0_quickload_empty.png；2=*start 首行；3=event fl&8，多块见 M1）；CONFIG 往返（r105/r106/r108/r108b）；PC 0000 config 重载；旧 0000 缺 autoSaveMode→1。
 - 未闭合：读 PC 10_00→进选项不新增/autopoint 不变（代码 skip + r97/r104 自存；PC 实档待测）；23 条 load→立即存不 +1 + 回环追加；空 hist 写 0/[]；未知 id/flags 合成档；手动 60（page9/55..60/lastSave=60/重开页；r97 仅 lastSave=2）；连拍无闪；EX675/676 回归（accept 7/7/crash 0B/recents/FX）；full 平板。
 - 终签条件：M1/M2 修（或明确记录不改）+ M6 notes 修正 + H 上述实测 → 我出 R40 终签。
+
+
+---
+
+## 附：R40 终签（HEAD f0a5175；2026-12-30 16:25）—— 通过；可合并 main（附记录）
+
+- 对象：temp/ex677-pc-parity @ f0a5175（链 7d45034→8f54960→dc97cb7→1553971→7f594d6→cb8ef0a→746e724→f0a5175）；f0a5175 = 仅 MainActivity +23/−15：M1 event curEvent 按 fl&8 块（非 fl 行复位；fl&8 行无论 mode 置位）+ M2 autoSaveModePc 读 cfgRaw（未就绪退回盘）、档位 1/2/3→位 1/3/7、显式非法→布尔位（缺键/cfgRaw 就绪→1）；调用点 and 1/and 2/and 4 按位掩码语义正确（此前 2/3 档 and 4 恒 0 → mode3 event 不触发，已修）。M1/M2 审=通过。
+- M6 采纳：PC 正常 UI 无回想回跳（MyHistoryModeFunction 点行=voice；exitProc return true；openHistory 返回 "" 非整数 → cmdHistory 整数分支不可达；historyJump 无调用者；goToHistory 仅 cmdPrev 调试菜单/interruptPrevJump）→ Android 不做=对齐；回跳截断不适用；notes L295 + analyst R40 L73/76 已更正。
+- 证据（已核）：accept flat 7/7（r110 lite f0a5175 / r113 full；r111 为旧包不计）；PC 10_00 选项档 load → option autosave: skip (curPoint=1 <= startPoint=1)、无新增自动槽、autopoint 11 不变；23 条档 load→saveafter → historyCount 23→23（非 24）、slot1 36 保留、autopoint 11 不变、lastSave=1（=PC 槽+1）；full pm-player-full-EX677.apk = 1,621,410,303 B / ADF8D6D684FCB691B8B030ACFDC95D5E，平板 MD5 匹配、title 正常（r112_full_title.png）、crash buffer 空、recents clean；G config 往返（r105_pc_sys/r105_pc_rt/r106_sys_after_close 同 MD5 cf626dbf469a = 开/关 CONFIG 字节不变；r108b 改值写盘 hash 不同；r109 m0/m2/m3）；E 50 场景 811 行/18 select 行/46+15ms、B BACK 全过（r93/r93b/r104）、C 手动纯舞台（r93f/r96）+选项 PixelCopy（r92 mean=120.3）、F 焦点（r97/r104）。
+- 未闭合/记录（非阻塞，已入 notes L294；合并/docs 时保留）：
+  1) 空 hist→0/[] 实测、未知 id/flags 合成档实测未逐项（代码：gamedata 恒按 sceneHist 写 0/[]；adopt 未知 scene 跳过；flags raw 保留——静态核通过）。
+  2) autoSaveMode 2/3（event 多块 16 场景/最多 5 块）仅 m0/m2/m3 产物+代码，未逐块实测（M1 已按 PC 每 fl&8 块）；60 槽 page9 槽 55..60 存/读+重开页、连拍无闪（scene/event/schedule/option/manual/quick）、EX675/676 逐项回归未跑（accept flat 7/7 覆盖 flat/skinship 路径；SR 改动未触及 drawFx/星/彩虹渲染——静态核；建议后续补一次 FX 视觉回归）。
+  3) M3 scene auto text/point 细节（PC doText 之前 vs Android 首行文本/point；mode2 手改档）；M4 scene/event 缩略图当前屏（上句 msg/首行转场/黑→兜底旧；mode2/3 手改档）；M5 HUD 手动/快存无菜单 fallback 当前屏（含 msg）；M7 Gallery 仍读 assets/unlocks.json（包内无→全锁，未改；PC EXTRA 不依赖）；M8 stale 注释；M9 schedule BACK 无动作（守卫拦菜单；okigae/skinship=关选项）。
+  4) 旧设备 readchoice 已读色丢（旧档无 rdscene.select；记录/可接受）；medals 仅内存（PC 本地档不存；重装丢失，记录）；emulator 未用（不稳）；平板原 0000 已恢复、测试档清理。
+  5) EX676/R39：其未闭合项（PC 10_00 不新增、23 条 load→save、手动纯舞台缩略图、accept、PC 选项档 skip、PixelCopy 平板 r92）已在本轮覆盖 → R39 可随 R40 一并关闭；仍余：手动 60 page9/55..60、连拍无闪（同上 2）。
+- 文档/notes 同步（Lead）：notes L288 旧“缺功能（记录）…待 analyst 确认”建议改为 M6 措辞（L295 已给）；补 f0a5175 终签/未闭合清单/证据 hash；docs 同步后合并 main。
+- 终判：EX677（f0a5175；lite f0a5175 / full ADF8D6D684FCB691B8B030ACFDC95D5E）—— 通过；可合并 main（附记录）；无需修（未闭合项如上，不阻塞）。承 R31–R39。
