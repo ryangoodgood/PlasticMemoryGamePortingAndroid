@@ -6355,16 +6355,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    /** EX676：FBO 离屏抓帧 → 178×100 RGB24（keepChoices=true=场景+选项条；false=纯场景，隐藏全部 UI） */
+    /** EX676 M2 终案（Lead/PixelCopy）：直接抓 SurfaceView 当前**呈现帧**（=实屏 GL：场景+选项条；≡/菜单是 overlay View 不入内），
+     *  按 stageRectPx 裁舞台 → 178×100 RGB24。不强制捕获 draw、不隐藏屏上内容、不依赖 GL readPixels（emulator 默认帧缓冲/强制 FBO 均不可靠）。
+     *  keepChoices=true=选项自动档（当前屏=场景+选项条）；false=手动/QUICKSAVE 兜底（正常屏；主路径仍 lastCrispThumb 纯舞台）。 */
     private fun captureSceneThumb(keepChoices: Boolean, cb: (ByteArray?) -> Unit) {
-        renderer.captureSceneFbo(keepChoices) { bmp ->
-            thumbPool.execute {
-                val rgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
-                if (rgb != null && !keepChoices) lastThumbRgb = rgb
-                ui.post { cb(rgb) }
-            }
-        }
-        view.requestRender()
+        val w = view.width; val h = view.height
+        if (w <= 0 || h <= 0 || android.os.Build.VERSION.SDK_INT < 24) { cb(null); return }
+        runCatching {
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(view, bmp, { result ->
+                if (result != android.view.PixelCopy.SUCCESS) { log("PixelCopy fail result=" + result); cb(null); return@request }
+                thumbPool.execute {
+                    val rgb = runCatching {
+                        val sr = renderer.stageRectPx()
+                        val src = if (sr != null && sr[0] >= 0 && sr[1] >= 0 && sr[2] > 8 && sr[3] > 8 &&
+                            sr[0] + sr[2] <= w && sr[1] + sr[3] <= h)
+                            android.graphics.Bitmap.createBitmap(bmp, sr[0], sr[1], sr[2], sr[3]) else bmp
+                        saveStore.rgbOf(src)
+                    }.getOrNull()
+                    if (rgb != null && !keepChoices) lastThumbRgb = rgb
+                    log("PixelCopy thumb: " + w + "x" + h + " keepChoices=" + keepChoices + " rgb=" + (rgb?.size ?: -1))
+                    ui.post { cb(rgb) }
+                }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }.onFailure { log("PixelCopy request fail: " + it); cb(null) }
     }
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
     private fun captureSaveThumb(cb: (ByteArray?) -> Unit) {
