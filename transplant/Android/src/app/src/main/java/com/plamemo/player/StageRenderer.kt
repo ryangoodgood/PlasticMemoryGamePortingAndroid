@@ -128,6 +128,10 @@ class StageRenderer(
      */
     @Volatile private var capModeReq = 0          // 0=无 1=纯场景 2=场景+选项
     @Volatile private var capCbReq: ((android.graphics.Bitmap) -> Unit)? = null
+    // EX676：强制 FBO 捕获的第一帧只做 FBO 预热（首帧 FBO 里背景纹理/状态未齐 → 黑底），第二帧再读回
+    @Volatile private var capWarm = false
+    /** EX676：GL 线程请求下一帧的钩子（MainActivity 设 = { view.requestRender() }） */
+    @Volatile var nextFrameHook: (() -> Unit)? = null
     fun captureSceneFbo(keepChoices: Boolean, cb: (android.graphics.Bitmap) -> Unit) {
         capModeReq = if (keepChoices) 2 else 1
         capCbReq = cb
@@ -996,12 +1000,14 @@ class StageRenderer(
         // EX326：默认先画到 960×544 的 FBO（与 PC 同构的 1:1），最后一次性放大；`--ei fbo 0` 退回直画。
         // **小屋（skinship）不动**（用户 2026-11-14："小屋先不动，动其他的就行了"）：
         // 那一屏是 GL 背景 + 透明 WebView 角色 + overlay Canvas 三层合成，先保持原来的直画路径。
-        val useFbo = fboOn && !skinshipOpen() && flatView == null
+        // EX676：捕获合同帧（capModeReq!=0）强制走 960×544 FBO 路径（非 FBO 时默认帧缓冲读回与实屏不一致：黑带/构图偏）
+        val useFbo = (fboOn || capModeReq != 0) && !skinshipOpen() && flatView == null
         if (!useFbo) {
             tgtS = viewS; tgtX = viewX; tgtY = viewY
             sceneFbId = 0
             drawFrameInner(gl)
             maybeCaptureMenuSnap()
+            if (capModeReq != 0) nextFrameHook?.invoke()   // EX676：预热帧后再来一帧读回
             return
         }
         ensureFbo()
@@ -1012,6 +1018,7 @@ class StageRenderer(
         drawFrameInner(gl)
         maybeCaptureMenuSnap()      // EX553：在 FBO 还绑着、菜单/窗都没画的这一帧抓底板
         // EX465：把"FBO → 屏幕"这一趟也计时（quality 不变，只是量它）
+        if (capModeReq != 0) nextFrameHook?.invoke()   // EX676：预热帧后再来一帧读回（FBO 路径）
         val blitT0 = System.nanoTime()
         blitFbo()
         if (profOn) profAcc[2 + 0].let { } // 占位，保持结构清晰
@@ -1365,7 +1372,12 @@ class StageRenderer(
         if (profOn) { profMarkTo(3); profFlush(System.nanoTime() - t0Nanos) }
         recordFrame(t0)
         // ⑤' EX676：捕获合同帧（FBO 960×544 离屏读回，按 capM 隐藏 UI；纯场景/场景+选项）
-        if (capM != 0) {
+        // 第一帧（强制 FBO 首帧）只预热：不读、保留请求，请求下一帧再读（首帧 FBO 背景未齐 → 黑底）
+        if (capM != 0 && !capWarm) {
+            capWarm = true
+            AppLog.i("Plamemo", "captureSceneFbo warm frame (mode=" + capM + " fb=" + sceneFbId + ")")
+        } else if (capM != 0) {
+            capWarm = false
             capModeReq = 0
             val cb = capCbReq
             capCbReq = null
@@ -3996,7 +4008,7 @@ class StageRenderer(
         AppLog.i("Plamemo", "setScreen " + motion + "/" + state + " doc=" + (screenDoc != null))
     }
 
-    fun clearScreen() { screenStateName = null }
+    fun clearScreen() { screenStateName = null; setMsgWinHidden(false) }
 
     // ===== EX423：系统菜单（PC 在游戏里按 Del 打开的那一屏，#pm_systemmenu）=====
     // 数据：`SystemMenu` 有 normal/on/out 三态 + 8 个按钮子实例（BACKLOG/SAVE/LOAD/QUICKSAVE/
@@ -7887,6 +7899,7 @@ class StageRenderer(
     }
 
     fun closeChoices() {
+        setMsgWinHidden(false)   // EX676 M1：任何离开选项（pick/BACK/清屏）都恢复消息窗，避免 suppressMsgWin 泄漏
         if (choiceT0 == 0L || choiceClosing) return
         // EX550：顺序同上
         choiceCloseT0 = android.os.SystemClock.uptimeMillis()

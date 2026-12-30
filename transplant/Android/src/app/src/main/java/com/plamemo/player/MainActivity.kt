@@ -3145,6 +3145,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadScene(key: String) {
+        renderer.setMsgWinHidden(false)   // EX676 M1：换场/读档/新游戏恢复消息窗（防选项 BACK 后 suppressMsgWin 泄漏）
         // A7：剧本尾 evalstorage(f.to_skinship) → sel_skin_XX.ks 是占位场景；直接进艾拉房间（fromAdv）
         if (key.startsWith("sel_skin_")) {
             Flow.str["to_skinship"] = ""
@@ -3680,6 +3681,15 @@ class MainActivity : AppCompatActivity() {
         // 以前 BACK 会先关掉下面的 CONFIG 面板、把确认框静默丢弃。现在弹窗开着就吞掉 BACK。
         if (renderer.dialogOpen()) {
             log("back: 弹窗开着 → 吞掉（PC 的 YESNO 无 ESC 兜底）")
+            return
+        }
+        // EX676 M1（R1 副作用）：选项点 BACK → 关闭选项并恢复消息窗（PC 先 hide select；不直接开 sysmenu 盖在选项上）
+        if (renderer.choicesOpen()) {
+            waitingChoice = false
+            renderer.setMsgWinHidden(false)
+            renderer.closeChoices()
+            pacerKick(); view.requestRender()
+            log("back: choices open → closeChoices + restore msgwin（不直接开菜单）")
             return
         }
         // EX452：回想面板 —— BACK 直接关（PC 的 bt_back 也是 exitProc，override.nut:103）
@@ -5066,6 +5076,7 @@ class MainActivity : AppCompatActivity() {
         // EX507：这个回调是 GL 线程调进来的（drawSysMenu 尾部）⇒ **碰 View 必须 post 回 UI 线程**，
             // 否则 updateSysBtn 在 GL 线程改 visibility 会直接崩（2026-11-22 实测：toggleSysMenu→drawSysMenu 栈）。
             renderer.onSysMenuClosed = { ui.post { sysBtn?.alpha = 0.35f; updateSysBtn() } }
+    renderer.nextFrameHook = { view.requestRender() }   // EX676：捕获预热帧后再来一帧读回
         sysBtn?.alpha = 0.9f
         view.requestRender()
         log("sysmenu: open")
@@ -6752,6 +6763,11 @@ class MainActivity : AppCompatActivity() {
      * advance=false：只覆盖当前 autopoint 槽、不推进轮转 —— onPause / 回标题 / onStop 的"挂起"写入用它，
      * 否则每切一次后台就吃掉一个自动存档位，60 次覆盖整圈（审查项 4）。
      */
+    /** EX676：onPause/onStop/回标题挂起写 —— 选项点不写（避免 point=1/text 空/旧缩略图覆盖最新选项自动档；PC 无挂起写） */
+    private fun autoSavePaused() {
+        if (waitingChoice || renderer.choicesOpen()) { log("PcSave pause skip: choices open (EX676)"); return }
+        runCatching { autoSavePc(advance = false) }
+    }
     private fun autoSavePc(thumb: ByteArray? = lastThumbRgb, advance: Boolean = true): Pair<Int, Int>? {
         // EX676（R39 B1/B2）：0 行选项节点（*dummyselect1/sel_sche_*）也必须能写自动档：point=1、text=""（PC 自动档样本口径）
         val selN = scene?.optJSONArray("sel")?.length() ?: 0
@@ -9715,7 +9731,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { renderer.refreshIslaEnabled() }
         // 回标题前把当前行写进当前 autopoint 槽（不推进轮转），否则当前行只剩 SP、标题不读 SP，
         // 再 QUICK LOAD 只能回到旧检查点（审查项 4）。
-        runCatching { autoSavePc(advance = false) }
+        autoSavePaused()
         runCatching { writeSystemData() }
         writeResume(sceneKey, li, curBgm, "backToTitle")
         getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", true).apply()
@@ -10068,7 +10084,7 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         // onPause 之后再用 onStop 兜一次（部分机型/进程回收只保证走到 onStop）；同一槽覆盖，不推进 autopoint。
         if (!titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
-            runCatching { saveFlags(); autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "stop") }
+            runCatching { saveFlags(); if (!waitingChoice && !renderer.choicesOpen()) autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "stop") }
         }
     }
 
@@ -10076,7 +10092,7 @@ class MainActivity : AppCompatActivity() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
             !titleMode && !inSkinship && sceneKey.isNotBlank() && lines.length() > 0) {
-            runCatching { saveFlags(); autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "trim") }
+            runCatching { saveFlags(); if (!waitingChoice && !renderer.choicesOpen()) autoSavePc(advance = false); writeResume(sceneKey, li, curBgm, "trim") }
         }
     }
 
@@ -10107,7 +10123,7 @@ class MainActivity : AppCompatActivity() {
             writeResume(sceneKey, li, curBgm, "pause")
         }
         saveFlags()
-        if (!inSkinship) autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转（审查项 4）
+        if (!inSkinship && !waitingChoice && !renderer.choicesOpen()) autoSavePc(advance = false)      // 挂起写入：覆盖当前 autopoint 槽，不推进轮转；EX676：选项点跳过
         // EX566：进后台 = 报告 MODE_NONE（不要一直声称在游戏里）
         PerfMode.setPlaying(this, false)
         // EX467：进后台就停节拍器（不再每帧 requestRender），PC 也是 suspend 冻结
