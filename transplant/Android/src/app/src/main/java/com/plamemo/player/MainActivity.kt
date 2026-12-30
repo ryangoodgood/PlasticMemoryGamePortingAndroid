@@ -5195,19 +5195,8 @@ class MainActivity : AppCompatActivity() {
         renderer.sysMenuDisableMask = sysMenuDisableMask()   // EX614（F1-3）
 
         sysBtn?.visibility = View.GONE   // EX505：菜单开着不显示右上角按钮（PC 没有这颗）
-        // EX507：这个回调是 GL 线程调进来的（drawSysMenu 尾部）⇒ **碰 View 必须 post 回 UI 线程**，
-            // 否则 updateSysBtn 在 GL 线程改 visibility 会直接崩（2026-11-22 实测：toggleSysMenu→drawSysMenu 栈）。
-            renderer.onSysMenuClosed = { ui.post {
-        sysBtn?.alpha = 0.35f
-        // EX677 B：菜单关闭 → 若选项仍在（隐藏中）恢复选项面板（PC 关菜单 restore select）
-        if (waitingChoice && renderer.choicesHiddenByMenu) {
-            renderer.restoreChoicesAfterMenu(); view.requestRender(); log("choices: restore after menu close")
-            // 选项自动档 pending 若因菜单隐藏被打断（560ms 时选项被隐藏 → runnable 提前返回）→ 恢复后重调度一次；已存过(pending=false)不重存
-            if (optionSavePending) { ui.removeCallbacks(optionThumbRun); ui.postDelayed(optionThumbRun, 560L); log("option autosave: reschedule after menu close (pending) seq=" + optionSaveSeq) }
-        }
-        updateSysBtn()
-    } }
-    renderer.nextFrameHook = { view.requestRender() }   // EX676：捕获预热帧后再来一帧读回
+        // EX677 B：onSysMenuClosed 已在 openSysMenuWithChoices 里统一注册（→ onMenuClosedAfterChoice）；这里不再另写一份，避免两套恢复/重调度逻辑分叉
+        renderer.nextFrameHook = { view.requestRender() }   // EX676：捕获预热帧后再来一帧读回
         sysBtn?.alpha = 0.9f
         view.requestRender()
         log("sysmenu: open")

@@ -7978,7 +7978,7 @@ class StageRenderer(
     @Volatile var choiceHlOn = false
 
     /** EX677 B：菜单打开期间选项面板隐藏（choicesHiddenByMenu）→ choicesOpen()=false（否则 BACK 会重开菜单/菜单点击被选项吃掉） */
-    fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing && !choicesHiddenByMenu && !choicesHiddenByMenu
+    fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing && !choicesHiddenByMenu
     /** EX677 B（PC enterMsgMode(hideSelect)）：菜单打开期间隐藏选项面板（不取消选择；关菜单恢复） */
     @Volatile var choicesHiddenByMenu = false
 
