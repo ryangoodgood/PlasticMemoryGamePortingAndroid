@@ -132,10 +132,31 @@ class StageRenderer(
     @Volatile private var capWarm = false
     /** EX676：GL 线程请求下一帧的钩子（MainActivity 设 = { view.requestRender() }） */
     @Volatile var nextFrameHook: (() -> Unit)? = null
+    // EX676（Lead/reviewer M2 终案）：不强制捕获 draw、不隐藏屏上内容 —— 下一帧开头读**上一帧已呈现/已画完的缓冲**
+    // （FBO-on：sceneFbId 960×544 上一帧；非 FBO：默认帧缓冲上一帧 + stageRectPx 裁舞台）。选项屏在 560ms 请求前已稳定多帧
+    // → 读到的就是 场景+选项条（无消息窗/菜单）实屏；不闪、不黑底、不黑带。手动/QUICKSAVE 主路径仍 lastCrispThumb（纯舞台）。
+    @Volatile private var capReadPending = false
+    @Volatile private var capReadCb: ((android.graphics.Bitmap) -> Unit)? = null
     fun captureSceneFbo(keepChoices: Boolean, cb: (android.graphics.Bitmap) -> Unit) {
-        capModeReq = if (keepChoices) 2 else 1
-        capCbReq = cb
-        AppLog.i("Plamemo", "captureSceneFbo req mode=" + capModeReq + " fb=" + sceneFbId)
+        capReadCb = cb
+        capReadPending = true
+        AppLog.i("Plamemo", "captureSceneFbo req (deferred read) keepChoices=" + keepChoices + " fboOn=" + fboOn + " fb=" + sceneFbId)
+    }
+    /** 读当前绑定的帧缓冲（GL_RGBA，自下而上）→ ARGB Bitmap（翻转行） */
+    private fun readFbBitmap(w: Int, h: Int): android.graphics.Bitmap? {
+        if (w <= 0 || h <= 0) return null
+        val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        buf.rewind()
+        val px = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = ((y * w) + x) * 4
+            val r = buf.get(i).toInt() and 0xFF
+            val gg = buf.get(i + 1).toInt() and 0xFF
+            val b = buf.get(i + 2).toInt() and 0xFF
+            px[((h - 1 - y) * w) + x] = (0xFF shl 24) or (r shl 16) or (gg shl 8) or b
+        }
+        return android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
     }
 
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
@@ -997,11 +1018,37 @@ class StageRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        // EX676（M2）：捕获请求 → 在画新帧之前读上一帧（已画完/已呈现的缓冲；选项屏稳定多帧）
+        if (capReadPending) {
+            capReadPending = false
+            val cb = capReadCb
+            capReadCb = null
+            if (cb != null) runCatching {
+                val oldFb = sceneFbId
+                var bmp: android.graphics.Bitmap? = null
+                if (fboOn && oldFb != 0) {
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, oldFb)
+                    bmp = readFbBitmap(fboW, fboH)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                } else {
+                    val pb = readFbBitmap(surfW, surfH)
+                    if (pb != null) {
+                        val sr = stageRectPx()
+                        bmp = if (sr != null && sr[0] >= 0 && sr[1] >= 0 && sr[2] > 8 && sr[3] > 8 &&
+                            sr[0] + sr[2] <= surfW && sr[1] + sr[3] <= surfH)
+                            android.graphics.Bitmap.createBitmap(pb, sr[0], sr[1], sr[2], sr[3]) else pb
+                    }
+                }
+                if (bmp != null) {
+                    AppLog.i("Plamemo", "captureSceneFbo done (deferred) " + bmp.width + "x" + bmp.height + " fbo=" + (fboOn && oldFb != 0))
+                    cb(bmp)
+                }
+            }.onFailure { AppLog.i("Plamemo", "capture deferred fail: " + it) }
+        }
         // EX326：默认先画到 960×544 的 FBO（与 PC 同构的 1:1），最后一次性放大；`--ei fbo 0` 退回直画。
         // **小屋（skinship）不动**（用户 2026-11-14："小屋先不动，动其他的就行了"）：
         // 那一屏是 GL 背景 + 透明 WebView 角色 + overlay Canvas 三层合成，先保持原来的直画路径。
-        // EX676：捕获合同帧（capModeReq!=0）强制走 960×544 FBO 路径（非 FBO 时默认帧缓冲读回与实屏不一致：黑带/构图偏）
-        val useFbo = (fboOn || capModeReq != 0) && !skinshipOpen() && flatView == null
+        val useFbo = fboOn && !skinshipOpen() && flatView == null
         if (!useFbo) {
             tgtS = viewS; tgtX = viewX; tgtY = viewY
             sceneFbId = 0
