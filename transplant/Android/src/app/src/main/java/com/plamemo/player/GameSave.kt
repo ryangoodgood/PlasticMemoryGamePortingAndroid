@@ -79,7 +79,7 @@ object GameSave {
         run {
             val hs = ArrayList<Map<String, Any?>>(hist.size)
             for (e in hist) {
-                val id = if (e.sceneKey.isNotEmpty()) store.sceneKeys.indexOf(e.sceneKey) else e.rawSceneId
+                val id = store.sceneKeys.indexOf(e.sceneKey)
                 if (id < 0) continue
                 val fm = LinkedHashMap<String, Any?>()
                 e.rawFlags?.forEach { (fk, fv) -> if (fk != null) fm[fk.toString()] = fv }
@@ -92,7 +92,10 @@ object GameSave {
             gd["history"] = hs
         }
         gd["thumbnail"] = thumb ?: ByteArray(PcSave.THUMB_BYTES)
-        gd["flags"] = flagsOf(store)
+        val slotFlags = LinkedHashMap<String, Any?>()
+        (base?.get("flags") as? Map<*, *>)?.forEach { (k, v) -> if (k != null) slotFlags[k.toString()] = v }
+        for ((k, v) in flagsOf(store)) slotFlags[k] = v
+        gd["flags"] = slotFlags
         return gd
     }
 
@@ -328,12 +331,7 @@ object GameSave {
                 val rawFlags = HashMap<String, Any?>()
                 (m["flags"] as? Map<*, *>)?.forEach { (fk, fv) -> if (fk != null) rawFlags[fk.toString()] = fv }
                 val k = store.sceneKeys.getOrNull(id)
-                if (k == null) {
-                    // EX677 D②：未知 scene id → 保留原始 id/flags（读回原样写回；不参与回想重建）
-                    out.add(HistEntry("", (m["selidx"] as? Number)?.toInt() ?: 0, HashMap(), HashMap(), 0L,
-                        rawSceneId = id, rawFlags = rawFlags))
-                    continue
-                }
+                if (k == null) continue
                 val game = HashMap<String, Double>()
                 val str = HashMap<String, String>()
                 rawFlags.forEach { (name, fv) -> if (fv is String) str[name] = fv else game[name] = (fv as? Number)?.toDouble() ?: 0.0 }

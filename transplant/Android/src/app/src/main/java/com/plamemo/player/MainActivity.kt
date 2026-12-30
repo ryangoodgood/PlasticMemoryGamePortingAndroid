@@ -1,4 +1,4 @@
-﻿package com.plamemo.player
+package com.plamemo.player
 
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -3872,6 +3872,7 @@ class MainActivity : AppCompatActivity() {
         }
         // EX508（用户 2026-11-22：「adv 主线按返回开的是 title 的弹窗，不是要打开系统菜单的吗」）：
         // ADV 里 BACK = **打开系统菜单**（PC 的 Del 屏）；回标题的确认框只在菜单里点 TITLE 那一行才弹。
+        if (renderer.sysMenuOpen()) { closeSysMenuNow(); log("back: sysmenu open → close (restore choices on closed)"); return }
         if (!titleMode) {
             log("game: back → 系统菜单")
             openSysMenuWithChoices()
@@ -6874,6 +6875,8 @@ class MainActivity : AppCompatActivity() {
     private fun maybeSceneAutoSave(k: String, firstLi: Int) {
         if ((autoSaveModePc() and 2) == 0) return
         if (titleMode || sceneKey.isBlank()) return
+        if (!k.endsWith("|*start")) return
+        if (firstLi != 0) return
         val ls = lines
         if (ls.length() == 0) return
         val fli = firstLi.coerceIn(0, ls.length() - 1)
