@@ -6373,8 +6373,21 @@ class MainActivity : AppCompatActivity() {
                             android.graphics.Bitmap.createBitmap(bmp, sr[0], sr[1], sr[2], sr[3]) else bmp
                         saveStore.rgbOf(src)
                     }.getOrNull()
-                    if (rgb != null && !keepChoices) lastThumbRgb = rgb
-                    log("PixelCopy thumb: " + w + "x" + h + " keepChoices=" + keepChoices + " rgb=" + (rgb?.size ?: -1))
+                    // EX676 M2 安全兜底：PixelCopy 在部分环境可能只拿到黑/残帧（emulator 实测）；亮度不足则不用，退回上一张完整场景缩略图，绝不写黑图。
+                    val mean = if (rgb != null) {
+                        var s = 0L; var n = 0; var i = 0
+                        while (i + 2 < rgb.size) { s += (rgb[i].toInt() and 255) + (rgb[i + 1].toInt() and 255) + (rgb[i + 2].toInt() and 255); n += 3; i += 3 * 37 }
+                        if (n > 0) s.toDouble() / n else 0.0
+                    } else 0.0
+                    val good = rgb != null && mean >= 12.0
+                    if (!good) {
+                        val fb = if (keepChoices) lastThumbRgb else (renderer.lastCrispThumb ?: lastThumbRgb)
+                        log("PixelCopy thumb unusable mean=" + String.format(java.util.Locale.US, "%.1f", mean) + " -> fallback=" + (fb?.size ?: -1))
+                        ui.post { cb(fb) }
+                        return@execute
+                    }
+                    if (!keepChoices) lastThumbRgb = rgb
+                    log("PixelCopy thumb: " + w + "x" + h + " keepChoices=" + keepChoices + " rgb=" + (rgb?.size ?: -1) + " mean=" + String.format(java.util.Locale.US, "%.1f", mean))
                     ui.post { cb(rgb) }
                 }
             }, android.os.Handler(android.os.Looper.getMainLooper()))
