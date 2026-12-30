@@ -4316,15 +4316,13 @@ class StageRenderer(
     @Volatile var newSnapOk = false
 
     private fun drawSysMenu() {
-        // EX562/563：抓底板那一帧不画菜单行，但**把旧糊底铺上**（否则那一帧露游戏画面 ⇒ 亮度突变）
-        if (menuSnapHold > 0) {
-            if (menuSnapTex != 0) {
-                resetRot(); setBlend(0)
-                drawQuad(menuSnapTex, 960f, 544f, 0f, 0f, 960f, 544f, 0f, 0f, 960f, 544f,
-                    1f, 1f, 1f, 1f, nearest = false)
-            }
-            return
-        }
+        // EX562/563：抓底板那一帧不画菜单行。
+        // EX677 C（R40 审点 6/手动档缩略图=纯舞台）：以前这里还铺一张**旧 menuSnapTex**（EX562 防亮度突变），
+        // 结果同一帧 captureMenuSnapshot 读到的就是旧糊底 → lastCrispThumb 变成模糊图/上一场景图 →
+        // 选项点手动 SAVE 的缩略图不是纯舞台（r93 实拍：糊的厨房）。现在这一帧**什么都不画**：
+        // 屏上=当前舞台（与开菜单前一帧一致，不闪），快照读到的 178×100 即纯舞台（无旧糊底/无选项/无消息窗）。
+        // 注意：refreshBackdrop=false（从回想回菜单）时 menuSnapHold=0，走正常分支（旧糊底照常保留，EX556 不回归）。
+        if (menuSnapHold > 0) return
         val doc = motion("pm_systemmenu") ?: return
         if (!doc.hasObject("SystemMenu")) return
         val now = android.os.SystemClock.uptimeMillis()

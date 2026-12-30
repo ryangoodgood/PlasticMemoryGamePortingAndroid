@@ -3320,13 +3320,18 @@ class MainActivity : AppCompatActivity() {
         val t0 = SystemClock.uptimeMillis()
         val out = ArrayList<Triple<String, String, String>>()
         val n = sceneHist.size
+        var selRows = 0
+        val selSample = ArrayList<String>()
         for (i in 0 until n) {
             val e = sceneHist[i]
             val o = runCatching { getScene(e.sceneKey) }.getOrNull()
             if (o == null) { log("backlog rows: skip unknown scene '" + e.sceneKey + "'"); continue }
             val sel = o.optJSONArray("sel")
             if (sel != null && sel.length() > 0) {
-                out.add(Triple("", selectHistoryText(e, sel, if (i + 1 < n) sceneHist[i + 1].sceneKey else sceneKey), ""))
+                val st = selectHistoryText(e, sel, if (i + 1 < n) sceneHist[i + 1].sceneKey else sceneKey)
+                out.add(Triple("", st, ""))
+                selRows++
+                if (selSample.size < 8) selSample.add(e.sceneKey.substringAfterLast('*') + "=" + st)
                 continue
             }
             val ls = o.optJSONArray("lines") ?: continue
@@ -3341,7 +3346,8 @@ class MainActivity : AppCompatActivity() {
         val cur = scene
         if (cur != null) {
             val ls = cur.optJSONArray("lines")
-            if (ls != null && li >= 0) {
+            // 注意：当前场景是 0 行选项节点（dummyselect/sel_sche）时 lines.length()==0 → 不能 coerceIn(0,-1)（会抛 IllegalArgumentException）
+            if (ls != null && ls.length() > 0 && li >= 0) {
                 val last = li.coerceIn(0, ls.length() - 1)
                 for (k in 0..last) {
                     val lo = ls.optJSONObject(k) ?: continue
@@ -3351,7 +3357,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        log("backlog rows build: scenes=" + n + " rows=" + out.size + " ms=" + (SystemClock.uptimeMillis() - t0) + " curLi=" + li)
+        log("backlog rows build: scenes=" + n + " rows=" + out.size + " selRows=" + selRows + " ms=" + (SystemClock.uptimeMillis() - t0) + " curLi=" + li +
+            (if (selSample.isNotEmpty()) " select=[" + selSample.joinToString(" | ") + "]" else ""))
         return out
     }
 
