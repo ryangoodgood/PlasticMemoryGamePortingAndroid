@@ -120,6 +120,20 @@ class StageRenderer(
     /** EX445：抓存档缩略图的这一帧**不画系统菜单**（否则快速保存的缩略图是菜单截图） */
     @Volatile var hideUIForCapture = false
 
+    /**
+     * EX676（R39 捕获合同）：FBO 离屏捕获（960×544 → 178×100 RGB24 由调用方 rgbOf）。
+     * keepChoices=false → 纯场景（隐藏 msgwin/sysmenu/titlePanel/saveload/backlog/panels/dialog/help/skip badge/blacktrans/选项）；
+     * keepChoices=true → 场景 + 选项面板（pm_envselect；其余 UI 全隐藏）= PC 捕获层 priority 11（选项自动档缩略图）。
+     * 本帧照常 blit 到屏（选项模式下屏上本来就是场景+选项 → 无闪）；纯场景模式仅用于手动/QUICKSAVE 兜底（菜单抓帧缓存不可用时）。
+     */
+    @Volatile private var capModeReq = 0          // 0=无 1=纯场景 2=场景+选项
+    @Volatile private var capCbReq: ((android.graphics.Bitmap) -> Unit)? = null
+    fun captureSceneFbo(keepChoices: Boolean, cb: (android.graphics.Bitmap) -> Unit) {
+        capModeReq = if (keepChoices) 2 else 1
+        capCbReq = cb
+        AppLog.i("Plamemo", "captureSceneFbo req mode=" + capModeReq + " fb=" + sceneFbId)
+    }
+
     fun captureFrame(cb: (android.graphics.Bitmap) -> Unit) {
         captureCb = cb
         AppLog.i("Plamemo", "capture requested " + surfW + "x" + surfH)
@@ -351,6 +365,11 @@ class StageRenderer(
 
     /** EX586 自检：消息窗当前是否可见（用来判断 msgoff-only 的 500ms 收窗要不要等） */
     fun msgWinVisible(): Boolean = body.isNotEmpty() || speaker.isNotEmpty()
+    /** EX676（R1/PC tag_msgoff）：选项显示期间强制隐藏消息窗（屏上与捕获帧同态；不依赖 suppressMsgUntil 计时） */
+    fun setMsgWinHidden(hide: Boolean) {
+        suppressMsgWin = hide
+        suppressMsgUntil = 0L
+    }
 
     /** EX587：blacktrans 期间隐藏消息窗（msgoff 在转场前执行；转场结束再随正文出现） */
     fun setHideMsgWinInBt(v: Boolean) { hideMsgWinInBt = v }
@@ -1086,6 +1105,8 @@ class StageRenderer(
         // 放在最前面（而不是 recordFrame 那个出口）还有一个原因：onDrawFrame 有 5 个 return 分支，
         // 只有这一个入口能保证每条分支都推进。
         advanceFrameClock(t0)
+        val capM = capModeReq               // EX676：本帧捕获合同（0 无 / 1 纯场景 / 2 场景+选项）
+        val capHide = capM != 0
         basePanelDraws = 0                 // 每帧归零（`--ei animdbg 1` 用它统计"本帧第几次画左侧标签板"）
         // S3-2（18a）：flatroom 预热——趁启动/标题/进房黑幕期间在 GL 线程把 flat 模型就绪（不画）
         if (flatRoom != null && !flatRoomPrepared) {
@@ -1302,20 +1323,20 @@ class StageRenderer(
         if (profOn) profMarkTo(7)          // EX465：CG/转场到此（profAcc[7]）
         if (profOn) profMarkTo(0)          // EX465：场景(bg/立绘/CG/转场) 到此
         // ④ 消息窗
-        if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin &&
+        if ((body.isNotEmpty() || speaker.isNotEmpty()) && !suppressMsgWin && !capHide &&
             !(hideMsgWinInBt && btMs > 0 && btEl < btMs)) {
             if (winTex != 0) drawMsgWin() else drawSolid(32f, 412f, 896f, 132f, 0.04f, 0.06f, 0.12f, 0.80f)
             // EX540: AUTO / SKIP 角标（PC 的 pm_autoskip / AUTOSKIP 三态：auto 2f / class 3f / skip 2f）
-            if (!sysMenuOn && !panelOverAdv) drawAutoSkipBadge()
+            if (!sysMenuOn && !panelOverAdv && !capHide) drawAutoSkipBadge()
         }
         if (profOn) profMarkTo(1)          // EX465：消息窗到此
         // ④' EX423 系统菜单（PC 按 Del 那一屏）：盖在消息窗之上
-        if (sysMenuOn && !hideUIForCapture) drawSysMenu()
+        if (sysMenuOn && !hideUIForCapture && !capHide) drawSysMenu()
         // EX448（用户："系统菜单的 config 的黑底还没去掉"）：CONFIG 也从系统菜单"叠"上来，
         // 底下照样是游戏 + 系统菜单（以前它走 titleState==null 的"只画面板"分支 ⇒ 面板下面是黑底）。
-        if (titlePanelOverAdv && titlePanel != null) drawTitlePanel()
+        if (titlePanelOverAdv && titlePanel != null && !capHide) drawTitlePanel()
         // EX446：从系统菜单打开的 SAVE/LOAD/QUICK 面板 —— 叠在游戏画面 + 菜单之上（不黑屏）
-        if (panelOverAdv && screenStateName != null) {
+        if (panelOverAdv && screenStateName != null && !(capHide && capM == 1)) {
             if (screenPanelDbg) AppLog.i("Plamemo", "panelOverAdv draw: bg=" + bgFiles.size +
                 " chars=" + chars.size + " body=" + body.length + " menu=" + sysMenuOn)
             drawScreen()
@@ -1326,12 +1347,12 @@ class StageRenderer(
         // （verify_title_p1 第 4 项只 grep 日志，于是一直 PASS）。判据与 EXTRA 那支同口径。
         // EX550（P0-1）：以前这里只放行 `YESNO*`/`dlgOnTitle`，NOTIFY（DIALOG_SAVING 等）被
         // `cancelDialog()` 直接丢掉 ⇒ 快速存档时"保存中"框一帧都不显示，只剩黑屏。现在**所有弹窗都画**。
-        if (dlgState != null) drawDialog()
+        if (dlgState != null && !capHide) drawDialog()
         if (profOn) profMarkTo(2)          // EX465：面板/菜单到此
         // ④''' EX442：游戏内 HELP（对象 help）—— 盖在游戏/系统菜单之上，用 type=7 掩膜揭开
-        if (helpFromAdv && titlePanel == "pm_help") drawAdvHelp()
+        if (helpFromAdv && titlePanel == "pm_help" && !capHide) drawAdvHelp()
         // ③''' blacktrans 的黑幕（盖在消息窗之上，因为数据里同时带 msgoff=1）
-        if (btMs > 0 && btEl < btMs) {
+        if (btMs > 0 && btEl < btMs && !capHide) {
             val a = if (btEl < btBeginMs)
                 btEl.toFloat() / maxOf(1, btBeginMs)
             else
@@ -1343,6 +1364,42 @@ class StageRenderer(
         }
         if (profOn) { profMarkTo(3); profFlush(System.nanoTime() - t0Nanos) }
         recordFrame(t0)
+        // ⑤' EX676：捕获合同帧（FBO 960×544 离屏读回，按 capM 隐藏 UI；纯场景/场景+选项）
+        if (capM != 0) {
+            capModeReq = 0
+            val cb = capCbReq
+            capCbReq = null
+            if (cb != null) runCatching {
+                val fromFbo = sceneFbId != 0
+                val w = if (fromFbo) fboW else surfW
+                val h = if (fromFbo) fboH else surfH
+                if (w > 0 && h > 0) {
+                    val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
+                    GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                    buf.rewind()
+                    val px = IntArray(w * h)
+                    for (y in 0 until h) for (x in 0 until w) {
+                        val i = ((y * w) + x) * 4
+                        val r = buf.get(i).toInt() and 0xFF
+                        val gg = buf.get(i + 1).toInt() and 0xFF
+                        val b = buf.get(i + 2).toInt() and 0xFF
+                        px[((h - 1 - y) * w) + x] = (0xFF shl 24) or (r shl 16) or (gg shl 8) or b
+                    }
+                    val bmp = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    // EX676（R3）：非 FBO 路径（fbo=false / skinship 直画）读到的是整屏（含黑边）→ 按 stageRectPx 裁出舞台（960×544 等比）再 rgbOf
+                    var outBmp = bmp
+                    if (!fromFbo) {
+                        val sr = stageRectPx()
+                        if (sr != null && sr[0] >= 0 && sr[1] >= 0 && sr[2] > 8 && sr[3] > 8 &&
+                            sr[0] + sr[2] <= w && sr[1] + sr[3] <= h) {
+                            outBmp = android.graphics.Bitmap.createBitmap(bmp, sr[0], sr[1], sr[2], sr[3])
+                        }
+                    }
+                    AppLog.i("Plamemo", "captureSceneFbo done mode=" + capM + " " + w + "x" + h + " fromFbo=" + fromFbo + " out=" + outBmp.width + "x" + outBmp.height)
+                    cb(outBmp)
+                }
+            }.onFailure { AppLog.i("Plamemo", "captureSceneFbo fail: " + it) }
+        }
         // ⑤ 截帧（存档缩略图）：放在 onDrawFrame 最末尾，保证读到的是这一帧的完整画面
         captureCb?.let { cb ->
             captureCb = null

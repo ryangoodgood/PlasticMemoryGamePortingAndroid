@@ -92,6 +92,13 @@ class MainActivity : AppCompatActivity() {
     private var playStartKey = ""
     /** 最近一帧的 178x100 RGB24（自动存档用它当缩略图，避免 onPause 里再抓帧） */
     private var lastThumbRgb: ByteArray? = null
+    // EX676：选项首显自动档（PC onFirstSelectShow：show 完 → 存一次；缩略图=场景+选项面板）
+    private var optionSavePending = false
+    private var optionSaveSeq = 0
+    /** EX676：进入场景时的 PC point（startPoint；-1=null=fresh/nexts（正常推进），读档=落点 point）——选项自动存条件 startPoint==null || curPoint>startPoint */
+    private var sceneStartPc = -1
+    /** EX676：读档落点 PC point（loadSlot/loadSlotPage/loadAuto 设；loadScene 进入时消费并清 -1） */
+    private var pendingLoadedPoint = -1
     /**
      * EX46-③：标题界面 BGM。脚本 `TITLEBGM = "pm_bgm048"`（override.nut:6444），
      * 由 `playTitleBgm()`（application.nut:592-599）在标题/菜单期间一直放着。
@@ -1942,7 +1949,7 @@ class MainActivity : AppCompatActivity() {
         val slotDlg = (intent?.getIntExtra("slotdlg", 0) ?: 0) == 1
         val menuBtn = Button(this).apply {
             text = "存档"; textSize = 11f
-            setOnClickListener { if (slotDlg) showSlots() else openSavePanel(0) }
+            setOnClickListener { if (slotDlg) showSlots() else openSavePanel() }
         }
         // EX364：QUICK SAVE / QUICK LOAD 的游戏内入口（PC 是按键 cmdQuickSave / 快速读档，
         // 写到自动页 save/0001/savedata_10..19，并在 QUICK SAVE 时同步 title0.quickdata）
@@ -2420,7 +2427,7 @@ class MainActivity : AppCompatActivity() {
             if (!saveStore.systemFile().isFile) {
                 val legacy = Flow.readed.isNotEmpty() || Flow.sys.isNotEmpty() || sceneReaded.isNotEmpty()
                 if (legacy) {
-                    saveStore.writeSystem(GameSave.system(saveStore, null, playSeconds(), sceneReaded, saveCfg()))
+                    saveStore.writeSystem(GameSave.system(saveStore, null, sysPlaySeconds(), sceneReaded, saveCfg()))
                     log("migrate: SP + unlocks.json → save/0000（一次性迁移种子）")
                 } else {
                     saveStore.writeSystem(saveStore.seedSystem())
@@ -2432,6 +2439,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val sys = saveStore.readSystem()
             playBaseSec = ((sys?.get("sysflag") as? Map<*, *>)?.get("playTime") as? Number)?.toInt() ?: 0
+            sysPlayT0 = SystemClock.elapsedRealtime()
             // 启动即读 save/0000 的全局状态（rdfile / rdscene / sysflag0）——
             // 这是 EXTRA 的 CG/BGM/影片/日记解锁与 NEW 角标的真正来源。
             // 以前只在"读槽"时 applySystem，所以导入 PC 的 0000 后标题/EXTRA 仍是 SP+unlocks.json 的旧状态。
@@ -3181,6 +3189,14 @@ class MainActivity : AppCompatActivity() {
                 curHistEntry = GameSave.HistEntry(k, -1, HashMap(Flow.game), HashMap(Flow.str), GameSave.liveCostumeBits())
                 curSelIdx = -1
             }
+            // EX676（PC startPoint=curPoint 场景进入时 5629/5682/5695/5710）：fresh 场景 startPoint=0；读档落点 startPoint=落点 point
+            run {
+                val ls0 = o.optJSONArray("lines") ?: JSONArray()
+                // PC：load/回跳时 startPoint=curPoint（落点 point）→ 读档落在选项点不自动存；fresh/nexts → startPoint=null(-1)
+                sceneStartPc = if (pendingLi >= 0) { if (pendingLoadedPoint >= 0) pendingLoadedPoint else 0 } else -1
+                pendingLoadedPoint = -1
+                if (pendingLi >= 0 && ls0.length() == 0) pendingLi = -1   // 0 行选项节点：读档落点已用于 startPoint，清掉防串到下一场景
+            }
             lines = o.optJSONArray("lines") ?: JSONArray()
             li = 0
             if (lines.length() > 0) {
@@ -3249,17 +3265,11 @@ class MainActivity : AppCompatActivity() {
      */
     /**
      * EX667 ⑤c：离开场景时入史（PC addHistory 4076-4160 / loadNextScene 5754-5763）。
-     * 去重 guard（R28 §5.3）：last.sceneKey == 离开场景 → 只更新 last.selIdx（不增 count）；上限 50。
+     * EX676（R39）：按 PC **无条件 append**（无 last-same dedupe）；回环/重复进同一场景也追加；上限 50 丢最旧（erase(0)）。
+     * historyRemoveMap 本作空（analyst 核）→ 不实现；读档 adopt 后 curHistEntry=null、loadScene 不 push → 读档→存/读→存 不追加当前场景。
      */
     private fun pushSceneHistory(entry: GameSave.HistEntry) {
         entry.selIdx = curSelIdx
-        val last = sceneHist.lastOrNull()
-        if (last != null && last.sceneKey == entry.sceneKey) {
-            last.selIdx = entry.selIdx
-            while (sceneHist.size > 50) sceneHist.removeAt(0)
-            log("sceneHist: leave " + entry.sceneKey + " → dedupe update last selidx=" + entry.selIdx + " (n=" + sceneHist.size + ")")
-            return
-        }
         sceneHist.add(entry)
         while (sceneHist.size > 50) sceneHist.removeAt(0)
         log("sceneHist: leave " + entry.sceneKey + " → add selidx=" + entry.selIdx + " (n=" + sceneHist.size + ")")
@@ -3475,15 +3485,35 @@ class MainActivity : AppCompatActivity() {
         }
         renderer.choiceReadKeys = choiceReadSet
         renderer.choiceHoverForce = (intent?.getIntExtra("chover", -1) ?: -1)
+        renderer.setMsgWinHidden(true)   // EX676（R1/PC tag_msgoff）：选项显示期间隐藏消息窗（屏上正常态即无消息窗；捕获帧同态，不闪）
         renderer.openChoices(items)
         pacerKick()
         view.requestRender()
         log("choices: panel open n=" + items.size)
+        // EX676（PC onFirstSelectShow 5162-5170 / execAutoSave 3385-3401）：选项**首显 show 完(30f≈500ms)** 时自动存档一次
+        // （在选/exp 之前，不烘入选项副作用）；缩略图=捕获合同「场景+选项面板」（pm_envselect；隐藏消息窗/菜单/面板/弹窗）；
+        // 每次选项只存一格（pickChoice 不再 autoSavePc）；条件 curPoint>startPoint（读档落在选项点不存）；autoSaveMode 位 Android 未存 → 选项总是存（item4）。
+        ui.removeCallbacks(optionThumbRun)
+        optionSaveSeq++
+        optionSavePending = true
+        ui.postDelayed(optionThumbRun, 560L)
+        // EX667/EX676：选项已读位 —— rdscene[sceneId].select |= 1<<idx（PC setSelectReaded）；先按当前 sceneReaded 位补 SP 集合
+        val selBits0 = sceneReaded[sceneKey]?.getOrNull(0) ?: 0
+        if (selBits0 != 0) for (i in items.indices) if (((selBits0 shr i) and 1) != 0) choiceReadSet.add(items[i].readKey())
     }
 
     /** EX502：点中选项面板的某一行 → 存档 bit0 + 跳转（与旧 Button 版同一语义） */
     private fun pickChoice(idx: Int) {
         val row = renderer.choiceOf(idx) ?: return
+        // EX676：选了就取消未完成的选项自动档（PC：show 未完/已选不再 onFirstSelectShow 存）
+        ui.removeCallbacks(optionThumbRun)
+        optionSavePending = false
+        optionSaveSeq++
+        pickChoiceProceed(idx, row)
+    }
+
+    private fun pickChoiceProceed(idx: Int, row: StageRenderer.ChoiceRow) {
+        renderer.setMsgWinHidden(false)   // EX676（R1）：选后恢复消息窗（下一场景/同场景台词正常显示）
         renderer.closeChoices()
         waitingChoice = false
         // EX667 ⑤c（PC 5894-5897 next.selidx）：所选行号 0..（留在本场景）/离开时入史；未选场景 -1
@@ -3493,13 +3523,21 @@ class MainActivity : AppCompatActivity() {
             choiceReadSet.add(row.readKey())
             getSharedPreferences("save", 0).edit().putStringSet("readchoice", choiceReadSet.toHashSet()).apply()
         }
+        // EX676（PC setSelectReaded）：rdscene[sceneId].select |= 1<<idx 入 systemdata（读档/跨设备也认；SP readchoice 保留兼容）
+        runCatching {
+            val rec0 = sceneReaded[sceneKey]
+            val sel0 = rec0?.getOrNull(0) ?: 0
+            sceneReaded[sceneKey] = intArrayOf(sel0 or (1 shl idx.coerceIn(0, 29)), rec0?.getOrNull(1) ?: 0)
+            writeSystemData()
+            log("choice readed: rdscene[" + sceneKey + "].select |= 1<<" + idx + " → 0x" + Integer.toHexString(sel0 or (1 shl idx.coerceIn(0, 29))))
+        }.onFailure { log("choice readed write fail: " + it) }
         // EX581（PC envplayer.nut:5894-5913）：先执行选中项的 exp（如换装 f.costume=N）
         if (row.exp.isNotEmpty()) {
             runCatching { Flow.runStmt(row.exp) }
                 .onFailure { log("choice exp fail: " + row.exp + " " + it.message) }
             log("choice exp: " + row.exp)
         }
-        autoSavePc()
+        // EX676：不再 autoSavePc()（PC 只在选项首显存一次；选后不存、不烘 exp 副作用）
         if (row.jump) {
             loadScene(Flow.keyOf(row.s, row.g))
         } else {
@@ -5118,8 +5156,8 @@ class MainActivity : AppCompatActivity() {
                     log("backlog open(panel): " + history.size)
                 }
             }
-            "SAVE" -> openSavePanel(0)
-            "LOAD" -> openLoadPanel(0)
+            "SAVE" -> openSavePanel()      // EX676：PC 打开页 = lastSave/6
+            "LOAD" -> openLoadPanel()      // EX676：同上
             // EX445（用户："quicksave/quickload 打开后是显示 10-19 的存档，而不是直接存的"）——
             // **查回源码：系统菜单这两项本来就不是 quickdata 那条路**。
             // override.nut:14531-14537 的 decideMode：
@@ -5413,7 +5451,15 @@ class MainActivity : AppCompatActivity() {
         // EX576（PC envplayer.nut:5814-5825 doNextScene）：走完一个场景 = 整场标已读
         markSceneReadAll()
         // [G] autoSaveMode bit1（场景切换自动存档），savesystem.nut:6036-6045
-        autoSavePc()
+        // EX676：场景尾带 sel 或 next 是 0 行选项节点（*dummyselect1）→ 不在此存（由 showChoices 选项首显自动档存一格；
+        // 避免一次选项吃两格 / 存到选前旧场景尾；PC 默认 autoSaveMode=1 仅 select）。普通场景切换仍存（Android 现状保留，item4）。
+        val selA = o.optJSONArray("sel")
+        val nkNext = nextKeyOf(o)
+        val nextIsChoiceNode = if (nkNext == null || nkNext.startsWith("|")) false else runCatching {
+            val g2 = getScene(nkNext)
+            (g2?.optJSONArray("lines")?.length() ?: 0) == 0 && (g2?.optJSONArray("sel")?.length() ?: 0) > 0
+        }.getOrDefault(false)
+        if ((selA == null || selA.length() == 0) && !nextIsChoiceNode) autoSavePc()
         val nk = afterScene(o)
         if (nk == null) {
             pendingExitBt = null; pendingExitTr = 0
@@ -6164,6 +6210,19 @@ class MainActivity : AppCompatActivity() {
     // EX667 ⑤c：槽基准（读档=存档 playTime；新游戏 0）+ 本次会话时长（PC envplayer.getPlayTime 5374-5382）
     private fun playSeconds(): Int =
         gamePlayBaseSec + ((SystemClock.elapsedRealtime() - playSessionT0) / 1000L).toInt()
+    // EX676（R39/analyst ④）：PC systemdata 的 sysflag.playTime = **全局累计**（独立于槽位 playTime=本周目基准+会话）；
+    // 以前两处都传 playSeconds() → 读 PC 档后会把全局累计覆盖成槽基准。这里分开：sysPlaySeconds = 启动读到的全局基 + 本次会话。
+    private var sysPlayT0 = SystemClock.elapsedRealtime()
+    private fun sysPlaySeconds(): Int =
+        playBaseSec + ((SystemClock.elapsedRealtime() - sysPlayT0) / 1000L).toInt()
+    /** EX676：当前场景的 PC curPoint（末行命令 point；0 行选项节点 → pointAt(0)）——选项自动存条件 curPoint>startPoint 用 */
+    private fun curPointPc(): Int {
+        val ls = lines
+        // 0 行选项节点（*dummyselect1/sel_sche_*）：PC 样本 point=1（curPoint=1；save_index points=[] → pointAt 恒 0 → 这里显式 1）
+        if (ls.length() == 0) return if ((scene?.optJSONArray("sel")?.length() ?: 0) > 0 || waitingChoice) 1 else 0
+        val tx = runCatching { ls.getJSONObject(ls.length() - 1).optInt("tx", 0) }.getOrDefault(0)
+        return saveStore.pointAt(sceneKey, tx.coerceAtLeast(0))
+    }
 
     /** 当前行在剧本 texts 里的 0 基下标（烘焙 JSON 的 tx） */
     private fun txNow(): Int = runCatching { lines.getJSONObject(li).optInt("tx", -1) }.getOrDefault(-1)
@@ -6243,7 +6302,7 @@ class MainActivity : AppCompatActivity() {
     /** 重写 save/0000/savedata_00.bin（systemdata）。[G] 每次 doSave 都带 systemBackup（savesystem.nut:3047-3054） */
     private fun writeSystemData(autopoint: Int? = null, lastSave: Int? = null, quick: Map<String, Any?>? = null) {
         val base = runCatching { saveStore.readSystem() }.getOrNull()
-        saveStore.writeSystem(GameSave.system(saveStore, base, playSeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
+        saveStore.writeSystem(GameSave.system(saveStore, base, sysPlaySeconds(), sceneReaded, saveCfg(), autopoint, lastSave, quick))
         // EX418（用户拍板）：**写档后不刷新 ISLA 解锁**。这条以前是 "EXTRA/CONFIG/房间/存档面板退出后徽章消失"
         // 的直接触发点：刚写完盘、`Flow.sys` 还没重新装配，读到不含 scn_end 的表就判成"未通关"。
         // 现在改由"读系统数据"那条路统一刷（applySystemMerged），退出这些界面不再重算。
@@ -6253,12 +6312,49 @@ class MainActivity : AppCompatActivity() {
      * 组装一条 gamedata0。[base] = 该槽位原来的记录（EX362：以旧记录为底再覆盖我们管得着的字段，
      * 这样 PC 带来的 `sceneCur`/`sceneArg`/`history` 不会被一次存档抹掉）。
      */
-    private fun makeGamedata(thumb: ByteArray?, base: Map<String, Any?>? = null): LinkedHashMap<String, Any?> = GameSave.gamedata(
+    private fun makeGamedata(thumb: ByteArray?, base: Map<String, Any?>? = null,
+                             pointOverride: Int? = null, textOverride: String? = null): LinkedHashMap<String, Any?> = GameSave.gamedata(
         saveStore, sceneKey, if (txNow() >= 0) txNow() else 0, GameSave.saveText(curWho, curText),
         scene?.optString("title", "") ?: "", thumb, playSeconds(), sceneReaded, base, sceneHist,
-        startKey = playStartKey
+        startKey = playStartKey, pointOverride = pointOverride, textOverride = textOverride
     )
 
+    // ===== EX676 捕获合同（R39）：选项自动档=场景+选项面板；手动/QUICKSAVE=纯场景 =====
+    /** 选项自动档：PC onFirstSelectShow（envplayer 5162-5170）：首显动画播完（show 30f）时存一次；
+     *  条件 startPoint==null || curPoint>startPoint（读档落在选项点→curPoint==startPoint→不存）；每次选项只存一格。 */
+    private val optionThumbRun = Runnable {
+        if (!optionSavePending || !waitingChoice || !renderer.choicesOpen()) return@Runnable
+        val seq = optionSaveSeq
+        val curPc = curPointPc()
+        if (sceneStartPc >= 0 && curPc <= sceneStartPc) {
+            optionSavePending = false
+            log("option autosave: skip (curPoint=" + curPc + " <= startPoint=" + sceneStartPc + "；读档落在选项点) seq=" + seq)
+            return@Runnable
+        }
+        log("option autosave: show 30f done → capture scene+options & write (curPoint=" + curPc + " > startPoint=" + sceneStartPc + ") seq=" + seq)
+        captureSceneThumb(keepChoices = true) { rgb ->
+            if (rgb != null && seq == optionSaveSeq && waitingChoice && renderer.choicesOpen() && optionSavePending) {
+                optionSavePending = false
+                runCatching { autoSavePc(rgb) }
+                    .onSuccess { sl -> log("option autosave: write page=" + (sl?.first ?: -1) + " idx=" + (sl?.second ?: -1) + " scene=" + sceneKey + " point=" + curPointPc() + " thumb=scene+options") }
+                    .onFailure { log("option autosave fail: " + it) }
+            } else {
+                optionSavePending = false
+                log("option autosave: cancel (picked/changed before write) seq=" + seq)
+            }
+        }
+    }
+    /** EX676：FBO 离屏抓帧 → 178×100 RGB24（keepChoices=true=场景+选项条；false=纯场景，隐藏全部 UI） */
+    private fun captureSceneThumb(keepChoices: Boolean, cb: (ByteArray?) -> Unit) {
+        renderer.captureSceneFbo(keepChoices) { bmp ->
+            thumbPool.execute {
+                val rgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
+                if (rgb != null && !keepChoices) lastThumbRgb = rgb
+                ui.post { cb(rgb) }
+            }
+        }
+        view.requestRender()
+    }
     /** 截图 -> 178x100 RGB24（存进 gamedata0 的 thumbnail，PC 就是这么存的） */
     private fun captureSaveThumb(cb: (ByteArray?) -> Unit) {
         // EX561（用户：「save 打开时会突然舞台背景闪烁一下，load/quick load 没有」）：
@@ -6271,23 +6367,9 @@ class MainActivity : AppCompatActivity() {
             cb(crisp)
             return
         }
-        log("save thumb: 无菜单抓帧缓存 → 走 hideUIForCapture 老路径（会闪一帧）")
-        // 备用路径（没有菜单抓帧的老流程，例如标题界面存档）
-        // EX543（用户问「存档图片没有对话框，确认是否没有」）：**查了 PC 原生存档**（见 save_panel_thumbs.png
-        // 里 02/01、02/05 两格）—— PC 的缩略图就是**纯场景**，没有对话框、也没有菜单。
-        // 所以这里只把菜单/面板藏掉（`hideUIForCapture`），不强行画消息窗；
-        // EX445 之前从系统菜单存档会截到菜单（11/19 那两格就是），现在统一成"纯场景"。
-        val prevHide = renderer.hideUIForCapture
-        renderer.hideUIForCapture = true
-        renderer.captureFrame { bmp ->
-            renderer.hideUIForCapture = prevHide
-            thumbPool.execute {
-                val rgb = runCatching { saveStore.rgbOf(bmp) }.getOrNull()
-                if (rgb != null) lastThumbRgb = rgb
-                ui.post { cb(rgb) }
-            }
-        }
-        view.requestRender()
+        log("save thumb: 无菜单抓帧缓存 → 走 FBO 纯场景捕获（EX676 合同；不再 hideUIForCapture 抓整屏）")
+        // EX676（R39）：手动/QUICKSAVE = 纯场景（隐藏全部 UI+选项；PC snap 口径）；FBO 离屏帧，不依赖菜单抓帧缓存
+        captureSceneThumb(keepChoices = false) { rgb -> cb(rgb) }
     }
 
     private fun refreshSlotThumbs(pageNo: Int = 0) {
@@ -6404,6 +6486,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""
         pendingLi = targetLi(key, tx)
+        pendingLoadedPoint = s.point
         runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave quick load page=" + s.page + " idx=" + s.index +
                 " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
@@ -6433,6 +6516,7 @@ class MainActivity : AppCompatActivity() {
         pendingBgm = ""
         pendingLi = targetLi(key, tx)
         val point = (qd["point"] as? Number)?.toInt() ?: 0
+        pendingLoadedPoint = point
         log("PcSave quick load quickdata " + key + " point=" + point + " tx=" + tx)
         loadScene(key)
     }
@@ -6577,6 +6661,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""                 // [G] PC 格式里没有 BGM 字段，loadScene 用 bgmBefore(li) 回扫
         pendingLi = targetLi(key, tx)
+        pendingLoadedPoint = s.point
         runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load slot " + i + " " + key + " point=" + s.point + " tx=" + tx + " li=" + pendingLi)
         loadScene(key)
@@ -6601,6 +6686,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = ""
         pendingLi = targetLi(key, tx)
+        pendingLoadedPoint = s.point
         runCatching { markLoadedPointer(key, pendingLi) }
         log("PcSave load page=" + page + " slot=" + slot + " " + key + " point=" + s.point + " tx=" + tx)
         loadScene(key)
@@ -6618,6 +6704,7 @@ class MainActivity : AppCompatActivity() {
             curBgm = ""; AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
             pendingBgm = ""
             pendingLi = targetLi(key, tx)
+            pendingLoadedPoint = s.point
             runCatching { markLoadedPointer(key, pendingLi) }
             log("PcSave load auto " + key + " point=" + s.point + " tx=" + tx)
             loadScene(key)
@@ -6654,6 +6741,7 @@ class MainActivity : AppCompatActivity() {
         AudioPlayer.stopBgm(); AudioPlayer.stopVoice()
         pendingBgm = bgm
         pendingLi = li2
+        pendingLoadedPoint = -1
         getSharedPreferences("save", 0).edit().putBoolean("cleanTitle", false).apply()
         log("load slot(SP) " + i + " " + sc + "#" + li2)
         loadScene(sc)
@@ -6664,9 +6752,12 @@ class MainActivity : AppCompatActivity() {
      * advance=false：只覆盖当前 autopoint 槽、不推进轮转 —— onPause / 回标题 / onStop 的"挂起"写入用它，
      * 否则每切一次后台就吃掉一个自动存档位，60 次覆盖整圈（审查项 4）。
      */
-    private fun autoSavePc(thumb: ByteArray? = lastThumbRgb, advance: Boolean = true) {
-        if (titleMode || sceneKey.isBlank() || lines.length() == 0) return
-        runCatching {
+    private fun autoSavePc(thumb: ByteArray? = lastThumbRgb, advance: Boolean = true): Pair<Int, Int>? {
+        // EX676（R39 B1/B2）：0 行选项节点（*dummyselect1/sel_sche_*）也必须能写自动档：point=1、text=""（PC 自动档样本口径）
+        val selN = scene?.optJSONArray("sel")?.length() ?: 0
+        val choiceNode = lines.length() == 0 && (waitingChoice || selN > 0)
+        if (titleMode || sceneKey.isBlank() || (lines.length() == 0 && !choiceNode)) return null
+        return runCatching {
             val sys = saveStore.readSystem()
             val t0 = sys?.get("title0") as? Map<*, *>
             var ap = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
@@ -6676,7 +6767,8 @@ class MainActivity : AppCompatActivity() {
             val slotNo = if (advance) ap else (ap - 1 + 60) % 60
             val no = PcSave.AUTO_START + slotNo
             val page = no / 6; val idx = no % 6
-            val gd = makeGamedata(thumb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull())
+            val gd = makeGamedata(thumb, runCatching { saveStore.readSlot(page, idx)?.gd }.getOrNull(),
+                pointOverride = if (choiceNode) 1 else null, textOverride = if (choiceNode) "" else null)
             saveStore.putSlot(page, idx, gd)
             // EX441：自动存档**只写轮转槽 + autopoint**（PC `doAutoSave`，savesystem.nut:3219-3269）。
             // 以前这里顺手把 quickdata 也写了 ⇒ 自动存档会把用户的"快速存档"覆盖掉；
@@ -6687,7 +6779,8 @@ class MainActivity : AppCompatActivity() {
             lastQuickPageOffset = (no / 6) - 10
             log("PcSave auto -> " + saveStore.gameFile(no / 6).absolutePath + " idx=" + (no % 6) +
                 " pageOffset=" + lastQuickPageOffset + " advance=" + advance + " scene=" + sceneKey)
-        }.onFailure { log("PcSave auto fail: " + it) }
+            Pair(page, idx)
+        }.onFailure { log("PcSave auto fail: " + it) }.getOrNull()
     }
 
     /**
@@ -6902,8 +6995,10 @@ class MainActivity : AppCompatActivity() {
      */
     private fun panelFromMenu(): Boolean = !titleMode
 
-    private fun openLoadPanel(page: Int = 0) {
-        loadPage = page.coerceIn(0, 9)
+    private fun openLoadPanel(page: Int = -1) {
+        // EX676：title LOAD / 系统菜单 LOAD 传 -1 → PC 口径 page = lastSave/6；显式 page（调试/内部）照旧
+        val pg = if (page < 0) lastSavePage() else page
+        loadPage = pg.coerceIn(0, 9)
         // EX343（用户："进入是直接黑屏，没有渐变"）：`setTitle(null)` / `clearScreen()` 必须在**到黑那一帧**
         // 才做（放进 then 里）；放在 startFade 前面就等于"先瞬间清屏变黑、再淡黑" ⇒ 看不到渐变。
         loadPanelClosing = false
@@ -6988,8 +7083,22 @@ class MainActivity : AppCompatActivity() {
         val t0 = sys["title0"] as? Map<*, *>
         val apNext = (t0?.get("autopoint") as? Number)?.toInt() ?: 0
         if (apNext !in 0 until 60) return null
+        if (apNext == 0) {
+            // EX676（PC override.nut 7905-7924）：autopoint==0 → 先探最后自动槽(autoDataCount-1=59)可读则定位到槽 59，否则槽 0
+            val s59 = runCatching { saveStore.readSlot(19, 5) }.getOrNull()
+            return if (s59 != null && !s59.empty) 9 else 0
+        }
         val lastNo = PcSave.AUTO_START + ((apNext - 1 + 60) % 60)
         return ((lastNo / 6) - 10).coerceIn(0, 9)
+    }
+
+    /** EX676（PC MyPageSaveLoadModeFunction/fileStart 7581-7620 + getLastSave 1123-1131）：手动 SAVE/LOAD 打开页 = lastSave 所在页。
+     *  title0.lastSave 是 1 基文件值（setLastSave = no+1；0=无）；getLastSave()=lastSave-1（0 基槽号 0..59）→ page=(last-1)/6。 */
+    private fun lastSavePage(): Int {
+        val sys = runCatching { saveStore.readSystem() }.getOrNull() ?: return 0
+        val t0 = sys["title0"] as? Map<*, *> ?: return 0
+        val last = (t0["lastSave"] as? Number)?.toInt() ?: 0
+        return if (last <= 0) 0 else ((last - 1) / PcSave.PAGE_SIZE).coerceIn(0, 9)
     }
 
     private fun openQuickLoadPanel() {
@@ -7030,13 +7139,15 @@ class MainActivity : AppCompatActivity() {
      */
     @Volatile private var panelThumbRgb: ByteArray? = null
 
-    private fun openSavePanel(page: Int = 0) {
-        loadPage = page.coerceIn(0, 9)
+    private fun openSavePanel(page: Int = -1) {
+        // EX676：系统菜单/游戏内存档传 -1 → PC 口径 page = lastSave/6；显式 page（--ei savepage 等）照旧
+        val pg = if (page < 0) lastSavePage() else page
+        loadPage = pg.coerceIn(0, 9)
         loadPanelClosing = false
         panelThumbRgb = null
         // 先抓一帧当前画面（≈1 帧），180 ms 后再进黑幕/面板；抓不到就退回上一次的 lastThumbRgb
         captureSaveThumb { rgb -> panelThumbRgb = rgb ?: lastThumbRgb }
-        ui.postDelayed({ openSavePanelNow(page) }, 180L)
+        ui.postDelayed({ openSavePanelNow(loadPage) }, 180L)
     }
 
     private fun openSavePanelNow(page: Int) {

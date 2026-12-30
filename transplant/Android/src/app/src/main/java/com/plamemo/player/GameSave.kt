@@ -38,7 +38,10 @@ object GameSave {
         base: Map<String, Any?>? = null,
         hist: List<HistEntry> = emptyList(),
         /** EX667 ⑤c：本周目起始场景（PC sceneStart；新游戏首场景/读档 save.start；不随当前场景变） */
-        startKey: String = ""
+        startKey: String = "",
+        /** EX676（R39）：选项自动档（0 行选项节点）point=1 / text="" 覆写（PC 自动档样本口径） */
+        pointOverride: Int? = null,
+        textOverride: String? = null
     ): LinkedHashMap<String, Any?> {
         // EX362（用户："每一个数据都要能被理解、读取和写回"）：**以旧记录为底**再覆盖"我们管得着的字段"。
         // 以前每次都从空表拼 ⇒ 我们不认识的字段（PC 的 `sceneCur`/`sceneArg`/`history`/`historyCount`）
@@ -51,14 +54,14 @@ object GameSave {
         // [G] getSaveData(): storage / target / point / title / 日期 / playTime
         gd["storage"] = storage
         gd["target"] = target
-        gd["point"] = store.pointAt(sceneKey, tx)
+        gd["point"] = pointOverride ?: store.pointAt(sceneKey, tx)
         // EX667 ⑤c（PC getSaveData 5469 / setSaveData 5533；新游戏首场景 5623-5625）：start=sceneStart 本周目起点，不是当前场景
         gd["start"] = if (startKey.isNotEmpty()) startKey else storage + target
         // [G] sceneCur / sceneArg：本移植的 jump 不走这两个字段 ⇒ **不覆盖**（旧记录里有就原样保留，
         // 否则由 PC 存档带来的跳转语义会在一次存档后丢失）。
         if (!gd.containsKey("cur")) gd["cur"] = ""
         if (!gd.containsKey("arg")) gd["arg"] = ""
-        gd["text"] = text.take(80)              // [G] UTF-16[80]
+        gd["text"] = (textOverride ?: text).take(80)              // [G] UTF-16[80]（EX676：选项自动档 text=""）
         gd["title"] = title.take(64)            // [G] curSceneInfo.title
         val c = Calendar.getInstance()
         gd["year"] = c.get(Calendar.YEAR)
