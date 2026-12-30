@@ -101,6 +101,8 @@ class MainActivity : AppCompatActivity() {
     private var curEvent = false
     /** EX677 B：当前选项是否允许开 ≡（PC：普通 jump 选项可；okigae/日程/kinship 不可） */
     private var choiceMenuAllowed = false
+    /** EX677 B：当前菜单是从选项点打开的（关菜单时按它恢复选项） */
+    private var menuFromChoice = false
     /** EX676：读档落点 PC point（loadSlot/loadSlotPage/loadAuto 设；loadScene 进入时消费并清 -1） */
     private var pendingLoadedPoint = -1
     /**
@@ -186,7 +188,8 @@ class MainActivity : AppCompatActivity() {
     private var sweepSaved = 0
     /** EX539：本次快进已经推进了多少行（每 60 行打一条日志，用来量「每帧一行」是否到位） */
     private var skipCount = 0
-    /** 回想：每条 = (说话人, 正文)，空说话人表示旁白 */
+    /** EX677 E：回想行缓存（每条 = (说话人, 正文, 语音)）；打开回想的瞬间由 [buildBacklogRows] 从 sceneHist（全 50 场景）
+     *  + 当前场景已读行重建（含「選択肢:」伪行）；不再逐行追加、不再 400 cap、不再读档只重建 8 场景 */
     private val history = ArrayList<Triple<String, String, String>>()
     /** EX541：场景历史（与 PC `gamedata0.history` 同构：每场景一条 flags 快照，上限 50） */
     private val sceneHist = ArrayList<GameSave.HistEntry>()
@@ -3299,23 +3302,75 @@ class MainActivity : AppCompatActivity() {
         // EX667 ⑤c：读档后当前场景不入史（PC history 不含当前场景；离开时再入史）
         curHistEntry = null; curSelIdx = -1
         sceneHist.clear()
+        history.clear()   // EX677 E：回想行不再在 adopt 时重建（旧：只取最近 8 场景）；openBacklog 时按 sceneHist 全量重建
         if (hist.isEmpty()) { log("history adopt: 空 history → sceneHist 清空（当前场景不入史）"); return }
         sceneHist.addAll(hist)
-        history.clear()
-        for (e in sceneHist.takeLast(8)) {
-            val o = getScene(e.sceneKey) ?: continue
+        log("history adopt: scenes=" + sceneHist.size + "（回想行 openBacklog 时按全 50 场景懒建）")
+    }
+
+    /** EX677 E（PC getHistoryInfo 4219-4323 / getHistoryData 4325-4372）：
+     *  回想行 = sceneHist（最多 50 场景，全量）里每个场景的文本行 + select 场景的一行「選択肢:…」+ 当前场景已读行。
+     *  · 普通场景：烘焙 lines 里每条文本行（t 非空）一行（name=s / text=t / voice=v），**不截断**；
+     *  · select 场景：**一行**「選択肢:<所选选项>」（PC SELECT_HISTORY_PREFIX + text；selIdx<0 时按下一场景 key
+     *    反查选项 target，反查不到「選択肢:選択中」）；不显示选项场景的台词（PC 同）；
+     *  · 当前场景：lines[0..li] 的文本行（PC getHistoryLines = 已存 + curTextId）→ 读档落在句中时也只到读档句；
+     *    当前场景未入史，select 场景当前也不显示「選択肢」行（PC 同）。
+     *  打开瞬间现建一次 O(场景数+行数)：旧实现逐行 append + 400 cap + adopt 只取最近 8 场景 + 无 select 行。 */
+    private fun buildBacklogRows(): List<Triple<String, String, String>> {
+        val t0 = SystemClock.uptimeMillis()
+        val out = ArrayList<Triple<String, String, String>>()
+        val n = sceneHist.size
+        for (i in 0 until n) {
+            val e = sceneHist[i]
+            val o = runCatching { getScene(e.sceneKey) }.getOrNull()
+            if (o == null) { log("backlog rows: skip unknown scene '" + e.sceneKey + "'"); continue }
+            val sel = o.optJSONArray("sel")
+            if (sel != null && sel.length() > 0) {
+                out.add(Triple("", selectHistoryText(e, sel, if (i + 1 < n) sceneHist[i + 1].sceneKey else sceneKey), ""))
+                continue
+            }
             val ls = o.optJSONArray("lines") ?: continue
-            // EX541：**当前场景只重放到读档那一句**（否则回想会把还没读到的台词剧透出来）
-            val last = if (e.sceneKey == GameSave.lastLoadedKey && GameSave.lastLoadedTx >= 0)
-                minOf(GameSave.lastLoadedTx, ls.length() - 1) else ls.length() - 1
-            for (i in 0..last) {
-                val lo = ls.optJSONObject(i) ?: continue
+            for (k in 0 until ls.length()) {
+                val lo = ls.optJSONObject(k) ?: continue
                 val t = lo.optString("t", "")
                 if (t.isEmpty()) continue
-                history.add(Triple(lo.optString("s", ""), t, lo.optString("v", "")))
+                out.add(Triple(lo.optString("s", ""), t, lo.optString("v", "")))
             }
         }
-        log("history adopt: scenes=" + hist.size + " rows=" + history.size)
+        // 当前场景：已读到的文本行（含读档落点那一句；li<0 = 还没显示过 → 无）
+        val cur = scene
+        if (cur != null) {
+            val ls = cur.optJSONArray("lines")
+            if (ls != null && li >= 0) {
+                val last = li.coerceIn(0, ls.length() - 1)
+                for (k in 0..last) {
+                    val lo = ls.optJSONObject(k) ?: continue
+                    val t = lo.optString("t", "")
+                    if (t.isEmpty()) continue
+                    out.add(Triple(lo.optString("s", ""), t, lo.optString("v", "")))
+                }
+            }
+        }
+        log("backlog rows build: scenes=" + n + " rows=" + out.size + " ms=" + (SystemClock.uptimeMillis() - t0) + " curLi=" + li)
+        return out
+    }
+
+    /** EX677 E（PC getHistoryInfo select 分支 4261-4300）：select 场景回想行 = "選択肢:" + 选项文本 / "選択肢:選択中" */
+    private fun selectHistoryText(e: GameSave.HistEntry, sel: JSONArray, nextKey: String): String {
+        val prefix = "選択肢:"
+        val working = "選択中"
+        val idx = e.selIdx
+        if (idx >= 0 && idx < sel.length()) return prefix + sel.optJSONObject(idx)?.optString("t", "")
+        if (nextKey.isNotEmpty()) {
+            for (j in 0 until sel.length()) {
+                val c = sel.optJSONObject(j) ?: continue
+                val s = c.optString("s", "")
+                val g = c.optString("g", "")
+                if (s.isEmpty() && g.isEmpty()) continue
+                if (Flow.keyOf(s, g) == nextKey) return prefix + c.optString("t", "")
+            }
+        }
+        return prefix + working
     }
 
     /** 这一行之前最近一次出现的 BGM（含本行） */
@@ -3695,6 +3750,13 @@ class MainActivity : AppCompatActivity() {
         // 以前 BACK 会先关掉下面的 CONFIG 面板、把确认框静默丢弃。现在弹窗开着就吞掉 BACK。
         if (renderer.dialogOpen()) {
             log("back: 弹窗开着 → 吞掉（PC 的 YESNO 无 ESC 兜底）")
+            return
+        }
+        // EX677 B：系统菜单开着（含选项点 ≡/BACK 开菜单）→ BACK 只关菜单（播 out → onSysMenuClosed 恢复选项）；
+        // 必须排在 choices 分支之前：选项隐藏时 choicesOpen() 已为 false，这里再兜一层保险。
+        if (renderer.sysMenuOpen() && !renderer.titlePanelOpen()) {
+            closeSysMenuNow()
+            log("back: sysmenu open → close (restore choices on closed)")
             return
         }
         // EX677 B：选项点 BACK = PC selectCommands key12 → cmdSysMenu（普通选项：隐藏选项开菜单、关菜单恢复）；
@@ -5090,14 +5152,38 @@ class MainActivity : AppCompatActivity() {
 
     /** EX677 B：开系统菜单（选项点：PC enterMsgMode(hideSelect) → 先隐藏选项面板/消息窗但不取消选择；关菜单恢复） */
     private fun openSysMenuWithChoices() {
-        if (renderer.choicesOpen() && choiceMenuAllowed) renderer.hideChoicesForMenu(true)
+        if (renderer.sysMenuOpen()) return
+        if (scheduleFallbackScene != null || renderer.skinshipOpen()) { log("sysmenu: guard (schedule/kinship) → ignore"); return }
+        if (renderer.choicesOpen() && choiceMenuAllowed) { renderer.hideChoicesForMenu(true); menuFromChoice = true }
+        // EX677 B：回调必须在每次打开时注册（BACK-at-choice 首次不经 toggleSysMenu → 原来回调为 null）
+        renderer.onSysMenuClosed = { ui.post { sysBtn?.alpha = 0.35f; onMenuClosedAfterChoice() } }
         renderer.openSysMenu()
+        updateSysBtn()
+    }
+    /** EX677 B：菜单关闭后（统一入口）：选项隐藏中且仍在等待选择 → 恢复选项；pending 被打断 → 重调度 560ms 一次；已写不二次 */
+    private fun onMenuClosedAfterChoice() {
+        if (menuFromChoice && waitingChoice && renderer.choicesHiddenByMenu &&
+            !renderer.backlogOpen() && !renderer.saveLoadOpen() && !renderer.titlePanelOpen()) {
+            renderer.restoreChoicesAfterMenu()
+            view.requestRender()
+            log("choices: restore after menu close")
+            if (optionSavePending) {
+                ui.removeCallbacks(optionThumbRun)
+                optionSaveSeq++
+                ui.postDelayed(optionThumbRun, 560L)
+                log("option autosave: rescheduled after menu close (pending) seq=" + optionSaveSeq)
+            }
+        }
         updateSysBtn()
     }
     /** EX677 B：离开选项（TITLE/LOAD/新游戏/换场）时收尾：清 choices/waitingChoice/msgwin/screen，防残留 */
     private fun finishChoicesForLeave() {
+        // EX677 B：离开选项（TITLE/LOAD/新游戏/换场）→ 取消未完成的选项自动档（PC：离开选项不再 onFirstSelectShow 存）
+        ui.removeCallbacks(optionThumbRun)
+        if (optionSavePending) { optionSavePending = false; optionSaveSeq++ }
         renderer.hideChoicesForMenu(false)
-        if (renderer.choicesOpen()) renderer.closeChoices()
+        menuFromChoice = false
+        if (renderer.choicesOpen() || renderer.choicesHiddenByMenu) renderer.closeChoices()
         waitingChoice = false
         renderer.clearScreen()
         renderer.setMsgWinHidden(false)
@@ -5114,7 +5200,11 @@ class MainActivity : AppCompatActivity() {
             renderer.onSysMenuClosed = { ui.post {
         sysBtn?.alpha = 0.35f
         // EX677 B：菜单关闭 → 若选项仍在（隐藏中）恢复选项面板（PC 关菜单 restore select）
-        if (waitingChoice && renderer.choicesOpen()) { renderer.restoreChoicesAfterMenu(); view.requestRender(); log("choices: restore after menu close") }
+        if (waitingChoice && renderer.choicesHiddenByMenu) {
+            renderer.restoreChoicesAfterMenu(); view.requestRender(); log("choices: restore after menu close")
+            // 选项自动档 pending 若因菜单隐藏被打断（560ms 时选项被隐藏 → runnable 提前返回）→ 恢复后重调度一次；已存过(pending=false)不重存
+            if (optionSavePending) { ui.removeCallbacks(optionThumbRun); ui.postDelayed(optionThumbRun, 560L); log("option autosave: reschedule after menu close (pending) seq=" + optionSaveSeq) }
+        }
         updateSysBtn()
     } }
     renderer.nextFrameHook = { view.requestRender() }   // EX676：捕获预热帧后再来一帧读回
@@ -5165,7 +5255,8 @@ class MainActivity : AppCompatActivity() {
         val btn = sysBtn ?: return
         val show = !titleMode && renderer.titleStateName() == null &&
             !renderer.sysMenuOpen() && !renderer.titlePanelOpen() &&
-            !renderer.saveLoadOpen() && !renderer.backlogOpen() && (!renderer.choicesOpen() || choiceMenuAllowed)
+            !renderer.saveLoadOpen() && !renderer.backlogOpen() && (!renderer.choicesOpen() || choiceMenuAllowed) &&
+            scheduleFallbackScene == null && !renderer.skinshipOpen()
         btn.visibility = if (show) View.VISIBLE else View.GONE
     }
     private fun closeSysMenuNow() {
@@ -5191,6 +5282,13 @@ class MainActivity : AppCompatActivity() {
             "BACKLOG" -> {
                 if ((intent?.getIntExtra("oldbacklog", 0) ?: 0) == 1) showBacklog()
                 else {
+                    // EX677 E：打开瞬间按 sceneHist（全 50 场景）+ 当前场景已读行重建回想行（含「選択肢:」伪行），打耗时日志
+                    val blRows = buildBacklogRows()
+                    if (blRows.isEmpty()) {
+                        log("backlog: 无行（PC cmdHistory: getHistoryLines()==0 不开面板）")
+                        return
+                    }
+                    history.clear(); history.addAll(blRows)
                     // EX494（用户）：选项按钮是 Android View，会盖在回想面板上面 ⇒ 开面板时先收起
                     choices.visibility = View.GONE
                     closeSysMenuNow()
@@ -5198,14 +5296,14 @@ class MainActivity : AppCompatActivity() {
                     // EX499：从系统菜单进 —— 菜单立刻消失、面板叠在 ADV 背景上滑入
 
                     // --ei blnames 1：给所有行强行补一个名字（只用于验证「名字底板暗边」这条，验完就删）
-                val blRows = if ((intent?.getIntExtra("blnames", 0) ?: 0) == 1)
-                    history.map { Triple(if (it.first.isEmpty()) "名前" else it.first, it.second, it.third) }
-                else history.toList()
-                renderer.openBacklog(blRows, fromMenu = true)
-                updateSysBtn()
+                    val rowsToShow = if ((intent?.getIntExtra("blnames", 0) ?: 0) == 1)
+                        blRows.map { Triple(if (it.first.isEmpty()) "名前" else it.first, it.second, it.third) }
+                    else blRows
+                    renderer.openBacklog(rowsToShow, fromMenu = true)
+                    updateSysBtn()
                     pacerKick()
                     view.requestRender()
-                    log("backlog open(panel): " + history.size)
+                    log("backlog open(panel): " + blRows.size)
                 }
             }
             "SAVE" -> openSavePanel()      // EX676：PC 打开页 = lastSave/6
@@ -5374,6 +5472,9 @@ class MainActivity : AppCompatActivity() {
 
     /** 回想：全屏列表（名字金色 + 正文白色），打开时自动滚到最新一条 */
     private fun showBacklog() {
+        // EX677 E：旧列表（--ei oldbacklog 1 调试）同样按全 50 场景+当前场景重建
+        val rows0 = buildBacklogRows()
+        history.clear(); history.addAll(rows0)
         if (history.isEmpty()) return
         log("backlog open: " + history.size)
         val lv = android.widget.ListView(this)
@@ -5671,10 +5772,7 @@ class MainActivity : AppCompatActivity() {
         )
         // EX441：重绘窗口要跟**当前生效**的每字毫秒走（以前写死 28ms；慢档会停在半句）
         animateFor(maxOf(text.length * setMsPerChar + 400L, fadeMax + 120L))
-        if (text.isNotEmpty()) {
-            history.add(Triple(who, text, o.optString("v", "")))
-            if (history.size > 400) history.removeAt(0)
-        }
+        // EX677 E：回想行不再逐行 append（openBacklog 时按 sceneHist + 当前场景 lines[0..li] 全量重建；去 400 cap）
         // EX667 ⑤c：场景史改为**离开场景时**入史（loadScene 里 pushSceneHistory；当前场景不入史；见 loadScene/adoptSceneHistory）
         // 读数带：场景名 + 行号 + 说话人 + 当前 BGM —— 实机/模拟器出问题时这行就是最省事的定位信息
         val scName = sceneKey.substringBefore('|')
@@ -6403,6 +6501,9 @@ class MainActivity : AppCompatActivity() {
                 runCatching { autoSavePc(rgb) }
                     .onSuccess { sl -> log("option autosave: write page=" + (sl?.first ?: -1) + " idx=" + (sl?.second ?: -1) + " scene=" + sceneKey + " point=" + curPointPc() + " thumb=scene+options") }
                     .onFailure { log("option autosave fail: " + it) }
+            } else if (waitingChoice && renderer.choicesHiddenByMenu && seq == optionSaveSeq && optionSavePending) {
+                // 被菜单隐藏打断：保留 pending（关菜单恢复后重调度一次）；不写档
+                log("option autosave: defer (choices hidden by menu) seq=" + seq)
             } else {
                 optionSavePending = false
                 log("option autosave: cancel (picked/changed before write) seq=" + seq)
@@ -6959,7 +7060,10 @@ class MainActivity : AppCompatActivity() {
      * 确认框：PC 由 `CONFIRM_QSAVE` 开关控制，默认不弹（`--ei qsconfirm 1` 可开成 YESNO_QSAVE）。
      */
     private fun quickSavePc(confirmed: Boolean = false) {
-        if (titleMode || sceneKey.isBlank() || lines.length() == 0) {
+        // EX677 B：选项点同样可存（point=1/text=""）
+        val selN0 = scene?.optJSONArray("sel")?.length() ?: 0
+        val choiceNode = lines.length() == 0 && (waitingChoice || selN0 > 0)
+        if (titleMode || sceneKey.isBlank() || (lines.length() == 0 && !choiceNode)) {
             android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -6972,7 +7076,8 @@ class MainActivity : AppCompatActivity() {
         }
         captureSaveThumb { rgb ->
             runCatching {
-                val gd = makeGamedata(rgb ?: lastThumbRgb, null)
+                val gd = makeGamedata(rgb ?: lastThumbRgb, null,
+                    pointOverride = if (choiceNode) 1 else null, textOverride = if (choiceNode) "" else null)
                 writeSystemData(quick = gd)
                 log("PcSave quick -> title0.quickdata scene=" + sceneKey +
                     " point=" + saveStore.pointAt(sceneKey, txNow().coerceAtLeast(0)))
@@ -7016,7 +7121,10 @@ class MainActivity : AppCompatActivity() {
      * 以前的 `quickSavePc()` 写的是 `title0.quickdata`（`cmdQuickSave` 那条路，脚本里无人调用）⇒ 面板里看不到。
      */
     private fun cmdAutoSavePc() {
-        if (titleMode || sceneKey.isBlank() || lines.length() == 0) {
+        // EX677 B：选项点 QUICKSAVE（PC cmdAutoSave 可达）→ 写自动槽 point=1/text=""（autoSavePc 内部 choiceNode 覆写）
+        val selN0 = scene?.optJSONArray("sel")?.length() ?: 0
+        val choiceNode = lines.length() == 0 && (waitingChoice || selN0 > 0)
+        if (titleMode || sceneKey.isBlank() || (lines.length() == 0 && !choiceNode)) {
             android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -7404,7 +7512,10 @@ class MainActivity : AppCompatActivity() {
      * [oldBase] 让 [makeGamedata] 以旧记录为底（EX362：不丢 `sceneCur`/`sceneArg`/`history`）。
      */
     private fun doSaveAt(page: Int, slot: Int, absSlot: Int) {
-        if (sceneKey.isBlank() || lines.length() == 0) {
+        // EX677 B：选项点（0 行选项节点）也可手动存（PC 可达：开菜单后 select 隐藏=纯舞台）：point=1、text=""
+        val selN0 = scene?.optJSONArray("sel")?.length() ?: 0
+        val choiceNode = lines.length() == 0 && (waitingChoice || selN0 > 0)
+        if (sceneKey.isBlank() || (lines.length() == 0 && !choiceNode)) {
             android.widget.Toast.makeText(this, "当前没有可保存的进度", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -7418,10 +7529,12 @@ class MainActivity : AppCompatActivity() {
         fun finish(rgb: ByteArray?) {
             if (!done.compareAndSet(false, true)) return
             runCatching {
-                saveStore.putSlot(page, slot, makeGamedata(rgb, oldBase))
+                saveStore.putSlot(page, slot, makeGamedata(rgb, oldBase,
+                    pointOverride = if (choiceNode) 1 else null, textOverride = if (choiceNode) "" else null))
                 writeSystemData(lastSave = absSlot)
                 log("save panel: 写入槽 " + absSlot + " page=" + page + " idx=" + slot +
-                        " scene=" + sceneKey + " point=" + saveStore.pointAt(sceneKey, txNow().coerceAtLeast(0)))
+                        " scene=" + sceneKey + " point=" + (if (choiceNode) 1 else saveStore.pointAt(sceneKey, txNow().coerceAtLeast(0))) +
+                        (if (choiceNode) " choiceNode(text='')" else ""))
                 refreshSlotThumbs(page)
                 pushSaveLoadTexts(page)
                 renderer.setDialogKey("NOTIFY_normal", "DIALOG_SAVE_DONE")

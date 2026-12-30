@@ -7265,7 +7265,14 @@ class StageRenderer(
     private val BL_ROW_PAD = 35f
     private val BL_FONT = 20f                  // MSG_FONT_SIZE
     private val BL_NAME_FONT = 16f             // genNameBtn 的 fontSize
-    private val BL_MAX_LINES = 3               // 行高按 lines 增长，超过就截断加省略号（PC 允许更长，但版面只到这里）
+    // EX677 E：去掉 3 行截断（PC 行高按实际行数动态增长：height=30*lines+35，不截断不加省略号）
+    /** EX677 E：行顶前缀和（下标 0=最新，与 backlogRows2 同序；不含滚动量）。全部行 O(n) 预计算一次，
+     *  blRowTop(i) = blTops[i] + backlogScroll → O(1)；旧实现每帧每行现累加 O(n²)。 */
+    @Volatile private var blTops: FloatArray = FloatArray(0)
+    /** 全部行高之和（= 旧实现 sumOf{h}，滚动上限/滑条用；O(1)） */
+    @Volatile private var blTotalH = 0f
+    /** 最大行块高（可见窗口二分后保守裁剪用） */
+    @Volatile private var blMaxBlockH = BL_LINE_H
     /** 行实例在"容器 top=0"时的原点（舞台 px）：レイヤ1(-2,0) + textNN(9,-112) + 舞台中心(480,272) */
     private val BL_ROW0_X = 487f
     private val BL_ROW0_Y = 160f
@@ -7329,6 +7336,7 @@ class StageRenderer(
         // PC 的 `m_historynum` 0 = 最旧、`historyDispMax` = 最新，且最新那句**贴底**
         // （`addMsgBuf(historyDispMax, "bottom", …, BUF_HEIGHT)`，override.nut:1340）。
         // 这里把顺序倒过来存：下标 0 = 最新。
+        val tl0 = android.os.SystemClock.uptimeMillis()
         val list = ArrayList<BlRow>(rows.size)
         for ((nm, tx, vo) in rows.asReversed()) {
             val wrapped = blWrap(tx.replace("\n", " "))
@@ -7336,6 +7344,9 @@ class StageRenderer(
             list.add(BlRow(nm, wrapped.joinToString("\n"), vo, lines, BL_LINE_H * lines + BL_ROW_PAD))
         }
         backlogRows2 = list
+        blLayout()
+        AppLog.i("Plamemo", "backlog layout: rows=" + list.size + " ms=" + (android.os.SystemClock.uptimeMillis() - tl0) +
+            " totalH=" + f1(blTotalH) + " maxLines=" + (list.maxOfOrNull { it.lines } ?: 0))
         backlogSel = -1
         backlogScroll = 0f
         // EX563（用户：「打开 backlog 时一瞬间是容器已经到位，然后消失再播入场」）：
@@ -7367,58 +7378,80 @@ class StageRenderer(
 
     /**
      * 按**字符贪心**折行（PC 用引擎的文字渲染器折行，我们只有字距表 ⇒ 用同一张 20px 行进宽度）。
-     * 超过 [BL_MAX_LINES] 行时把末行截断加省略号：PC 的行高会继续长，但我们的版面只到 3 行。
+     * EX677 E：**不截断**（PC 行高按实际行数增长）；宽度用**逐字符前缀和**（旧实现每试一个切点重算整段
+     * 宽度 = O(n²)，50 场景≈900 行打开会卡）。返回全部行；行高 = 30*lines+35 由调用方算。
      */
     private fun blWrap(s: String): List<String> {
         val maxW = (blTextRel?.get(2) ?: 684f) - 8f
         val sc = BL_FONT / 24f
-        fun w(t: String) = textWidth(fontCodes, t) * sc
-        if (screenPanelDbg) AppLog.i("Plamemo", "blwrap len=" + s.length + " w=" + f1(w(s)) + " max=" + f1(maxW))
-        if (w(s) <= maxW) return listOf(s)
-        val out = ArrayList<String>(3)
-        var rest = s
-        while (rest.isNotEmpty() && out.size < BL_MAX_LINES) {
-            var cut = 0
-            for (i in 1..rest.length) {
-                if (w(rest.substring(0, i)) <= maxW) cut = i else break
+        val n = s.length
+        // 逐 codepoint 宽度前缀和（代理对占两个下标）；O(n)
+        val pref = FloatArray(n + 1)
+        var i = 0
+        while (i < n) {
+            val cp = s.codePointAt(i)
+            val cnt = Character.charCount(cp)
+            val cw = textWidth(fontCodes, String(Character.toChars(cp))) * sc
+            pref[i + 1] = pref[i] + cw
+            if (cnt == 2 && i + 2 <= n) pref[i + 2] = pref[i + 1]
+            i += cnt
+        }
+        if (screenPanelDbg) AppLog.i("Plamemo", "blwrap len=" + n + " w=" + f1(pref[n]) + " max=" + f1(maxW))
+        if (pref[n] <= maxW) return listOf(s)
+        val out = ArrayList<String>(4)
+        var start = 0
+        while (start < n) {
+            var end = start
+            var j = start
+            while (j < n) {
+                val cp = s.codePointAt(j)
+                val nxt = j + Character.charCount(cp)
+                if (nxt <= n && pref[nxt] - pref[start] <= maxW) { end = nxt; j = nxt } else break
             }
-            if (cut <= 0) cut = 1
-            if (out.size == BL_MAX_LINES - 1 && cut < rest.length) {
-                var k = cut
-                while (k > 1 && w(rest.substring(0, k) + "\u2026") > maxW) k--
-                out.add(rest.substring(0, k) + "\u2026")
-                rest = ""
-            } else {
-                out.add(rest.substring(0, cut))
-                rest = rest.substring(cut)
-            }
+            if (end <= start) end = (start + Character.charCount(s.codePointAt(start))).coerceAtMost(n)
+            out.add(s.substring(start, end))
+            start = end
         }
         if (out.isEmpty()) out.add(s)
         return out
+    }
+
+    /** EX677 E：预计算行顶前缀和（下标 0=最新；top[i]=top[i-1]-h[i]；贴底锚点同旧 blRowTop） */
+    private fun blLayout() {
+        val rows = backlogRows2
+        val n = rows.size
+        val tops = FloatArray(n)
+        if (n > 0) {
+            val win = blWinRect()
+            val winBot = win[1] + win[3]
+            tops[0] = winBot - 24f - BL_LINE_H * rows[0].lines
+            var total = rows[0].h
+            var maxBlock = BL_LINE_H * rows[0].lines
+            for (k in 1 until n) {
+                tops[k] = tops[k - 1] - rows[k].h
+                total += rows[k].h
+                val bh = BL_LINE_H * rows[k].lines
+                if (bh > maxBlock) maxBlock = bh
+            }
+            blTotalH = total
+            blMaxBlockH = maxBlock
+        } else {
+            blTotalH = 0f
+            blMaxBlockH = BL_LINE_H
+        }
+        blTops = tops
     }
 
     /**
      * 第 i 行（0 = 最新）**第一行文字的顶部**（舞台 px）。
      *
      * 口径同 PC：行高 `30*lines+35` 从列表窗**底部**往上累加（`addMsgBuf(…, "bottom", …, BUF_HEIGHT)`
-     * + `m_top`，override.nut:1190-1236），再整体减去滚动量。PC 的 `BUF_HEIGHT=380` 是它内部的
-     * 对数坐标，落屏仍要贴住窗底，所以这里直接锚在**裁剪窗的底边**上（数据给的 420.5 高）。
+     * + `m_top`，override.nut:1190-1236），再整体减去滚动量。EX677 E：改成查前缀和 O(1)。
      */
     private fun blRowTop(i: Int): Float {
-        val win = blWinRect()
-        val winBot = win[1] + win[3]
-        if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
-        // 返回的是**蓝胶囊的顶边**（数据 `bt_win/on/cursor3` 的 coord y=-45，而该图标的 originY=0
-        // ⇒ 那个 coord 就是顶边；0002/0003/0004 的高度 28/58/86 = 1/2/3 行 ×30）。
-        // 最新一行：胶囊底边离窗底 8px，其余按行高往上叠。
-        // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
-        // EX506（用户截图）：两行话和下面一行贴住了。根因：行高按**下面那行**的高度累加，
-        // 而 PC 是 m_top[num] = m_top[next] - height[num]（**自己**的行高决定自己的顶）。
-        // 以前两行的句子只往上占 1 行的高度 ⇒ 第二行压到下一句上。
-        var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
-        var k = 0
-        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k + 1].h; k++ }
-        return y + backlogScroll
+        val tops = blTops
+        if (i < 0 || i >= tops.size) return 0f
+        return tops[i] + backlogScroll
     }
 
     /**
@@ -7513,9 +7546,8 @@ class StageRenderer(
         if (backlogRows2.isEmpty()) return
         // 入参 px = **手指向下为正**（MainActivity 传 pd[1]-backlogTouchY）；列表跟着手指走。
         val win = blWinRect()
-        // 可滚范围 = 全部行高 − 窗口高（贴底时不能再往上、贴顶时不能再往下）
-        val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
-        val maxScroll = (total - win[3]).coerceAtLeast(0f)
+        // 可滚范围 = 全部行高 − 窗口高（贴底时不能再往上、贴顶时不能再往下）；EX677 E：blTotalH 预计算 O(1)
+        val maxScroll = (blTotalH - win[3]).coerceAtLeast(0f)
         // 手指向下（px>0）= 列表跟着往下、露出更早的行；向上拖回最新（钳到 0）。
         backlogScroll = (backlogScroll + px).coerceIn(0f, maxScroll)
     }
@@ -7540,12 +7572,33 @@ class StageRenderer(
         // 视角动完，选中跟着窗中心那一行（PC `updateBuf` 的 pagejump 分支）
     }
 
-    /** 可滚上限 = 全部行高 − 窗高 */
+    /** 可滚上限 = 全部行高 − 窗高（EX677 E：blTotalH 预计算 O(1)） */
     private fun blMaxScroll(): Float {
         if (backlogRows2.isEmpty()) return 0f
         val win = blWinRect()
-        val total = backlogRows2.sumOf { it.h.toDouble() }.toFloat()
-        return (total - win[3]).coerceAtLeast(0f)
+        return (blTotalH - win[3]).coerceAtLeast(0f)
+    }
+
+    /** EX677 E：可见行区间 [lo..hi]（0=最新；top 随 i 递减）。只画可见窗口用；全不可见→lo>hi */
+    private fun blVisibleRange(win: FloatArray): IntArray {
+        val n = backlogRows2.size
+        if (n == 0) return intArrayOf(0, -1)
+        val tops = blTops
+        val winTop = win[1]; val winBot = win[1] + win[3]
+        // lo = 最小 i 使 tops[i]+scroll <= winBot+40（更小的 i 在窗下方，不画）
+        var lo = 0; var hi = n - 1; var ansLo = n
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (tops[mid] + backlogScroll <= winBot + 40f) { ansLo = mid; hi = mid - 1 } else lo = mid + 1
+        }
+        // hiIdx = 最大 i 使 tops[i]+scroll+blockH 还 >= winTop-40（用最大行块高保守；精确判断在绘制循环里）
+        lo = ansLo; hi = n - 1; var ansHi = ansLo - 1
+        val limit = winTop - 40f - blMaxBlockH
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (tops[mid] + backlogScroll >= limit) { ansHi = mid; lo = mid + 1 } else hi = mid - 1
+        }
+        return intArrayOf(ansLo.coerceAtMost(n), ansHi.coerceAtMost(n - 1))
     }
 
     /** 滑条值：1 = 贴底（最新）、0 = 顶（最老） */
@@ -7559,8 +7612,11 @@ class StageRenderer(
     private fun blRowAtWindowCenter(): Int {
         val win = blWinRect()
         val mid = win[1] + win[3] / 2f
-        var best = 0; var bestD = Float.MAX_VALUE
-        for (i in backlogRows2.indices) {
+        // EX677 E：只看可见区间（blRowTop 已 O(1)；最多 ~12 行），不再全表扫
+        val rg = blVisibleRange(win)
+        var best = rg[0].coerceIn(0, (backlogRows2.size - 1).coerceAtLeast(0)); var bestD = Float.MAX_VALUE
+        for (i in rg[0]..rg[1]) {
+            if (i !in backlogRows2.indices) continue
             val c = blRowTop(i) + backlogRows2[i].lines * BL_LINE_H / 2f
             val d = kotlin.math.abs(c - mid)
             if (d < bestD) { bestD = d; best = i }
@@ -7568,20 +7624,8 @@ class StageRenderer(
         return best
     }
 
-    /** 只看布局、不含滚动的行顶（滑条跳转要用） */
-    private fun blRowTopNoScroll(i: Int): Float {
-        val win = blWinRect()
-        val winBot = win[1] + win[3]
-        if (backlogRows2.isEmpty()) return winBot - 24f - BL_LINE_H
-        // 贴底但留 24px 余量：最后一行的「播放」按钮与名字板要完整落在面板内（不压在边框上）
-        // EX506（用户截图）：两行话和下面一行贴住了。根因：行高按**下面那行**的高度累加，
-        // 而 PC 是 m_top[num] = m_top[next] - height[num]（**自己**的行高决定自己的顶）。
-        // 以前两行的句子只往上占 1 行的高度 ⇒ 第二行压到下一句上。
-        var y = winBot - 24f - BL_LINE_H * backlogRows2[0].lines
-        var k = 0
-        while (k < i && k < backlogRows2.size) { y -= backlogRows2[k + 1].h; k++ }
-        return y
-    }
+    /** 只看布局、不含滚动的行顶（滑条跳转要用；EX677 E：前缀和 O(1)） */
+    private fun blRowTopNoScroll(i: Int): Float = if (i in blTops.indices) blTops[i] else 0f
 
     /**
      * 点列表里的一行（PC `chkInput` 的释放分支，override.nut:647-662）：
@@ -7598,8 +7642,10 @@ class StageRenderer(
         // 那就用数据实测的窗矩形兜底，别直接 return -1（否则"点哪都没反应"）。
         val win = blWinRect()
         if (sx < win[0] || sx > win[0] + win[2] || sy < win[1] || sy > win[1] + win[3]) return -1
-        // 行带 = 行中心 ± 行高/2（PC 的命中就是 [m_top, m_bottom]，高度 30*lines+35）
-        for (i in backlogRows2.indices) {
+        // 行带 = 行中心 ± 行高/2（PC 的命中就是 [m_top, m_bottom]，高度 30*lines+35）；EX677 E：只查可见区间
+        val rg = blVisibleRange(win)
+        for (i in rg[0]..rg[1]) {
+            if (i !in backlogRows2.indices) continue
             val c = blRowTop(i)
             val half = backlogRows2[i].h / 2f
             if (sy >= c - half && sy <= c + half) { backlogSel = i; return i }
@@ -7723,7 +7769,10 @@ class StageRenderer(
         val cr = 100f / 255f; val cg = 100f / 255f; val cb = 100f / 255f
         backlogVoiceBtn = FloatArray(0)
         // 先画最老的一行（下标大），最新的压在上面（PC 也是从 m_buftop 往 m_bufend 画）
-        for (i in backlogRows2.size - 1 downTo 0) {
+        // EX677 E：只画可见窗口（行顶前缀和 + 二分 → O(log n + 可见行数)）；旧实现每帧对全部行算 blRowTop = O(n²)
+        val rg = blVisibleRange(win)
+        for (i in rg[1] downTo rg[0]) {
+            if (i !in backlogRows2.indices) continue
             val row = backlogRows2[i]
             val top = blRowTop(i)
             val blockH = row.lines * BL_LINE_H
@@ -7928,7 +7977,8 @@ class StageRenderer(
     /** EX522：可选的自造 hover 高亮（数据里没有 over 视觉）—— `--ei chhl 1` 打开，默认关 */
     @Volatile var choiceHlOn = false
 
-    fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
+    /** EX677 B：菜单打开期间选项面板隐藏（choicesHiddenByMenu）→ choicesOpen()=false（否则 BACK 会重开菜单/菜单点击被选项吃掉） */
+    fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing && !choicesHiddenByMenu && !choicesHiddenByMenu
     /** EX677 B（PC enterMsgMode(hideSelect)）：菜单打开期间隐藏选项面板（不取消选择；关菜单恢复） */
     @Volatile var choicesHiddenByMenu = false
 
@@ -7951,10 +8001,13 @@ class StageRenderer(
     /** EX677 B：关菜单后恢复选项面板（重设 envselect 屏；choiceT0 保持 → 直接 normal 态） */
     fun restoreChoicesAfterMenu() {
         choicesHiddenByMenu = false
+        choiceHover = -1; choicePressed = -1; choiceHoverForce = -1
         if (choiceT0 > 0L && !choiceClosing) {
+            // PC cancelMsgMode 重播 show（30f）；choiceT0 重置 → show 动画重播，选项自动档 560ms 后正好 show 完可重抓
             panelOverAdv = true
             setMsgWinHidden(true)
-            setScreen("pm_envselect", "normal")
+            choiceT0 = android.os.SystemClock.uptimeMillis()
+            setScreen("pm_envselect", "show")
         }
     }
     fun closeChoices() {
