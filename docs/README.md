@@ -1,5 +1,8 @@
 # docs/
 
+- [R40_ex677_review.md](R40_ex677_review.md) - EX677 复核（autoSaveMode/选项点菜单/缩略图/history/回想/焦点/额外状态删除；R40 终审）
+- [R40_ex677_early_risks.md](R40_ex677_early_risks.md) - EX677 早期风险
+- [R40_pc_ex677_semantics.md](R40_pc_ex677_semantics.md) - EX677 PC 语义研究
 - [R39_ex676_review.md](R39_ex676_review.md) - EX676 复核（选项自动档/FBO-PixelCopy 捕获、history、60 档、语义差异；终审初判需修 M1/M2 -> 复核稿）
 - [R39_ex676_pc_save_history.md](R39_ex676_pc_save_history.md) - EX676 PC 侧只读研究（缩略图捕获层/自动档/手动 60/history/差异清单）
 - [R39_ex676_save_early.md](R39_ex676_save_early.md) - EX676 WIP 早期审（B1/B2 blocker 等）
