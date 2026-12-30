@@ -294,3 +294,11 @@
 - 记录/未闭合：M3 scene auto text/point 细节、M4 scene/event 缩略图当前屏（含上句 msg/转场->兜底旧）、M5 HUD 手动/快存无菜单 fallback 当前屏、M7 Gallery 仍读 assets/unlocks.json（包内无 -> 全锁，未改）、M8 stale 注释、M9 schedule BACK 无动作（守卫）；autoSaveMode 2/3（event 多块）仅 m0/m2/m3 产物+代码，未逐块实测；60 槽 55..60 存/读、连拍无闪、EX675/676 回归未跑；emulator 未用（不稳）；平板原 0000 已恢复（tab_save_bak），测试档清理。
 - M6 更正：PC 正常 UI 无回想回跳（MyHistoryModeFunction 点行=voice、exitProc return true、无整数 -> cmdHistory 整数分支不可达；historyJump 无调用者；goToHistory 仅 cmdPrev 调试菜单/interruptPrevJump）-> Android 不做=对齐；回跳截断不适用（analyst R40 已更正）。
 
+
+## EX678（用户 16:00 左右：房间长按中心环颜色还是不对，依旧中心环背景挡住四散环）
+- 根因（EX675 masked-B 遗留）：rings 分组里 N=L0 normal、B=L1/L2 ADD（touch 0060 ADD 四散；release 0082 紫/0081 蓝 ADD + 0060 + rainbow）；EX675 对 N.alpha==0 的 B-only 像素用 **A=bAl、premul=B 的 SRC_OVER**（当普通半透明层盖底）→ 中心环内/周围出现一层**淡蓝白实心盘/背景**（L2 0060 小环 + L1/L2 halo 叠在中心空区），既把底图/彩虹四散压暗又让中心变成淡盘；B-only 的 ADD 层本应 **dst + B**（不遮底）。
+- 修（ce80522）：Pass2（仅 N.alpha==0）改为 **A=0、premul=B(=straight*alpha，clamp 255)**，HWUI SRC_OVER 时 out=B+dst*(1-0)=dst+B = PC ADD 同式；Pass1（N>0）不变（A=a0、premul=min(255,N+B)）。不钳 A；不依赖烘焙/贴图改动；亮底 clamp 白与 PC 同。
+- 实测（平板 lite ce80522 + full）：`_ex678c/touch_frz8_crop.png`（touch t8 中心=亮青白细环+光晕，无淡盘；L2 中心空区 add 蓝光）；`_ex678c/release_frz6_crop.png`/`overlap_new3.png`（release t6/t3：细亮青白环+彩虹四散环，无 EX675 淡盘；旧 `r89_overlap_crop.png` 为旧淡盘对照）；`_ex678c/release_frz12.png`（t12 L0 结束后 0082/0081 add 极淡，与 EX675 记录同）；full 实机进房（title ISLA tap 242,917）tap/drag 连拍 `_ex678full/_ft1.png`/`_fd1.png`：中心环亮青白细环+彩虹四散明亮叠在上层，无淡盘；accept flat 7/7（r115）、crash 0、recents clean。
+- full **pm-player-full-EX678.apk = 1,621,410,282 B / BFA4A7697F8E7B63D859615F478B4407**（平板已装且 MD5 匹配）；lite A033446043D32D98230792A8F3283A03 / 442,109,692。
+- 记录：A=0/premul>0 的加法近似依赖 HWUI 保留 premul>A（平板软件 Canvas 实测保留；GL 回退 uioverlay=0 仍真 ADD）；亮底结果接近白/青白（PC ADD 同式 clamp）；本次无 PC 实时录屏对照，按 PC 公式与旧证据/贴图数据核对；0060 贴图本身蓝+白，青白来自 ADD 叠加（非改贴图）。
+
