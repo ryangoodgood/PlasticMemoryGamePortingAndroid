@@ -1,33 +1,15 @@
 # 《可塑性记忆》Android 原生移植
 
-把 PC 原版《Plastic Memories アイラの部屋》的剧本、E-mote 角色、界面**原样**跑在 Android 上。
-包名 `com.plamemo.player`。
+把 PC 原版《Plastic Memories アイラの部屋》的剧本、E-mote 角色与界面原样跑在 Android 上。包名 `com.plamemo.player`。
 
 ## 当前状态
 
-- 应用代码 **EX668**（**`main`** = 扁平 native 运行时，**PC 口径**；2026-12-27 由 `feat/flat-emote-runtime` 改名；原 `main` `8d3e023` 改名 **`webgl`** 分支保留官方 WebGL/双轨旧版；EX663 temp/pc-align、EX666 性能修正、EX667 五项、EX668 四项（temp/ex668-fix）已并入 `main`）
-- 旧 WebGL 主线基线包（`webgl` 分支 / EX652）：`pm-player-full-EX652.apk`（全量 debug，**1,617,544,678 B**，MD5 `CB3EB707B0C4152E60CC1537F3F02E5E`）
-- 最新构建（main / EX679）：**pm-player-full-EX679.apk**（全量 release，1,621,410,377 B，MD5 C48B47489D685EEBE54D0A28A6DE1663；含 EX679 房间 FX release/drag 环尺寸 PC 对齐；平板 BAH3-W59 已装且 MD5 匹配、accept flat 7/7（r116 full）、crash 0、recents clean）
-- 验收（EX670 全量 release，平板 2000×1200 已验；EX656–EX669 历史见 docs/进度.md）：默认（flat+webdefer）`accept_skinship` **7/7 PASS**、`-Suits` **15/15 PASS**；legacy `--ei flatroom 0` **7/7 PASS**；`verify_title_p1` **10/10 PASS**（含包身份）；crash 空。固定 pose 帧率：C00 **59.8–60.0fps** / A01 59.6 / B01 58.6，p95 17–20ms，over32 0–1/256；房间 PSS **224MB**（webdefer 不建 WebView；双轨 570MB+WebView 277MB）；启动 flat ready 1.76–1.87s。18b 图像 A00/B00≤0.52、C01≤0.76、A01 t10 .84/t20 1.70/t32–40 1.47–1.57/t121 .74（t16 3.52 异常与全 tick 慢振荡记录）；C00 final 6 帧 t0 EB7558B78323/t41 9DEACC0DE24A/t117 20E0928ED334/t121 733CBA734376/t121n F0468C013687/t181 38AF8D4BE2D2（t181 max11/>8 3px/>24 0，gate 调 max≤12/>8≤5）；15 套静态/房间全覆盖；官方回退（flatroom 0 / zz / webfail）通过；S3-2k/l：pinchtest 真实双指 zoom 1.0→1.276、换装 650ms 缓动（cam ease 1.276→1.0 + frame ease -135.4）、帘子落满 330+保持 180 再收 350（~0.86s）、长按退出 1800ms→title（短按取消）；S3-2m：口型 `flatroom: talk` 值=skinship_mouth CSV（fuki 结束 mouth close）、legacy/zz 仍 setVar、帘子 `se: curtain @flat curtain hide` 同 legacy；S3-2n：台词内联 @m/@d/@o 已落 flat（pmch_001 → 表情_ショック(main)/のけぞりR00(diff)/motion_哀00(main)/motion_哀01(main)；pme_002 old7→motion_喜00(main)；结束 tags reset→standby wait(fuki end)）；S3-2o：P0 星屑 CME 修复（skinFxLock；emulator 24 次混合 stress crash=0）；S3-2p/2q：软复位 + 口型自 mesh；S3-2r/2s（EX660/EX661）：默认进房 C 档、退出 overlay 清干净、换装首帧折入 drag、手臂跳（fadingDiffs 保留/loop 不重启）、长按退出松手 UP 吞掉（roomTouchActive+swallowUp；长按 2800/R 面板退出后无 title hit/isla/openSkinship/timelines main；短按 700 取消仍在房；正常点 ISLA 进房）；emulator accept flat 7/7；**EX661 已装平板（2026-12-27 22:32，base MD5 一致）待用户验收；EX660/EX661 平板 accept/verify 未跑**；未实测 am @o7/@d40 loop/多 diff 重叠、手臂/口型 legacy 逐帧对照
-- 最近完成：房间扁平运行时 **S3-2p**（EX658：软复位+口型三档，`12908c3`；EX657 P0 星屑 CME `5322211`）；S3-2n（EX656：flat 台词 @m/@d/@o 表情/差分/动作，`0314fce`）；S3-2m（EX655：flat 口型 face_talk + 帘子 SE，`cb943f3`）；S3-2l（Round7：帘子落满+保持、GL 长按退出，`7efa996`）；S3-2k（Round6：共享 ScaleGestureDetector/GL pinch、换装缓动解耦，`5db8c47`）；S3-2j（Round5：默认 webdefer+release 默认 flatroom+overlay 解耦+fuki offset，提交 `89f831f`）；S3-2i 18d-3（`734dfbe`/`fd9715b`）；S3-2h 18d-2b（`1f04ebb`）；S3-2g 18d-2a（`b13cbc3`）；S3-2f 18d-1（`e8c2e07`）；S3-2e 18b+scale_x（`543a4d3`/`fbbc322`）；S3-2d 18e-opt P1（`f69cdc7`）；S3-2c 18e-opt 第一版（`a4b1cce`）；S3-2b 18e 最小增量（`5229f2c`）；S3-1/S3-2a（`1365548`）；S2.3 眨眼/type0（`025d23f`）；S2.2 物理（`3c4cfce`）；S2.1 时间线/差分/mesh（`3af8669`）；S1 首帧（`e8cb336`）；帧率 60% 阈值/充电广播/温控；换装过渡 5.34s→3.40s；多 player 预加载兜底 0.655s；扁平包无损打包（15 套 7.77MB）与 native 加载探针（单套 197ms）；白鹭版只读审查与后续任务登记
+- 应用代码 **EX679**（`main` = 扁平 native 运行时，PC 口径；旧 WebGL/双轨版在 `webgl` 分支）。
+- 最新全量包：**`pm-player-full-EX679.apk`**（1,621,410,377 B，MD5 `C48B47489D685EEBE54D0A28A6DE1663`）；平板已装且 base.apk MD5 匹配，`accept_skinship` flat 7/7 PASS、crash 0、recents 干净。
+- 进度、验证证据与已知差距见 **[docs/进度.md](docs/进度.md)**；文档索引见 **[docs/README.md](docs/README.md)**。
+- v0.1 全量包（旧 WebGL 基线，2026-12-24）在 GitHub Releases；`main` 尚未打新 release tag。
 
-**完整进度 → [docs/进度.md](docs/进度.md)**（模块完成度 / 最近完成 / 已知差距）
-
-> 提交与文档规则见 [docs/规则.md](docs/规则.md)。
-
-## 发布
-
-- **v0.1 全量包**（2026-12-24）：[GitHub Releases v0.1](https://github.com/ryangoodgood/PlasticMemoryGamePortingAndroid/releases/tag/v0.1)
-  - `pm-player-full-v0.1.apk`：全量 release，**1,612,660,105 B**，MD5 `D2D2D261DF2A45C7103520F774DD02BF`
-  - 基于 EX651（旧 WebGL 主线，现 `webgl` 分支）；含全部 20 个影片与完整语音/音效；release 变体使用本地调试签名，可直接覆盖同签名测试包；`main` 扁平运行时尚未打新 release tag
-
-## 特点
-
-- **双轨渲染**：`main` 默认 = 扁平 native 运行时（flatroom + webdefer，角色/背景/界面均原生 GLES + overlay Canvas；失败/`flatroom 0` 可回退 WebView）；`webgl` 分支 = 官方 E-mote 3.9（WebGL/wasm，透明 WebView）+ 原生 GLES 背景/界面
-- 舞台固定 **960×544**（PC 逻辑尺寸），按设备分辨率等比缩放
-- 数据驱动：motion / 剧本 / 存档格式尽量与 PC 原版一致，**PC 存档可读可写**
-
-## 模块
+## 模块状态
 
 | 模块 | 状态 |
 |---|---|
@@ -40,39 +22,42 @@
 | skinship（アイラの部屋） | 🚧 正在重构 |
 | 日程选择（日历 / 六边形地图） | 🐞 有 bug 未修复 |
 | 音频 | 🟡 |
-| 存档兼容 | ✅ |
+| 存档兼容（PC 存档可读可写） | ✅ |
 
-> 状态口径（2026-12-27 用户确认）：**ADV 主线**、**日程选择** = **有 bug 未修复**；**系统菜单 / CONFIG / HELP** = **未检查**；**skinship** = **正在重构**。
-> 分支：**`main`** = 扁平 native 运行时（原 `feat/flat-emote-runtime`）；**`webgl`** = 官方 WebGL / 双轨旧版（原 `main`，`8d3e023`）。历史进度里出现的 `feat/flat-emote-runtime` 均指现 `main`。
-> PC / WebGL / flat 差异（EX662 时点）见 [docs/PC_WEBGL_FLAT_ALIGN.md](docs/PC_WEBGL_FLAT_ALIGN.md)；EX663 起 `main` 扁平为 PC 口径，PC 对齐记录/残余差异见 [docs/PC_ALIGN.md](docs/PC_ALIGN.md)，待办见 [docs/短期计划.md](docs/短期计划.md)。
+> 状态口径为 2026-12-27 确认值；EX668–EX679 的修复、PC 对齐与实测记录见 [docs/进度.md](docs/进度.md)。
+
+## 特点
+
+- **扁平 native 运行时**：房间/角色/背景/界面走原生 GLES + overlay Canvas，失败时可回退 WebView（`--ei flatroom 0`）。
+- 舞台固定 **960×544**（PC 逻辑尺寸），按设备分辨率等比缩放。
+- 数据驱动：motion / 剧本 / 存档格式与 PC 原版对齐，PC 存档互读。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `transplant/Android/` | **Android 工程**（`src/` Gradle 工程，`assets*` 素材，`eluna-jni/` Rust JNI） |
-| `transplant/Android/tools/` | 构建 / 校验 / 烘焙脚本（**本机保留，gitignore，不入库**） |
-| `docs/` | [进度.md](docs/进度.md)（当前进度）+ [README.md](docs/README.md)（索引） |
-| `work/` | 构建/校验脚本与工作区（gitignore）；`work/script_src/` = PC 脚本原码（语义依据） |
-| `game/` `sound/` `voice/` `test/` `out/` | PC 原版解包素材与中间产物（只读，gitignore） |
-| `_shots/` `_archive/` `_tools/` | 验收截图证据 / 历史产物 / 外部工具（gitignore） |
-| `Plastic Memories.exe` | PC 原版 exe（反汇编审计用） |
+| `transplant/Android/` | Android 工程（`src/` Gradle、`assets*` 素材、`eluna-jni/` Rust JNI） |
+| `docs/` | [进度.md](docs/进度.md)（当前进度/验证/差距）+ [规则.md](docs/规则.md)（提交/文档/脱敏）+ [README.md](docs/README.md)（索引） |
+| `work/` | 构建/校验脚本与工作区（gitignore）；`work/script_src/` = PC 脚本原码 |
+| `game/` `sound/` `voice/` 等 | PC 原版解包素材与中间产物（只读，gitignore） |
+| `_archive/` | 历史产物（旧 APK/旧截图/探针；gitignore） |
+| `pm-player-full-EX679.apk` | 当前全量包（另有 v0.1 发布包） |
 
-> 独立子项目（小屋网页版 hifi、剧本编辑器 GUI、PC 工具）与过程文档已移出本仓库；构建/校验脚本（`transplant/Android/tools/`、`work/`）与本地 SDK 配置（`local.properties`）仅保留在本机，不随仓库提交。
+> 施工记录、审查报告、PC 对齐/计划等过程文档不入库，放本机 `../文档-内部/`（见 [docs/README.md](docs/README.md)）。构建/验收脚本在本机 `transplant/Android/tools/`、`work/`（gitignore）。
 
-## 构建（lite 调试包）
+## 构建与验收
 
 ```powershell
 $env:JAVA_HOME='<JDK 路径>'
 $env:GRADLE_USER_HOME='<工作区>\transplant/_r26ev/gradle-home'
 $env:TEMP='<工作区>\transplant/.tmp-gradle'; $env:TMP=$env:TEMP
 Set-Location '<工作区>\transplant\Android\src'
-.\.\gradlew.bat assembleDebug -Plite=1 --console=plain --offline
+.\gradlew.bat assembleDebug -Plite=1 --console=plain --offline   # 全量：assembleRelease
 ```
 
-- **切 lite / 全量之前必须删** `app/build/intermediates/assets*`，否则不会重新合并素材。
-- 装机三件套：本地 APK MD5 = 设备 `base.apk` MD5、`logcat -s Plamemo` 看到 banner、crash buffer 为空。
-- 验收脚本：`transplant/Android/tools/accept_skinship.ps1`、`verify_title_p1.ps1`（本机文件，不入库）。
+- 切 lite / 全量前删 `app/build/intermediates/assets*`，否则不会重新合并素材。
+- 装机核对：本地 APK MD5 = 设备 base.apk MD5；`logcat -s Plamemo` 有 banner；crash buffer 为空。
+- 验收：`accept_skinship.ps1`（flat 7/7）、`verify_title_p1.ps1`（10/10，含包身份）。
 
 ---
 
