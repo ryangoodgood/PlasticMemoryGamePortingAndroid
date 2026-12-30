@@ -6169,18 +6169,24 @@ class MainActivity : AppCompatActivity() {
     /** EX677 A：PC autoSaveMode（save/0000 config.autoSaveMode：0=off、1=select、2=select+scene、3=select+scene+event；
      *  缺省/非法 → autoSaveSelect/Scene/Event 布尔；都缺 → PC 实档默认 1=仅 select）。 */
     private fun autoSaveModePc(): Int {
-        val sys = runCatching { saveStore.readSystem() }.getOrNull() ?: return 1
-        val cfg = (sys["config"] as? Map<*, *>) ?: return 1
-        val m = (cfg["autoSaveMode"] as? Number)?.toInt() ?: -1
-        if (m in 0..3) return m
-        // EX677 G：旧 0000 缺 autoSaveMode 且连三个布尔位都没有 → PC configDefaults autoSaveMode=1（仅 select）；
-        // 有布尔位（PC 旧档）→ 按位解码
-        val hasBool = cfg.containsKey("autoSaveSelect") || cfg.containsKey("autoSaveScene") || cfg.containsKey("autoSaveEvent")
-        if (!hasBool) return 1
-        val sel = (cfg["autoSaveSelect"] as? Number)?.toInt() ?: 0
-        val scn = (cfg["autoSaveScene"] as? Number)?.toInt() ?: 0
-        val ev = (cfg["autoSaveEvent"] as? Number)?.toInt() ?: 0
-        return (if (sel != 0) 1 else 0) or (if (scn != 0) 2 else 0) or (if (ev != 0) 4 else 0)
+        // EX677 G（reviewer M2；PC envplayer.nut 3271-3335）：读内存 cfgRaw（CONFIG 改值后到 sysSave 前也立即生效）；
+        // cfgRaw 未就绪才退回盘读。autoSaveMode 是**档位**：0→0；1→1(select)；2→1|2；3→1|2|4；
+        // 显式非法值(非 0..3)→PC default 分支=0+三布尔（本作布尔默认 0→0）；缺键（仅盘读兜底可达）→-1→三布尔。
+        // 旧 0000 缺 autoSaveMode：cfgRaw 由 configDefaults 补 1（写回时也补 1 进 0000）→ 仅 select。
+        val cfg: Map<*, *> = if (cfgRawReady) cfgRaw
+            else ((runCatching { saveStore.readSystem() }.getOrNull()?.get("config") as? Map<*, *>) ?: return 1)
+        fun boolBits(): Int {
+            var r = 0
+            if ((cfg["autoSaveSelect"] as? Number)?.toInt() == 1) r = r or 1
+            if ((cfg["autoSaveScene"] as? Number)?.toInt() == 1) r = r or 2
+            if ((cfg["autoSaveEvent"] as? Number)?.toInt() == 1) r = r or 4
+            return r
+        }
+        val raw = cfg["autoSaveMode"]
+        if (raw is Number) {
+            return when (raw.toInt()) { 0 -> 0; 1 -> 1; 2 -> 3; 3 -> 7; else -> boolBits() }
+        }
+        return if (cfgRawReady) 1 else boolBits()
     }
 
     /** 当前行在剧本 texts 里的 0 基下标（烘焙 JSON 的 tx） */
@@ -6746,13 +6752,15 @@ class MainActivity : AppCompatActivity() {
         log("scene autosave: write page=" + sl.first + " idx=" + sl.second + " scene=" + k + " point=" + cur + " li=" + fli + " (autoSaveMode=" + autoSaveModePc() + ")")
         captureSceneThumb(true) { rgb -> if (rgb != null) patchAutoThumb(sl.first, sl.second, rgb, "scene-auto") }
     }
-    /** EX677 A/C：event 自动存（PC doText flag&8 && !curEvent && autoSaveMode&4）；每场景只触发一次（curEvent；场景切换清）。
+    /** EX677 A/C（reviewer M1；PC doText 4843-4855）：event 自动存 = 每块 flag&8 的**首行**存一次；
+     *  非 fl&8 行把 curEvent 复位（旧：只在场景切换清 → 每场景只存首块；数据 16 场景多块最多 5 块）。
      *  状态=当前行（默认 point/tx/text）；缩略图=当前屏（PC 为 screen capture）。 */
     private fun maybeEventAutoSave(o: JSONObject) {
         val fl = o.optInt("fl", 0)
-        if ((fl and 8) == 0 || curEvent) return
-        if ((autoSaveModePc() and 4) == 0) return
+        if ((fl and 8) == 0) { curEvent = false; return }
+        if (curEvent) return
         curEvent = true
+        if ((autoSaveModePc() and 4) == 0) return
         val sl = runCatching { autoSavePc(ByteArray(PcSave.THUMB_BYTES), true) }.getOrNull() ?: return
         log("event autosave: fl=" + fl + " li=" + li + " scene=" + sceneKey + " → page=" + sl.first + " idx=" + sl.second + " (autoSaveMode=" + autoSaveModePc() + ")")
         captureSceneThumb(true) { rgb -> if (rgb != null) patchAutoThumb(sl.first, sl.second, rgb, "event") }
