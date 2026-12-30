@@ -73,25 +73,23 @@ object GameSave {
         gd["playTime"] = playTimeSec
         if (!gd.containsKey("timeOrigin")) gd["timeOrigin"] = -1   // [G] 实测恒 -1
         if (!gd.containsKey("fileNo")) gd["fileNo"] = 0            // [G] 实测恒 0
-        // EX541：场景历史（PC `history0 = {flags: flags0, scene: i32, selidx: i16}`，容量 50）。
-        // 以前只"保留不写"（EX362 占位）⇒ 我们自己存的档读回来回想是空的。
-        // 现在：有快照就按 PC 的结构写；一条都没有时保持旧记录（PC 档带来的不会被抹掉）。
-        if (hist.isNotEmpty()) {
+        // EX541/EX677 D②③：场景历史（PC `history0 = {flags: flags0, scene: i32, selidx: i16}`，容量 50）。
+        // D③：总是按当前 sceneHist 写（空=historyCount 0 / 空数组），不再保留 base 旧值；
+        // D②：未知 scene id（不在 sceneKeys/越界）与未识别 flags 字段保留原样回写（不丢条目）；已知场景 flags=当前快照覆盖已知字段+保留未知字段。
+        run {
             val hs = ArrayList<Map<String, Any?>>(hist.size)
             for (e in hist) {
-                val id = store.sceneKeys.indexOf(e.sceneKey)
+                val id = if (e.sceneKey.isNotEmpty()) store.sceneKeys.indexOf(e.sceneKey) else e.rawSceneId
                 if (id < 0) continue
-                hs.add(linkedMapOf(
-                    "scene" to id,
-                    "selidx" to e.selIdx,
-                    "flags" to flagsOf(store, e.game, e.str, e.costumeBits)
-                ))
+                val fm = LinkedHashMap<String, Any?>()
+                e.rawFlags?.forEach { (fk, fv) -> if (fk != null) fm[fk.toString()] = fv }
+                if (e.sceneKey.isNotEmpty() && store.sceneKeys.getOrNull(id) != null) {
+                    for ((k, v) in flagsOf(store, e.game, e.str, e.costumeBits)) fm[k] = v
+                }
+                hs.add(linkedMapOf("scene" to id, "selidx" to e.selIdx, "flags" to fm))
             }
             gd["historyCount"] = hs.size
             gd["history"] = hs
-        } else {
-            if (!gd.containsKey("historyCount")) gd["historyCount"] = 0
-            if (!gd.containsKey("history")) gd["history"] = emptyList<Map<String, Any?>>()
         }
         gd["thumbnail"] = thumb ?: ByteArray(PcSave.THUMB_BYTES)
         gd["flags"] = flagsOf(store)
@@ -103,7 +101,11 @@ object GameSave {
     class HistEntry(val sceneKey: String, var selIdx: Int,
                     val game: Map<String, Double>, val str: Map<String, String>,
                     /** task-50 B2：进入该场景那一刻的跨周目 costume 位快照（PC history.flags.costume_00 = 当时值，非写档时实时 sys） */
-                    val costumeBits: Long = 0L)
+                    val costumeBits: Long = 0L,
+                    /** EX677 D②：未知 scene id（不在 sceneKeys/越界）保留原 id；sceneKey 为空表示原始条目（读回原样写回） */
+                    val rawSceneId: Int = -1,
+                    /** EX677 D②：读档时 history[i].flags 原始 map（保留未知/未建模 flag 字段；已知字段写档时用当前快照覆盖） */
+                    val rawFlags: Map<String, Any?>? = null)
 
     /**
      * EX667 ⑤c（PC 分轨）：**本局 game 的 costume 位图**（unlockCostume → setArrayFlag("costume",i,1,1) → flags0.costume_00）。
@@ -323,16 +325,21 @@ object GameSave {
             for (i in 0 until minOf(cnt, arr.size)) {
                 val m = arr[i] as? Map<*, *> ?: continue
                 val id = (m["scene"] as? Number)?.toInt() ?: continue
-                val k = store.sceneKeys.getOrNull(id) ?: continue
+                val rawFlags = HashMap<String, Any?>()
+                (m["flags"] as? Map<*, *>)?.forEach { (fk, fv) -> if (fk != null) rawFlags[fk.toString()] = fv }
+                val k = store.sceneKeys.getOrNull(id)
+                if (k == null) {
+                    // EX677 D②：未知 scene id → 保留原始 id/flags（读回原样写回；不参与回想重建）
+                    out.add(HistEntry("", (m["selidx"] as? Number)?.toInt() ?: 0, HashMap(), HashMap(), 0L,
+                        rawSceneId = id, rawFlags = rawFlags))
+                    continue
+                }
                 val game = HashMap<String, Double>()
                 val str = HashMap<String, String>()
-                (m["flags"] as? Map<*, *>)?.forEach { (fk, fv) ->
-                    val name = fk?.toString() ?: return@forEach
-                    if (fv is String) str[name] = fv else game[name] = (fv as? Number)?.toDouble() ?: 0.0
-                }
+                rawFlags.forEach { (name, fv) -> if (fv is String) str[name] = fv else game[name] = (fv as? Number)?.toDouble() ?: 0.0 }
                 // task-50 B2：PC 档 history.flags.costume_00 读进 game["costume_00"]；同时作为快照保存（写回原样保留，不再 OR 实时 sys）
-                val cbits = (m["flags"] as? Map<*, *>)?.get("costume_00")?.let { (it as? Number)?.toLong() ?: 0L } ?: 0L
-                out.add(HistEntry(k, (m["selidx"] as? Number)?.toInt() ?: 0, game, str, cbits))
+                val cbits = rawFlags["costume_00"]?.let { (it as? Number)?.toLong() ?: 0L } ?: 0L
+                out.add(HistEntry(k, (m["selidx"] as? Number)?.toInt() ?: 0, game, str, cbits, rawFlags = rawFlags))
             }
             lastHistory = out
             historyDirty = true

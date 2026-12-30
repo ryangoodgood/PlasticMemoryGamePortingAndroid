@@ -7929,6 +7929,8 @@ class StageRenderer(
     @Volatile var choiceHlOn = false
 
     fun choicesOpen(): Boolean = choiceT0 > 0L && !choiceClosing
+    /** EX677 B（PC enterMsgMode(hideSelect)）：菜单打开期间隐藏选项面板（不取消选择；关菜单恢复） */
+    @Volatile var choicesHiddenByMenu = false
 
     /** 打开选项面板（items = 文本 / 跳转场景 / 跳转标签） */
     fun openChoices(items: List<ChoiceRow>) {
@@ -7945,7 +7947,18 @@ class StageRenderer(
         AppLog.i("Plamemo", "choices open: n=" + items.size)
     }
 
+    fun hideChoicesForMenu(hide: Boolean) { choicesHiddenByMenu = hide }
+    /** EX677 B：关菜单后恢复选项面板（重设 envselect 屏；choiceT0 保持 → 直接 normal 态） */
+    fun restoreChoicesAfterMenu() {
+        choicesHiddenByMenu = false
+        if (choiceT0 > 0L && !choiceClosing) {
+            panelOverAdv = true
+            setMsgWinHidden(true)
+            setScreen("pm_envselect", "normal")
+        }
+    }
     fun closeChoices() {
+        choicesHiddenByMenu = false
         setMsgWinHidden(false)   // EX676 M1：任何离开选项（pick/BACK/清屏）都恢复消息窗，避免 suppressMsgWin 泄漏
         if (choiceT0 == 0L || choiceClosing) return
         // EX550：顺序同上
@@ -7968,6 +7981,7 @@ class StageRenderer(
 
     /** 画选项面板（drawScreen 调用） */
     private fun drawChoices(mdoc: MotionDoc?) {
+        if (choicesHiddenByMenu) return   // EX677 B：菜单打开期间隐藏选项（PC hideSelect；选择状态保留）
         val doc = mdoc ?: motion("pm_envselect") ?: return
         val n = choiceRows.size.coerceIn(1, 10)
         val obj = "SELECT" + n
