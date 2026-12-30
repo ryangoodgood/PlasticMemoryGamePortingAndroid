@@ -302,3 +302,12 @@
 - full **pm-player-full-EX678.apk = 1,621,410,282 B / BFA4A7697F8E7B63D859615F478B4407**（平板已装且 MD5 匹配）；lite A033446043D32D98230792A8F3283A03 / 442,109,692。
 - 记录：A=0/premul>0 的加法近似依赖 HWUI 保留 premul>A（平板软件 Canvas 实测保留；GL 回退 uioverlay=0 仍真 ADD）；亮底结果接近白/青白（PC ADD 同式 clamp）；本次无 PC 实时录屏对照，按 PC 公式与旧证据/贴图数据核对；0060 贴图本身蓝+白，青白来自 ADD 叠加（非改贴图）。
 
+
+## EX679（用户 18:52 再次反馈：中心环背景依旧盖住四散环，EX678 没修好）
+- 这次用**真实 PC 游戏**（game/Plastic Memories/Plastic Memories.exe，窗口 960x544；标题 ISLA 徽章进房；`_pcfx/` 记录）逐帧对照；PC 有昼/夜房（7<=hour<19 正午，否则夜；本机 19:20 后为夜；用 `TZ=UTC` 启动得到 PC 白天帧 `_pcfx/43_day_room.png`）。
+- 真实 PC 帧：touch/长按 = 小细环（半径约 17-20 stage px）+ 轻微光晕，**无大蓝白光盘**；drag = 小环 + 彩虹小环拖尾；release = **小环（不放大）** + 彩虹四散，day 底上中心环很淡。旧 Android release/drag 的中心环/紫蓝环是 **1.4 倍大**、光晕成片、像背景盖住彩虹。
+- **根因（EX679）**：FxRuntime.evalOneShot 把 swipe/release 的 sprite 尺寸写成 `sx = p.sx * os.zoom`（release/drag zoom=1.4）；PC 的 motSwEff.zoom **不放大 sprite 尺寸**，只作用在坐标偏移（cx/cy）与粒子出生偏移/速度；touch zoom=1 所以只有 release/drag 错 1.4 倍（touch 一直和 PC 对得上）。
+- 修（ba811f0）：sprite `sx=p.sx; sy=p.sy`（不再乘 os.zoom）；`cx/cy` 偏移与 spawnParticle 仍用 zoom；EX678 的 ADD-only A=0 修复保留。验证：lite `--ei bgnoon 1 --ei fxrelfrz 6` 冻结 release t6 `_ex679/rel6_day_new.png` = 小环+彩虹、无大光晕，与真实 PC 白天 `_pcfx/pc_drag_27.png`（release t~6：小环+彩虹）一致；旧 `_ex678full/_fd1` 为大 1.4 倍环。新增 debug `--ei bgnoon 1/0`（强制正午/夜背景，验证 flat 房 noon 选择：本机 hour=19 force=1 -> 白天背景 ✓）。
+- full **pm-player-full-EX679.apk = 1,621,410,377 B / C48B47489D685EEBE54D0A28A6DE1663**（平板已装且 MD5 匹配）；accept flat 7/7（r116）、crash 0、recents clean；平板在房间（夜）实测 swipe release 正常（`_ex679full/_j*`）。
+- 记录：PC 实机抓帧受窗口/DPI/IME 影响（`_pcfx/*` 保留）；PC 夜房 release 中心环极淡（`pc_drag_27/28`）；手机/emulator 未复测；EX678 的 ADD-only 仍依赖 HWUI premul>A（平板已验证）。
+
