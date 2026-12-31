@@ -15081,7 +15081,9 @@ class StageRenderer(
                     val shiftX = 480f * (1f - cam) / k2
                     shiftSkinParts(bp, shiftX, 0f)
                 }
-                if (bgPanX != 0f) shiftSkinParts(bp, bgPanX / k2, 0f)
+                // EX692：fallback（motion 背景）同样吃“换装基础横移 skinBgDx + 拖动跟随 bgPanX”，否则换装时背景不动/不同步
+                val bgShiftX = (skinBgDx() + bgPanX) / k2
+                if (bgShiftX != 0f) shiftSkinParts(bp, bgShiftX, 0f)
                 val dy2 = (dy - 272f) * cam + 272f + (bgOfsY - 79.08f) * bgZoom
                 drawMotionParts(bgName, bp, k2, dy2, 1f)
             }
