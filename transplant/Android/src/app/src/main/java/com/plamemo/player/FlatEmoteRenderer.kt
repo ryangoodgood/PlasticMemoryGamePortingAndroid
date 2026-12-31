@@ -555,7 +555,7 @@ class FlatEmoteRenderer(
     // 18d-2b：相机/拖拽/取景（同官方页面 index.html 公式：screen = canvas/2 + coord + model*scale；
     // coord=(FRAME_X+charDx)*dpr, (FRAME_Y*screenScale + CAM_Y + charDy)*dpr；scale=baseScale*screenScale*ZOOM*dpr）
     @Volatile private var frameBaseScale = 0.72f
-    @Volatile private var frameY = 163f   // EX689：与 skinFrameDy 同步（EX688 后再上 5 舞台）
+    @Volatile private var frameY = 158f   // EX690：与 skinFrameDy 同步（再上 10 舞台）
     @Volatile private var frameX = 0f
     @Volatile private var camZoom = 1f
     @Volatile private var camDyCss = 0f
@@ -1003,6 +1003,11 @@ class FlatEmoteRenderer(
         return floatArrayOf(charDxCss - x0, charDyCss - y0)
     }
     fun dragPos(): FloatArray = floatArrayOf(charDxCss, charDyCss)
+    /** EX690：角色当前横向拖动的**舞台 px**（供背景跟随；charDxCss 是 CSS px，按 960/画面 CSS 宽换算） */
+    @Synchronized fun dragStageX(): Float {
+        val cssW = (canvasW / dpr).coerceAtLeast(1f)
+        return charDxCss * 960f / cssW
+    }
     // ---- EX660：--ei armtrace 1 手臂/selector 逐 tick 采样 + 1 tick 跳变检测（诊断“动作有时跳变/手臂放下过程”）----
     @Volatile var armTraceOn: Boolean = false
     private var armTraceTick = -1

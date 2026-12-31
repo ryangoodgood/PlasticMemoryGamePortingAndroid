@@ -702,7 +702,7 @@ class StageRenderer(
     private var flatCanvasLogged = false
     // 18d-2b：flat 相机/取景/拖拽桥接（与官方页面同口径：CSS px 为单位的 charDx/charDy/CAM_Y 与取景 base）
     private var flatFrameScale = 0.72f
-    private var flatFrameY = 163f   // EX689：与 skinFrameDy 同步（EX688 后再上 5 舞台）
+    private var flatFrameY = 158f   // EX690：与 skinFrameDy 同步（再上 10 舞台）
     private var flatDragLimitMode = 1
     private var flatDensity = 2f
     fun setFlatFrameBase(scale: Float, dx: Float, dy: Float) {
@@ -15048,12 +15048,14 @@ class StageRenderer(
         updateSkinPan()
         uploadSkinshipCharacterIfNeeded()
         uploadSkinshipBackgroundIfNeeded()
+        // EX690：拖动人物左右 → 背景同向 0.38×（PC KeyMoveStep 1.9/5）；横向 overscan 1.12 + 夹 ±54 防露边
+        val bgPanX = ((flatRoom?.dragStageX() ?: 0f) * 0.38f).coerceIn(-54f, 54f)
         if (skinBgTex > 0) {
             // PC 双轨：背景尺寸由自己的 zoom 决定，位置 = 舞台中心 + ofs.y*zoom（初值 79.08 已经在基线里）
             val bs = bgZoom
-            val baseW = 960f * bs
+            val baseW = 960f * bs * 1.12f
             val baseH = 544f * bs
-            val baseX = (960f - baseW) / 2f - 3f + skinBgDx()
+            val baseX = (960f - baseW) / 2f - 3f + skinBgDx() + bgPanX
             val baseY = (544f - baseH) / 2f + (bgOfsY - 79.08f) * bgZoom
             val cx = 480f
             val cy = 272f
@@ -15079,6 +15081,7 @@ class StageRenderer(
                     val shiftX = 480f * (1f - cam) / k2
                     shiftSkinParts(bp, shiftX, 0f)
                 }
+                if (bgPanX != 0f) shiftSkinParts(bp, bgPanX / k2, 0f)
                 val dy2 = (dy - 272f) * cam + 272f + (bgOfsY - 79.08f) * bgZoom
                 drawMotionParts(bgName, bp, k2, dy2, 1f)
             }
