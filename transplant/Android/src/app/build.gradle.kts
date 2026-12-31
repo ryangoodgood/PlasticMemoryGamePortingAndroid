@@ -14,8 +14,8 @@ android {
         applicationId = "com.plamemo.player"
         minSdk = 21          // Android 5.0+
         targetSdk = 34       // 行为按 Android 14，规避 15+ 的新限制
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
         // x86_64 = 模拟器（Android Studio AVD 基本都是它）。
         // 没有它 System.loadLibrary 会失败 ⇒ 播放器照常跑但没声音（见 Atrac9.available）
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
