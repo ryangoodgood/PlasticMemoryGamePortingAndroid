@@ -9894,7 +9894,9 @@ class StageRenderer(
     fun setFxOnly(mask: Int) { fxRt.onlyMask = mask and 15 }
     /** EX680：中心环叠加 A/B。默认 true=离屏 N/B 合成；false=旧逐层 drawFxOne（对照用）。 */
     @Volatile private var fxCenterV2 = true
-    fun setFxCenter(v2: Boolean) { fxCenterV2 = v2 }
+    /** EX681：纯加法中心环（A=0, premul=N+B / B）——不保留 L0 normal alpha，叠在场景上不遮底/不挡四散环；默认开 */
+    @Volatile private var fxCenterPureAdd = true
+    fun setFxCenter(v2: Boolean, pureAdd: Boolean = false) { fxCenterV2 = v2; fxCenterPureAdd = pureAdd }
     fun setSkinshipFxFrzAll(touch: Int, rel: Int, drag: Int) {
         skinFxFrz = touch; fxRt.frzTouch = touch; fxRt.frzRelease = rel; fxRt.frzDrag = drag
     }
@@ -18078,7 +18080,9 @@ class StageRenderer(
                 var r = (nR * nAl + bR * bAl) / 255; if (r > 255) r = 255
                 var g = (nG * nAl + bG * bAl) / 255; if (g > 255) g = 255
                 var b = (nB * nAl + bB * bAl) / 255; if (b > 255) b = 255
-                outPixN[i] = (nAl shl 24) or (b shl 16) or (g shl 8) or r
+                // EX681：pureAdd 时 A=0（premul=N+B 保留），overlay 上纯 ADD，不再有 L0 normal alpha 的覆盖层
+                val aOut = if (fxCenterPureAdd) 0 else nAl
+                outPixN[i] = (aOut shl 24) or (b shl 16) or (g shl 8) or r
                 outPixB[i] = 0
             } else {
                 // Pass2（仅 N.alpha==0 像素，**按 N 遮罩**防与 Pass1 重叠区 B 双计）：EX678 改为**真 ADD 近似**：
@@ -18133,7 +18137,7 @@ class StageRenderer(
                     val nowMs = android.os.SystemClock.uptimeMillis()
                     if (nowMs - fxGroupLogMs > 300L) {
                         fxGroupLogMs = nowMs
-                        AppLog.i("PMEmote", "fx center: tag=" + tag + " rings=" + rings.size + " others=" + others.size + " a0=" + String.format(java.util.Locale.US, "%.3f", rings[0].opa) + " (EX674: 离屏合成 A=a0/alphaN; premul=min(A,N+B); 星/彩虹后画不衰减; EX673 maxOpa 组 alpha 已废)")
+                        AppLog.i("PMEmote", "fx center: tag=" + tag + " rings=" + rings.size + " others=" + others.size + " a0=" + String.format(java.util.Locale.US, "%.3f", rings[0].opa) + " (EX681: pureAdd=" + fxCenterPureAdd + " A=" + (if (fxCenterPureAdd) "0" else "a0") + "/premul=N+B; 星/彩虹后画不衰减)")
                     }
                     if (fxCenterV2) drawFxRingGroup(c, doc, bmp, rings, k, ox, oy)
                     else for (d in rings) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f)

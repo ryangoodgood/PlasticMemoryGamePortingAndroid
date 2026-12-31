@@ -2073,7 +2073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX680 fx-rewrite-temp")
+        log("build EX681 center-pureadd")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -2711,7 +2711,10 @@ class MainActivity : AppCompatActivity() {
             // EX680 临时包：三块 FX 隔离（1=0060 中心环，2=彩虹，4=闪光，8=星；默认 15 全开）
             //   --ei fxonly 1 / 2 / 4 / 8；--ei fxcenter 0 关闭中心环离屏合成（旧逐层对照）
             renderer.setFxOnly(dbgInt("fxonly", 15))
-            renderer.setFxCenter(dbgInt("fxcenter", 1) != 0)
+            // EX681：默认 2=纯 ADD（A=0, premul=N+B；不保留 L0 覆盖）→ 青白叠加、不挡四散环
+            // fxcenter: 0=旧逐层 drawFxOne；1=离屏 N/B 合成（L0 normal + ADD）；2=纯 ADD
+            val fxc = dbgInt("fxcenter", 2)
+            renderer.setFxCenter(fxc != 0, fxc == 2)
             renderer.setSkinshipFxFrzAll(dbgInt("fxfrz", -1), dbgInt("fxrelfrz", -1), dbgInt("fxdragfrz", -1))
             // EX674：--ei petoutms N（默认 500）：出区 30f 判定时长（PC 30f≈500ms）
             skinPetOutThreshMs = dbgInt("petoutms", 500).toLong().coerceIn(120L, 2000L)
