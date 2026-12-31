@@ -1053,7 +1053,12 @@ class MainActivity : AppCompatActivity() {
                             // 18d-2a 修复：换装面板打开/开合动画期间整块面板是 UI —— 不能把面板格子区域判成角色命中
                             // （flat 模型变换后 5×3 格第 1 列 stage x≈642 与 arm_r/body 区重叠；以前 web 变换下恰好不重叠）
                             val costumeUi = renderer.skinshipCostumeBusy()
-                            val z = if (costumeUi) null else renderer.skinshipCharacterZone(pd[0], pd[1])
+                            // EX693（用户：人物与换装按钮重叠时按不到）：UI 命中（R/L/格子/好感度/close）优先于角色命中，
+                            // 否则 z!=null 会走 skinOnChar 吞掉 UP，R 永远收不到 tapAt。
+                            val closeNow = renderer.skinshipCloseHit(pd[0], pd[1])
+                            val uiHitNow = if (costumeUi) null else renderer.skinshipHit(pd[0], pd[1])
+                            skinDownOnUi = costumeUi || closeNow || uiHitNow != null
+                            val z = if (skinDownOnUi) null else renderer.skinshipCharacterZone(pd[0], pd[1])
                             skinTouchZone = z
                             skinTouchDownX = pd[0]; skinTouchDownY = pd[1]
                             skinTouchCurX = pd[0]; skinTouchCurY = pd[1]
@@ -1068,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
                             skinPetOutAt = 0L; skinPetOutMs = 0L
                             dragPendX = 0f; dragPendY = 0f
                             // EX179：按在左下角退出按钮上时**不许**开始拖动，否则长按会被拖动吞掉
-                            skinDownOnClose = renderer.skinshipCloseHit(pd[0], pd[1])
+                            skinDownOnClose = closeNow
                             // 18d-2a：flatroom 下隐藏 WebView 收不到触摸 → 星屑/圈入口在 GL 监听器里触发（skinFxInPage=false → overlay 路径）
                             if (flatRoomOn && !flatRoomFallback && renderer.flatRoomSet() && !skinDownOnClose) {
                                 val onUiFx = renderer.skinshipCostumeBusy() || (renderer.skinshipOpen() && renderer.skinshipHit(pd[0], pd[1]) != null)
@@ -1487,6 +1492,7 @@ class MainActivity : AppCompatActivity() {
                         skinDragging = false
                         skinPetting = false
                         skinOnChar = false
+                        skinDownOnUi = false
                         skinTouchZone = null
                         skinReactConsumed = false
                         skinHoldGen++
@@ -1497,6 +1503,7 @@ class MainActivity : AppCompatActivity() {
                     android.view.MotionEvent.ACTION_UP -> {
                         // EX661：本次手势结束（若刚才 closeSkinship 触发了长按退出，下面 swallowUp 会先吃掉这次 UP，不会落到标题 tapAt）
                         roomTouchActive = false
+                        skinDownOnUi = false   // EX693：UI 优先标记只在本次手势有效
                         // Round6：GL 层 UP 也复位捏合闩（webdefer 下无 WebView 监听器；否则 pinchLatch 永真 → 拖拽被锁）
                         pinchLatch = false
                         pinchLatchLogged = false
@@ -2073,7 +2080,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX692 bgpan-fallback")
+        log("build EX693 ui-priority")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
