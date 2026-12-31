@@ -18146,7 +18146,15 @@ class StageRenderer(
                     for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
                 }
             } else {
-                for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
+                // EX682：拖尾（tag=drag）里 flash(ring_flash_base, 0086 绿) 在 PC 里是罩在场景上的 multiply+add 柔光；
+                // 在透明 overlay 上 multiply 会把四散环压成绿/黑、再 add 绿 ⇒ 看起来绿色盖住四散环。
+                // 先画 flash（其 multiply 在空 overlay 上无效，只留 ADD 柔光），再画 ring_2*（正常覆盖在上）⇒ 四散环不被压。
+                if (tag == "drag") {
+                    for (idx in fi until fj) if (list[idx].child == "ring_flash_base") drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
+                    for (idx in fi until fj) if (list[idx].child != "ring_flash_base") drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
+                } else {
+                    for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
+                }
             }
             fi = fj
         }
