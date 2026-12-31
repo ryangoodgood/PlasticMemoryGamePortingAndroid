@@ -702,7 +702,7 @@ class StageRenderer(
     private var flatCanvasLogged = false
     // 18d-2b：flat 相机/取景/拖拽桥接（与官方页面同口径：CSS px 为单位的 charDx/charDy/CAM_Y 与取景 base）
     private var flatFrameScale = 0.72f
-    private var flatFrameY = 169f   // EX687：与 skinFrameDy 同步（PC 初始位置偏高；再上 30 舞台）
+    private var flatFrameY = 166f   // EX688：与 skinFrameDy 同步（EX687 后再上 5 舞台）
     private var flatDragLimitMode = 1
     private var flatDensity = 2f
     fun setFlatFrameBase(scale: Float, dx: Float, dy: Float) {
