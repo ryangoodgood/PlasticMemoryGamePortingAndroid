@@ -4,27 +4,27 @@
 
 ## 当前状态
 
-- 应用代码 **EX679**（`main` = 扁平 native 运行时，PC 口径；旧 WebGL/双轨版在 `webgl` 分支）。
-- 最新全量包：**`pm-player-full-EX679.apk`**（1,621,410,377 B，MD5 `C48B47489D685EEBE54D0A28A6DE1663`）；平板已装且 base.apk MD5 匹配，`accept_skinship` flat 7/7 PASS、crash 0、recents 干净。
+- 应用代码 **EX693 · v0.2**（`main` = 扁平 native 运行时，PC 口径；旧 WebGL/双轨版在 `webgl` 分支）。
+- 最新全量发布包：**`pm-player-full-v0.2.apk`**（1,817,706,697 B，MD5 `F01372DA5E5C9918AAF478A7613A05C3`）；平板已装且 base.apk MD5 匹配，`accept_skinship` flat 7/7 PASS、crash 0、recents 干净。
 - 进度、验证证据与已知差距见 **[docs/进度.md](docs/进度.md)**；文档索引见 **[docs/README.md](docs/README.md)**。
-- v0.1 全量包（旧 WebGL 基线，2026-12-24）在 GitHub Releases；`main` 尚未打新 release tag。
+- 发布标签：**`v0.2`**（EX693，2026-12-31）；历史 `v0.1`（EX651，旧 WebGL 基线，2026-12-24）。
 
 ## 模块状态
 
 | 模块 | 状态 |
 |---|---|
-| ADV 主线（文本/选项/语音/快进/自动） | 🐞 有 bug 未修复 |
+| ADV 主线（文本/选项/语音/快进/自动） | ✅ 可玩 |
 | 标题界面 | ✅ |
-| 系统菜单 / CONFIG / HELP | ⬜ 未检查 |
+| 系统菜单 / CONFIG / HELP | ✅ |
 | SAVE / LOAD / QUICK | ✅ |
 | 弹窗（YESNO / NOTIFY） | ✅ |
 | EXTRA（ALBUM / MOVIE / MEMORY / DIARY） | 🟡 |
-| skinship（アイラの部屋） | 🚧 正在重构 |
-| 日程选择（日历 / 六边形地图） | 🐞 有 bug 未修复 |
-| 音频 | 🟡 |
+| skinship（アイラの部屋） | 🟡 已重构（扁平 native 运行时，v0.2；继续对齐 PC） |
+| 日程选择（日历 / 六边形地图） | ✅ |
+| 音频 | ✅ |
 | 存档兼容（PC 存档可读可写） | ✅ |
 
-> 状态口径为 2026-12-27 确认值；EX668–EX679 的修复、PC 对齐与实测记录见 [docs/进度.md](docs/进度.md)。
+> 状态口径为 2026-12-31（v0.2 / EX693）；EX668–EX693 的修复、PC 对齐与实测记录见 [docs/进度.md](docs/进度.md)。
 
 ## 特点
 
