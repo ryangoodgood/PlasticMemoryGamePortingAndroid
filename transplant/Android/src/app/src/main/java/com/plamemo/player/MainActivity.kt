@@ -2073,7 +2073,7 @@ class MainActivity : AppCompatActivity() {
         // 代码这行一直是 EX359 ⇒ 日志自称 EX359，而机上跑的是 EX363（差点又把"改了没效果"赖到构建上）。
         // 现在除了版本串，再打一行 **APK 自身大小 + 安装时间**（瞬间可得，不用去 hash 1.5 GB），
         // 与本地包/设备 base.apk 的 MD5 一起构成三方核对。
-        log("build EX686 char-up")
+        log("build EX687 char-up30")
         runCatching {
             val src = packageManager.getPackageInfo(packageName, 0).applicationInfo?.sourceDir
             if (src != null) {
@@ -7609,8 +7609,8 @@ class MainActivity : AppCompatActivity() {
      * `--ei frame 1` = 全身取景（0.38 / -52，头顶到靴子都在屏内）。
      */
     private var skinFrameS = 0.720f
-    /** EX686：PC 初始位置偏高；取景 frameY 205→185（-20 CSS ≈ -38 舞台 px，头顶贴边不裁）。初始/换装缓动后/回房间均用此值。 */
-    private var skinFrameDy = 185
+    /** EX686/687：PC 初始位置偏高；取景 frameY 205→169（EX686 -20 CSS；EX687 再 -16 CSS ≈ -30 舞台 px）。初始/换装缓动后/回房间均用此值。 */
+    private var skinFrameDy = 169
     /**
      * 取景预设（2026-11-10 用户要求“缩小到头在中心偏上”）：
      *  · 默认（frame=0）= **PC 原取景特写**：0.72 / 205（头贴顶、到裙摆）—— 用户 2026-11-10 明确“取景不变”
@@ -7621,7 +7621,7 @@ class MainActivity : AppCompatActivity() {
         when (mode) {
             1 -> { skinFrameS = 0.38f; skinFrameDy = -52 }
             2 -> { skinFrameS = 0.45f; skinFrameDy = 205 }
-            else -> { skinFrameS = 0.720f; skinFrameDy = 185 }
+            else -> { skinFrameS = 0.720f; skinFrameDy = 169 }
         }
     }
     /** true = 角色交给官方引擎（WebView）；false = 回到 eluna 预导出几何/PNG 那条老路（WebView 失败时降级） */

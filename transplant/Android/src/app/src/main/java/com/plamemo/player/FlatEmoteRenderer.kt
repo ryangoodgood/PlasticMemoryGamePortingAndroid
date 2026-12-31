@@ -555,7 +555,7 @@ class FlatEmoteRenderer(
     // 18d-2b：相机/拖拽/取景（同官方页面 index.html 公式：screen = canvas/2 + coord + model*scale；
     // coord=(FRAME_X+charDx)*dpr, (FRAME_Y*screenScale + CAM_Y + charDy)*dpr；scale=baseScale*screenScale*ZOOM*dpr）
     @Volatile private var frameBaseScale = 0.72f
-    @Volatile private var frameY = 185f   // EX686：与 skinFrameDy 同步（PC 初始位置偏高）
+    @Volatile private var frameY = 169f   // EX687：与 skinFrameDy 同步（PC 初始位置偏高；再上 30 舞台）
     @Volatile private var frameX = 0f
     @Volatile private var camZoom = 1f
     @Volatile private var camDyCss = 0f
