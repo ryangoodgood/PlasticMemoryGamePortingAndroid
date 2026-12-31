@@ -17976,9 +17976,9 @@ class StageRenderer(
     // 按 PC 采样把 flash 色调成 (×1.5, ×1.0, ×1.33) → (153,253,241)，ADD 后即青白（暗底仍偏青，不再是绿）。
     private val fxFlashTintFilter: android.graphics.ColorFilter by lazy {
         android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
-            1.5f, 0f, 0f, 0f, 0f,
-            0f, 1.0f, 0f, 0f, 0f,
-            0f, 0f, 1.33f, 0f, 0f,
+            1.45f, 0f, 0f, 0f, 0f,
+            0f, 1.04f, 0f, 0f, 0f,
+            0f, 0f, 1.42f, 0f, 0f,
             0f, 0f, 0f, 1f, 0f)))
     }
     // EX674（reviewer R37 修正）：中心层离屏合成（N=L0 普通层；B=L1/L2 加法层累加；逐像素 A=a0、premul=min(A, N+B)）
@@ -18014,10 +18014,13 @@ class StageRenderer(
             else -> null
         }
         fxPaintOne.isFilterBitmap = true
-        fxPaintOne.xfermode = when (d.bm) {
-            17 -> xferAdd
-            19 -> xferMul
-            20 -> xferAdd
+        fxPaintOne.xfermode = when {
+            // EX685：flash 的 bm19 在透明 drag Surface / overlay 上做 MULTIPLY 会自乘把环压暗（scene 乘不到），
+            // 改 SRC_OVER 只保留 L1 的 ADD + tint；PC 的 bm19 scene 乘用 tint 压 R 近似（见 EX684 报告）。
+            d.child == "ring_flash_base" -> if (d.bm == 17) xferAdd else null
+            d.bm == 17 -> xferAdd
+            d.bm == 19 -> xferMul
+            d.bm == 20 -> xferAdd
             else -> null
         }
         val left = cx - ic.ox * d.sx * k
@@ -18160,15 +18163,10 @@ class StageRenderer(
                     for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
                 }
             } else {
-                // EX682：拖尾（tag=drag）里 flash(ring_flash_base, 0086 绿) 在 PC 里是罩在场景上的 multiply+add 柔光；
-                // 在透明 overlay 上 multiply 会把四散环压成绿/黑、再 add 绿 ⇒ 看起来绿色盖住四散环。
-                // 先画 flash（其 multiply 在空 overlay 上无效，只留 ADD 柔光），再画 ring_2*（正常覆盖在上）⇒ 四散环不被压。
-                if (tag == "drag") {
-                    for (idx in fi until fj) if (list[idx].child == "ring_flash_base") drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
-                    for (idx in fi until fj) if (list[idx].child != "ring_flash_base") drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
-                } else {
-                    for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
-                }
+                // EX685（EX684 独立复核）：PC drag 是 彩环(L0)→flash(L1)，**flash 在四散环之上**（priority [1,0]）；
+                // EX682 把 flash 放下面是与 PC 相反。恢复 list 原序；flash 的 bm19 不再 overlay 自乘（见 drawFxOne），
+                // 用 tint R×1.45/G×1.04/B×1.42 + L1 ADD 近似 PC 的 scene 乘+加青白。
+                for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)
             }
             fi = fj
         }
