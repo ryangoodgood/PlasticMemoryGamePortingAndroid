@@ -9890,6 +9890,11 @@ class StageRenderer(
     private val fxRt = FxRuntime { motion("pm_skinship") }
     @Volatile private var fxOfficial = true
     fun setFx2(on: Boolean) { fxOfficial = on; if (!on) fxRt.resetAll() }
+    /** EX680 临时包：三块 FX 隔离（1=0060 中心环，2=彩虹，4=闪光，8=星；默认 15 全开） */
+    fun setFxOnly(mask: Int) { fxRt.onlyMask = mask and 15 }
+    /** EX680：中心环叠加 A/B。默认 true=离屏 N/B 合成；false=旧逐层 drawFxOne（对照用）。 */
+    @Volatile private var fxCenterV2 = true
+    fun setFxCenter(v2: Boolean) { fxCenterV2 = v2 }
     fun setSkinshipFxFrzAll(touch: Int, rel: Int, drag: Int) {
         skinFxFrz = touch; fxRt.frzTouch = touch; fxRt.frzRelease = rel; fxRt.frzDrag = drag
     }
@@ -14643,11 +14648,7 @@ class StageRenderer(
         paintSkinUiStatic(c, parts, countRect)
         if (over.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", over, 1f, 0f, 1f)
         if (frameOn) drawSelectFrameCanvas(c)
-        // 左下角退出：环 → X → 「抜ける」（PC 同序）
-        if (ringProg > 0.001f) drawCloseRingCanvas(c, ringProg)
-        if (closeBtn.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeBtn, 1f, 0f, 1f)
-        if (closeText.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeText, 1f, 0f, 1f)
-        // 顺序照 PC：面板 → 衣装计数 → 选中框 → 换装名 → 触点特效（最上层）
+        // EX680：close(PC priority 12) 要在 fuki/FX 之上；这里先不画，挪到 FX 之后。
         if (name.isNotEmpty() && nameA > 0.004f) drawMotionPartsCanvas(c, "pm_skinship", name, 1f, 0f, nameA)
         // EX173（A4 后半）：松手特效 swipe_release_effect 的 3 层图标
         val sw = f0.swipe
@@ -14660,9 +14661,14 @@ class StageRenderer(
         if (fxStars.isNotEmpty()) drawStarsCanvas(c, fxStars)
         // EX186（③）：数据气泡（Canvas 版）
         drawFukiCanvas(c)
-        // EX665（R25 P2②）：官方 FX（touch/release）sprite + 粒子；PC 优先级 fuki(4) < eff(6) < swEff(8) < close(12)
-        // → FX 画在气泡之后（气泡不再盖特效）；close 仍在 FX 之下（重叠罕见，记录）。
+        // EX665（R25 P2②）/ EX680：官方 FX（touch/release）sprite + 粒子；PC 优先级 fuki(4) < eff(6) < swEff(8) < close(12)
+        // → FX 画在气泡之后；close 画在 FX 之后（见下）。
         if (fxDraws.isNotEmpty()) drawFxDrawsCanvas(c, fxDraws, 1f, 0f, 0f)
+        // EX680（PC close_button priority 12 > swEff 8 > touch 6 > fuki 4）：close 画在 FX/fuki 之后。
+        // 拖尾在独立 SkinshipDragFxView 上，仍会压 close（报告已记，另行处理）。
+        if (ringProg > 0.001f) drawCloseRingCanvas(c, ringProg)
+        if (closeBtn.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeBtn, 1f, 0f, 1f)
+        if (closeText.isNotEmpty()) drawMotionPartsCanvas(c, "pm_skinship", closeText, 1f, 0f, 1f)
         // EX237：进房黑幕（画在**所有东西之上**，所以能盖住 WebView 里的角色）
         val va = skinVeilAlpha()
         if (va > 0.002f) {
@@ -18011,8 +18017,9 @@ class StageRenderer(
     /**
      * EX674（R37 (a)）：中心环层（touch L0-L2 0060 / release L0 0060 + L1 0082 + L2 0081）离屏合成：
      *   N = L0 普通层（SRC_OVER）；B = L1/L2 加法层（ADD 累加到透明底）；逐像素：
-     *   a0 = N.alpha；aadd = B.alpha；A = if (a0>0) a0 else min(1,aadd)（release t10 后 L0 消失时取加法层）；
-     *   premul = min(A, N.rgb + B.rgb)（N/B 均为预乘 RGBA 字节）；out = (premul, A) → SRC_OVER 贴回 overlay。
+     *   a0 = N.alpha；aadd = B.alpha；A = if (a0>0) a0 else 0（release t10 后 L0 消失时只走 Pass2）；
+     *   Pass1 premul = min(255, N.rgb + B.rgb)；Pass2 premul = B.rgb、A=0（真 ADD）；分别贴回 overlay。
+     *   EX680 起可由 --ei fxcenter 0 切回逐层 drawFxOne 做 A/B。
      * 等价 PC：over S = S*(1-a0) + C0*a0 + ΣC_i*a_i（Σ 超过 A 时在本实现被 clamp 到 A；over 白仍 (≈183,255,255)，
      * 深底略欠饱和→记录）；星/彩虹不进中心组、之后按自身 opa 单独画（不乘组 alpha）。GL 回退走 drawFxDrawsGl 真加法。
      */
@@ -18107,7 +18114,7 @@ class StageRenderer(
         val doc = motion("pm_skinship") ?: return
         val bmp = motionPageBitmap("pm_skinship", "tex#001") ?: return
         // EX674（R37）：不再用整组 saveLayer×maxOpa（双重衰减：中心盘 .42-.55 而星/彩虹再×组 alpha 变 .08-.30 → 看似被中心盖住+变淡）。
-        // 现在：touch/release 各自组 → 中心层（child=touch_effect / swipe_release_effect）离屏合成（A=a0, premul=min(A,N+B)）；
+        // 现在：touch/release 各自组 → 中心层（child=touch_effect / swipe_release_effect）离屏合成（A=a0, premul=min(255,N+B)）；
         // 星/彩虹（child=star / ring_2*）之后按自身 opa/顺序单独画（不乘组 alpha）；层序 touch 全先 → release 全后不变。
         logFxLayers(list, "overlay")
         var fi = 0
@@ -18128,7 +18135,8 @@ class StageRenderer(
                         fxGroupLogMs = nowMs
                         AppLog.i("PMEmote", "fx center: tag=" + tag + " rings=" + rings.size + " others=" + others.size + " a0=" + String.format(java.util.Locale.US, "%.3f", rings[0].opa) + " (EX674: 离屏合成 A=a0/alphaN; premul=min(A,N+B); 星/彩虹后画不衰减; EX673 maxOpa 组 alpha 已废)")
                     }
-                    drawFxRingGroup(c, doc, bmp, rings, k, ox, oy)
+                    if (fxCenterV2) drawFxRingGroup(c, doc, bmp, rings, k, ox, oy)
+                    else for (d in rings) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f)
                     for (d in others) drawFxOne(c, doc, bmp, d, k, ox, oy, 0f, 0f)
                 } else {
                     for (idx in fi until fj) drawFxOne(c, doc, bmp, list[idx], k, ox, oy, 0f, 0f)

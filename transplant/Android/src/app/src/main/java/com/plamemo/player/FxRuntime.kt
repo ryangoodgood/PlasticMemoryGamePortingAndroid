@@ -87,6 +87,8 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
     /** 出屏删的屏幕扩边（默认 5%；R24 §7 待核，保持可配） */
     @Volatile var delMargin = 0.05f
     @Volatile var dbg = false
+    /** EX680 临时包：三块 FX 隔离位。1=0060 中心环(sprite)，2=彩虹环 ring_2*，4=闪光 ring_flash_base，8=星 star；默认 15 全开。 */
+    @Volatile var onlyMask = 15
     /** EX673：touch+release 同时存活时每 ≥250ms 打一条绘制序（T= touch 层 / R= release 层） */
     private var lastOrderLogMs = 0L
 
@@ -229,6 +231,9 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         var countdown = 0f
         var initialized = false
         var nextBirth = 0f
+        /** EX680：PC trigger=0 节拍器；首帧 init timer=period，按帧减 dt，<=0 发一颗并 += period（PC 60fps: 2/3/5/6… 即 1/2 帧交替） */
+        var timer = 0f
+        var timerLastT = 0f
         var firedCycle = -1
         var emitted = 0
         var removed = 0
@@ -330,6 +335,7 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 activeKeys.add(key)
                 handleEmitter(doc, os, p, key, t, os.x, os.y, os.zoom, idx)
             } else {
+                if ((onlyMask and 1) == 0) { idx++; continue }
                 out.add(Draw().apply {
                     icon = p.icon; tex = p.tex
                     // EX679（真实 PC 对照）：swipe/release 的 sprite 层（0060/0082/0081）只按自身 zx/zy 缩放，
@@ -460,16 +466,18 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             val period = 60f / ((p.pFmin + p.pFmax) / 2f).coerceAtLeast(0.02f)
             if (!st.initialized) {
                 st.initialized = true
-                st.nextBirth = t + period
+                st.timer = period
+                st.timerLastT = p.pTriggerAt
             }
+            val dt = (t - st.timerLastT).coerceAtLeast(0f)
+            st.timerLastT = t
+            st.timer -= dt
             var guard = 0
-            while (t >= st.nextBirth && guard++ < 256) {
-                val birth = st.nextBirth
-                val ev = spawnParticle(doc, p, os.particles, ex, ey, zoom, birth, st)
+            while (st.timer <= 0f && guard++ < 256) {
+                val ev = spawnParticle(doc, p, os.particles, ex, ey, zoom, t, st)
                 os.emitted++; os.removed += ev
-                st.nextBirth += period
+                st.timer += period
             }
-            if (st.nextBirth < t) st.nextBirth = t + period
         }
     }
 
@@ -513,17 +521,19 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             val period = 60f / ((p.pFmin + p.pFmax) / 2f).coerceAtLeast(0.02f)
             if (!st.initialized) {
                 st.initialized = true
-                st.nextBirth = period
+                st.timer = period
+                st.timerLastT = p.pTriggerAt
             }
+            val dt = (t - st.timerLastT).coerceAtLeast(0f)
+            st.timerLastT = t
+            st.timer -= dt
             var guard = 0
-            while (t >= st.nextBirth && guard++ < 256) {
-                val birth = st.nextBirth
-                val ev = spawnParticle(doc, p, d.particles, d.x, d.y, d.zoom, birth, st)
+            while (st.timer <= 0f && guard++ < 256) {
+                val ev = spawnParticle(doc, p, d.particles, d.x, d.y, d.zoom, t, st)
                 d.emitted++
                 if (ev > 0) { d.removed += ev; st.removed += ev }
-                st.nextBirth += period
+                st.timer += period
             }
-            if (st.nextBirth < t) st.nextBirth = t + period
             idx++
         }
         pruneParticles(d.particles, t, d, activeKeys)
@@ -594,7 +604,7 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         // 自身旋转：inheritAngle=0 ⇒ rand(amin,amax)，出生定一次
         val rot = p.pAmin + rnd.nextFloat() * (p.pAmax - p.pAmin)
         // inheritOpacity 仅 !=0 才 = emitter.opacity，否则 1.0
-        val opaMul = if (p.pInheritOpacity != 0) p.opa else 1f
+        val opaMul = if (p.pInheritOpacity >= 1) p.opa else 1f
         val pt = Particle()
         pt.bx = bx; pt.by = by; pt.vx = vx; pt.vy = vy; pt.s = s; pt.birthT = birthT
         pt.life = childLife; pt.childObj = childObj; pt.childState = childState
@@ -604,16 +614,19 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
         val maxN = p.pMax
         var evicted = 0
         if (maxN <= 0) {
+            // EX680（PC 0x1012f792-0x1012f7f9）：push 后 size>maxNum 立刻淘汰 → maxNum=0 一颗不留。
             val n0 = list.size
             list.removeAll { it.emitterKey == st.key }
             evicted += n0 - list.size
-        } else {
-            while (list.count { it.emitterKey == st.key } >= maxN) {
-                val i = list.indexOfFirst { it.emitterKey == st.key }
-                if (i < 0) break
-                list.removeAt(i)
-                evicted++
-            }
+            if (evicted > 0) st.removed += evicted
+            st.emitted++
+            return evicted
+        }
+        while (list.count { it.emitterKey == st.key } >= maxN) {
+            val i = list.indexOfFirst { it.emitterKey == st.key }
+            if (i < 0) break
+            list.removeAt(i)
+            evicted++
         }
         if (evicted > 0) st.removed += evicted
         list.add(pt)
@@ -643,6 +656,13 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
             val age = t - pt.birthT
             if (age < 0f) continue
             if (age >= pt.life) { pt.alive = false; it.remove(); removed++; continue }
+            val onlyBit = when {
+                pt.childState == "ring_flash_base" -> 4
+                pt.childState.startsWith("ring_2") -> 2
+                pt.childState == "star" -> 8
+                else -> 15
+            }
+            if ((onlyMask and onlyBit) == 0) continue
             val px = pt.bx + pt.vx * age
             val py = pt.by + pt.vy * age
             if (pt.deleteOutside) {
@@ -709,7 +729,7 @@ class FxRuntime(private val docProvider: () -> MotionDoc?) {
                 cs + "[" + ps.joinToString("/") { q -> q.icon + ":bm" + normBm(q.bm) } + "]"
             }
         } catch (th: Throwable) { "?" }
-        val partOpa = if (p.pInheritOpacity != 0) p.opa else 1f
+        val partOpa = if (p.pInheritOpacity >= 1) p.opa else 1f
         log.line("fxreport " + tag + " emitter L=" + p.label + " " + orderStr + " trigger=" + p.pTrigger +
             " f=" + f(p.pFmin) + ".." + f(p.pFmax) +
             " v=" + f(p.pVmin) + ".." + f(p.pVmax) + " a=" + f(p.pAmin) + ".." + f(p.pAmax) +
