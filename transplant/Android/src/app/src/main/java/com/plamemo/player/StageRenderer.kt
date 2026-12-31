@@ -17971,6 +17971,16 @@ class StageRenderer(
             0f, 0f, 2f, 0f, 0f,
             0f, 0f, 0f, 1f, 0f)))
     }
+    // EX683：flash `ring_flash_base` 的 0086 原色是 mint 绿（102,253,181）；PC 用 bm19 multiply + bm17 add 罩在场景上，
+    // 在亮底/白衬衫上得到青白（pc_drag_26 采样 mean≈153,246,241）。透明 overlay 无法做 scene multiply，
+    // 按 PC 采样把 flash 色调成 (×1.5, ×1.0, ×1.33) → (153,253,241)，ADD 后即青白（暗底仍偏青，不再是绿）。
+    private val fxFlashTintFilter: android.graphics.ColorFilter by lazy {
+        android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+            1.5f, 0f, 0f, 0f, 0f,
+            0f, 1.0f, 0f, 0f, 0f,
+            0f, 0f, 1.33f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f)))
+    }
     // EX674（reviewer R37 修正）：中心层离屏合成（N=L0 普通层；B=L1/L2 加法层累加；逐像素 A=a0、premul=min(A, N+B)）
     private var fxRingN: Bitmap? = null
     private var fxRingB: Bitmap? = null
@@ -17998,7 +18008,11 @@ class StageRenderer(
         // 旧实现 2× 设 colorFilter 后未重置 → 下一帧静态 UI/按钮被 ×2 画白（_ex675d/f2 白闪根因））。
         val twoX = d.hasColor && d.color == -1
         fxPaintOne.alpha = (d.opa * 255f).toInt().coerceIn(0, 255)
-        fxPaintOne.colorFilter = if (twoX) fxMod2xFilter else null
+        fxPaintOne.colorFilter = when {
+            d.child == "ring_flash_base" -> fxFlashTintFilter   // EX683：flash 0086 绿 → PC 青白
+            twoX -> fxMod2xFilter
+            else -> null
+        }
         fxPaintOne.isFilterBitmap = true
         fxPaintOne.xfermode = when (d.bm) {
             17 -> xferAdd
