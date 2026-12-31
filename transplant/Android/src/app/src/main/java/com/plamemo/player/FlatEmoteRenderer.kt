@@ -561,6 +561,10 @@ class FlatEmoteRenderer(
     @Volatile private var camDyCss = 0f
     @Volatile private var charDxCss = 0f
     @Volatile private var charDyCss = 0f
+    /** EX691：换装/换景缓动期间，把“拖动残留的横向偏移”接到背景跟随轨上一起缓动到 0（否则 bgPanX 会瞬间跳 0） */
+    @Volatile private var bgDragCss = 0f
+    private var bgDragFromCss = 0f
+    private var bgDragMs = 0L
     @Volatile private var dragMode = 1
     private var dragBaseX = 0f
     private var dragBaseY = 0f
@@ -924,7 +928,7 @@ class FlatEmoteRenderer(
         }
     }
     fun resetCamera() {
-        charDxCss = 0f; charDyCss = 0f; dragBaseX = 0f; dragBaseY = 0f
+        charDxCss = 0f; charDyCss = 0f; bgDragCss = 0f; bgDragFromCss = 0f; bgDragMs = 0L; dragBaseX = 0f; dragBaseY = 0f
         camZoom = 1f; camDyCss = 0f; frameX = 0f; easeActive = false
         baseDirty = true
     }
@@ -937,6 +941,8 @@ class FlatEmoteRenderer(
         val fromX = frameX + charDxCss
         val fromY = frameY + charDyCss / screenScale.coerceAtLeast(0.0001f)
         val dragX0 = charDxCss; val dragY0 = charDyCss
+        // EX691：背景的横向拖拽跟随量要跟着同一条 easeOutSin 从 dragX0 慢慢回到 0，不能在这里瞬跳
+        bgDragFromCss = dragX0; bgDragCss = dragX0; bgDragMs = ms.coerceAtLeast(1L)
         charDxCss = 0f; charDyCss = 0f; dragBaseX = 0f; dragBaseY = 0f
         easeFromX = fromX; easeFromY = fromY; easeFromBase = frameBaseScale
         easeToX = dx; easeToY = dy; easeToBase = scale
@@ -955,6 +961,7 @@ class FlatEmoteRenderer(
         val e = Math.sin(k * Math.PI / 2.0).toFloat()
         val fx = easeFromX + (easeToX - easeFromX) * e
         val fy = easeFromY + (easeToY - easeFromY) * e
+        bgDragCss = bgDragFromCss * (1f - e)   // EX691：背景拖动跟随随缓动淡出（与角色同拍，不瞬跳）
         frameX = fx
         // frameY 进 oy（updateLayout）；变化时必须标 baseDirty，否则拖拽折算来的起始 y 要到 baseScale 变化那一帧才生效（首帧跳）
         if (Math.abs(fy - frameY) > 1e-4f) { frameY = fy; baseDirty = true }
@@ -1006,7 +1013,7 @@ class FlatEmoteRenderer(
     /** EX690：角色当前横向拖动的**舞台 px**（供背景跟随；charDxCss 是 CSS px，按 960/画面 CSS 宽换算） */
     @Synchronized fun dragStageX(): Float {
         val cssW = (canvasW / dpr).coerceAtLeast(1f)
-        return charDxCss * 960f / cssW
+        return (charDxCss + bgDragCss) * 960f / cssW
     }
     // ---- EX660：--ei armtrace 1 手臂/selector 逐 tick 采样 + 1 tick 跳变检测（诊断“动作有时跳变/手臂放下过程”）----
     @Volatile var armTraceOn: Boolean = false
