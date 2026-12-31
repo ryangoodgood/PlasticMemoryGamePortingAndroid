@@ -41,7 +41,7 @@
 | `work/` | 构建/校验脚本与工作区（gitignore）；`work/script_src/` = PC 脚本原码 |
 | `game/` `sound/` `voice/` 等 | PC 原版解包素材与中间产物（只读，gitignore） |
 | `_archive/` | 历史产物（旧 APK/旧截图/探针；gitignore） |
-| `pm-player-full-EX679.apk` | 当前全量包（另有 v0.1 发布包） |
+| `pm-player-full-v0.2.apk` | 当前全量发布包（v0.2，EX693；另有 v0.1 发布包） |
 
 > 施工记录、审查报告、PC 对齐/计划等过程文档不入库，放本机 `../文档-内部/`（见 [docs/README.md](docs/README.md)）。构建/验收脚本在本机 `transplant/Android/tools/`、`work/`（gitignore）。
 
